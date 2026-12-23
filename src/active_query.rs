@@ -2,11 +2,11 @@ use std::{fmt, ops};
 
 use hashbrown::{HashTable, hash_table::Entry};
 
+use crate::Database;
 use crate::Revision;
 #[cfg(feature = "accumulator")]
-use crate::accumulator::{
-    Accumulator,
-    accumulated_map::{AccumulatedMap, AtomicInputAccumulatedValues, InputAccumulatedValues},
+use crate::accumulator::accumulated_map::{
+    AccumulatedMap, AtomicInputAccumulatedValues, InputAccumulatedValues,
 };
 use crate::hash::{FxIndexSet, hash};
 use crate::key::DatabaseKeyIndex;
@@ -47,11 +47,6 @@ pub(crate) struct ActiveQuery {
     /// Map from tracked struct keys (which include the hash + disambiguator) to their
     /// final id.
     tracked_struct_ids: IdentityMap,
-
-    /// Stores the values accumulated to the given ingredient.
-    /// The type of accumulated value is erased but known to the ingredient.
-    #[cfg(feature = "accumulator")]
-    accumulated: AccumulatedMap,
 
     /// [`InputAccumulatedValues::Empty`] if any input read during the query's execution
     /// has any accumulated values.
@@ -97,10 +92,10 @@ impl ActiveQuery {
         DetachedInputOutputs(std::mem::take(&mut self.input_outputs))
     }
 
-    pub(super) fn add_read(
+    pub(super) fn add_read<Db: Database>(
         &mut self,
         input: DatabaseKeyIndex,
-        revisions: &QueryRevisions,
+        revisions: &QueryRevisions<Db>,
         cycle_heads: &CycleHeads,
     ) {
         self.durability = self.durability.min(revisions.durability);
@@ -175,7 +170,7 @@ impl ActiveQuery {
         self.changed_at = changed_at;
     }
 
-    pub(super) fn add_previous_result_read(&mut self, previous: &QueryRevisions) {
+    pub(super) fn add_previous_result_read<Db: Database>(&mut self, previous: &QueryRevisions<Db>) {
         // The memo table still holds the previous result. Cycle completion flattens
         // this self-dependency before the new memo replaces it.
         self.input_outputs
@@ -183,11 +178,6 @@ impl ActiveQuery {
         self.durability = self.durability.min(previous.durability);
         self.changed_at = self.changed_at.max(previous.changed_at);
         self.untracked_read |= previous.is_derived_untracked();
-    }
-
-    #[cfg(feature = "accumulator")]
-    pub(super) fn accumulate(&mut self, index: crate::IngredientIndex, value: impl Accumulator) {
-        self.accumulated.accumulate(index, value);
     }
 
     /// Adds a key to our list of outputs, returning whether it was newly inserted.
@@ -224,17 +214,16 @@ impl ActiveQuery {
             tracked_struct_ids: Default::default(),
             cycle_heads: Default::default(),
             #[cfg(feature = "accumulator")]
-            accumulated: Default::default(),
-            #[cfg(feature = "accumulator")]
             accumulated_inputs: Default::default(),
         }
     }
 
-    fn prepare_completion(
+    fn prepare_completion<Db: Database>(
         &mut self,
         iteration: IterationStamp,
         force_extra: bool,
-    ) -> QueryCompletion {
+        #[cfg(feature = "accumulator")] mut accumulated: AccumulatedMap<Db>,
+    ) -> QueryCompletion<Db> {
         let &mut Self {
             #[cfg(feature = "persistence")]
             ref mut ownership,
@@ -246,8 +235,6 @@ impl ActiveQuery {
             ref mut tracked_struct_ids,
             ref mut cycle_heads,
             #[cfg(feature = "accumulator")]
-            ref mut accumulated,
-            #[cfg(feature = "accumulator")]
             accumulated_inputs,
         } = self;
 
@@ -256,9 +243,9 @@ impl ActiveQuery {
         let verified_final = cycle_heads.is_empty();
         let (active_tracked_structs, stale_tracked_structs) = tracked_struct_ids.drain();
 
-        let extra = QueryRevisionsExtra::new(
+        let extra = QueryRevisionsExtra::<Db>::new(
             #[cfg(feature = "accumulator")]
-            accumulated,
+            &mut accumulated,
             active_tracked_structs,
             cycle_heads,
             iteration,
@@ -282,7 +269,7 @@ impl ActiveQuery {
         }
     }
 
-    pub(crate) fn clear(&mut self, #[cfg(feature = "accumulator")] discarded: &mut AccumulatedMap) {
+    pub(crate) fn clear(&mut self) {
         let Self {
             #[cfg(feature = "persistence")]
             ownership,
@@ -294,8 +281,6 @@ impl ActiveQuery {
             tracked_struct_ids,
             cycle_heads,
             #[cfg(feature = "accumulator")]
-            accumulated,
-            #[cfg(feature = "accumulator")]
                 accumulated_inputs: _,
         } = self;
         #[cfg(feature = "persistence")]
@@ -305,8 +290,6 @@ impl ActiveQuery {
         input_outputs.clear();
         tracked_struct_ids.clear();
         *cycle_heads = Default::default();
-        #[cfg(feature = "accumulator")]
-        std::mem::swap(accumulated, discarded);
     }
 
     fn reset_for(&mut self, new_database_key_index: DatabaseKeyIndex<crate::zalsa::Function>) {
@@ -320,8 +303,6 @@ impl ActiveQuery {
             untracked_read,
             tracked_struct_ids,
             cycle_heads,
-            #[cfg(feature = "accumulator")]
-            accumulated,
             #[cfg(feature = "accumulator")]
             accumulated_inputs,
         } = self;
@@ -348,10 +329,6 @@ impl ActiveQuery {
         #[cfg(feature = "accumulator")]
         {
             *accumulated_inputs = Default::default();
-            debug_assert!(
-                accumulated.is_empty(),
-                "`ActiveQuery::clear` or `ActiveQuery::into_revisions` should've been called"
-            );
         }
     }
 }
@@ -523,35 +500,47 @@ impl QueryStack {
         self.len
     }
 
-    pub(crate) fn pop_into_revisions(
+    pub(crate) fn pop_into_revisions<Db: Database>(
         &mut self,
         key: crate::cycle::FunctionKey,
         iteration: IterationStamp,
         #[cfg(debug_assertions)] push_len: usize,
-    ) -> CompletedQuery {
+        #[cfg(feature = "accumulator")] accumulated: AccumulatedMap<Db>,
+    ) -> CompletedQuery<Db> {
         let active_query = self.pop_active_query(
             key,
             #[cfg(debug_assertions)]
             push_len,
         );
-        let completion = active_query.prepare_completion(iteration, false);
+        let completion = active_query.prepare_completion::<Db>(
+            iteration,
+            false,
+            #[cfg(feature = "accumulator")]
+            accumulated,
+        );
         completion.finish_edges(active_query.input_outputs.drain())
     }
 
-    pub(crate) fn pop_detached_completion(
+    pub(crate) fn pop_detached_completion<Db: Database>(
         &mut self,
         key: crate::cycle::FunctionKey,
         iteration: IterationStamp,
         detached_input_outputs: DetachedInputOutputs,
         force_extra: bool,
         #[cfg(debug_assertions)] push_len: usize,
-    ) -> QueryCompletion {
+        #[cfg(feature = "accumulator")] accumulated: AccumulatedMap<Db>,
+    ) -> QueryCompletion<Db> {
         let active_query = self.pop_active_query(
             key,
             #[cfg(debug_assertions)]
             push_len,
         );
-        let completion = active_query.prepare_completion(iteration, force_extra);
+        let completion = active_query.prepare_completion::<Db>(
+            iteration,
+            force_extra,
+            #[cfg(feature = "accumulator")]
+            accumulated,
+        );
         let DetachedInputOutputs(mut reusable_frame_input_outputs) = detached_input_outputs;
         reusable_frame_input_outputs.clear();
         active_query.input_outputs = reusable_frame_input_outputs;
@@ -573,21 +562,21 @@ impl QueryStack {
     }
 }
 
-pub(crate) struct QueryCompletion {
+pub(crate) struct QueryCompletion<Db: crate::Database> {
     changed_at: Revision,
     durability: Durability,
     untracked_read: bool,
-    extra: QueryRevisionsExtra,
+    extra: QueryRevisionsExtra<Db>,
     #[cfg(feature = "accumulator")]
     accumulated_inputs: AtomicInputAccumulatedValues,
     verified_final: bool,
     stale_tracked_structs: Vec<(Identity, Id)>,
 }
 
-impl QueryCompletion {
+impl<Db: Database> QueryCompletion<Db> {
     /// Builds the [`CompletedQuery`] from the given edges, leaving `input_outputs` empty
     /// for reuse.
-    pub(crate) fn finish(self, input_outputs: &mut FxIndexSet<QueryEdge>) -> CompletedQuery {
+    pub(crate) fn finish(self, input_outputs: &mut FxIndexSet<QueryEdge>) -> CompletedQuery<Db> {
         // `QueryEdge` is `Copy`, so copy the edges in their existing order, then clear the set.
         // This preserves the dependency order of `drain(..)` while using a plain slice iterator
         // and bypassing `drain`'s generic index-removal bookkeeping. For a full drain, that
@@ -597,7 +586,7 @@ impl QueryCompletion {
         completed
     }
 
-    fn finish_edges(self, edges: impl ExactSizeIterator<Item = QueryEdge>) -> CompletedQuery {
+    fn finish_edges(self, edges: impl ExactSizeIterator<Item = QueryEdge>) -> CompletedQuery<Db> {
         let origin_and_extra = if self.untracked_read {
             OriginAndExtra::derived_untracked(edges, self.extra)
         } else {
@@ -639,9 +628,9 @@ fn clear_input_outputs(edges: &mut FxIndexSet<QueryEdge>) {
 }
 
 /// The state of a completed query.
-pub(crate) struct CompletedQuery {
+pub(crate) struct CompletedQuery<Db: crate::Database> {
     /// Inputs and outputs accumulated during query execution.
-    pub(crate) revisions: QueryRevisions,
+    pub(crate) revisions: QueryRevisions<Db>,
 
     /// The keys of any tracked structs that were created in a previous execution of the
     /// query but not the current one, and should be marked as stale.

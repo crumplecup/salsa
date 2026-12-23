@@ -289,6 +289,11 @@ impl DbMacro {
                 quote!(.0 .1 #down)
             };
             let path_mut = path.clone();
+            // The cells of the database are a nest of tuples with the shape of the ingredients, past the universal ones.
+            let cells_path = {
+                let down = &paths[k];
+                quote!(.1 #down)
+            };
             quote! {
                 impl #zalsa::StoresJar<#j> for #db {
                     const FIRST: #zalsa::IngredientIndex = #zalsa::IngredientIndex::at(#f);
@@ -301,6 +306,20 @@ impl DbMacro {
                     #[inline(always)]
                     fn jar_in_mut(jars: &mut #zalsa::Layout<Nest>) -> &mut #i {
                         &mut jars #path_mut
+                    }
+
+                    #[inline(always)]
+                    fn accumulated_in(
+                        cells: &<#zalsa::Layout<Nest> as #zalsa::Jars<#db>>::Accumulated,
+                    ) -> &<#i as #zalsa::IngredientSet<#db>>::Accumulated {
+                        &cells #cells_path
+                    }
+
+                    #[inline(always)]
+                    fn accumulated_in_mut(
+                        cells: &mut <#zalsa::Layout<Nest> as #zalsa::Jars<#db>>::Accumulated,
+                    ) -> &mut <#i as #zalsa::IngredientSet<#db>>::Accumulated {
+                        &mut cells #cells_path
                     }
                 }
             }

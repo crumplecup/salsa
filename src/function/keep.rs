@@ -14,11 +14,13 @@ use crate::ingredient_cache::Bound;
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::ZalsaDatabase;
 use crate::zalsa::{IngredientIndex, Zalsa};
-use crate::zalsa_local::ZalsaLocal;
+use crate::zalsa_local::DbLocal;
 
 /// A memo as keeping sees it: its header, whether it holds a value or bytes, and the structs its value names.
 pub(super) trait KeptMemo {
-    fn header(&self) -> &MemoHeader;
+    type Db: Database;
+
+    fn header(&self) -> &MemoHeader<Self::Db>;
     fn holds_value(&self) -> bool;
     fn holds_bytes(&self) -> bool;
     /// The ids the value holds, decoded from its bytes if it is not in memory; `None` if it cannot be.
@@ -28,13 +30,13 @@ pub(super) trait KeptMemo {
 /// A query as keeping sees it.
 pub(super) trait KeepSource<Db: Database> {
     /// The memos of the query.
-    type Memo: KeptMemo;
+    type Memo: KeptMemo<Db = Db>;
 
     fn persists(&self) -> bool;
     fn name(&self) -> &'static str;
     #[cfg(feature = "accumulator")]
     fn index(&self) -> IngredientIndex;
-    fn layers(&self) -> &Layers;
+    fn layers(&self) -> &Layers<Db>;
     /// The keys of the memos that a layer being recorded has, or a log of.
     fn recorded_keys(&self) -> Vec<Id>;
     /// Claims the query at `key` if nothing is computing it, as [`SyncTable::try_claim`] does, or says that it is not to be had: the
@@ -42,7 +44,7 @@ pub(super) trait KeepSource<Db: Database> {
     fn try_claim<'db>(
         &'db self,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &'db DbLocal<Db>,
         key: Id,
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<'db, ClaimGuard<'db, Db>>>;
@@ -54,7 +56,7 @@ pub(super) trait KeepSource<Db: Database> {
 pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
     source: &S,
     own: &Db,
-    pass: &crate::variants::KeepPass,
+    pass: &crate::variants::KeepPass<Db>,
 ) -> (u64, u64) {
     let (persist, name, layers) = (source.persists(), source.name(), source.layers());
     // Only what the accumulators of a query are saved with is asked of the query by its index.
@@ -309,7 +311,9 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
 }
 
 impl<C: super::Configuration> KeptMemo for super::memo::Memo<C> {
-    fn header(&self) -> &MemoHeader {
+    type Db = C::DbView;
+
+    fn header(&self) -> &MemoHeader<C::DbView> {
         &self.header
     }
 
@@ -360,14 +364,14 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
         keys
     }
 
-    fn layers(&self) -> &Layers {
+    fn layers(&self) -> &Layers<C::DbView> {
         &self.layers
     }
 
     fn try_claim<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &'db DbLocal<C::DbView>,
         key: Id,
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<'db, ClaimGuard<'db, C::DbView>>> {
@@ -396,13 +400,13 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
 /// What a kept result that was saved read, as it is read when it is kept in memory: from what it said, and what its memo says of the structs it made.
 /// `None`, and said, if what was saved cannot be what was kept.
 #[cold]
-pub(super) fn read_of_saved(
+pub(super) fn read_of_saved<Db: Database>(
     name: &'static str,
     key: DatabaseKeyIndex,
-    header: &MemoHeader,
+    header: &MemoHeader<Db>,
     said: Vec<(u32, u64, u64)>,
     output_fingerprints: Option<Box<[u64]>>,
-) -> Option<crate::variants::Read> {
+) -> Option<crate::variants::Read<Db>> {
     #[cfg(feature = "accumulator")]
     if let Some(snapshot) = header.revisions.contribution_snapshot()
         && let Err(error) = snapshot.validate_root(key)
@@ -424,7 +428,7 @@ pub(super) fn read_of_saved(
         crate::tracing::diag!(WARN, target: "salsa::variants", query = name, "a kept read names an ingredient or an id that cannot be one");
         return None;
     };
-    let mut read: crate::variants::Read = keys.into_iter().collect();
+    let mut read: crate::variants::Read<Db> = keys.into_iter().collect();
     #[cfg(feature = "accumulator")]
     {
         read.contribution_snapshot = header.revisions.contribution_snapshot().cloned();

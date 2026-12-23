@@ -48,7 +48,7 @@ impl ReadTable {
     pub(crate) fn items<Db: Database>(
         &self,
         db: &Db,
-        pass: &KeepPass,
+        pass: &KeepPass<Db>,
         through_contributors: bool,
         edges: Vec<QueryEdge>,
     ) -> Option<Vec<ReadItem>> {
@@ -150,7 +150,7 @@ impl ReadTable {
         nodes: &Nodes,
         zalsa: &Zalsa<Db>,
         db: &Db,
-        pass: &KeepPass,
+        pass: &KeepPass<Db>,
         through_contributors: bool,
         edges: Vec<QueryEdge>,
     ) -> Option<Vec<Raw>> {

@@ -266,6 +266,7 @@ pub(crate) fn in_execution(test: impl Fn() + Send + Sync + 'static) {
 #[cfg(test)]
 extern crate self as salsa;
 
+mod accumulated_cells;
 #[cfg(feature = "accumulator")]
 mod accumulator;
 mod active_query;
@@ -554,7 +555,8 @@ pub mod plumbing {
     };
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::storage_layout::{
-        Construct, HasJars, Headed, IngredientSet, Layout, Pair, Universal, Wire, Wired, Wires,
+        Construct, HasJars, Headed, IngredientSet, Jars, Layout, Pair, Universal, Wire, Wired,
+        Wires,
     };
     pub use crate::table::column::{Many, One, Shape, SlotGuard};
     pub use crate::trace::dispatch::{Dispatch as TraceDispatch, Fallback as TraceFallback};
@@ -571,7 +573,7 @@ pub mod plumbing {
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
     pub use crate::zalsa::{HasJar, IngredientIndex, JarKind, StoresJar, Zalsa, ZalsaDatabase};
-    pub use crate::zalsa_local::ZalsaLocal;
+    pub use crate::zalsa_local::{DbLocal, ZalsaLocal};
 
     #[cfg(feature = "persistence")]
     pub use serde;

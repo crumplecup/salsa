@@ -485,7 +485,7 @@ mod persistence {
 
         /// As [`Self::keep_variants`], in a pass that the caller keeps, to say afterwards what the pass did.
         #[doc(hidden)]
-        fn keep_variants_in(&self, pass: &crate::variants::KeepPass) {
+        fn keep_variants_in(&self, pass: &crate::variants::KeepPass<Self>) {
             let started = std::time::Instant::now();
             let (mut kept, mut not_kept) = (0_u64, 0_u64);
             crate::function::maybe_changed_after::running_nothing(|| {

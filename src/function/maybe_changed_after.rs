@@ -11,7 +11,9 @@ use std::sync::atomic::Ordering;
 
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::{Zalsa, ZalsaDatabase};
-use crate::zalsa_local::{QueryEdgeKind, QueryEdges, QueryOriginRef, QueryRevisions, ZalsaLocal};
+use crate::zalsa_local::{
+    DbLocal, QueryEdgeKind, QueryEdges, QueryOriginRef, QueryRevisions, ZalsaLocal,
+};
 use crate::{Cancelled, Id, Revision};
 
 /// Result of memo validation.
@@ -65,7 +67,7 @@ impl VerifyResult {
     /// Returns an unchanged result that propagates accumulated values from both
     /// the memo itself and its inputs.
     #[inline]
-    fn unchanged_for_memo(revisions: &QueryRevisions) -> Self {
+    fn unchanged_for_memo<Db: Database>(revisions: &QueryRevisions<Db>) -> Self {
         #[cfg(not(feature = "accumulator"))]
         let _ = revisions;
 
@@ -177,7 +179,7 @@ where
 
     fn maybe_changed_after_cold<'db>(
         bound: Bound<'db, Self, C::DbView>,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
         database_key_index: DatabaseKeyIndex,
         revision: Revision,
@@ -193,7 +195,7 @@ where
         fn claim<'db, Db: Database>(
             sync_table: &'db SyncTable,
             zalsa: &'db Zalsa<Db>,
-            zalsa_local: &'db ZalsaLocal,
+            zalsa_local: &'db DbLocal<Db>,
             claim_cell: &'db crate::table::column::ClaimCell,
             database_key_index: DatabaseKeyIndex,
             cycle_recovery_strategy: CycleRecoveryStrategy,
@@ -224,7 +226,7 @@ where
         fn verify<'db, Db: Database>(
             db: &'db Db,
             claim_guard: ClaimGuard<'db, Db>,
-            old_memo: Option<ErasedMemo<'db>>,
+            old_memo: Option<ErasedMemo<'db, Db>>,
             database_key_index: DatabaseKeyIndex,
             zalsa: &'db Zalsa<Db>,
             revision: Revision,
@@ -333,7 +335,7 @@ where
         &self,
         zalsa: &Zalsa<C::DbView>,
         id: Id,
-        header: &MemoHeader,
+        header: &MemoHeader<C::DbView>,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> bool {
         let update = header.shallow_verify_memo(
@@ -355,9 +357,9 @@ where
     }
 }
 
-impl MemoHeader {
+impl<Db: crate::Database> MemoHeader<Db> {
     /// Returns whether this memo is still valid in the current revision.
-    pub(super) fn verify_memo<Db: Database>(
+    pub(super) fn verify_memo(
         &self,
         db: &Db,
         claim_guard: &ClaimGuard<'_, Db>,
@@ -406,7 +408,7 @@ impl MemoHeader {
     /// eagerly finalize all provisional memos in cycle iteration, the caller with a claim
     /// checks whether the memo's cycle heads are all now final before applying the update.
     #[inline]
-    pub(super) fn shallow_verify_memo<Db: Database>(
+    pub(super) fn shallow_verify_memo(
         &self,
         zalsa: &Zalsa<Db>,
         #[cfg(feature = "detailed-trace")] database_key_index: DatabaseKeyIndex,
@@ -443,7 +445,7 @@ impl MemoHeader {
 
     #[cold]
     #[inline(never)]
-    fn shallow_verify_memo_cold<Db: Database>(
+    fn shallow_verify_memo_cold(
         &self,
         zalsa: &Zalsa<Db>,
         #[cfg(feature = "detailed-trace")] database_key_index: DatabaseKeyIndex,
@@ -466,7 +468,7 @@ impl MemoHeader {
         }
     }
 
-    pub(super) fn update_shallow<Db: Database>(
+    pub(super) fn update_shallow(
         &self,
         zalsa: &Zalsa<Db>,
         database_key_index: DatabaseKeyIndex,
@@ -484,7 +486,7 @@ impl MemoHeader {
     ///   cycle heads have all been finalized.
     /// * provisional memos that have been created in the same revision and iteration and are part of the same cycle.
     #[inline]
-    fn validate_may_be_provisional<Db: Database>(
+    fn validate_may_be_provisional(
         &self,
         zalsa: &Zalsa<Db>,
         zalsa_local: &ZalsaLocal,
@@ -537,7 +539,7 @@ impl MemoHeader {
     /// Takes a [`ClaimGuard`] argument because this function recursively
     /// walks dependencies of `old_memo` and may even execute them to see if their
     /// outputs have changed.
-    fn deep_verify_memo<Db: Database>(
+    fn deep_verify_memo(
         &self,
         db: &Db,
         claim_guard: &ClaimGuard<'_, Db>,
@@ -709,7 +711,7 @@ fn maybe_changed_after_cold_cycle<Db: Database>(
 
 fn deep_verify_edges<Db: Database>(
     db: &Db,
-    #[allow(unused)] old_revisions: &QueryRevisions,
+    #[allow(unused)] old_revisions: &QueryRevisions<Db>,
     old_verified_at: Revision,
     edges: QueryEdges<'_>,
     database_key_index: DatabaseKeyIndex,
@@ -811,7 +813,7 @@ fn deep_verify_edges<Db: Database>(
 fn validate_provisional<Db: Database>(
     zalsa: &Zalsa<Db>,
     database_key_index: crate::cycle::FunctionKey,
-    memo_revisions: &QueryRevisions,
+    memo_revisions: &QueryRevisions<Db>,
     memo_verified_at: Revision,
     cycle_heads: &CycleHeads,
 ) -> bool {

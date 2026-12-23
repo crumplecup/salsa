@@ -220,7 +220,7 @@ pub trait Configuration: Any {
 /// What a memo says of itself that bulk certification needs (see [`crate::certify`]): read from the memo, with nothing run and
 /// nothing marked.
 #[cfg(feature = "persistence")]
-pub(crate) struct CertifyView<'db> {
+pub(crate) struct CertifyView<'db, Db: crate::Database> {
     /// The revision the memo was last verified in.
     pub(crate) verified_at: Revision,
     /// The revision its value last changed in.
@@ -233,12 +233,12 @@ pub(crate) struct CertifyView<'db> {
     /// Whether no input of the memo's durability has changed since it was verified: valid as a shallow verification finds it, with
     /// nothing read and nothing to mark. Not said of a memo that is provisional or in a cycle.
     pub(crate) valid_by_durability: bool,
-    memo: ErasedMemo<'db>,
+    memo: ErasedMemo<'db, Db>,
 }
 
 #[cfg(feature = "persistence")]
-impl<'db> CertifyView<'db> {
-    pub(crate) fn new<Db: Database>(memo: ErasedMemo<'db>, zalsa: &Zalsa<Db>) -> Self {
+impl<'db, Db: crate::Database> CertifyView<'db, Db> {
+    pub(crate) fn new(memo: ErasedMemo<'db, Db>, zalsa: &Zalsa<Db>) -> Self {
         let header = memo.header();
         // A memo that is provisional, or was part of a cycle, is not shown unchanged by what it read.
         let settled = !header.may_be_provisional() && header.revisions.cycle_heads().is_empty();
@@ -279,7 +279,7 @@ impl<'db> CertifyView<'db> {
     }
 
     /// Say that the memo is valid in the current revision, as a shallow verification does: verified now, and what it output validated.
-    pub(crate) fn mark<Db: Database>(
+    pub(crate) fn mark(
         &self,
         zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
@@ -298,10 +298,21 @@ impl<'db> CertifyView<'db> {
     }
 }
 
+/// The snapshots that the contributions read in a revision borrow from.
+#[cfg(all(feature = "accumulator", feature = "persistence"))]
+type ContributionReads<Db> =
+    OnceLock<Box<boxcar::Vec<std::sync::Arc<contribution_snapshot::ContributionSnapshot<Db>>>>>;
+
+/// The results that a save writes, of each key.
+#[cfg(feature = "persistence")]
+type KeptResults<'a, Db, M> = Vec<(Id, Vec<save::KeptRef<'a, Db, M>>)>;
+
 /// The kept results of each key.
 #[cfg(feature = "persistence")]
-type KeptVariants<C> =
-    crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<delete::SharedBox<memo::Memo<C>>>>>;
+type KeptVariants<C> = crate::hash::FxHashMap<
+    Id,
+    Vec<crate::variants::Kept<<C as Configuration>::DbView, delete::SharedBox<memo::Memo<C>>>>,
+>;
 
 /// Function ingredients are the "workhorse" of salsa.
 ///
@@ -381,7 +392,7 @@ pub struct IngredientImpl<C: Configuration> {
 
     /// The state of the memo layers that does not depend on the query's types.
     #[cfg(feature = "persistence")]
-    layers: layers::Layers,
+    layers: layers::Layers<C::DbView>,
 
     /// The results that the sets of memos this query made for a layer took out of their slots to be kept, which are kept by the next
     /// [`Ingredient::drain_kept`]. Each set holds it, so what is in it is a memo of this query without being recovered as one.
@@ -394,8 +405,7 @@ pub struct IngredientImpl<C: Configuration> {
     /// Keep borrowed diagnostic payloads alive through this revision, even if
     /// their retained variant is adopted or replaced after the read.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    contribution_reads:
-        OnceLock<Box<boxcar::Vec<std::sync::Arc<contribution_snapshot::ContributionSnapshot>>>>,
+    contribution_reads: ContributionReads<C::DbView>,
 }
 
 #[cfg(feature = "persistence")]
@@ -474,7 +484,7 @@ where
         &self,
         zalsa: &Zalsa<C::DbView>,
         id: Id,
-        active_query: &crate::zalsa_local::ActiveQueryGuard<'_>,
+        active_query: &crate::zalsa_local::ActiveQueryGuard<'_, C::DbView>,
     ) {
         if self
             .layers
@@ -515,7 +525,7 @@ where
     fn keep_variant(
         &self,
         id: Id,
-        read: crate::variants::Read,
+        read: crate::variants::Read<C::DbView>,
         memo: delete::SharedBox<memo::Memo<C>>,
     ) {
         let memo = delete::RetireOnDrop::new(&self.deleted_entries, memo);
@@ -789,6 +799,8 @@ where
     #[cfg(feature = "persistence")]
     type Kept = ();
 
+    type Accumulated = ();
+
     #[cfg(feature = "persistence")]
     type Slots = Vec<layer_slots::MemoSlots<C>>;
 
@@ -910,7 +922,11 @@ where
         self.touched.touch();
     }
 
-    fn memo<'db>(&'db self, zalsa: &'db Zalsa<C::DbView>, input: Id) -> Option<ErasedMemo<'db>> {
+    fn memo<'db>(
+        &'db self,
+        zalsa: &'db Zalsa<C::DbView>,
+        input: Id,
+    ) -> Option<ErasedMemo<'db, C::DbView>> {
         self.memo_of(zalsa, input).map(ErasedMemo::of)
     }
 
@@ -923,7 +939,7 @@ where
         &'db self,
         db: &'db C::DbView,
         key_index: Id,
-    ) -> Option<&'db crate::zalsa_local::QueryRevisions> {
+    ) -> Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>> {
         let view = db;
         let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
         Some(
@@ -954,7 +970,7 @@ where
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
         input: Id,
-    ) -> Option<ErasedMemo<'db>> {
+    ) -> Option<ErasedMemo<'db, C::DbView>> {
         self.inspected_memo_of(inspection, input)
             .map(ErasedMemo::of)
     }
@@ -1178,7 +1194,7 @@ where
         db: &'db C::DbView,
         key_index: Id,
     ) -> (
-        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
+        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<C::DbView>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         let view = db;
@@ -1191,7 +1207,7 @@ where
         db: &'db C::DbView,
         key_index: Id,
     ) -> (
-        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
+        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<C::DbView>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         Bound::of_own(db, self).accumulated_map(db, key_index)
@@ -1391,7 +1407,7 @@ where
 
     #[cfg(feature = "persistence")]
     #[cfg(feature = "persistence")]
-    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
+    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read<C::DbView>)> {
         let mut pending = self
             .layers
             .cold
@@ -1449,7 +1465,11 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn keep_variants(&self, database: &C::DbView, pass: &crate::variants::KeepPass) -> (u64, u64) {
+    fn keep_variants(
+        &self,
+        database: &C::DbView,
+        pass: &crate::variants::KeepPass<C::DbView>,
+    ) -> (u64, u64) {
         keep::keep_variants(self, database, pass)
     }
 }
@@ -1857,7 +1877,7 @@ fn flatten_cycle_head_dependencies<Db: Database>(
     }
 }
 
-impl memo::MemoHeader {
+impl<Db: crate::Database> memo::MemoHeader<Db> {
     fn provisional_status(&self) -> ProvisionalStatus<'_> {
         let iteration = self.revisions.iteration();
         let verified_at = self.verified_at.load();
@@ -1971,7 +1991,7 @@ mod persistence {
     pub(super) fn flat_of<Db: Database>(
         zalsa: &Zalsa<Db>,
         reader: &crate::zalsa::MemoReader<'_, Db>,
-        header: &super::memo::MemoHeader,
+        header: &super::memo::MemoHeader<Db>,
         flattener: &mut EdgeFlattener,
     ) -> Flat {
         match header.origin() {
@@ -2203,7 +2223,7 @@ mod persistence {
 
             // The kept results (see `crate::variants`), an entry for each key and in the order of the keys, so that they are cut and taken from the last state as the
             // memos are. Each result is the bytes it has, and is encoded only when it has none.
-            let mut results: Vec<(Id, Vec<super::save::KeptRef<'_, Memo<C>>>)> = kept
+            let mut results: crate::function::KeptResults<'_, C::DbView, Memo<C>> = kept
                 .iter_mut()
                 .map(|(&id, of_key)| {
                     let refs = of_key
@@ -2277,7 +2297,7 @@ mod persistence {
             &self,
             zalsa: &Zalsa<C::DbView>,
             errors: Option<&crate::save::SaveContext>,
-            read: &crate::variants::Read,
+            read: &crate::variants::Read<C::DbView>,
             parts: super::save::VariantParts,
         ) -> Result<Vec<u8>, rmp_serde::encode::Error> {
             let super::save::VariantParts {
@@ -2459,7 +2479,7 @@ mod persistence {
     /// input rarely changes). `None` if an edge is something else, which a restored memo has not, and is flattened as any is.
     pub(super) fn kept_origin<Db: Database>(
         zalsa: &Zalsa<Db>,
-        header: &super::memo::MemoHeader,
+        header: &super::memo::MemoHeader<Db>,
         saved: crate::flatten::SavedSets,
     ) -> Option<PersistentQueryOrigin> {
         let (edges, untracked) = match header.origin() {
@@ -2727,7 +2747,9 @@ mod persistence {
         pub(super) fn decode_kept(
             &self,
             id: Id,
-            results: &mut Vec<crate::variants::Kept<crate::function::delete::SharedBox<Memo<C>>>>,
+            results: &mut Vec<
+                crate::variants::Kept<C::DbView, crate::function::delete::SharedBox<Memo<C>>>,
+            >,
         ) {
             results.retain_mut(|result| {
                 if result.held.is_some() {

@@ -4,7 +4,7 @@ use std::panic::RefUnwindSafe;
 
 use crate::sync::{Arc, Condvar, Mutex};
 use crate::zalsa::{Zalsa, ZalsaDatabase};
-use crate::zalsa_local::{self, ZalsaLocal};
+use crate::zalsa_local::DbLocal;
 use crate::{Database, Event, EventKind};
 
 /// A handle to non-local database state.
@@ -58,7 +58,7 @@ impl<Db: HasStorage> StorageHandle<Db> {
     pub fn into_storage(self) -> Storage<Db> {
         Storage {
             handle: self,
-            zalsa_local: ZalsaLocal::new(),
+            zalsa_local: DbLocal::new(),
             scratches: Default::default(),
         }
     }
@@ -81,7 +81,7 @@ pub struct Storage<Db: HasStorage> {
     handle: StorageHandle<Db>,
 
     /// Per-thread state
-    zalsa_local: zalsa_local::ZalsaLocal,
+    zalsa_local: DbLocal<Db>,
 
     /// What this handle keeps for a stretch of the database, by kind (see [`Scratch`](crate::Scratch)).
     ///
@@ -124,7 +124,7 @@ impl<Db: HasStorage> Storage<Db> {
     pub fn new(events: <Db as crate::storage_layout::HasJars>::Events) -> Self {
         Self {
             handle: StorageHandle::new(events),
-            zalsa_local: ZalsaLocal::new(),
+            zalsa_local: DbLocal::new(),
             scratches: Default::default(),
         }
     }
@@ -241,7 +241,7 @@ impl<Db: HasStorage> StorageBuilder<Db> {
     pub fn build(self) -> Storage<Db> {
         Storage {
             handle: StorageHandle::new(self.events),
-            zalsa_local: ZalsaLocal::new(),
+            zalsa_local: DbLocal::new(),
             scratches: Default::default(),
         }
     }
@@ -276,13 +276,13 @@ unsafe impl<T: HasStorage> ZalsaDatabase for T {
         let previous = storage.cancel_others().commit_restore(staged);
         // Page numbers cached by the old runtime must never be used with its replacement.
         // Clear them before dropping old user values, whose destructors may panic.
-        storage.zalsa_local = ZalsaLocal::new();
+        storage.zalsa_local = DbLocal::new();
         *storage.scratches = Default::default();
         drop(previous);
     }
 
     #[inline(always)]
-    fn zalsa_local(&self) -> &ZalsaLocal {
+    fn zalsa_local(&self) -> &DbLocal<Self> {
         &self.storage().zalsa_local
     }
 }
@@ -291,7 +291,7 @@ impl<Db: HasStorage> Clone for Storage<Db> {
     fn clone(&self) -> Self {
         Self {
             handle: self.handle.clone(),
-            zalsa_local: ZalsaLocal::new(),
+            zalsa_local: DbLocal::new(),
             scratches: Default::default(),
         }
     }

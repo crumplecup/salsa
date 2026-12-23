@@ -13,7 +13,7 @@ use crate::tracked_struct::Identity;
 
 pub(crate) struct ClaimedOutputs<'claim, Db: Database> {
     claim: &'claim ClaimGuard<'claim, Db>,
-    header: &'claim MemoHeader,
+    header: &'claim MemoHeader<Db>,
 }
 
 impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {

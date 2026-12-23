@@ -204,7 +204,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
     }
 
-    pub(crate) fn memo(&self, _input: Id) -> Option<crate::function::ErasedMemo<'z>> {
+    pub(crate) fn memo(&self, _input: Id) -> Option<crate::function::ErasedMemo<'z, Db>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>,
@@ -213,7 +213,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
-                = Option<crate::function::ErasedMemo<'a>>
+                = Option<crate::function::ErasedMemo<'a, Db>>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -226,7 +226,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                <Option<crate::function::ErasedMemo<'a>> as Absent>::absent()
+                <Option<crate::function::ErasedMemo<'a, Db>> as Absent>::absent()
             }
         }
         match self.slot {
@@ -239,7 +239,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<crate::function::ErasedMemo<'z>> as Absent>::absent(),
+            None => <Option<crate::function::ErasedMemo<'z, Db>> as Absent>::absent(),
         }
     }
 
@@ -1533,7 +1533,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         &self,
         _db: &'z Db,
         _key_index: Id,
-    ) -> Option<&'z crate::zalsa_local::QueryRevisions> {
+    ) -> Option<&'z crate::zalsa_local::QueryRevisions<Db>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
@@ -1542,7 +1542,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
-                = Option<&'a crate::zalsa_local::QueryRevisions>
+                = Option<&'a crate::zalsa_local::QueryRevisions<Db>>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -1555,7 +1555,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                <Option<&'a crate::zalsa_local::QueryRevisions> as Absent>::absent()
+                <Option<&'a crate::zalsa_local::QueryRevisions<Db>> as Absent>::absent()
             }
         }
         match self.slot {
@@ -1568,7 +1568,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<&'z crate::zalsa_local::QueryRevisions> as Absent>::absent(),
+            None => <Option<&'z crate::zalsa_local::QueryRevisions<Db>> as Absent>::absent(),
         }
     }
 
@@ -1577,7 +1577,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         &self,
         _inspection: crate::zalsa::IngredientInspection<'z, Db>,
         _input: Id,
-    ) -> Option<crate::function::ErasedMemo<'z>> {
+    ) -> Option<crate::function::ErasedMemo<'z, Db>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
@@ -1586,7 +1586,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a>
-                = Option<crate::function::ErasedMemo<'a>>
+                = Option<crate::function::ErasedMemo<'a, Db>>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -1599,7 +1599,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                <Option<crate::function::ErasedMemo<'a>> as Absent>::absent()
+                <Option<crate::function::ErasedMemo<'a, Db>> as Absent>::absent()
             }
         }
         match self.slot {
@@ -1612,7 +1612,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<crate::function::ErasedMemo<'z>> as Absent>::absent(),
+            None => <Option<crate::function::ErasedMemo<'z, Db>> as Absent>::absent(),
         }
     }
 
@@ -2094,7 +2094,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         db: &'z Db,
         key_index: Id,
     ) -> (
-        Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
+        Option<&'z crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         // The operation: what the visit does with the ingredient it is given.
@@ -2106,7 +2106,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
                 = (
-                Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
+                Option<&'a crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
                 crate::accumulator::accumulated_map::InputAccumulatedValues,
             )
             where
@@ -2122,7 +2122,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 Self: 'a,
             {
                 <(
-                    Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
+                    Option<&'a crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
                     crate::accumulator::accumulated_map::InputAccumulatedValues,
                 ) as Absent>::absent()
             }
@@ -2138,7 +2138,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 },
             ),
             None => <(
-                Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
+                Option<&'z crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
                 crate::accumulator::accumulated_map::InputAccumulatedValues,
             ) as Absent>::absent(),
         }
@@ -2151,7 +2151,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         db: &'z Db,
         key_index: Id,
     ) -> (
-        Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
+        Option<&'z crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         // The operation: what the visit does with the ingredient it is given.
@@ -2163,7 +2163,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
                 = (
-                Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
+                Option<&'a crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
                 crate::accumulator::accumulated_map::InputAccumulatedValues,
             )
             where
@@ -2179,7 +2179,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 Self: 'a,
             {
                 <(
-                    Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
+                    Option<&'a crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
                     crate::accumulator::accumulated_map::InputAccumulatedValues,
                 ) as Absent>::absent()
             }
@@ -2195,7 +2195,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 },
             ),
             None => <(
-                Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
+                Option<&'z crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
                 crate::accumulator::accumulated_map::InputAccumulatedValues,
             ) as Absent>::absent(),
         }
@@ -2845,11 +2845,15 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn keep_variants(&self, _db: &Db, _pass: &crate::variants::KeepPass) -> (u64, u64) {
+    pub(crate) fn keep_variants(
+        &self,
+        _db: &Db,
+        _pass: &crate::variants::KeepPass<Db>,
+    ) -> (u64, u64) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
-            _pass: &'o crate::variants::KeepPass,
+            _pass: &'o crate::variants::KeepPass<Db>,
             _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
@@ -2885,14 +2889,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
+    pub(crate) fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read<Db>)> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
-                = Vec<(Id, crate::variants::Read)>
+                = Vec<(Id, crate::variants::Read<Db>)>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -2905,7 +2909,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                <Vec<(Id, crate::variants::Read)> as Absent>::absent()
+                <Vec<(Id, crate::variants::Read<Db>)> as Absent>::absent()
             }
         }
         match self.slot {
@@ -2916,7 +2920,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Vec<(Id, crate::variants::Read)> as Absent>::absent(),
+            None => <Vec<(Id, crate::variants::Read<Db>)> as Absent>::absent(),
         }
     }
 

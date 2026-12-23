@@ -75,9 +75,9 @@ impl<'a> Restoring<'a> {
     }
 
     /// Read what `key` is of, if it is not a memo: its value is the next of `access`.
-    pub(super) fn entry<'de, M: de::MapAccess<'de>>(
+    pub(super) fn entry<'de, Db: crate::Database, M: de::MapAccess<'de>>(
         &mut self,
-        layers: &Layers,
+        layers: &Layers<Db>,
         access: &mut M,
         key: &str,
     ) -> Result<Entry, M::Error> {

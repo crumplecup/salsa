@@ -92,6 +92,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     type Slots: crate::zalsa::MemoSlotSet<Db> + Default;
 
+    /// What this ingredient contributes to the accumulated values of a memo: `()` for all but an accumulator.
+    #[doc(hidden)]
+    type Accumulated: crate::accumulated_cells::AccumulatedCells;
+
     fn debug_name(&self) -> &'static str;
     fn location(&self) -> &'static Location;
     fn jar_kind(&self) -> JarKind;
@@ -192,7 +196,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &'db self,
         _zalsa: &'db Zalsa<Db>,
         _input: Id,
-    ) -> Option<crate::function::ErasedMemo<'db>> {
+    ) -> Option<crate::function::ErasedMemo<'db, Db>> {
         None
     }
 
@@ -213,7 +217,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &'db self,
         _db: &'db Db,
         _key_index: Id,
-    ) -> Option<&'db crate::zalsa_local::QueryRevisions> {
+    ) -> Option<&'db crate::zalsa_local::QueryRevisions<Db>> {
         None
     }
 
@@ -224,7 +228,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &'db self,
         _inspection: crate::zalsa::IngredientInspection<'db, Db>,
         _input: Id,
-    ) -> Option<crate::function::ErasedMemo<'db>> {
+    ) -> Option<crate::function::ErasedMemo<'db, Db>> {
         None
     }
 
@@ -429,7 +433,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         db: &'db Db,
         key_index: Id,
     ) -> (
-        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
+        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         self.accumulated(db, key_index)
@@ -447,7 +451,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         db: &'db Db,
         key_index: Id,
     ) -> (
-        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
+        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         let _ = (db, key_index);
@@ -667,14 +671,14 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
     /// be for what they read.
     #[doc(hidden)]
-    fn keep_variants(&self, _db: &Db, _pass: &crate::variants::KeepPass) -> (u64, u64) {
+    fn keep_variants(&self, _db: &Db, _pass: &crate::variants::KeepPass<Db>) -> (u64, u64) {
         (0, 0)
     }
 
     #[cfg(feature = "persistence")]
     /// The keys of the memos that said what they read in a flip and are still in their slots, which stop being pending.
     #[doc(hidden)]
-    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
+    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read<Db>)> {
         Vec::new()
     }
 

@@ -5,11 +5,11 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::panic::UnwindSafe;
 
-use accumulated::{Accumulated, AnyAccumulated};
+use accumulated::Accumulated;
 
 use crate::function::VerifyResult;
 use crate::ingredient::{Ingredient, Jar};
-use crate::plumbing::ZalsaLocal;
+use crate::plumbing::DbLocal;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::{Database, Id, Revision};
 
@@ -146,17 +146,23 @@ impl<A: Accumulator> IngredientImpl<A> {
         }
     }
 
-    pub fn push(&self, zalsa_local: &ZalsaLocal, value: A) {
-        if let Err(()) = zalsa_local.accumulate(self.index, value) {
+    pub fn push<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>>(
+        &self,
+        zalsa_local: &DbLocal<Db>,
+        value: A,
+    ) {
+        if let Err(()) = zalsa_local.accumulate(value) {
             panic!("cannot accumulate values outside of an active tracked function");
         }
     }
 
     /// [`Self::push`] for the query that `query` is the proof of.
-    pub fn push_in<Db: Database>(&self, query: &crate::Query<'_, '_, Db>, value: A) {
-        query
-            .zalsa_local()
-            .accumulate_by(query.running(), self.index, value);
+    pub fn push_in<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>>(
+        &self,
+        query: &crate::Query<'_, '_, Db>,
+        value: A,
+    ) {
+        query.zalsa_local().accumulate_by(query.running(), value);
     }
 
     pub fn index(&self) -> IngredientIndex {
@@ -167,6 +173,8 @@ impl<A: Accumulator> IngredientImpl<A> {
 impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
     #[cfg(feature = "persistence")]
     type Kept = ();
+
+    type Accumulated = crate::accumulator::accumulated::AccCell<A>;
 
     #[cfg(feature = "persistence")]
     type Slots = ();

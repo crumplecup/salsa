@@ -18,7 +18,8 @@ use crate::{DatabaseKeyIndex, Id, IngredientIndex};
 /// The results a layer takes out of their slots to keep, which the ingredient of the query that made them takes from here: what the sets
 /// it made put in it (see [`MemoSlots::divert_kept`]). It is a field of the ingredient and is held by each set it makes, so what is in it
 /// is of the type of the ingredient.
-pub(super) type Inbox<C> = Mutex<Vec<(Id, Read, Box<Memo<C>>)>>;
+pub(super) type Inbox<C> =
+    Mutex<Vec<(Id, Read<<C as super::Configuration>::DbView>, Box<Memo<C>>)>>;
 
 /// The memos of a query that were taken out of their slots, by key.
 pub(super) type Taken<C> = Vec<(Id, Box<Memo<C>>)>;
@@ -102,7 +103,7 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
         }
     }
 
-    fn divert_kept(&mut self, index: IngredientIndex, reads: &mut FxHashMap<Id, Read>) {
+    fn divert_kept(&mut self, index: IngredientIndex, reads: &mut FxHashMap<Id, Read<C::DbView>>) {
         if self.ingredient != index {
             return;
         }

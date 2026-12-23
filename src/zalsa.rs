@@ -39,7 +39,7 @@ use crate::runtime::Runtime;
 use crate::storage_layout::Jars;
 use crate::table::Table;
 use crate::table::column::SlotGuard;
-use crate::zalsa_local::ZalsaLocal;
+use crate::zalsa_local::{DbLocal, ZalsaLocal};
 use crate::{Database, Durability, Id, Revision};
 
 /// Internal plumbing trait.
@@ -58,7 +58,10 @@ pub unsafe trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
     /// Plumbing method: access both zalsa and zalsa-local at once.
     /// More efficient if you need both as it does only a single vtable dispatch.
     #[doc(hidden)]
-    fn zalsas(&self) -> (&Zalsa<Self>, &ZalsaLocal) {
+    fn zalsas(&self) -> (&Zalsa<Self>, &DbLocal<Self>)
+    where
+        Self: Database,
+    {
         (self.zalsa(), self.zalsa_local())
     }
 
@@ -89,8 +92,14 @@ pub unsafe trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
 
     /// Access the thread-local state associated with this database
     #[doc(hidden)]
-    fn zalsa_local(&self) -> &ZalsaLocal;
+    fn zalsa_local(&self) -> &DbLocal<Self>
+    where
+        Self: Database;
 }
+
+/// What each ingredient has pending of what its memos read, for a layer that is being taken.
+#[cfg(feature = "persistence")]
+type PendingReads<Db> = Vec<(IngredientIndex, Vec<(Id, crate::variants::Read<Db>)>)>;
 
 /// Nonce type representing the underlying database storage.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -1260,7 +1269,7 @@ impl<Db: Database> Zalsa<Db> {
         }
         // What the flip's memos read was said while it was in force: each is kept by that and not with the layer, whether the swap takes it out of its slot or leaves it
         // there (one that read nothing that changed, or had no memo before), in which case it is taken out here: whoever asks with the values it read is given it.
-        let pending: Vec<(IngredientIndex, Vec<(Id, crate::variants::Read)>)> = self
+        let pending: PendingReads<Db> = self
             .ingredients()
             .map(|layered| (layered.ingredient_index(), layered.take_pending_variants()))
             .filter(|(_, pending)| !pending.is_empty())
@@ -1268,7 +1277,7 @@ impl<Db: Database> Zalsa<Db> {
         layer.entries = <<Db as crate::storage_layout::HasJars>::Jars as crate::storage_layout::Jars<Db>>::take_slots(&self.store.ingredients_vec);
         MemoSlotSet::<Db>::swap(&mut layer.entries, &mut self.exclusive_memos());
         for (index, pending) in pending {
-            let mut reads: FxHashMap<Id, crate::variants::Read> = pending.into_iter().collect();
+            let mut reads: FxHashMap<Id, crate::variants::Read<Db>> = pending.into_iter().collect();
             MemoSlotSet::<Db>::divert_kept(&mut layer.entries, index, &mut reads);
             // The keys that are left are in their slots: the slots are emptied, and what was in them is kept.
             if !reads.is_empty() {
@@ -1652,6 +1661,20 @@ pub trait StoresJar<J: Jar<Self>>: Database {
 
     /// The ingredients of the jar in `jars`, to change.
     fn jar_in_mut(jars: &mut Self::Jars) -> &mut J::Ingredients;
+
+    /// The cell that the ingredients of the jar have in the accumulated values of a memo.
+    fn accumulated_in(
+        cells: &<Self::Jars as crate::storage_layout::Jars<Self>>::Accumulated,
+    ) -> &<J::Ingredients as crate::storage_layout::IngredientSet<Self>>::Accumulated
+    where
+        J::Ingredients: crate::storage_layout::IngredientSet<Self>;
+
+    /// The cell that the ingredients of the jar have in the accumulated values of a memo, to change.
+    fn accumulated_in_mut(
+        cells: &mut <Self::Jars as crate::storage_layout::Jars<Self>>::Accumulated,
+    ) -> &mut <J::Ingredients as crate::storage_layout::IngredientSet<Self>>::Accumulated
+    where
+        J::Ingredients: crate::storage_layout::IngredientSet<Self>;
 
     /// The ingredients of the jar in `zalsa`.
     #[inline(always)]

@@ -6,14 +6,14 @@ use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryOriginRef, output_edges};
 use crate::{DatabaseKeyIndex, Event, EventKind};
 
-impl MemoHeader {
+impl<Db: crate::Database> MemoHeader<Db> {
     /// Compute the old and new outputs and report each output that
     /// was generated before but is not generated now, and delete the tracked structs among them.
-    pub(super) fn diff_outputs<Db: Database>(
+    pub(super) fn diff_outputs(
         &self,
         zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
-        completed_query: &CompletedQuery,
+        completed_query: &CompletedQuery<Db>,
     ) {
         let (QueryOriginRef::Derived(edges) | QueryOriginRef::DerivedUntracked(edges)) =
             self.origin()

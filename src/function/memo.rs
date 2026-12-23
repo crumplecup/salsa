@@ -1,3 +1,4 @@
+#[cfg(feature = "persistence")]
 use crate::Database;
 use std::fmt::{Debug, Formatter};
 
@@ -134,7 +135,7 @@ pub struct Memo<C: Configuration> {
     /// Configuration-independent state used to validate and manage this memo.
     ///
     /// Must be at offset zero for [`ErasedMemo::header`].
-    pub(super) header: MemoHeader,
+    pub(super) header: MemoHeader<C::DbView>,
 
     /// The result of the query, if we decide to memoize it.
     pub(super) value: Option<C::Output<'static>>,
@@ -172,9 +173,8 @@ pub(super) enum SpilledAt {
 }
 
 /// A shared handle to a [`Memo`] that does not say its query: the header, which every memo has, and the memo as what every memo is.
-#[derive(Clone, Copy)]
-pub struct ErasedMemo<'db> {
-    header: &'db MemoHeader,
+pub struct ErasedMemo<'db, Db: crate::Database> {
+    header: &'db MemoHeader<Db>,
     /// Whether the memo holds a value, as it did when the handle was made.
     has_value: bool,
 }
@@ -187,7 +187,7 @@ pub struct ErasedMemo<'db> {
 #[inline(never)]
 pub(super) fn verified<Db: Database>(
     zalsa: &Zalsa<Db>,
-    header: &MemoHeader,
+    header: &MemoHeader<Db>,
     key: DatabaseKeyIndex,
 ) -> bool {
     verify_header(zalsa, header, key)
@@ -196,10 +196,10 @@ pub(super) fn verified<Db: Database>(
 /// What of an ingredient [`publish_memo`] marks, and hands what a memo replaced to: the queue is the one of memos of type `M`, as what is
 /// published is, so what the queue is given of what a publication displaced is of its type.
 #[cfg(feature = "persistence")]
-pub(super) struct Retention<'a, M: 'static> {
+pub(super) struct Retention<'a, Db: crate::Database, M: 'static> {
     pub(super) touched: &'a crate::generation::Touched,
     pub(super) deleted: &'a super::delete::DeletedEntries<M>,
-    pub(super) layers: &'a super::layers::Layers,
+    pub(super) layers: &'a super::layers::Layers<Db>,
 }
 
 /// Where a memo that a newer one replaced went, when [`publish_typed`] could not say it is freed.
@@ -223,7 +223,7 @@ pub(super) fn publish_typed<'db, C: Configuration, Db: Database>(
     slot: &crate::table::memo::TypedSlot<'db, Memo<C>, C::StructShape>,
     memo: Memo<C>,
     key: DatabaseKeyIndex,
-    ingredient: Retention<'db, Memo<C>>,
+    ingredient: Retention<'db, C::DbView, Memo<C>>,
 ) -> (&'db Memo<C>, Replaced<Memo<C>>) {
     // Before the table holds it: what it owns is a member of the owners of its payload from the moment it can be read, and
     // the memo it displaces is each its own. Said here, where the memo is of its type, and not through the owner that has
@@ -264,7 +264,7 @@ pub(super) fn publish_typed<'db, C: Configuration, Db: Database>(
 #[inline(always)]
 fn verify_header<Db: Database>(
     zalsa: &Zalsa<Db>,
-    header: &MemoHeader,
+    header: &MemoHeader<Db>,
     key: DatabaseKeyIndex,
 ) -> bool {
     let update = header.shallow_verify_memo(
@@ -293,7 +293,7 @@ fn verify_header<Db: Database>(
 pub(super) fn verified_and_read<Db: Database>(
     zalsa: &Zalsa<Db>,
     zalsa_local: &crate::zalsa_local::ZalsaLocal,
-    header: &MemoHeader,
+    header: &MemoHeader<Db>,
     key: DatabaseKeyIndex,
 ) -> bool {
     if !verify_header(zalsa, header, key) {
@@ -304,7 +304,7 @@ pub(super) fn verified_and_read<Db: Database>(
 }
 
 #[cfg(feature = "persistence")]
-impl MemoHeader {
+impl<Db: crate::Database> MemoHeader<Db> {
     /// Records that the running query read this memo, for every query: see [`verified_header`].
     #[inline(never)]
     pub(super) fn record_read(
@@ -325,10 +325,18 @@ impl MemoHeader {
     }
 }
 
-impl<'memo> ErasedMemo<'memo> {
+impl<Db: crate::Database> Clone for ErasedMemo<'_, Db> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Db: crate::Database> Copy for ErasedMemo<'_, Db> {}
+
+impl<'memo, Db: crate::Database> ErasedMemo<'memo, Db> {
     /// The handle of a memo.
     #[inline(always)]
-    pub(crate) fn of<C: Configuration>(memo: &'memo Memo<C>) -> Self {
+    pub(crate) fn of<C: Configuration<DbView = Db>>(memo: &'memo Memo<C>) -> Self {
         Self {
             header: &memo.header,
             has_value: memo.holds_value(),
@@ -337,7 +345,7 @@ impl<'memo> ErasedMemo<'memo> {
 
     /// Returns the configuration-independent header.
     #[inline(always)]
-    pub(crate) fn header(self) -> &'memo MemoHeader {
+    pub(crate) fn header(self) -> &'memo MemoHeader<Db> {
         self.header
     }
 
@@ -357,17 +365,17 @@ impl<'memo> ErasedMemo<'memo> {
 }
 
 #[derive(Debug)]
-pub struct MemoHeader {
+pub struct MemoHeader<Db: crate::Database> {
     /// Last revision when this memo was verified; this begins
     /// as the current revision.
     pub(super) verified_at: AtomicRevision,
 
     /// Revision information
-    pub(super) revisions: QueryRevisions,
+    pub(super) revisions: QueryRevisions<Db>,
 }
 
-impl MemoHeader {
-    fn new(revision_now: Revision, revisions: QueryRevisions) -> Self {
+impl<Db: crate::Database> MemoHeader<Db> {
+    fn new(revision_now: Revision, revisions: QueryRevisions<Db>) -> Self {
         debug_assert!(
             !revisions.verified_final(Ordering::Relaxed) || revisions.cycle_heads().is_empty(),
             "Memo must be finalized if it has no cycle heads"
@@ -431,7 +439,7 @@ impl MemoHeader {
     /// Say the memo is valid at the current revision, which something other than walking what it
     /// reads has shown (see [`crate::flatten::Closure`]).
     #[cfg(feature = "persistence")]
-    pub(crate) fn mark_verified_now<Db: Database>(&self, zalsa: &Zalsa<Db>) {
+    pub(crate) fn mark_verified_now(&self, zalsa: &Zalsa<Db>) {
         self.verified_at.store(zalsa.current_revision());
     }
 
@@ -473,11 +481,7 @@ impl MemoHeader {
     /// The caller is responsible to update the memo's `accumulated` state if their accumulated
     /// values have changed since.
     #[inline]
-    pub(super) fn mark_as_verified<Db: Database>(
-        &self,
-        zalsa: &Zalsa<Db>,
-        database_key_index: DatabaseKeyIndex,
-    ) {
+    pub(super) fn mark_as_verified(&self, zalsa: &Zalsa<Db>, database_key_index: DatabaseKeyIndex) {
         zalsa.event(|| {
             Event::new(EventKind::DidValidateMemoizedValue {
                 database_key: database_key_index,
@@ -487,7 +491,7 @@ impl MemoHeader {
         self.verified_at.store(zalsa.current_revision());
     }
 
-    pub(super) fn mark_outputs_as_verified<Db: Database>(
+    pub(super) fn mark_outputs_as_verified(
         &self,
         zalsa: &Zalsa<Db>,
         database_key_index: DatabaseKeyIndex,
@@ -497,13 +501,13 @@ impl MemoHeader {
         }
     }
 
-    pub(super) fn tracing_debug(&self, has_value: bool) -> impl std::fmt::Debug + use<'_> {
-        struct TracingDebug<'memo> {
-            header: &'memo MemoHeader,
+    pub(super) fn tracing_debug(&self, has_value: bool) -> impl std::fmt::Debug + use<'_, Db> {
+        struct TracingDebug<'memo, Db: crate::Database> {
+            header: &'memo MemoHeader<Db>,
             has_value: bool,
         }
 
-        impl std::fmt::Debug for TracingDebug<'_> {
+        impl<Db: crate::Database> std::fmt::Debug for TracingDebug<'_, Db> {
             fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
                 f.debug_struct("Memo")
                     .field(
@@ -528,11 +532,7 @@ impl MemoHeader {
 
     /// Removes what this memo made, as the memo of `executor`. The values that a query specified are not removed: they stay, stale, and are
     /// dirty if read.
-    pub(crate) fn remove_outputs<Db: Database>(
-        &self,
-        zalsa: &Zalsa<Db>,
-        executor: DatabaseKeyIndex,
-    ) {
+    pub(crate) fn remove_outputs(&self, zalsa: &Zalsa<Db>, executor: DatabaseKeyIndex) {
         for (identity, id) in self.revisions.tracked_struct_ids() {
             let key = DatabaseKeyIndex::new(identity.ingredient_index(), *id);
             key.delete_stale_struct(zalsa, executor);
@@ -565,7 +565,7 @@ impl<C: Configuration> Memo<C> {
     pub(super) fn new(
         value: Option<C::Output<'_>>,
         revision_now: Revision,
-        revisions: QueryRevisions,
+        revisions: QueryRevisions<C::DbView>,
     ) -> Self {
         Self {
             value: value.map(|value| C::output_erasure().erase(value)),
@@ -956,7 +956,7 @@ pub(crate) mod persistence {
         /// 0 for a memo that is current at the save, which a restore gives the revision it restores; [`OUT_OF_DATE`] for one that is to be run again whatever it read;
         /// else the revision it was last shown current.
         pub(crate) verified_at: usize,
-        pub(crate) revisions: MappedQueryRevisions<'memo>,
+        pub(crate) revisions: MappedQueryRevisions<'memo, C::DbView>,
         errors: Option<&'memo crate::save::SaveContext>,
         /// The rows a value that is saved here may name parts as, or `None` where a value is written in full (see [`crate::rows`]).
         rows: Option<&'memo std::sync::Arc<crate::rows::RowTable>>,
@@ -964,9 +964,9 @@ pub(crate) mod persistence {
 
     impl<C: Configuration> Memo<C> {
         /// [`MemoHeader::accumulator_replay_for_save`].
-        pub(crate) fn accumulator_replay_for_save<Db: Database>(
+        pub(crate) fn accumulator_replay_for_save(
             &self,
-            reader: &crate::zalsa::MemoReader<'_, Db>,
+            reader: &crate::zalsa::MemoReader<'_, C::DbView>,
             flattener: &mut crate::flatten::EdgeFlattener,
         ) -> Option<AccumulatorReplay> {
             self.header.accumulator_replay_for_save(reader, flattener)
@@ -1005,12 +1005,12 @@ pub(crate) mod persistence {
     }
 
     /// What a memo says of the accumulators, which only its header tells: it is the same for every query.
-    impl MemoHeader {
+    impl<Db: crate::Database> MemoHeader<Db> {
         /// Saves can bypass transparent unsaved queries while retaining ordered
         /// persisted contributors beside the flattened value dependency sets.
         /// Variants capture those links separately while their inputs are current.
         ///
-        pub(crate) fn accumulator_replay_for_save<Db: Database>(
+        pub(crate) fn accumulator_replay_for_save(
             &self,
             reader: &crate::zalsa::MemoReader<'_, Db>,
             _flattener: &mut crate::flatten::EdgeFlattener,
@@ -1032,10 +1032,10 @@ pub(crate) mod persistence {
         /// independently of subsequently replaced forwarding memos. Native
         /// variants retain their own payloads even without a codec; snapshots
         /// omit those variants rather than saving partial contributions.
-        pub(crate) fn accumulator_replay_for_variant<Db: Database>(
+        pub(crate) fn accumulator_replay_for_variant(
             &self,
             zalsa: &crate::zalsa::Zalsa<Db>,
-            _read: &crate::variants::Read,
+            _read: &crate::variants::Read<Db>,
         ) -> Option<AccumulatorReplay> {
             #[cfg(feature = "accumulator")]
             if _read.contribution_snapshot.is_some() {
@@ -1065,7 +1065,7 @@ pub(crate) mod persistence {
         /// preserve their contributor links (see `accumulator_replay_for_save`).
         /// Persisted query links and the input summary let native accumulated
         /// reads refresh any children needing replay.
-        pub(crate) fn accumulator_replay_reason<Db: Database>(
+        pub(crate) fn accumulator_replay_reason(
             &self,
             zalsa: &crate::zalsa::Zalsa<Db>,
         ) -> Option<AccumulatorReplay> {
@@ -1120,7 +1120,9 @@ pub(crate) mod persistence {
         pub(crate) fn with_contribution_snapshot(
             mut self,
             snapshot: Option<
-                std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>,
+                std::sync::Arc<
+                    crate::function::contribution_snapshot::ContributionSnapshot<C::DbView>,
+                >,
             >,
         ) -> Self {
             if snapshot.is_some() && self.revisions.contributors.is_none() {
@@ -1228,11 +1230,11 @@ pub(crate) mod persistence {
             D: serde::Deserializer<'de>,
         {
             #[derive(Deserialize)]
-            #[serde(rename = "Memo")]
-            pub struct DeserializeMemo {
+            #[serde(rename = "Memo", bound = "")]
+            pub struct DeserializeMemo<Db: Database> {
                 value: EncodedValue,
                 verified_at: usize,
-                revisions: QueryRevisions,
+                revisions: QueryRevisions<Db>,
             }
 
             /// The value as the bytes it was saved as.
@@ -1276,7 +1278,7 @@ pub(crate) mod persistence {
                 }
             }
 
-            let memo = DeserializeMemo::deserialize(deserializer)?;
+            let memo = DeserializeMemo::<C::DbView>::deserialize(deserializer)?;
 
             // The value stays as the bytes it was saved as until a query reads the memo.
             // A memo is current as of when it was last shown to be, and what has been written since is newer: the revision of the save for one current then.
@@ -1315,6 +1317,7 @@ pub(crate) mod persistence {
 #[cfg(all(test, feature = "macros", not(shuttle)))]
 mod publication_tests {
     use super::*;
+    use crate::Database;
     use crate::id::AsId;
     use crate::zalsa::ZalsaDatabase;
 
@@ -1390,12 +1393,15 @@ mod _memory_usage {
     const _: () = assert!(std::mem::offset_of!(super::Memo<DummyConfiguration>, header) == 0);
     const _: () = assert!(
         std::mem::offset_of!(super::Memo<DummyConfiguration>, value)
-            == std::mem::size_of::<super::MemoHeader>()
+            == std::mem::size_of::<
+                super::MemoHeader<<DummyConfiguration as super::Configuration>::DbView>,
+            >()
     );
 
     // Memos are stored a lot, make sure their size doesn't randomly increase.
-    const _: [(); std::mem::size_of::<super::MemoHeader>()] =
-        [(); std::mem::size_of::<[usize; 4]>()];
+    const _: [(); std::mem::size_of::<
+        super::MemoHeader<<DummyConfiguration as super::Configuration>::DbView>,
+    >()] = [(); std::mem::size_of::<[usize; 4]>()];
     // With persistence, a word more: where a value held as bytes is (a null pointer when none is).
     #[cfg(feature = "persistence")]
     const _: [(); std::mem::size_of::<super::Memo<DummyConfiguration>>()] =
@@ -1403,8 +1409,9 @@ mod _memory_usage {
     #[cfg(not(feature = "persistence"))]
     const _: [(); std::mem::size_of::<super::Memo<DummyConfiguration>>()] =
         [(); std::mem::size_of::<[usize; 5]>()];
-    const _: [(); std::mem::size_of::<super::ErasedMemo<'static>>()] =
-        [(); std::mem::size_of::<[usize; 2]>()];
+    const _: [(); std::mem::size_of::<
+        super::ErasedMemo<'static, <DummyConfiguration as super::Configuration>::DbView>,
+    >()] = [(); std::mem::size_of::<[usize; 2]>()];
 
     struct DummyStruct;
 
@@ -1510,7 +1517,10 @@ mod validity_tests {
     #[test]
     fn an_invalidated_memo_cannot_be_verified_by_a_revision_stamp() {
         let revision = Revision::start().next();
-        let header = MemoHeader::new(revision, QueryRevisions::empty());
+        let header = MemoHeader::new(
+            revision,
+            QueryRevisions::<crate::DatabaseImpl<crate::storage_layout::Empty>>::empty(),
+        );
         assert!(header.is_verified_at(revision));
         header.invalidate();
         assert!(!header.is_verified_at(revision));
@@ -1526,7 +1536,9 @@ mod validity_tests {
 
 #[cfg(feature = "persistence")]
 impl<C: Configuration> super::delete::Headed for Memo<C> {
-    fn header(&self) -> &MemoHeader {
+    type Db = C::DbView;
+
+    fn header(&self) -> &MemoHeader<C::DbView> {
         &self.header
     }
 

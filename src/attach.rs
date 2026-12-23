@@ -7,7 +7,11 @@ use std::ptr::NonNull;
 
 use crate::nonce::Nonce;
 use crate::zalsa::StorageNonce;
-use crate::{Database, zalsa::Zalsa, zalsa_local::ZalsaLocal};
+use crate::{
+    Database,
+    zalsa::Zalsa,
+    zalsa_local::{DbLocal, ZalsaLocal},
+};
 
 #[cfg(shuttle)]
 crate::sync::thread_local! {
@@ -152,7 +156,7 @@ impl Attached {
             }
         }
 
-        let local = db.zalsa_local();
+        let local: &ZalsaLocal = db.zalsa_local();
         if self.is_attached_to_local(local) {
             return op();
         }
@@ -202,7 +206,7 @@ pub fn attach<R, Db: Database>(db: &Db, op: impl FnOnce() -> R) -> R {
 #[inline(always)]
 pub fn attach_query<'db, R, Db: Database>(
     db: &'db Db,
-    op: impl FnOnce(&'db Zalsa<Db>, &'db ZalsaLocal) -> R,
+    op: impl FnOnce(&'db Zalsa<Db>, &'db DbLocal<Db>) -> R,
 ) -> R {
     let (zalsa, local) = db.zalsas();
     let _guard = ATTACHED.with(|a| a.attach(db, local));
@@ -217,7 +221,7 @@ pub fn attach_query<'db, R, Db: Database>(
 #[inline(always)]
 pub fn attach_query<'db, R, Db: Database>(
     db: &'db Db,
-    op: impl FnOnce(&'db Zalsa<Db>, &'db ZalsaLocal) -> R,
+    op: impl FnOnce(&'db Zalsa<Db>, &'db DbLocal<Db>) -> R,
 ) -> R {
     let (zalsa, local) = db.zalsas();
     // The thread-local is read once: `attach_root` is given what was read.

@@ -24,10 +24,10 @@ use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 #[cold]
 #[inline(never)]
 fn adopt_read<Db: Database>(
-    header: &mut MemoHeader,
-    read: &crate::variants::Read,
+    header: &mut MemoHeader<Db>,
+    read: &crate::variants::Read<Db>,
     zalsa: &Zalsa<Db>,
-    searched: Searched,
+    searched: Searched<Db>,
     saved: &mut Option<std::sync::Arc<[u8]>>,
 ) {
     #[cfg(feature = "accumulator")]
@@ -155,9 +155,9 @@ fn adopt_read<Db: Database>(
 /// What the search for a kept result looks at of each: not its type, which nothing the search does
 /// depends on, so the search is not compiled for each query.
 #[cfg(feature = "persistence")]
-struct KeptView<'a> {
-    read: &'a crate::variants::Read,
-    header: &'a MemoHeader,
+struct KeptView<'a, Db: crate::Database> {
+    read: &'a crate::variants::Read<Db>,
+    header: &'a MemoHeader<Db>,
     holds_value: bool,
     reclaimable: bool,
     has_saved: bool,
@@ -165,7 +165,7 @@ struct KeptView<'a> {
 
 /// What the search is for, and what it is told of the query that asks.
 #[cfg(feature = "persistence")]
-struct Search<'a, 'db, Db: Database> {
+struct Search<'a, 'db, Db: crate::Database> {
     zalsa: &'a Zalsa<Db>,
     db: &'a Db,
     claim: &'a ClaimGuard<'db, Db>,
@@ -178,13 +178,13 @@ struct Search<'a, 'db, Db: Database> {
 
 /// What the search found: which kept result is to be used, and what it found out on the way.
 #[cfg(feature = "persistence")]
-struct Searched {
+struct Searched<Db: crate::Database> {
     index: Option<usize>,
     #[cfg(feature = "accumulator")]
     accumulated_inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
     #[cfg(feature = "accumulator")]
     matched_snapshot:
-        Option<std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>>,
+        Option<std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>>,
 }
 
 /// The index of the first kept result whose dependencies each hold what they held.
@@ -193,8 +193,8 @@ struct Searched {
 #[inline(never)]
 fn search_kept<Db: Database>(
     search: &Search<'_, '_, Db>,
-    kept: &[Option<KeptView<'_>>],
-) -> Searched {
+    kept: &[Option<KeptView<'_, Db>>],
+) -> Searched<Db> {
     let Search {
         zalsa,
         db,
@@ -417,16 +417,18 @@ fn search_kept<Db: Database>(
 /// Restore retained entries even if dependency validation or a user codec
 /// unwinds. Dropping them here could free still-borrowed published memos.
 #[cfg(feature = "persistence")]
-struct VariantSearch<'a, M> {
-    variants: &'a std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<M>>>>,
+struct VariantSearch<'a, Db: Database, M> {
+    variants: &'a std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<Db, M>>>>,
     id: Id,
-    entries: Vec<crate::variants::Kept<M>>,
+    entries: Vec<crate::variants::Kept<Db, M>>,
 }
 
 #[cfg(feature = "persistence")]
-impl<'a, M> VariantSearch<'a, M> {
+impl<'a, Db: Database, M> VariantSearch<'a, Db, M> {
     fn new(
-        variants: &'a std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<M>>>>,
+        variants: &'a std::sync::Mutex<
+            crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<Db, M>>>,
+        >,
         id: Id,
     ) -> Option<Self> {
         let entries = variants
@@ -442,7 +444,7 @@ impl<'a, M> VariantSearch<'a, M> {
 }
 
 #[cfg(feature = "persistence")]
-impl<M> Drop for VariantSearch<'_, M> {
+impl<Db: Database, M> Drop for VariantSearch<'_, Db, M> {
     fn drop(&mut self) {
         if !self.entries.is_empty() {
             self.variants
@@ -539,7 +541,7 @@ where
             return None;
         };
         this.decode_kept(id, &mut kept.entries);
-        let views: Vec<Option<KeptView<'_>>> = kept
+        let views: Vec<Option<KeptView<'_, C::DbView>>> = kept
             .entries
             .iter()
             .map(|result| {
@@ -764,7 +766,7 @@ where
         opt_old_memo: Option<&'db Memo<C>>,
         claim_guard: &mut ClaimGuard<'db, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> (C::Output<'db>, CompletedQuery) {
+    ) -> (C::Output<'db>, CompletedQuery<C::DbView>) {
         claim_guard.set_release_mode(ReleaseMode::Default);
 
         let this = self.ingredient();
@@ -984,9 +986,9 @@ where
     fn execute_query<'db>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        active_query: ActiveQueryGuard<'db>,
-        opt_old_header: Option<&MemoHeader>,
-    ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
+        active_query: ActiveQueryGuard<'db, C::DbView>,
+        opt_old_header: Option<&MemoHeader<C::DbView>>,
+    ) -> (C::Output<'db>, ActiveQueryGuard<'db, C::DbView>) {
         if let Some(old_header) = opt_old_header {
             old_header.seed_active_query(zalsa, &active_query);
         }
@@ -1008,9 +1010,9 @@ where
     fn execute_timed<'db>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        active_query: ActiveQueryGuard<'db>,
+        active_query: ActiveQueryGuard<'db, C::DbView>,
         again: bool,
-    ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
+    ) -> (C::Output<'db>, ActiveQueryGuard<'db, C::DbView>) {
         if crate::tracing::diag_enabled!(INFO, target: "salsa::execution") {
             return Self::execute_and_say_time(db, zalsa, active_query, again);
         }
@@ -1028,9 +1030,9 @@ where
     fn execute_and_say_time<'db>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        active_query: ActiveQueryGuard<'db>,
+        active_query: ActiveQueryGuard<'db, C::DbView>,
         again: bool,
-    ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
+    ) -> (C::Output<'db>, ActiveQueryGuard<'db, C::DbView>) {
         let run = TimedRun::begin();
         let new_value = C::execute(
             db,
@@ -1175,22 +1177,22 @@ struct PreviousIteration {
     reuse_as_provisional: bool,
 }
 
-enum QueryExecutionOutcome<'db> {
-    Completed(CompletedQuery),
+enum QueryExecutionOutcome<'db, Db: crate::Database> {
+    Completed(CompletedQuery<Db>),
     Participant {
-        active_query: ActiveQueryGuard<'db>,
+        active_query: ActiveQueryGuard<'db, Db>,
         cycle_heads: CycleHeads,
         outer_cycle: crate::cycle::FunctionKey,
     },
     CycleHead {
-        active_query: ActiveQueryGuard<'db>,
+        active_query: ActiveQueryGuard<'db, Db>,
         cycle_heads: CycleHeads,
         outer_cycle: Option<crate::cycle::FunctionKey>,
         cycle_iteration: IterationStamp,
     },
 }
 
-impl MemoHeader {
+impl<Db: crate::Database> MemoHeader<Db> {
     fn previous_iteration(
         &self,
         database_key_index: crate::cycle::FunctionKey,
@@ -1230,11 +1232,7 @@ impl MemoHeader {
         })
     }
 
-    fn seed_active_query<Db: Database>(
-        &self,
-        zalsa: &Zalsa<Db>,
-        active_query: &ActiveQueryGuard<'_>,
-    ) {
+    fn seed_active_query(&self, zalsa: &Zalsa<Db>, active_query: &ActiveQueryGuard<'_, Db>) {
         // If we already executed this query once, then use the tracked-struct ids from the
         // previous execution as the starting point for the new one.
         active_query.seed_tracked_struct_ids(self.revisions.tracked_struct_ids());
@@ -1250,10 +1248,10 @@ impl MemoHeader {
 
 fn try_complete_query<'db, Db: Database>(
     zalsa: &Zalsa<Db>,
-    mut active_query: ActiveQueryGuard<'db>,
+    mut active_query: ActiveQueryGuard<'db, Db>,
     claim_guard: &mut ClaimGuard<'db, Db>,
     iteration: IterationStamp,
-) -> QueryExecutionOutcome<'db> {
+) -> QueryExecutionOutcome<'db, Db> {
     let database_key_index = active_query.database_key_index;
 
     // Take the cycle heads to not-fight-rust's-borrow-checker.
@@ -1563,12 +1561,12 @@ fn collect_all_cycle_heads<Db: Database>(
 // Called when completing the query of a cycle head participating
 // in an outer cycle head (which doesn't depend on itself).
 fn complete_cycle_participant<Db: Database>(
-    active_query: ActiveQueryGuard,
+    active_query: ActiveQueryGuard<Db>,
     claim_guard: &mut ClaimGuard<Db>,
     cycle_heads: CycleHeads,
     outer_cycle: crate::cycle::FunctionKey,
     iteration: IterationStamp,
-) -> CompletedQuery {
+) -> CompletedQuery<Db> {
     // For as long as this query participates in any cycle, don't release its lock, instead
     // transfer it to an outer cycle head. This prevents any other thread
     // from claiming this query (all cycle heads are potential entry points to the same cycle),
@@ -1605,15 +1603,15 @@ fn complete_cycle_participant<Db: Database>(
 // Shuttle's instrumented sync types enlarge `CompletedQuery`; the error is the same value as `Ok`.
 #[cfg_attr(shuttle, expect(clippy::result_large_err))]
 fn try_complete_cycle_head<Db: Database>(
-    active_query: ActiveQueryGuard,
+    active_query: ActiveQueryGuard<Db>,
     claim_guard: &mut ClaimGuard<Db>,
     mut cycle_heads: CycleHeads,
-    last_provisional_revisions: &QueryRevisions,
+    last_provisional_revisions: &QueryRevisions<Db>,
     outer_cycle: Option<crate::cycle::FunctionKey>,
     iteration: IterationStamp,
     max_iteration: IterationStamp,
     value_converged: bool,
-) -> Result<CompletedQuery, (CompletedQuery, IterationStamp)> {
+) -> Result<CompletedQuery<Db>, (CompletedQuery<Db>, IterationStamp)> {
     let me = active_query.database_key_index;
     let zalsa = claim_guard.zalsa();
 
@@ -1765,9 +1763,9 @@ thread_local! {
 
 pub(super) fn complete_cycle_query<Db: Database>(
     zalsa: &Zalsa<Db>,
-    active_query: ActiveQueryGuard<'_>,
+    active_query: ActiveQueryGuard<'_, Db>,
     iteration: IterationStamp,
-) -> CompletedQuery {
+) -> CompletedQuery<Db> {
     let (mut flattened, mut seen) = FLATTEN_MAPS.take().unwrap_or_default();
 
     debug_assert!(flattened.is_empty());
@@ -1850,7 +1848,15 @@ mod variant_search_tests {
         variants.lock().unwrap().insert(
             id,
             vec![crate::variants::Kept {
-                held: Some((crate::variants::Read::default(), owner)),
+                held:
+                    Some(
+                        (
+                            crate::variants::Read::<
+                                crate::DatabaseImpl<crate::storage_layout::Empty>,
+                            >::default(),
+                            owner,
+                        ),
+                    ),
                 saved: None,
                 idle_since: None,
                 used: true,

@@ -12,10 +12,10 @@ use crate::zalsa::{IngredientIndex, MemoReclamation};
 
 /// The query whose memos these are, as far as this is concerned.
 #[derive(Clone, Copy)]
-pub(super) struct Of<'a> {
+pub(super) struct Of<'a, Db: crate::Database> {
     pub(super) name: &'static str,
     pub(super) index: IngredientIndex,
-    pub(super) layers: &'a Layers,
+    pub(super) layers: &'a Layers<Db>,
     pub(super) touched: &'a Touched,
 }
 
@@ -26,9 +26,9 @@ pub(super) struct Of<'a> {
 /// `kept` is the header of the replaced memo, which does not depend on its type: this is compiled once.
 pub(super) fn put_back<Db: Database>(
     access: &MemoReclamation<'_, Db>,
-    of: &Of<'_>,
+    of: &Of<'_, Db>,
     id: Id,
-    kept: &memo::MemoHeader,
+    kept: &memo::MemoHeader<Db>,
 ) -> bool {
     let Of {
         name,
@@ -39,7 +39,7 @@ pub(super) fn put_back<Db: Database>(
     let inspection = access.inspection();
     let zalsa = inspection.storage();
     let restorable = |index| zalsa.ingredient_at(index).keeps_fields();
-    let made = |header: &memo::MemoHeader| -> Vec<(IngredientIndex, Id)> {
+    let made = |header: &memo::MemoHeader<Db>| -> Vec<(IngredientIndex, Id)> {
         let mut made: Vec<(IngredientIndex, Id)> = header
             .revisions
             .tracked_struct_ids()

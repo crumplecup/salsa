@@ -54,7 +54,6 @@ where
         // are read from outside of salsa anyway so this is not a big deal.
         zalsa_local.report_untracked_read(zalsa.current_revision());
 
-        let accumulator = <accumulator::IngredientImpl<A>>::from_zalsa(zalsa);
         let mut output = vec![];
 
         #[cfg(feature = "persistence")]
@@ -65,7 +64,7 @@ where
                 self.database_key_index(key),
                 zalsa.current_revision(),
             );
-            snapshot.extend(accumulator.index(), &mut FxHashSet::default(), &mut output)?;
+            snapshot.extend(&mut FxHashSet::default(), &mut output)?;
             return Ok(output);
         }
 
@@ -116,13 +115,13 @@ where
             let (accumulated_map, input) = ingredient.accumulated(db, k.key_index());
             #[cfg(feature = "persistence")]
             if let Some(snapshot) = revisions.contribution_snapshot() {
-                snapshot.extend(accumulator.index(), &mut visited, &mut output)?;
+                snapshot.extend(&mut visited, &mut output)?;
                 continue;
             }
             visited.insert(k);
 
             if let Some(accumulated_map) = accumulated_map {
-                accumulated_map.extend_with_accumulated(accumulator.index(), &mut output)?;
+                accumulated_map.extend_with_accumulated(&mut output)?;
             }
             // Skip over the inputs because we know that the entire sub-graph has no accumulated values
             if input.is_empty() {
@@ -169,7 +168,10 @@ where
         self,
         db: &'db C::DbView,
         key: Id,
-    ) -> (Option<&'db AccumulatedMap>, InputAccumulatedValues) {
+    ) -> (
+        Option<&'db AccumulatedMap<C::DbView>>,
+        InputAccumulatedValues,
+    ) {
         let (_, zalsa_local) = db.zalsas();
         let memo = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key);
         (
@@ -183,7 +185,7 @@ where
         self,
         db: &'db C::DbView,
         key: Id,
-    ) -> Option<&'db super::contribution_snapshot::ContributionSnapshot> {
+    ) -> Option<&'db super::contribution_snapshot::ContributionSnapshot<C::DbView>> {
         if !self
             .layers
             .has_variants

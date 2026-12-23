@@ -1430,6 +1430,8 @@ where
     #[cfg(feature = "persistence")]
     type Kept = Option<KeptSet<C, Db>>;
 
+    type Accumulated = ();
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 
@@ -1943,7 +1945,8 @@ mod tests {
     #[test]
     #[cfg(not(shuttle))]
     fn tracked_struct_entries_can_be_dropped_or_finish_out_of_order() {
-        let zalsa_local = ZalsaLocal::new();
+        let zalsa_local =
+            crate::zalsa_local::DbLocal::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new();
         let hash = IdentityHash {
             ingredient_index: IngredientIndex::new(0),
             hash: 17,

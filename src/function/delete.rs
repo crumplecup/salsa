@@ -68,7 +68,7 @@ pub(super) struct Logged<M>(SharedBox<M>);
 
 #[cfg(feature = "persistence")]
 impl<M> Logged<M> {
-    pub(super) fn header(&self) -> &super::memo::MemoHeader
+    pub(super) fn header(&self) -> &super::memo::MemoHeader<M::Db>
     where
         M: Headed,
     {
@@ -268,10 +268,10 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
 
     /// Deduplication must retire displaced allocations just like publication.
     #[cfg(feature = "persistence")]
-    pub(super) fn retire_matching_variants(
+    pub(super) fn retire_matching_variants<Db: crate::Database>(
         &self,
-        variants: &mut Vec<crate::variants::Kept<SharedBox<T>>>,
-        read: &crate::variants::Read,
+        variants: &mut Vec<crate::variants::Kept<Db, SharedBox<T>>>,
+        read: &crate::variants::Read<Db>,
     ) {
         for index in (0..variants.len()).rev() {
             if variants[index]
@@ -527,7 +527,9 @@ impl<T> SharedBox<T> {
 /// What has the header of a memo, and says the handles that it holds.
 #[cfg(feature = "persistence")]
 pub(super) trait Headed {
-    fn header(&self) -> &super::memo::MemoHeader;
+    type Db: crate::Database;
+
+    fn header(&self) -> &super::memo::MemoHeader<Self::Db>;
 
     fn trace_handles(&self, tracer: &mut impl crate::Tracer);
 }
@@ -688,13 +690,20 @@ mod tests {
         // SAFETY: The reader's last use precedes exclusive queue cleanup.
         let reader = unsafe { pointer.as_ref() };
         let mut variants = vec![crate::variants::Kept {
-            held: Some((crate::variants::Read::default(), owner)),
+            held: Some((
+                crate::variants::Read::<crate::DatabaseImpl<crate::storage_layout::Empty>>::default(
+                ),
+                owner,
+            )),
             saved: None,
             idle_since: None,
             used: true,
         }];
         let mut queue = DeletedEntries::default();
-        queue.retire_matching_variants(&mut variants, &crate::variants::Read::default());
+        queue.retire_matching_variants(
+            &mut variants,
+            &crate::variants::Read::<crate::DatabaseImpl<crate::storage_layout::Empty>>::default(),
+        );
         assert!(variants.is_empty());
         assert_eq!(reader.0.load(Ordering::SeqCst), 0);
         assert_eq!(queue.clear(), 1);

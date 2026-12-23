@@ -5,7 +5,7 @@ use std::hash::BuildHasher;
 use std::num::NonZeroU32;
 
 use crate::key::DatabaseKeyIndex;
-use crate::plumbing::ZalsaLocal;
+use crate::plumbing::DbLocal;
 use crate::runtime::{
     BlockOnTransferredOwner, BlockResult, BlockTransferredResult, Running, WaitResult,
 };
@@ -212,7 +212,7 @@ impl SyncTable {
     pub(crate) fn try_claim<'me, Db: Database>(
         &'me self,
         zalsa: &'me Zalsa<Db>,
-        zalsa_local: &'me ZalsaLocal,
+        zalsa_local: &'me DbLocal<Db>,
         key_index: Id,
         cell: &'me ClaimCell,
         reentrant: Reentrancy,
@@ -426,7 +426,7 @@ pub(crate) struct ClaimGuard<'me, Db: Database> {
     /// The cell of the claim, which this guard is the one holder of the claim in: releasing is writing it, with no key to find it by.
     cell: &'me ClaimCell,
     mode: ReleaseMode,
-    zalsa_local: &'me ZalsaLocal,
+    zalsa_local: &'me DbLocal<Db>,
 }
 
 impl<'me, Db: Database> ClaimGuard<'me, Db> {
@@ -439,7 +439,7 @@ impl<'me, Db: Database> ClaimGuard<'me, Db> {
         self.zalsa
     }
 
-    pub(crate) fn zalsa_local(&self) -> &'me ZalsaLocal {
+    pub(crate) fn zalsa_local(&self) -> &'me DbLocal<Db> {
         self.zalsa_local
     }
 

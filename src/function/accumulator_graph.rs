@@ -136,7 +136,7 @@ impl AccumulatorGraph {
     pub(crate) fn can_save_producer<Db: Database>(
         zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
-        header: &MemoHeader,
+        header: &MemoHeader<Db>,
     ) -> bool {
         let key_ingredient = zalsa.ingredient_at(zalsa.ingredient_index(key.key_index()));
         key_ingredient.is_persistable()
@@ -178,7 +178,7 @@ impl AccumulatorGraph {
     pub(crate) fn current_header<Db: Database>(
         db: &Db,
         key: DatabaseKeyIndex,
-    ) -> Option<&MemoHeader> {
+    ) -> Option<&MemoHeader<Db>> {
         let zalsa = db.zalsa();
         zalsa.memo_key_input(key)?;
         if !Self::validate_key(db, key) {
@@ -208,7 +208,7 @@ impl AccumulatorGraph {
     pub(crate) fn snapshot_inputs<Db: Database>(
         &mut self,
         reader: &crate::zalsa::MemoReader<'_, Db>,
-        header: &MemoHeader,
+        header: &MemoHeader<Db>,
     ) -> Option<Arc<[QueryEdge]>> {
         self.inputs(
             reader.storage(),
@@ -223,8 +223,8 @@ impl AccumulatorGraph {
     /// execution may replace the live forwarding memos.
     pub(crate) fn capture_current<Db: Database>(
         db: &Db,
-        header: &MemoHeader,
-        pass: &crate::variants::KeepPass,
+        header: &MemoHeader<Db>,
+        pass: &crate::variants::KeepPass<Db>,
     ) -> Option<CapturedContributors> {
         let zalsa = db.zalsa();
         let origin = header.origin();
@@ -275,7 +275,7 @@ impl AccumulatorGraph {
         &mut self,
         zalsa: &Zalsa<Db>,
         origin: QueryOriginRef<'_>,
-        lookup: &mut impl FnMut(DatabaseKeyIndex) -> Option<&'db MemoHeader>,
+        lookup: &mut impl FnMut(DatabaseKeyIndex) -> Option<&'db MemoHeader<Db>>,
         below: &mut Below,
     ) -> Option<Arc<[QueryEdge]>> {
         let mut inputs = FxIndexSet::default();
@@ -375,7 +375,7 @@ impl AccumulatorGraph {
         &mut self,
         zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
-        lookup: &mut impl FnMut(DatabaseKeyIndex) -> Option<&'db MemoHeader>,
+        lookup: &mut impl FnMut(DatabaseKeyIndex) -> Option<&'db MemoHeader<Db>>,
     ) -> Option<Node> {
         if let Some(node) = self.node(key) {
             return node;

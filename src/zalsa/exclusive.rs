@@ -44,8 +44,9 @@ pub trait MemoSlotSet<Db>: Send {
     fn divert_kept(
         &mut self,
         index: IngredientIndex,
-        reads: &mut FxHashMap<Id, crate::variants::Read>,
-    );
+        reads: &mut FxHashMap<Id, crate::variants::Read<Db>>,
+    ) where
+        Db: Database;
 }
 
 /// What an ingredient that is not a query holds of memos.
@@ -66,8 +67,10 @@ impl<Db> MemoSlotSet<Db> for () {
     fn divert_kept(
         &mut self,
         _index: IngredientIndex,
-        _reads: &mut FxHashMap<Id, crate::variants::Read>,
-    ) {
+        _reads: &mut FxHashMap<Id, crate::variants::Read<Db>>,
+    ) where
+        Db: Database,
+    {
     }
 }
 
@@ -96,8 +99,10 @@ impl<Db, S: MemoSlotSet<Db>> MemoSlotSet<Db> for Vec<S> {
     fn divert_kept(
         &mut self,
         index: IngredientIndex,
-        reads: &mut FxHashMap<Id, crate::variants::Read>,
-    ) {
+        reads: &mut FxHashMap<Id, crate::variants::Read<Db>>,
+    ) where
+        Db: Database,
+    {
         for set in self {
             set.divert_kept(index, reads);
         }
@@ -127,8 +132,10 @@ impl<Db, A: MemoSlotSet<Db>, B: MemoSlotSet<Db>> MemoSlotSet<Db> for (A, B) {
     fn divert_kept(
         &mut self,
         index: IngredientIndex,
-        reads: &mut FxHashMap<Id, crate::variants::Read>,
-    ) {
+        reads: &mut FxHashMap<Id, crate::variants::Read<Db>>,
+    ) where
+        Db: Database,
+    {
         self.0.divert_kept(index, reads);
         self.1.divert_kept(index, reads);
     }
@@ -285,7 +292,7 @@ impl<'a, Db: Database> Inspected<'a, Db> {
 
     #[cfg(feature = "persistence")]
     #[inline]
-    pub(crate) fn inspected_memo(&self, id: Id) -> Option<ErasedMemo<'a>> {
+    pub(crate) fn inspected_memo(&self, id: Id) -> Option<ErasedMemo<'a, Db>> {
         self.ingredient.inspected_memo(self.inspection, id)
     }
 
@@ -482,7 +489,7 @@ impl<'db, Db: Database> MemoReader<'db, Db> {
         }
     }
 
-    pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'db>> {
+    pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'db, Db>> {
         match self.mode {
             MemoReadMode::Snapshot(inspection) => inspection.get(key),
             #[cfg(feature = "persistence")]
@@ -587,7 +594,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage>> {
+    pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage, Db>> {
         self.is_memo_slot(key).then_some(())?;
         let function = self.ingredient(key.ingredient_index());
         function.inspected_memo(key.key_index())
@@ -620,7 +627,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     pub(crate) fn certify_view(
         &self,
         key: DatabaseKeyIndex,
-    ) -> Option<crate::function::CertifyView<'storage>> {
+    ) -> Option<crate::function::CertifyView<'storage, Db>> {
         Some(crate::function::CertifyView::new(
             self.get(key)?,
             self.zalsa,
@@ -633,7 +640,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     pub(crate) fn for_each_memo(
         &self,
         query: IngredientIndex,
-        mut each: impl FnMut(Id, ErasedMemo<'storage>),
+        mut each: impl FnMut(Id, ErasedMemo<'storage, Db>),
     ) {
         let function = self.ingredient(query);
         if !function.is_function() {
@@ -657,7 +664,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     pub(crate) fn for_each_certify_view(
         &self,
         query: IngredientIndex,
-        mut each: impl FnMut(DatabaseKeyIndex, crate::function::CertifyView<'storage>),
+        mut each: impl FnMut(DatabaseKeyIndex, crate::function::CertifyView<'storage, Db>),
     ) {
         self.for_each_memo(query, |id, memo| {
             each(
@@ -697,8 +704,8 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
 /// A memo reference tied to an exclusive guard borrow, rather than to a revision read lock.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
-pub struct ExclusiveMemo<'guard> {
-    memo: ErasedMemo<'guard>,
+pub struct ExclusiveMemo<'guard, Db: Database> {
+    memo: ErasedMemo<'guard, Db>,
 }
 
 /// A single mutation authorized by a mutable borrow of the exclusive guard.
@@ -968,7 +975,7 @@ impl<Db: Database> SpillTransaction<'_, '_, '_, Db> {
 }
 
 #[cfg(feature = "persistence")]
-impl ExclusiveMemo<'_> {
+impl<Db: Database> ExclusiveMemo<'_, Db> {
     /// Whether this memo has been verified at `revision` and has not been explicitly invalidated.
     pub fn is_verified_at(&self, revision: Revision) -> bool {
         self.memo.header().is_verified_at(revision)
@@ -980,7 +987,7 @@ impl ExclusiveMemo<'_> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn header(&self) -> &MemoHeader {
+    pub(crate) fn header(&self) -> &MemoHeader<Db> {
         self.memo.header()
     }
 
@@ -1136,7 +1143,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     ///
     /// ```compile_fail,E0515
     /// use salsa::plumbing::{DatabaseKeyIndex, ExclusiveMemo, Zalsa};
-    /// fn escape(storage: &mut Zalsa<Db>, key: DatabaseKeyIndex) -> ExclusiveMemo<'_> {
+    /// fn escape(storage: &mut Zalsa<Db>, key: DatabaseKeyIndex) -> ExclusiveMemo<'_, Db> {
     ///     storage.exclusive_memos().get(key).unwrap()
     /// }
     /// ```
@@ -1153,7 +1160,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     /// }
     /// ```
     #[cfg(feature = "persistence")]
-    pub fn get(&self, key: DatabaseKeyIndex) -> Option<ExclusiveMemo<'_>> {
+    pub fn get(&self, key: DatabaseKeyIndex) -> Option<ExclusiveMemo<'_, Db>> {
         let inspection = self.inspection();
         let memo = inspection.get(key)?;
         Some(ExclusiveMemo { memo })

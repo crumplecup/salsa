@@ -417,6 +417,8 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     type Kept = ();
 
+    type Accumulated = ();
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 

@@ -309,6 +309,8 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     #[cfg(feature = "persistence")]
     type Kept = ();
 
+    type Accumulated = ();
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 

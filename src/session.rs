@@ -26,7 +26,7 @@ use crate::salsa_struct::{Detachable, ResolveIn, SalsaStructInDb, SlotStruct};
 use crate::storage_layout::Headed;
 use crate::table::column::SlotGuard;
 use crate::zalsa::{IngredientIndex, StorageNonce, StoresJar, Zalsa};
-use crate::zalsa_local::ZalsaLocal;
+use crate::zalsa_local::DbLocal;
 use crate::{Database, Id};
 
 /// Invariant in `'b`: it can be neither shortened nor lengthened, so it is exactly one session's.
@@ -81,7 +81,7 @@ where
 pub struct Session<'s, 'b, Db: Database> {
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: &'s ZalsaLocal,
+    zalsa_local: &'s DbLocal<Db>,
     _brand: Brand<'b>,
 }
 
@@ -950,7 +950,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
 
     /// The access to the thread's state, for what is read in the session.
     #[inline(always)]
-    pub fn zalsa_local(&self) -> &'s ZalsaLocal {
+    pub fn zalsa_local(&self) -> &'s DbLocal<Db> {
         self.zalsa_local
     }
 }

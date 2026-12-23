@@ -17,8 +17,7 @@ use crate::sync::Arc;
 /// dropped with it.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
-#[derive(Default)]
-pub struct KeepPass {
+pub struct KeepPass<Db: crate::Database> {
     fingerprints: std::sync::Mutex<crate::hash::FxHashMap<DatabaseKeyIndex, Option<u64>>>,
     /// What the forwarding queries that results read resolve to, once for the pass.
     #[cfg(feature = "accumulator")]
@@ -27,11 +26,24 @@ pub struct KeepPass {
     reads: crate::function::scalar_reads::ReadTable,
     /// What the snapshots of the pass share.
     #[cfg(feature = "accumulator")]
-    snapshots: crate::function::contribution_snapshot::SnapshotTable,
+    snapshots: crate::function::contribution_snapshot::SnapshotTable<Db>,
+}
+
+impl<Db: crate::Database> Default for KeepPass<Db> {
+    fn default() -> Self {
+        Self {
+            fingerprints: Default::default(),
+            #[cfg(feature = "accumulator")]
+            nodes: Default::default(),
+            reads: Default::default(),
+            #[cfg(feature = "accumulator")]
+            snapshots: Default::default(),
+        }
+    }
 }
 
 #[cfg(feature = "persistence")]
-impl KeepPass {
+impl<Db: crate::Database> KeepPass<Db> {
     /// A pass that has learned nothing.
     #[must_use]
     pub fn begin() -> Self {
@@ -49,7 +61,7 @@ impl KeepPass {
     }
 
     #[cfg(feature = "accumulator")]
-    pub(crate) fn snapshots(&self) -> &crate::function::contribution_snapshot::SnapshotTable {
+    pub(crate) fn snapshots(&self) -> &crate::function::contribution_snapshot::SnapshotTable<Db> {
         &self.snapshots
     }
 
@@ -66,7 +78,7 @@ impl KeepPass {
     }
 
     /// The number for the value of `key` as it is in force, as [`crate::ingredient::Ingredient::fingerprint`] gives it: worked out once in the pass.
-    pub(crate) fn fingerprint<Db: Database>(&self, db: &Db, key: DatabaseKeyIndex) -> Option<u64> {
+    pub(crate) fn fingerprint(&self, db: &Db, key: DatabaseKeyIndex) -> Option<u64> {
         let known = self
             .fingerprints
             .lock()
@@ -106,8 +118,7 @@ pub struct KeepWork {
 
 /// What each dependency of a kept memo held, and any contributor links captured
 /// through unsaved forwarding queries while those dependencies were in force.
-#[derive(Default)]
-pub struct Read {
+pub struct Read<Db: crate::Database> {
     /// What it read, in the order it read it, with the queries that are not saved that it read given as what they read: shared with
     /// every result that read them, so that what a chain of results reads is a chain of nodes and not a copy of the chain for each.
     #[cfg(feature = "persistence")]
@@ -125,9 +136,31 @@ pub struct Read {
     pub(crate) contributors: Option<crate::function::accumulator_graph::ContributorLinks>,
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     pub(crate) contribution_snapshot:
-        Option<Arc<crate::function::contribution_snapshot::ContributionSnapshot>>,
+        Option<Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>>,
     #[cfg(feature = "persistence")]
     pub(crate) outputs: Option<TrackedOutputs>,
+    _db: std::marker::PhantomData<fn() -> Db>,
+}
+
+impl<Db: crate::Database> Default for Read<Db> {
+    fn default() -> Self {
+        Self {
+            #[cfg(feature = "persistence")]
+            items: Vec::new(),
+            values: Vec::new(),
+            #[cfg(feature = "persistence")]
+            own_native: Vec::new(),
+            #[cfg(feature = "persistence")]
+            bypassed: None,
+            #[cfg(all(feature = "accumulator", feature = "persistence"))]
+            contributors: None,
+            #[cfg(all(feature = "accumulator", feature = "persistence"))]
+            contribution_snapshot: None,
+            #[cfg(feature = "persistence")]
+            outputs: None,
+            _db: std::marker::PhantomData,
+        }
+    }
 }
 
 /// Whether two lists of what was read are the same, looking below a node that both share only once.
@@ -168,7 +201,7 @@ fn same_items(first: &[ReadItem], second: &[ReadItem]) -> bool {
     true
 }
 
-impl PartialEq for Read {
+impl<Db: crate::Database> PartialEq for Read<Db> {
     // What was read is what it is whichever way it is held: a result restored from a state holds its values flat, and one that was kept
     // holds them as nodes that it shares. Two that hold them the same way, and share what is below, are the same without being flattened.
     fn eq(&self, other: &Self) -> bool {
@@ -185,7 +218,7 @@ impl PartialEq for Read {
         same_read && self.outputs == other.outputs
     }
 }
-impl Eq for Read {}
+impl<Db: crate::Database> Eq for Read<Db> {}
 
 /// A retained creator can reuse its structs only while the current memo owns
 /// precisely the same live outputs with the same field versions or values.
@@ -350,7 +383,7 @@ pub(crate) struct Flat {
     pub(crate) native: Vec<DatabaseKeyIndex>,
 }
 
-impl Read {
+impl<Db: crate::Database> Read<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn new() -> Self {
         Self::default()
@@ -446,7 +479,7 @@ impl Read {
     /// before its queries, then retain the remaining value edges for future
     /// revisions. Tracked structs held by the result remain fingerprint checks.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    pub(crate) fn contributor_edges<Db: Database>(
+    pub(crate) fn contributor_edges(
         &self,
         zalsa: &crate::zalsa::Zalsa<Db>,
     ) -> Option<Box<[crate::zalsa_local::QueryEdge]>> {
@@ -483,7 +516,7 @@ impl Read {
 }
 
 #[cfg(feature = "persistence")]
-impl FromIterator<(DatabaseKeyIndex, u64)> for Read {
+impl<Db: crate::Database> FromIterator<(DatabaseKeyIndex, u64)> for Read<Db> {
     fn from_iter<T: IntoIterator<Item = (DatabaseKeyIndex, u64)>>(iter: T) -> Self {
         Self {
             items: Vec::new(),
@@ -495,15 +528,16 @@ impl FromIterator<(DatabaseKeyIndex, u64)> for Read {
             #[cfg(feature = "accumulator")]
             contribution_snapshot: None,
             outputs: None,
+            _db: std::marker::PhantomData,
         }
     }
 }
 
 /// One kept result of a key: as it is saved, as it is read, or both. A restore has the bytes and decodes nothing until the key is looked at, and a save writes the bytes
 /// it has, so that what did not change is the state's still and costs neither.
-pub(crate) struct Kept<M> {
+pub(crate) struct Kept<Db: crate::Database, M> {
     /// What it read and its memo, once looked at or computed.
-    pub(crate) held: Option<(Read, M)>,
+    pub(crate) held: Option<(Read<Db>, M)>,
     /// What a state holds of it, while it is what that was made from.
     #[cfg_attr(
         not(feature = "persistence"),

@@ -70,6 +70,8 @@ where
     #[cfg(feature = "persistence")]
     type Kept = ();
 
+    type Accumulated = ();
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 

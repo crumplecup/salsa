@@ -21,9 +21,16 @@ use crate::{Database, DatabaseKeyIndex, Id};
 /// A value that was read, and the number it had then. No number means that it had none, which matters unless the graph made it.
 type Read = (DatabaseKeyIndex, Option<u64>);
 
-#[derive(Debug)]
-pub(crate) struct ContributionSnapshot {
-    root: Arc<Node>,
+pub(crate) struct ContributionSnapshot<Db: crate::Database> {
+    root: Arc<Node<Db>>,
+}
+
+impl<Db: Database> std::fmt::Debug for ContributionSnapshot<Db> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContributionSnapshot")
+            .field("root", &self.root)
+            .finish()
+    }
 }
 
 /// What is true of a node and of everything below it.
@@ -39,10 +46,10 @@ struct Below {
 
 /// One query's contribution, shared by every snapshot whose graph contains the query: a result that reads another holds the same node
 /// as the other result does, so a chain of results is a chain of nodes, not a copy of the chain for each.
-struct Node {
+struct Node<Db: crate::Database> {
     key: DatabaseKeyIndex,
-    accumulated: Option<Arc<AccumulatedMap>>,
-    inputs: Box<[Arc<Node>]>,
+    accumulated: Option<Arc<AccumulatedMap<Db>>>,
+    inputs: Box<[Arc<Node<Db>>]>,
     /// What the query read that is not a query, with the number of each when it was read.
     leaves: Box<[Read]>,
     /// The tracked structs the query made.
@@ -52,11 +59,11 @@ struct Node {
     below: Below,
 }
 
-impl Node {
+impl<Db: Database> Node<Db> {
     fn new(
         key: DatabaseKeyIndex,
-        accumulated: Option<Arc<AccumulatedMap>>,
-        inputs: Box<[Arc<Node>]>,
+        accumulated: Option<Arc<AccumulatedMap<Db>>>,
+        inputs: Box<[Arc<Node<Db>>]>,
         leaves: Box<[Read]>,
         owned: Box<[Id]>,
         native: Box<[DatabaseKeyIndex]>,
@@ -84,10 +91,10 @@ impl Node {
     }
 }
 
-impl std::fmt::Debug for Node {
+impl<Db: Database> std::fmt::Debug for Node<Db> {
     // The inputs by key: printing them whole would print the shared graph once for every path to a node.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Node")
+        f.debug_struct("Node<Db>")
             .field("key", &self.key)
             .field("accumulated", &self.accumulated)
             .field(
@@ -101,7 +108,7 @@ impl std::fmt::Debug for Node {
     }
 }
 
-impl Drop for Node {
+impl<Db: crate::Database> Drop for Node<Db> {
     // Freeing a chain of shared nodes one level deeper for each node would overflow the stack for a long chain.
     fn drop(&mut self) {
         let mut pending = std::mem::take(&mut self.inputs).into_vec();
@@ -113,11 +120,11 @@ impl Drop for Node {
     }
 }
 
-impl Node {
+impl<Db: Database> Node<Db> {
     /// Whether two graphs are the same: keys, shape and what was read, but not which structs were made, since a result made again
     /// makes others. A node that both share is the same without looking below it.
-    fn same_graph(first: &Arc<Node>, second: &Arc<Node>) -> bool {
-        let mut seen = FxHashSet::<(*const Node, *const Node)>::default();
+    fn same_graph(first: &Arc<Node<Db>>, second: &Arc<Node<Db>>) -> bool {
+        let mut seen = FxHashSet::<(*const Node<Db>, *const Node<Db>)>::default();
         let mut pending = vec![(first, second)];
         while let Some((first, second)) = pending.pop() {
             if Arc::ptr_eq(first, second) || !seen.insert((Arc::as_ptr(first), Arc::as_ptr(second)))
@@ -137,7 +144,7 @@ impl Node {
     }
 
     /// The nodes of a graph once each by key, in the order they are reached from the root. The first node of a key stands for it.
-    fn walk(root: &Arc<Node>) -> Vec<&Node> {
+    fn walk(root: &Arc<Node<Db>>) -> Vec<&Node<Db>> {
         let mut nodes = vec![&**root];
         let mut reached = FxHashSet::default();
         reached.insert(root.key);
@@ -154,7 +161,7 @@ impl Node {
     }
 
     /// As [`Self::walk`], with the numbers of the inputs of each node, for the saved form.
-    fn flatten(root: &Arc<Node>) -> (Vec<&Node>, Vec<Vec<usize>>) {
+    fn flatten(root: &Arc<Node<Db>>) -> (Vec<&Node<Db>>, Vec<Vec<usize>>) {
         let mut nodes = vec![&**root];
         let mut indices = FxHashMap::default();
         indices.insert(root.key, 0);
@@ -177,22 +184,30 @@ impl Node {
 }
 
 // Read equality identifies retained variants. Payloads need neither Clone nor Eq.
-impl PartialEq for ContributionSnapshot {
+impl<Db: Database> PartialEq for ContributionSnapshot<Db> {
     fn eq(&self, other: &Self) -> bool {
-        Node::same_graph(&self.root, &other.root)
+        Node::<Db>::same_graph(&self.root, &other.root)
     }
 }
-impl Eq for ContributionSnapshot {}
+impl<Db: Database> Eq for ContributionSnapshot<Db> {}
 
 /// The nodes that the snapshots of one pass share. The memo of a query is read once for the pass, however many results read the query,
 /// and the table is dropped with the pass: what a memo showed in one pass is not a fact about the next.
-#[derive(Default)]
-pub(crate) struct SnapshotTable {
-    nodes: std::sync::Mutex<FxHashMap<DatabaseKeyIndex, Option<Arc<Node>>>>,
+pub(crate) struct SnapshotTable<Db: crate::Database> {
+    nodes: std::sync::Mutex<FxHashMap<DatabaseKeyIndex, Option<Arc<Node<Db>>>>>,
     headers: std::sync::atomic::AtomicU64,
 }
 
-impl SnapshotTable {
+impl<Db: Database> Default for SnapshotTable<Db> {
+    fn default() -> Self {
+        Self {
+            nodes: Default::default(),
+            headers: Default::default(),
+        }
+    }
+}
+
+impl<Db: Database> SnapshotTable<Db> {
     /// How many memos were read to build nodes: one for each query that results read, however many of them did.
     pub(crate) fn headers(&self) -> u64 {
         self.headers.load(std::sync::atomic::Ordering::Relaxed)
@@ -200,38 +215,38 @@ impl SnapshotTable {
 }
 
 /// A query whose reads have not all been given nodes yet.
-struct Open {
+struct Open<Db: crate::Database> {
     key: DatabaseKeyIndex,
-    scan: Scan,
+    scan: Scan<Db>,
     next: usize,
 }
 
 /// What one memo says, before the queries it reads have nodes.
-struct Scan {
+struct Scan<Db: crate::Database> {
     children: Vec<DatabaseKeyIndex>,
     leaves: Vec<Read>,
     native: Vec<DatabaseKeyIndex>,
     owned: Vec<Id>,
-    accumulated: Option<Arc<AccumulatedMap>>,
+    accumulated: Option<Arc<AccumulatedMap<Db>>>,
     persistable: bool,
 }
 
-enum Scanned {
-    Imported(Arc<Node>),
-    Live(Scan),
+enum Scanned<Db: crate::Database> {
+    Imported(Arc<Node<Db>>),
+    Live(Scan<Db>),
 }
 
-type Nodes = FxHashMap<DatabaseKeyIndex, Option<Arc<Node>>>;
+type Nodes<Db> = FxHashMap<DatabaseKeyIndex, Option<Arc<Node<Db>>>>;
 
-impl SnapshotTable {
+impl<Db: Database> SnapshotTable<Db> {
     /// Reads the memo of `key`, or takes the graph of a snapshot it already holds that still matches.
-    fn scan<Db: Database>(
+    fn scan(
         &self,
         db: &Db,
-        pass: &crate::variants::KeepPass,
+        pass: &crate::variants::KeepPass<Db>,
         key: DatabaseKeyIndex,
-        header: &MemoHeader,
-    ) -> Option<Scanned> {
+        header: &MemoHeader<Db>,
+    ) -> Option<Scanned<Db>> {
         let zalsa = db.zalsa();
         if !header.is_verified_at(zalsa.current_revision())
             || header.was_cycle_participant()
@@ -254,7 +269,7 @@ impl SnapshotTable {
             if snapshot.root.key != key {
                 return None;
             }
-            return Some(Scanned::Imported(Arc::clone(&snapshot.root)));
+            return Some(Scanned::<Db>::Imported(Arc::clone(&snapshot.root)));
         }
         self.headers
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -317,7 +332,7 @@ impl SnapshotTable {
         let accumulated = header.revisions.shared_accumulated();
         let persistable = key_ingredient.is_persistable()
             && accumulated.as_ref().is_none_or(|map| map.is_persistable());
-        Some(Scanned::Live(Scan {
+        Some(Scanned::<Db>::Live(Scan::<Db> {
             children: children.into_iter().collect(),
             leaves,
             native,
@@ -328,8 +343,8 @@ impl SnapshotTable {
     }
 
     /// Gives the query a node once the queries it reads have theirs.
-    fn finish(nodes: &Nodes, open: Open) -> Option<Arc<Node>> {
-        let Open { key, scan, .. } = open;
+    fn finish(nodes: &Nodes<Db>, open: Open<Db>) -> Option<Arc<Node<Db>>> {
+        let Open::<Db> { key, scan, .. } = open;
         let mut inputs = Vec::with_capacity(scan.children.len());
         for child in &scan.children {
             let Some(Some(child)) = nodes.get(child) else {
@@ -350,27 +365,27 @@ impl SnapshotTable {
 
     /// Makes sure `root` and everything it reads have nodes in the table, or that the table says they cannot. Walks with its own stack:
     /// a chain of results as long as a program has queries must not be as deep as the stack.
-    fn resolve<Db: Database>(
+    fn resolve(
         &self,
-        nodes: &mut Nodes,
+        nodes: &mut Nodes<Db>,
         db: &Db,
-        pass: &crate::variants::KeepPass,
+        pass: &crate::variants::KeepPass<Db>,
         root: DatabaseKeyIndex,
-        header: &MemoHeader,
+        header: &MemoHeader<Db>,
     ) -> Option<()> {
         if let Some(entry) = nodes.get(&root) {
             return entry.as_ref().map(|_| ());
         }
-        let mut stack: Vec<Open> = Vec::new();
+        let mut stack: Vec<Open<Db>> = Vec::new();
         let mut next = Some((root, header));
         loop {
             if let Some((key, header)) = next.take() {
                 match self.scan(db, pass, key, header) {
-                    Some(Scanned::Imported(node)) => {
+                    Some(Scanned::<Db>::Imported(node)) => {
                         nodes.insert(key, Some(node));
                     }
-                    Some(Scanned::Live(scan)) => {
-                        stack.push(Open { key, scan, next: 0 });
+                    Some(Scanned::<Db>::Live(scan)) => {
+                        stack.push(Open::<Db> { key, scan, next: 0 });
                     }
                     None => return Self::fail(nodes, &stack, key),
                 }
@@ -415,7 +430,7 @@ impl SnapshotTable {
     }
 
     /// Records that `key`, and every query that was waiting on it, has no node.
-    fn fail(nodes: &mut Nodes, stack: &[Open], key: DatabaseKeyIndex) -> Option<()> {
+    fn fail(nodes: &mut Nodes<Db>, stack: &[Open<Db>], key: DatabaseKeyIndex) -> Option<()> {
         nodes.insert(key, None);
         for open in stack {
             nodes.insert(open.key, None);
@@ -423,13 +438,13 @@ impl SnapshotTable {
         None
     }
 
-    fn capture<Db: Database>(
+    fn capture(
         &self,
         db: &Db,
-        pass: &crate::variants::KeepPass,
+        pass: &crate::variants::KeepPass<Db>,
         root: DatabaseKeyIndex,
-        header: &MemoHeader,
-    ) -> Option<Arc<ContributionSnapshot>> {
+        header: &MemoHeader<Db>,
+    ) -> Option<Arc<ContributionSnapshot<Db>>> {
         let mut nodes = self
             .nodes
             .lock()
@@ -441,7 +456,7 @@ impl SnapshotTable {
         if !root.below.has_outputs {
             return None;
         }
-        let snapshot = ContributionSnapshot { root };
+        let snapshot = ContributionSnapshot::<Db> { root };
         // A value that had no number is a requirement of the snapshot unless the graph made it, which only the whole graph can say.
         if snapshot.root.below.unnumbered
             && snapshot
@@ -455,12 +470,12 @@ impl SnapshotTable {
     }
 }
 
-impl ContributionSnapshot {
-    pub(crate) fn capture<Db: Database>(
+impl<Db: Database> ContributionSnapshot<Db> {
+    pub(crate) fn capture(
         db: &Db,
         root: DatabaseKeyIndex,
-        header: &MemoHeader,
-        pass: &crate::variants::KeepPass,
+        header: &MemoHeader<Db>,
+        pass: &crate::variants::KeepPass<Db>,
     ) -> Option<Arc<Self>> {
         if let Some(snapshot) = header
             .revisions
@@ -473,8 +488,8 @@ impl ContributionSnapshot {
     }
 
     /// What the graph reads: the values its nodes read, less the fields of structs that its nodes made, each once.
-    pub(crate) fn reads<Db: Database>(&self, zalsa: &Zalsa<Db>) -> Vec<Read> {
-        let nodes = Node::walk(&self.root);
+    pub(crate) fn reads(&self, zalsa: &Zalsa<Db>) -> Vec<Read> {
+        let nodes = Node::<Db>::walk(&self.root);
         let owned: FxHashSet<Id> = nodes
             .iter()
             .flat_map(|node| node.owned.iter().copied())
@@ -506,7 +521,7 @@ impl ContributionSnapshot {
     /// Generation guards for live argument identities without codecs.
     pub(crate) fn native_keys(&self) -> Vec<DatabaseKeyIndex> {
         let mut seen = FxHashSet::default();
-        Node::walk(&self.root)
+        Node::<Db>::walk(&self.root)
             .iter()
             .flat_map(|node| node.native.iter().copied())
             .filter(|&key| seen.insert(key))
@@ -517,16 +532,12 @@ impl ContributionSnapshot {
         self.root.below.persistable
     }
 
-    pub(crate) fn matches<Db: Database>(&self, db: &Db) -> bool {
+    pub(crate) fn matches(&self, db: &Db) -> bool {
         self.matches_in(db, &crate::variants::KeepPass::begin())
     }
 
     /// As [`Self::matches`], taking the numbers of what it read from the pass that has them.
-    pub(crate) fn matches_in<Db: Database>(
-        &self,
-        db: &Db,
-        pass: &crate::variants::KeepPass,
-    ) -> bool {
+    pub(crate) fn matches_in(&self, db: &Db, pass: &crate::variants::KeepPass<Db>) -> bool {
         self.native_keys()
             .iter()
             .all(|&key| AccumulatorGraph::validate_key(db, key))
@@ -539,17 +550,19 @@ impl ContributionSnapshot {
     #[track_caller]
     pub(crate) fn extend<'a, A: crate::Accumulator>(
         &'a self,
-        accumulator: crate::IngredientIndex,
         visited: &mut FxHashSet<DatabaseKeyIndex>,
         output: &mut Vec<&'a A>,
-    ) -> Result<(), crate::AccumulatorReadError> {
+    ) -> Result<(), crate::AccumulatorReadError>
+    where
+        Db: crate::zalsa::StoresJar<crate::accumulator::JarImpl<A>>,
+    {
         let mut pending = vec![&self.root];
         while let Some(node) = pending.pop() {
             if !visited.insert(node.key) {
                 continue;
             }
             if let Some(map) = &node.accumulated {
-                map.extend_with_accumulated(accumulator, output)?;
+                map.extend_with_accumulated(output)?;
             }
             pending.extend(node.inputs.iter().rev());
         }
@@ -559,10 +572,10 @@ impl ContributionSnapshot {
     #[cfg(feature = "salsa_unstable")]
     pub(crate) fn allocation_size(&self) -> usize {
         // The nodes that this snapshot keeps alive, though other snapshots share them.
-        Node::walk(&self.root)
+        Node::<Db>::walk(&self.root)
             .iter()
             .map(|node| {
-                std::mem::size_of::<Node>()
+                std::mem::size_of::<Node<Db>>()
                     + std::mem::size_of_val(node.inputs.as_ref())
                     + std::mem::size_of_val(node.leaves.as_ref())
                     + std::mem::size_of_val(node.owned.as_ref())
@@ -573,26 +586,29 @@ impl ContributionSnapshot {
 }
 
 #[derive(serde::Deserialize)]
-struct SavedNode {
+#[serde(bound = "")]
+struct SavedNode<Db: crate::Database> {
     key: DatabaseKeyIndex,
-    accumulated: Option<Arc<AccumulatedMap>>,
+    accumulated: Option<Arc<AccumulatedMap<Db>>>,
     inputs: Box<[usize]>,
     leaves: Box<[Read]>,
     owned: Box<[Id]>,
 }
 
-impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
+#[derive(serde::Deserialize)]
+#[serde(bound = "")]
+struct Saved<Db: crate::Database> {
+    nodes: Box<[SavedNode<Db>]>,
+}
+
+impl<'de, Db: Database> serde::Deserialize<'de> for ContributionSnapshot<Db> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        struct Saved {
-            nodes: Box<[SavedNode]>,
-        }
         let invalid = |reason| {
             crate::restore::dependency_error(
                 crate::DependencyRestoreError::InvalidContributionGraph { reason },
             )
         };
-        let saved = Saved::deserialize(deserializer)?;
+        let saved = Saved::<Db>::deserialize(deserializer)?;
         let mut keys = FxHashSet::default();
         if saved.nodes.is_empty()
             || saved.nodes.iter().any(|node| {
@@ -644,7 +660,7 @@ impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
         if order.len() != saved.nodes.len() {
             return Err(invalid("cycle"));
         }
-        let mut built: Vec<Option<Arc<Node>>> = vec![None; saved.nodes.len()];
+        let mut built: Vec<Option<Arc<Node<Db>>>> = vec![None; saved.nodes.len()];
         for index in order {
             let node = &saved.nodes[index];
             let inputs = node
@@ -674,42 +690,45 @@ impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
 
 /// Keep the save context through nested payload encoding, so foreign codec
 /// errors reach the public typed save boundary with their original sources.
-pub(crate) struct SnapshotForSave<'a> {
-    snapshot: Arc<ContributionSnapshot>,
+pub(crate) struct SnapshotForSave<'a, Db: crate::Database> {
+    snapshot: Arc<ContributionSnapshot<Db>>,
     errors: Option<&'a crate::save::SaveContext>,
 }
 
-impl<'a> SnapshotForSave<'a> {
+impl<'a, Db: Database> SnapshotForSave<'a, Db> {
     pub(crate) fn new(
-        snapshot: Arc<ContributionSnapshot>,
+        snapshot: Arc<ContributionSnapshot<Db>>,
         errors: Option<&'a crate::save::SaveContext>,
     ) -> Self {
         Self { snapshot, errors }
     }
 }
 
-impl serde::Serialize for SnapshotForSave<'_> {
+#[derive(serde::Serialize)]
+#[serde(bound = "")]
+struct SavingNode<'a, Db: crate::Database> {
+    key: DatabaseKeyIndex,
+    accumulated:
+        Option<crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap<'a, Db>>,
+    inputs: &'a [usize],
+    leaves: &'a [Read],
+    owned: &'a [Id],
+}
+
+#[derive(serde::Serialize)]
+#[serde(bound = "")]
+struct Saving<'a, Db: crate::Database> {
+    nodes: Vec<SavingNode<'a, Db>>,
+}
+
+impl<Db: Database> serde::Serialize for SnapshotForSave<'_, Db> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(serde::Serialize)]
-        struct SavedNode<'a> {
-            key: DatabaseKeyIndex,
-            accumulated: Option<
-                crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap<'a>,
-            >,
-            inputs: &'a [usize],
-            leaves: &'a [Read],
-            owned: &'a [Id],
-        }
-        #[derive(serde::Serialize)]
-        struct Saved<'a> {
-            nodes: Vec<SavedNode<'a>>,
-        }
-        let (nodes, inputs) = Node::flatten(&self.snapshot.root);
-        Saved {
+        let (nodes, inputs) = Node::<Db>::flatten(&self.snapshot.root);
+        Saving {
             nodes: nodes
                 .iter()
                 .zip(&inputs)
-                .map(|(node, inputs)| SavedNode {
+                .map(|(node, inputs)| SavingNode {
                     key: node.key,
                     accumulated: node
                         .accumulated
@@ -737,7 +756,10 @@ mod tests {
         let graph = |nodes| json!({ "nodes": nodes });
         // A shared descendant is valid and contributes once, despite two paths.
         let valid = graph(vec![node(1, vec![1, 2]), node(2, vec![2]), node(3, vec![])]);
-        let restored = serde_json::from_value::<ContributionSnapshot>(valid).unwrap();
+        let restored = serde_json::from_value::<
+            ContributionSnapshot<crate::DatabaseImpl<crate::storage_layout::Empty>>,
+        >(valid)
+        .unwrap();
         assert!(restored.validate_root(key(1)).is_ok());
         assert!(matches!(
             restored.validate_root(key(2)),
@@ -755,7 +777,9 @@ mod tests {
         for saved in malformed {
             let line = line!() + 1;
             let context = crate::restore::RestoreContext::enter();
-            let result = serde_json::from_value::<ContributionSnapshot>(saved);
+            let result = serde_json::from_value::<
+                ContributionSnapshot<crate::DatabaseImpl<crate::storage_layout::Empty>>,
+            >(saved);
             let error = context.finish(result).unwrap_err();
             assert!(matches!(
                 error.kind(),

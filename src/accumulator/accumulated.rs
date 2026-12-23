@@ -1,169 +1,119 @@
-use std::any::Any;
-use std::fmt::Debug;
+use std::sync::OnceLock;
 
-use crate::accumulator::{Accumulator, AccumulatorReadError};
+use crate::IngredientIndex;
+use crate::accumulated_cells::AccumulatedCells;
+use crate::accumulator::Accumulator;
 
-#[derive(Clone, Debug)]
+/// The values of one accumulator that a query accumulated, and which ingredient it is.
 pub(crate) struct Accumulated<A: Accumulator> {
+    #[cfg(feature = "persistence")]
+    pub(super) index: IngredientIndex,
     values: Vec<A>,
 }
 
-pub(crate) trait AnyAccumulated: Any + Send + Sync {
-    fn as_dyn_any(&self) -> &dyn Any;
-    fn as_dyn_any_mut(&mut self) -> &mut dyn Any;
-
-    #[cfg(feature = "persistence")]
-    fn is_persistable(&self) -> bool;
-
-    #[cfg(feature = "persistence")]
-    fn debug_name(&self) -> &'static str;
-
-    #[cfg(feature = "persistence")]
-    fn encoded(&self) -> Result<std::borrow::Cow<'_, [u8]>, rmp_serde::encode::Error>;
-}
-
 impl<A: Accumulator> Accumulated<A> {
-    pub fn push(&mut self, value: A) {
-        self.values.push(value);
-    }
-
     pub fn extend_with_accumulated<'slf>(&'slf self, values: &mut Vec<&'slf A>) {
         values.extend(&self.values);
     }
 }
 
-impl<A: Accumulator> Default for Accumulated<A> {
+/// What a memo holds of the values of one accumulator: what an accumulator ingredient contributes to the cells of a memo
+/// ([`Ingredient::Accumulated`](crate::ingredient::Ingredient)). It is reached by the path of its jar, so it is of the type that the
+/// reader says, and nothing is recovered from a value that does not say what it is.
+pub struct AccCell<A: Accumulator> {
+    values: OnceLock<Box<Accumulated<A>>>,
+}
+
+impl<A: Accumulator> Default for AccCell<A> {
     fn default() -> Self {
         Self {
-            values: Default::default(),
+            values: OnceLock::new(),
         }
     }
 }
 
-impl<A> AnyAccumulated for Accumulated<A>
-where
-    A: Accumulator,
-{
-    fn as_dyn_any(&self) -> &dyn Any {
-        self
+impl<A: Accumulator> std::fmt::Debug for AccCell<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccCell")
+            .field("accumulator", &A::DEBUG_NAME)
+            .field("accumulated", &self.values.get().is_some())
+            .finish()
+    }
+}
+
+impl<A: Accumulator> AccCell<A> {
+    /// Adds a value, in the cell of the accumulator `index`.
+    pub(crate) fn push(&mut self, index: IngredientIndex, value: A) {
+        #[cfg(not(feature = "persistence"))]
+        let _ = index;
+        let mut accumulated = self.values.take().unwrap_or_else(|| {
+            Box::new(Accumulated {
+                #[cfg(feature = "persistence")]
+                index,
+                values: Vec::new(),
+            })
+        });
+        accumulated.values.push(value);
+        // Taken out above, so it is empty and there is nothing to lose.
+        let _ = self.values.set(accumulated);
     }
 
-    fn as_dyn_any_mut(&mut self) -> &mut dyn Any {
-        self
+    pub(crate) fn get(&self) -> Option<&Accumulated<A>> {
+        self.values.get().map(|accumulated| &**accumulated)
+    }
+
+    /// The values that bytes were decoded to, if no one else has set them.
+    #[cfg(feature = "persistence")]
+    pub(super) fn decoded(&self, index: IngredientIndex, values: Vec<A>) -> &Accumulated<A> {
+        self.values
+            .get_or_init(|| Box::new(Accumulated { index, values }))
+    }
+}
+
+impl<A: Accumulator> AccumulatedCells for AccCell<A> {
+    fn is_empty(&self) -> bool {
+        self.values.get().is_none()
+    }
+
+    fn clear(&mut self) {
+        self.values.take();
+    }
+
+    fn allocation_size(&self) -> usize {
+        self.values.get().map_or(0, |accumulated| {
+            std::mem::size_of::<Accumulated<A>>()
+                + accumulated.values.capacity() * std::mem::size_of::<A>()
+        })
     }
 
     #[cfg(feature = "persistence")]
     fn is_persistable(&self) -> bool {
-        A::CODEC.is_some()
+        self.values.get().is_none() || A::CODEC.is_some()
     }
 
     #[cfg(feature = "persistence")]
-    fn debug_name(&self) -> &'static str {
-        A::DEBUG_NAME
-    }
-
-    #[cfg(feature = "persistence")]
-    fn encoded(&self) -> Result<std::borrow::Cow<'_, [u8]>, rmp_serde::encode::Error> {
-        let codec = A::CODEC.ok_or_else(|| {
-            <rmp_serde::encode::Error as serde::ser::Error>::custom(
-                "accumulator has no persistence codec",
-            )
-        })?;
-        codec.encode(&self.values).map(std::borrow::Cow::Owned)
-    }
-}
-
-impl dyn AnyAccumulated {
-    #[track_caller]
-    pub fn values<A: Accumulator>(&self) -> Result<&Accumulated<A>, AccumulatorReadError> {
-        #[cfg(feature = "persistence")]
-        if let Some(saved) = self
-            .as_dyn_any()
-            .downcast_ref::<persistence::SavedAccumulated>()
-        {
-            return saved.values::<A>();
+    fn save<'a>(
+        &'a self,
+        saved: &[super::accumulated_map::Saved],
+        out: &mut Vec<(IngredientIndex, std::borrow::Cow<'a, [u8]>)>,
+    ) -> Result<(), super::accumulated_map::EncodeFailure> {
+        let Some(accumulated) = self.values.get() else {
+            return Ok(());
+        };
+        // What a restore said of it is saved as it was said, whether or not it was read.
+        if saved.iter().any(|saved| saved.index == accumulated.index) {
+            return Ok(());
         }
-        Ok(self.as_dyn_any().downcast_ref().unwrap())
-    }
-
-    pub fn accumulate<A: Accumulator>(&mut self, value: A) {
-        self.as_dyn_any_mut()
-            .downcast_mut::<Accumulated<A>>()
-            .unwrap()
-            .push(value);
-    }
-}
-
-#[cfg(feature = "persistence")]
-pub(super) mod persistence {
-    use super::*;
-    use std::borrow::Cow;
-    use std::sync::OnceLock;
-
-    // The outer snapshot stores each accumulator type's contributions as bytes,
-    // so decoding needs no attached database or erased deserializer registry.
-    // The native accumulated read already knows A and supplies its codec.
-    pub(crate) struct SavedAccumulated {
-        bytes: Box<[u8]>,
-        decoded: OnceLock<Box<dyn AnyAccumulated>>,
-        // Serialize fallible initialization, without caching failures or decoding
-        // the same payload more than once when readers race.
-        decode_lock: parking_lot::Mutex<()>,
-    }
-
-    impl SavedAccumulated {
-        pub fn new(bytes: Box<[u8]>) -> Self {
-            Self {
-                bytes,
-                decoded: OnceLock::new(),
-                decode_lock: parking_lot::Mutex::new(()),
+        let Some(codec) = A::CODEC else {
+            return Ok(());
+        };
+        let bytes = codec.encode(&accumulated.values).map_err(|source| {
+            super::accumulated_map::EncodeFailure {
+                accumulator: A::DEBUG_NAME,
+                source,
             }
-        }
-
-        #[track_caller]
-        pub fn values<A: Accumulator>(&self) -> Result<&Accumulated<A>, AccumulatorReadError> {
-            let decoded = if let Some(decoded) = self.decoded.get() {
-                decoded
-            } else {
-                let _guard = self.decode_lock.lock();
-                if let Some(decoded) = self.decoded.get() {
-                    decoded
-                } else {
-                    let Some(codec) = A::CODEC else {
-                        return Err(AccumulatorReadError::missing_codec(A::DEBUG_NAME));
-                    };
-                    // Call tracked constructors directly: a map_err closure or
-                    // function pointer would stop caller propagation here.
-                    let values = match codec.decode(&self.bytes) {
-                        Ok(values) => values,
-                        Err(source) => {
-                            return Err(AccumulatorReadError::decode(A::DEBUG_NAME, source));
-                        }
-                    };
-                    self.decoded
-                        .get_or_init(|| Box::new(Accumulated::<A> { values }))
-                }
-            };
-            Ok(decoded.as_dyn_any().downcast_ref().unwrap())
-        }
-    }
-
-    impl AnyAccumulated for SavedAccumulated {
-        fn as_dyn_any(&self) -> &dyn Any {
-            self
-        }
-        fn as_dyn_any_mut(&mut self) -> &mut dyn Any {
-            self
-        }
-        fn is_persistable(&self) -> bool {
-            true
-        }
-        fn debug_name(&self) -> &'static str {
-            // Saved payloads are copied without invoking an encoder.
-            "saved accumulator"
-        }
-        fn encoded(&self) -> Result<Cow<'_, [u8]>, rmp_serde::encode::Error> {
-            Ok(Cow::Borrowed(&self.bytes))
-        }
+        })?;
+        out.push((accumulated.index, std::borrow::Cow::Owned(bytes)));
+        Ok(())
     }
 }

@@ -108,6 +108,9 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
     #[cfg(feature = "persistence")]
     fn take_kept(&self) -> Self::Kept;
 
+    /// What a memo holds of the accumulated values of its query: the cell of each ingredient, in the shape of the set.
+    type Accumulated: crate::accumulated_cells::AccumulatedCells;
+
     /// What a layer holds of the memos of the queries of the set: that of each ingredient, in the shape of the set.
     #[cfg(feature = "persistence")]
     type Slots: crate::zalsa::MemoSlotSet<Db> + Default;
@@ -153,6 +156,8 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
     fn take_kept(&self) -> Self::Kept {
         self.take_kept_fields()
     }
+
+    type Accumulated = I::Accumulated;
 
     #[cfg(feature = "persistence")]
     type Slots = I::Slots;
@@ -259,6 +264,8 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
         (self.0.take_kept(), self.1.take_kept())
     }
 
+    type Accumulated = (A::Accumulated, B::Accumulated);
+
     #[cfg(feature = "persistence")]
     type Slots = (A::Slots, B::Slots);
 
@@ -335,6 +342,9 @@ pub trait Jars<Db>: Send + Sync + Sized + 'static {
     /// What was kept since the layer began, which stops being kept.
     #[cfg(feature = "persistence")]
     fn take_kept(&self) -> Self::Kept;
+
+    /// What a memo holds of the accumulated values of its query: one cell for each ingredient, in the shape of the jars.
+    type Accumulated: crate::accumulated_cells::AccumulatedCells;
 
     /// What a layer holds of the memos of the queries of the database: one place for each ingredient, in the shape of the jars.
     #[cfg(feature = "persistence")]
@@ -557,6 +567,8 @@ impl<Db: Database, N: Nested<Db> + Construct<Db>> Jars<Db> for Layout<N> {
         self.0.take_kept()
     }
 
+    type Accumulated = <N as IngredientSet<Db>>::Accumulated;
+
     #[cfg(feature = "persistence")]
     type Slots = <N as IngredientSet<Db>>::Slots;
 
@@ -639,6 +651,8 @@ impl<Db: Database, I: Ingredient<Db> + Counted> IngredientSet<Db> for Fields<I> 
 
     #[cfg(feature = "persistence")]
     fn take_kept(&self) {}
+
+    type Accumulated = ();
 
     #[cfg(feature = "persistence")]
     type Slots = ();
@@ -779,6 +793,8 @@ impl<Db: Database> IngredientSet<Db> for Universal {
     #[cfg(feature = "persistence")]
     fn take_kept(&self) {}
 
+    type Accumulated = ();
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 
@@ -866,6 +882,8 @@ impl<Db> Jars<Db> for Empty {
 
     #[cfg(feature = "persistence")]
     fn take_kept(&self) {}
+
+    type Accumulated = ();
 
     #[cfg(feature = "persistence")]
     type Slots = ();

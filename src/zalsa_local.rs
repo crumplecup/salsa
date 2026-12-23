@@ -252,23 +252,6 @@ impl ZalsaLocal {
         }
     }
 
-    #[inline]
-    pub(crate) fn push_query(
-        &self,
-        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
-    ) -> ActiveQueryGuard<'_> {
-        self.with_query_stack_mut(|stack| {
-            stack.push_new_query(database_key_index);
-
-            ActiveQueryGuard {
-                local_state: self,
-                database_key_index,
-                #[cfg(debug_assertions)]
-                push_len: stack.len(),
-            }
-        })
-    }
-
     /// Runs `f` while holding a mutable borrow of the query stack.
     ///
     /// # Panics
@@ -378,37 +361,6 @@ impl ZalsaLocal {
         }
     }
 
-    /// Add an output to the current query's list of dependencies
-    ///
-    /// Returns `Err` if not in a query.
-    #[cfg(feature = "accumulator")]
-    pub(crate) fn accumulate<A: Accumulator>(
-        &self,
-        index: IngredientIndex,
-        value: A,
-    ) -> Result<(), ()> {
-        self.with_active_query_mut(|query| query.accumulate(index, value))
-            .ok_or(())
-    }
-
-    /// [`Self::accumulate`] for the query `running`, whose [`Query`](crate::Query) was made when it was the one running: there is
-    /// nothing to report if it is not, which is a defect and not an error of the caller.
-    #[cfg(feature = "accumulator")]
-    pub(crate) fn accumulate_by<A: Accumulator>(
-        &self,
-        running: DatabaseKeyIndex,
-        index: IngredientIndex,
-        value: A,
-    ) {
-        let accumulated = self
-            .with_active_query_mut(|query| query.accumulate(index, value))
-            .is_some();
-        debug_assert!(
-            accumulated,
-            "{running:?} accumulated with no query on the stack"
-        );
-    }
-
     /// Add an output to the current query's list of dependencies, returning whether it was new.
     pub(crate) fn add_output(&self, entity: DatabaseKeyIndex) -> bool {
         self.with_active_query_mut(|query| query.add_output(entity))
@@ -438,7 +390,11 @@ impl ZalsaLocal {
 
     /// Record a dependency on a fetched memo.
     #[inline(always)]
-    pub(crate) fn report_tracked_read(&self, input: DatabaseKeyIndex, revisions: &QueryRevisions) {
+    pub(crate) fn report_tracked_read<Db: Database>(
+        &self,
+        input: DatabaseKeyIndex,
+        revisions: &QueryRevisions<Db>,
+    ) {
         if self.not_recording() {
             // A query is read inside a scope that says it reads fields only. It is recorded: a read that is not
             // would leave the running query without the cycles and the changes of what it read.
@@ -573,10 +529,117 @@ impl ZalsaLocal {
 // - neither can `query_stack` as we require the closures accessing it to be `UnwindSafe`
 impl std::panic::RefUnwindSafe for ZalsaLocal {}
 
+/// The thread's state for one database: what does not depend on the database ([`ZalsaLocal`], which it derefs to), and what the
+/// queries that are running have accumulated so far, which is in the shape of the database's accumulators.
+///
+/// What a running query has accumulated waits here, outside its frame, keyed by the frame's depth in the stack, so that the stack
+/// (which a diagnostic reads with no database in hand) stays the same for every database. A frame that accumulates nothing has no entry,
+/// and pushing or popping one touches nothing here.
+pub struct DbLocal<Db: Database> {
+    core: ZalsaLocal,
+    #[cfg(feature = "accumulator")]
+    staged: RefCell<Vec<(usize, AccumulatedMap<Db>)>>,
+    _db: PhantomData<fn() -> Db>,
+}
+
+impl<Db: Database> std::ops::Deref for DbLocal<Db> {
+    type Target = ZalsaLocal;
+
+    #[inline(always)]
+    fn deref(&self) -> &ZalsaLocal {
+        &self.core
+    }
+}
+
+impl<Db: Database> std::ops::DerefMut for DbLocal<Db> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut ZalsaLocal {
+        &mut self.core
+    }
+}
+
+impl<Db: Database> std::panic::RefUnwindSafe for DbLocal<Db> {}
+
+impl<Db: Database> DbLocal<Db> {
+    pub(crate) fn new() -> Self {
+        Self {
+            core: ZalsaLocal::new(),
+            #[cfg(feature = "accumulator")]
+            staged: RefCell::new(Vec::new()),
+            _db: PhantomData,
+        }
+    }
+}
+
+impl<Db: Database> DbLocal<Db> {
+    #[inline]
+    pub(crate) fn push_query(
+        &self,
+        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+    ) -> ActiveQueryGuard<'_, Db> {
+        self.core.with_query_stack_mut(|stack| {
+            stack.push_new_query(database_key_index);
+
+            ActiveQueryGuard {
+                local_state: self,
+                database_key_index,
+                #[cfg(debug_assertions)]
+                push_len: stack.len(),
+            }
+        })
+    }
+
+    /// What the frame at `depth` has accumulated, which is nothing if it accumulated nothing.
+    #[cfg(feature = "accumulator")]
+    #[inline]
+    fn take_staged(&self, depth: usize) -> AccumulatedMap<Db> {
+        let mut staged = self.staged.borrow_mut();
+        match staged.last() {
+            Some((at, _)) if *at == depth => staged.pop().map(|(_, map)| map).unwrap_or_default(),
+            _ => AccumulatedMap::default(),
+        }
+    }
+
+    /// Add a value to what the running query has accumulated.
+    ///
+    /// Returns `Err` if not in a query.
+    #[cfg(feature = "accumulator")]
+    pub(crate) fn accumulate<A: Accumulator>(&self, value: A) -> Result<(), ()>
+    where
+        Db: crate::zalsa::StoresJar<crate::accumulator::JarImpl<A>>,
+    {
+        let depth = self.core.with_query_stack(|stack| stack.len());
+        if depth == 0 {
+            return Err(());
+        }
+        let mut staged = self.staged.borrow_mut();
+        if staged.last().is_none_or(|(at, _)| *at != depth) {
+            staged.push((depth, AccumulatedMap::default()));
+        }
+        if let Some((_, map)) = staged.last_mut() {
+            map.accumulate(value);
+        }
+        Ok(())
+    }
+
+    /// [`Self::accumulate`] for the query `running`, whose [`Query`](crate::Query) was made when it was the one running: there is
+    /// nothing to report if it is not, which is a defect and not an error of the caller.
+    #[cfg(feature = "accumulator")]
+    pub(crate) fn accumulate_by<A: Accumulator>(&self, running: DatabaseKeyIndex, value: A)
+    where
+        Db: crate::zalsa::StoresJar<crate::accumulator::JarImpl<A>>,
+    {
+        let accumulated = self.accumulate(value).is_ok();
+        debug_assert!(
+            accumulated,
+            "{running:?} accumulated with no query on the stack"
+        );
+    }
+}
+
 /// Summarizes "all the inputs that a query used" and "all the outputs it has written to".
-#[derive(Debug)]
 // #[derive(Clone)] cloning this is expensive, so we don't derive
-pub struct QueryRevisions {
+pub struct QueryRevisions<Db: Database> {
     /// The most revision in which some input changed.
     pub(crate) changed_at: Revision,
 
@@ -584,7 +647,7 @@ pub struct QueryRevisions {
     pub(crate) durability: Durability,
 
     /// The query origin and optional data for tracked structs, cycles, and accumulators.
-    pub(crate) origin_and_extra: OriginAndExtra,
+    pub(crate) origin_and_extra: OriginAndExtra<Db>,
 
     /// [`InputAccumulatedValues::Empty`] if any input read during the query's execution
     /// has any direct or indirect accumulated values.
@@ -603,13 +666,13 @@ pub struct QueryRevisions {
     pub(super) flags: crate::sync::atomic::AtomicU8,
 }
 
-impl QueryRevisions {
+impl<Db: Database> QueryRevisions<Db> {
     /// Verification can change side-output summaries without replacing a memo
     /// or changing its return value. Such a change invalidates both ingredient
     /// reuse and reuse of this memo's original encoded bytes.
     #[cfg(feature = "accumulator")]
     #[inline]
-    pub(crate) fn update_accumulated_inputs<Db: Database>(
+    pub(crate) fn update_accumulated_inputs(
         &self,
         zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
@@ -635,11 +698,7 @@ impl QueryRevisions {
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     #[cold]
     #[inline(never)]
-    fn accumulator_summary_now_differs<Db: Database>(
-        &self,
-        zalsa: &Zalsa<Db>,
-        key: DatabaseKeyIndex,
-    ) {
+    fn accumulator_summary_now_differs(&self, zalsa: &Zalsa<Db>, key: DatabaseKeyIndex) {
         self.flags.fetch_or(4, Ordering::Release);
         zalsa
             .ingredient_at(key.ingredient_index())
@@ -710,14 +769,15 @@ impl QueryRevisions {
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
     pub(crate) fn contribution_snapshot(
         &self,
-    ) -> Option<&std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>> {
+    ) -> Option<&std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>>
+    {
         (self.flags.load(Ordering::Acquire) & 8 == 0)
             .then(|| self.extra()?.contribution_snapshot.as_ref())
             .flatten()
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    pub(crate) fn invalidate_contribution_snapshot<Db: Database>(
+    pub(crate) fn invalidate_contribution_snapshot(
         &self,
         zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
@@ -732,7 +792,7 @@ impl QueryRevisions {
     pub(crate) fn set_contribution_snapshot(
         &mut self,
         snapshot: Option<
-            std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>,
+            std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>,
         >,
     ) {
         self.flags.fetch_and(!8, Ordering::Release);
@@ -745,7 +805,7 @@ impl QueryRevisions {
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    pub(crate) fn shared_accumulated(&self) -> Option<std::sync::Arc<AccumulatedMap>> {
+    pub(crate) fn shared_accumulated(&self) -> Option<std::sync::Arc<AccumulatedMap<Db>>> {
         let map = &self.extra()?.accumulated;
         (!map.is_empty()).then(|| map.clone())
     }
@@ -891,12 +951,23 @@ impl QueryRevisions {
 /// In particular, not all queries create tracked structs, participate
 /// in cycles, or create accumulators. Stored revisions move this state
 /// into the allocation owned by [`OriginAndExtra`].
-#[derive(Debug, Default)]
 #[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "persistence", serde(transparent))]
-pub(crate) struct QueryRevisionsExtra(Option<QueryRevisionsExtraInner>);
+#[cfg_attr(feature = "persistence", serde(transparent, bound = ""))]
+pub(crate) struct QueryRevisionsExtra<Db: Database>(Option<QueryRevisionsExtraInner<Db>>);
 
-impl QueryRevisionsExtra {
+impl<Db: Database> fmt::Debug for QueryRevisionsExtra<Db> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("QueryRevisionsExtra").field(&self.0).finish()
+    }
+}
+
+impl<Db: Database> Default for QueryRevisionsExtra<Db> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<Db: Database> QueryRevisionsExtra<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn set_ownership(
         &mut self,
@@ -916,7 +987,7 @@ impl QueryRevisionsExtra {
     /// free) the empty containers owned by the reusable query stack frame on every query
     /// completion, even though the result is discarded right away.
     pub fn new(
-        #[cfg(feature = "accumulator")] accumulated: &mut AccumulatedMap,
+        #[cfg(feature = "accumulator")] accumulated: &mut AccumulatedMap<Db>,
         mut tracked_struct_ids: ThinVec<(Identity, Id)>,
         cycle_heads: &mut CycleHeads,
         iteration: IterationStamp,
@@ -940,6 +1011,7 @@ impl QueryRevisionsExtra {
             tracked_struct_ids.shrink_to_fit();
 
             Some(QueryRevisionsExtraInner {
+                _db: PhantomData,
                 #[cfg(feature = "persistence")]
                 ownership: None,
                 #[cfg(feature = "accumulator")]
@@ -962,13 +1034,13 @@ impl QueryRevisionsExtra {
 // Ordinary accumulators keep their inline map. Persistence shares payloads
 // with immutable historical graphs without requiring user values to be Clone.
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
-type MemoAccumulatedMap = std::sync::Arc<AccumulatedMap>;
+type MemoAccumulatedMap<Db> = std::sync::Arc<AccumulatedMap<Db>>;
 #[cfg(all(feature = "accumulator", not(feature = "persistence")))]
-type MemoAccumulatedMap = AccumulatedMap;
+type MemoAccumulatedMap<Db> = AccumulatedMap<Db>;
 
 /// A query's accumulated values, held as its memo holds them.
 #[cfg(feature = "accumulator")]
-fn memo_accumulated(map: AccumulatedMap) -> MemoAccumulatedMap {
+fn memo_accumulated<Db: Database>(map: AccumulatedMap<Db>) -> MemoAccumulatedMap<Db> {
     #[cfg(feature = "persistence")]
     return std::sync::Arc::new(map);
     #[cfg(not(feature = "persistence"))]
@@ -976,7 +1048,11 @@ fn memo_accumulated(map: AccumulatedMap) -> MemoAccumulatedMap {
 }
 
 #[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
-struct QueryRevisionsExtraInner {
+#[cfg_attr(feature = "persistence", serde(bound = ""))]
+struct QueryRevisionsExtraInner<Db: Database> {
+    /// What this belongs to: a memo's extra revisions are the database's, and in a build with accumulators hold its cells.
+    #[cfg_attr(feature = "persistence", serde(skip))]
+    _db: PhantomData<fn() -> Db>,
     #[cfg(feature = "persistence")]
     ownership: Option<Box<crate::ownership::MemoOwnership>>,
     /// The ids of tracked structs created by this query.
@@ -1024,9 +1100,9 @@ struct QueryRevisionsExtraInner {
     #[cfg(feature = "accumulator")]
     #[cfg_attr(
         feature = "persistence",
-        serde(default, skip_serializing_if = "AccumulatedMap::is_empty")
+        serde(default, skip_serializing_if = "AccumulatedMap::<Db>::is_empty")
     )]
-    accumulated: MemoAccumulatedMap,
+    accumulated: MemoAccumulatedMap<Db>,
     // Serialized at the end of QueryRevisions, leaving the legacy extra format intact.
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
     #[serde(skip)]
@@ -1034,16 +1110,19 @@ struct QueryRevisionsExtraInner {
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
     #[serde(skip)]
     contribution_snapshot:
-        Option<std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>>,
+        Option<std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>>,
 }
 
-impl QueryRevisionsExtraInner {
+impl<Db: Database> QueryRevisionsExtraInner<Db> {
     fn empty() -> Self {
+        #[cfg(all(not(shuttle), target_pointer_width = "64"))]
+        let () = Self::SIZE_IS_FIXED;
         QueryRevisionsExtraInner {
+            _db: PhantomData,
             #[cfg(feature = "persistence")]
             ownership: None,
             #[cfg(feature = "accumulator")]
-            accumulated: MemoAccumulatedMap::default(),
+            accumulated: MemoAccumulatedMap::<Db>::default(),
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             contributors: None,
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -1058,6 +1137,7 @@ impl QueryRevisionsExtraInner {
     #[cfg(feature = "salsa_unstable")]
     fn allocation_size(&self) -> usize {
         let QueryRevisionsExtraInner {
+            _db: _,
             #[cfg(feature = "persistence")]
             ownership,
             #[cfg(feature = "accumulator")]
@@ -1090,7 +1170,7 @@ impl QueryRevisionsExtraInner {
     }
 }
 
-impl fmt::Debug for QueryRevisionsExtraInner {
+impl<Db: Database> fmt::Debug for QueryRevisionsExtraInner<Db> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         struct FmtTrackedStructIds<'a>(&'a ThinVec<(Identity, Id)>);
 
@@ -1108,7 +1188,7 @@ impl fmt::Debug for QueryRevisionsExtraInner {
             }
         }
 
-        let mut f = f.debug_struct("QueryRevisionsExtraInner");
+        let mut f = f.debug_struct("QueryRevisionsExtraInner<Db>");
 
         f.field("cycle_heads", &self.cycle_heads)
             .field("iteration", &self.iteration)
@@ -1128,21 +1208,49 @@ impl fmt::Debug for QueryRevisionsExtraInner {
     }
 }
 
-#[cfg(not(shuttle))]
-#[cfg(target_pointer_width = "64")]
-const _: [(); std::mem::size_of::<QueryRevisions>()] = [(); std::mem::size_of::<[usize; 3]>()];
+impl<Db: Database> QueryRevisionsExtraInner<Db> {
+    /// The size of a memo's extra revisions does not depend on the database, except by the cells that hold what a query accumulated when
+    /// those are held inline (without persistence): a word for each accumulator the database has, where the map they replace was four.
+    #[cfg(not(shuttle))]
+    #[cfg(target_pointer_width = "64")]
+    const SIZE_IS_FIXED: () = {
+        let words = if cfg!(feature = "persistence") {
+            if cfg!(feature = "accumulator") { 8 } else { 4 }
+        } else {
+            3
+        };
+        #[cfg(all(feature = "accumulator", not(feature = "persistence")))]
+        let inline_cells = std::mem::size_of::<AccumulatedMap<Db>>();
+        #[cfg(not(all(feature = "accumulator", not(feature = "persistence"))))]
+        let inline_cells = 0;
+        assert!(std::mem::size_of::<Self>() == words * 8 + inline_cells);
+    };
+}
 
-#[cfg(not(shuttle))]
-#[cfg(target_pointer_width = "64")]
-const _: [(); std::mem::size_of::<QueryRevisionsExtraInner>()] = [(); std::mem::size_of::<
-    [usize;
-        if cfg!(feature = "accumulator") { 7 } else { 3 }
-            + if cfg!(feature = "persistence") { 1 } else { 0 }],
->()];
+impl<Db: Database> fmt::Debug for QueryRevisions<Db> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let mut f = f.debug_struct("QueryRevisions");
+        f.field("changed_at", &self.changed_at)
+            .field("durability", &self.durability)
+            .field("origin_and_extra", &self.origin_and_extra);
+        #[cfg(feature = "accumulator")]
+        f.field("accumulated_inputs", &self.accumulated_inputs);
+        f.field("flags", &self.flags).finish()
+    }
+}
 
-impl QueryRevisions {
+impl<Db: Database> QueryRevisions<Db> {
+    /// A memo's revisions are three words, whatever the database.
+    #[cfg(all(not(shuttle), target_pointer_width = "64"))]
+    const SIZE_IS_FIXED: () = assert!(
+        std::mem::size_of::<Self>() == std::mem::size_of::<[usize; 3]>()
+            && std::mem::size_of::<OriginAndExtra<Db>>() == 13
+    );
+
     /// Revisions for a computation that has read no inputs or created any outputs.
     pub(crate) fn empty() -> Self {
+        #[cfg(all(not(shuttle), target_pointer_width = "64"))]
+        let () = Self::SIZE_IS_FIXED;
         Self {
             changed_at: Revision::start(),
             durability: Durability::MAX,
@@ -1172,10 +1280,10 @@ impl QueryRevisions {
 
     /// Returns a reference to the `AccumulatedMap` for this query, or `None` if the map is empty.
     #[cfg(feature = "accumulator")]
-    pub(crate) fn accumulated(&self) -> Option<&AccumulatedMap> {
+    pub(crate) fn accumulated(&self) -> Option<&AccumulatedMap<Db>> {
         self.origin_and_extra
             .extra()
-            .map(|extra| -> &AccumulatedMap { &extra.accumulated })
+            .map(|extra| -> &AccumulatedMap<Db> { &extra.accumulated })
             .filter(|map| !map.is_empty())
     }
 
@@ -1251,7 +1359,7 @@ impl QueryRevisions {
             .update_iteration_count(database_key_index, iteration);
     }
 
-    const fn extra(&self) -> Option<&QueryRevisionsExtraInner> {
+    const fn extra(&self) -> Option<&QueryRevisionsExtraInner<Db>> {
         self.origin_and_extra.extra()
     }
 
@@ -1445,39 +1553,38 @@ crate::layout::size_is!(OriginAndExtraTag, 1);
 /// These combinations are invariants of the type: all accesses to the payload, allocation header,
 /// and edge slice rely on the tag accurately describing the initialized representation.
 #[repr(Rust, packed)]
-pub(crate) struct OriginAndExtra {
+pub(crate) struct OriginAndExtra<Db: Database> {
     tag: OriginAndExtraTag,
     payload: OriginAndExtraPayload,
     metadata: u32,
+    _db: PhantomData<fn() -> Db>,
 }
-
-const _: [(); std::mem::size_of::<OriginAndExtra>()] = [(); 13];
 
 /// SAFETY: [`OriginAndExtra`] uses its tag and metadata to maintain the active payload field and its
 /// allocation layout. Assigned origins contain an `Id`, directly or after an extra header. Derived
 /// origins own an allocation containing packed or wide edges, optionally after an extra header.
-unsafe impl Send for OriginAndExtra
+unsafe impl<Db: Database> Send for OriginAndExtra<Db>
 where
     Id: Send,
-    QueryRevisionsExtraInner: Send,
+    QueryRevisionsExtraInner<Db>: Send,
     PackedQueryEdge: Send,
     QueryEdge: Send,
 {
 }
 
 /// SAFETY: Same as above, and shared access to every active value or allocation is `Sync`.
-unsafe impl Sync for OriginAndExtra
+unsafe impl<Db: Database> Sync for OriginAndExtra<Db>
 where
     Id: Sync,
-    QueryRevisionsExtraInner: Sync,
+    QueryRevisionsExtraInner<Db>: Sync,
     PackedQueryEdge: Sync,
     QueryEdge: Sync,
 {
 }
 
-impl OriginAndExtra {
+impl<Db: Database> OriginAndExtra<Db> {
     #[inline]
-    pub(crate) fn derived<I>(input_outputs: I, extra: QueryRevisionsExtra) -> Self
+    pub(crate) fn derived<I>(input_outputs: I, extra: QueryRevisionsExtra<Db>) -> Self
     where
         I: ExactSizeIterator<Item = QueryEdge>,
     {
@@ -1485,7 +1592,7 @@ impl OriginAndExtra {
     }
 
     #[inline]
-    pub(crate) fn derived_untracked<I>(input_outputs: I, extra: QueryRevisionsExtra) -> Self
+    pub(crate) fn derived_untracked<I>(input_outputs: I, extra: QueryRevisionsExtra<Db>) -> Self
     where
         I: ExactSizeIterator<Item = QueryEdge>,
     {
@@ -1499,11 +1606,12 @@ impl OriginAndExtra {
                 index: key.key_index(),
             },
             metadata: key.ingredient_index().as_u32(),
+            _db: PhantomData,
         }
     }
 
-    fn assigned_with_extra(key: DatabaseKeyIndex, extra: QueryRevisionsExtraInner) -> Self {
-        let allocation = NonNull::from(Box::leak(Box::new(AssignedOriginAndExtra {
+    fn assigned_with_extra(key: DatabaseKeyIndex, extra: QueryRevisionsExtraInner<Db>) -> Self {
+        let allocation = NonNull::from(Box::leak(Box::new(AssignedOriginAndExtra::<Db> {
             extra,
             index: key.key_index(),
         })));
@@ -1513,6 +1621,7 @@ impl OriginAndExtra {
                 allocation: allocation.cast(),
             },
             metadata: key.ingredient_index().as_u32(),
+            _db: PhantomData,
         }
     }
 
@@ -1520,7 +1629,7 @@ impl OriginAndExtra {
     fn new_derived_with_kind<I>(
         input_outputs: I,
         kind: DerivedOriginKind,
-        extra: QueryRevisionsExtra,
+        extra: QueryRevisionsExtra<Db>,
     ) -> Self
     where
         I: ExactSizeIterator<Item = QueryEdge>,
@@ -1544,6 +1653,7 @@ impl OriginAndExtra {
             tag: OriginAndExtraTag::without_extra(QueryOriginTag::derived(kind, edge_layout)),
             payload: OriginAndExtraPayload { allocation },
             metadata,
+            _db: PhantomData,
         }
     }
 
@@ -1551,7 +1661,7 @@ impl OriginAndExtra {
     fn new_derived_with_extra(
         input_outputs: impl ExactSizeIterator<Item = QueryEdge>,
         kind: DerivedOriginKind,
-        extra: QueryRevisionsExtraInner,
+        extra: QueryRevisionsExtraInner<Db>,
     ) -> Self {
         // SAFETY: The returned allocation uses `QueryRevisionsExtraInner` as its header. The tag
         // records that extra data is present and records the returned edge layout.
@@ -1561,6 +1671,7 @@ impl OriginAndExtra {
             tag: OriginAndExtraTag::with_extra(QueryOriginTag::derived(kind, edge_layout)),
             payload: OriginAndExtraPayload { allocation },
             metadata,
+            _db: PhantomData,
         }
     }
 
@@ -1609,7 +1720,7 @@ impl OriginAndExtra {
         (QueryEdgeLayout::Packed, allocation, metadata)
     }
 
-    const fn extra(&self) -> Option<&QueryRevisionsExtraInner> {
+    const fn extra(&self) -> Option<&QueryRevisionsExtraInner<Db>> {
         match self.tag.layout() {
             OriginAndExtraLayout::WithExtra => {
                 // Every allocation with extra data puts that data first.
@@ -1617,7 +1728,7 @@ impl OriginAndExtra {
                 Some(unsafe {
                     self.payload
                         .allocation
-                        .cast::<QueryRevisionsExtraInner>()
+                        .cast::<QueryRevisionsExtraInner<Db>>()
                         .as_ref()
                 })
             }
@@ -1625,7 +1736,7 @@ impl OriginAndExtra {
         }
     }
 
-    const fn extra_mut(&mut self) -> Option<&mut QueryRevisionsExtraInner> {
+    const fn extra_mut(&mut self) -> Option<&mut QueryRevisionsExtraInner<Db>> {
         match self.tag.layout() {
             OriginAndExtraLayout::WithExtra => {
                 // Every allocation with extra data puts that data first.
@@ -1633,7 +1744,7 @@ impl OriginAndExtra {
                 Some(unsafe {
                     self.payload
                         .allocation
-                        .cast::<QueryRevisionsExtraInner>()
+                        .cast::<QueryRevisionsExtraInner<Db>>()
                         .as_mut()
                 })
             }
@@ -1641,7 +1752,7 @@ impl OriginAndExtra {
         }
     }
 
-    fn get_or_insert_extra(&mut self) -> &mut QueryRevisionsExtraInner {
+    fn get_or_insert_extra(&mut self) -> &mut QueryRevisionsExtraInner<Db> {
         if matches!(self.tag.layout(), OriginAndExtraLayout::WithoutExtra) {
             let extra = QueryRevisionsExtraInner::empty();
             let replacement = match self.origin() {
@@ -1696,7 +1807,7 @@ impl OriginAndExtra {
                         unsafe {
                             self.payload
                                 .allocation
-                                .cast::<AssignedOriginAndExtra>()
+                                .cast::<AssignedOriginAndExtra<Db>>()
                                 .as_ref()
                                 .index
                         }
@@ -1725,7 +1836,7 @@ impl OriginAndExtra {
                         }
                         (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Packed) => {
                             QueryEdges::packed(
-                                SliceWithHeader::<QueryRevisionsExtraInner, PackedQueryEdge>::slice(
+                                SliceWithHeader::<QueryRevisionsExtraInner<Db>, PackedQueryEdge>::slice(
                                     allocation, length,
                                 )
                                 .as_ref(),
@@ -1733,7 +1844,7 @@ impl OriginAndExtra {
                         }
                         (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Wide) => {
                             QueryEdges::wide(
-                                SliceWithHeader::<QueryRevisionsExtraInner, QueryEdge>::slice(
+                                SliceWithHeader::<QueryRevisionsExtraInner<Db>, QueryEdge>::slice(
                                     allocation, length,
                                 )
                                 .as_ref(),
@@ -1756,7 +1867,7 @@ impl OriginAndExtra {
         let memory = match (self.tag.layout(), tag.kind(), tag.layout()) {
             (OriginAndExtraLayout::WithoutExtra, QueryOriginKind::Assigned, _) => 0,
             (OriginAndExtraLayout::WithExtra, QueryOriginKind::Assigned, _) => {
-                std::mem::size_of::<AssignedOriginAndExtra>()
+                std::mem::size_of::<AssignedOriginAndExtra<Db>>()
             }
             (_, _, QueryEdgeLayout::Packed) => self.derived_allocation_size::<PackedQueryEdge>(),
             (_, _, QueryEdgeLayout::Wide) => self.derived_allocation_size::<QueryEdge>(),
@@ -1776,7 +1887,7 @@ impl OriginAndExtra {
         match self.tag.layout() {
             OriginAndExtraLayout::WithoutExtra => SliceWithHeader::<(), E>::layout(length).0.size(),
             OriginAndExtraLayout::WithExtra => {
-                SliceWithHeader::<QueryRevisionsExtraInner, E>::layout(length)
+                SliceWithHeader::<QueryRevisionsExtraInner<Db>, E>::layout(length)
                     .0
                     .size()
             }
@@ -1784,7 +1895,7 @@ impl OriginAndExtra {
     }
 }
 
-impl Drop for OriginAndExtra {
+impl<Db: Database> Drop for OriginAndExtra<Db> {
     fn drop(&mut self) {
         let tag = self.tag.origin();
         match (tag.kind(), self.tag.layout(), tag.layout()) {
@@ -1794,7 +1905,7 @@ impl Drop for OriginAndExtra {
                 let allocation = unsafe { self.payload.allocation };
                 // SAFETY: The allocation was created by `Box::into_raw` for this type.
                 drop(unsafe {
-                    Box::from_raw(allocation.cast::<AssignedOriginAndExtra>().as_ptr())
+                    Box::from_raw(allocation.cast::<AssignedOriginAndExtra<Db>>().as_ptr())
                 });
             }
             (QueryOriginKind::Derived | QueryOriginKind::DerivedUntracked, layout, edge_layout) => {
@@ -1813,12 +1924,12 @@ impl Drop for OriginAndExtra {
                             SliceWithHeader::<(), QueryEdge>::from_raw_parts(allocation, length),
                         ),
                         (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Packed) => drop(
-                            SliceWithHeader::<QueryRevisionsExtraInner, PackedQueryEdge>::from_raw_parts(
+                            SliceWithHeader::<QueryRevisionsExtraInner<Db>, PackedQueryEdge>::from_raw_parts(
                                 allocation, length,
                             ),
                         ),
                         (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Wide) => drop(
-                            SliceWithHeader::<QueryRevisionsExtraInner, QueryEdge>::from_raw_parts(
+                            SliceWithHeader::<QueryRevisionsExtraInner<Db>, QueryEdge>::from_raw_parts(
                                 allocation, length,
                             ),
                         ),
@@ -1829,10 +1940,10 @@ impl Drop for OriginAndExtra {
     }
 }
 
-impl std::fmt::Debug for OriginAndExtra {
+impl<Db: Database> std::fmt::Debug for OriginAndExtra<Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(extra) = self.extra() {
-            f.debug_struct("OriginAndExtra")
+            f.debug_struct("OriginAndExtra<Db>")
                 .field("origin", &self.origin())
                 .field("extra", extra)
                 .finish()
@@ -1928,8 +2039,8 @@ union OriginAndExtraPayload {
 }
 
 #[repr(C)]
-struct AssignedOriginAndExtra {
-    extra: QueryRevisionsExtraInner,
+struct AssignedOriginAndExtra<Db: Database> {
+    extra: QueryRevisionsExtraInner<Db>,
     index: Id,
 }
 
@@ -2454,14 +2565,14 @@ pub(crate) fn output_edges(
 /// is returned to represent its slot. The guard can be used to pop
 /// the query from the stack -- in the case of unwinding, the guard's
 /// destructor will also remove the query.
-pub(crate) struct ActiveQueryGuard<'me> {
-    local_state: &'me ZalsaLocal,
+pub(crate) struct ActiveQueryGuard<'me, Db: Database> {
+    local_state: &'me DbLocal<Db>,
     #[cfg(debug_assertions)]
     push_len: usize,
     pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
 }
 
-impl<'me> ActiveQueryGuard<'me> {
+impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     /// Runs `f` on the frame this guard pushed, which must still be on top of the stack.
     ///
     /// # Panics
@@ -2478,6 +2589,20 @@ impl<'me> ActiveQueryGuard<'me> {
             assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
             f(stack.last_mut().unwrap())
         })
+    }
+
+    /// How deep in the stack this guard's frame is: the key of what its query has accumulated, which waits outside the frame.
+    #[cfg(feature = "accumulator")]
+    #[inline(always)]
+    fn depth(&self) -> usize {
+        #[cfg(debug_assertions)]
+        {
+            self.push_len
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            self.local_state.with_query_stack(|stack| stack.len())
+        }
     }
 
     #[cfg(feature = "persistence")]
@@ -2497,7 +2622,7 @@ impl<'me> ActiveQueryGuard<'me> {
     }
 
     /// Append the given `outputs` to the query's output list.
-    pub(crate) fn seed_iteration(&self, previous: &QueryRevisions) {
+    pub(crate) fn seed_iteration(&self, previous: &QueryRevisions<Db>) {
         let durability = previous.durability;
         let changed_at = previous.changed_at;
         let edges = previous.origin().edges();
@@ -2511,7 +2636,7 @@ impl<'me> ActiveQueryGuard<'me> {
     }
 
     /// Record a read of the previous result before passing it to a cycle callback.
-    pub(crate) fn report_previous_result_read(&self, previous: &QueryRevisions) {
+    pub(crate) fn report_previous_result_read(&self, previous: &QueryRevisions<Db>) {
         self.with_frame_mut(|frame| frame.add_previous_result_read(previous))
     }
 
@@ -2524,7 +2649,7 @@ impl<'me> ActiveQueryGuard<'me> {
         self.with_frame_mut(ActiveQuery::take_cycle_heads)
     }
 
-    pub(crate) fn detach(self) -> DetachedQuery<'me> {
+    pub(crate) fn detach(self) -> DetachedQuery<'me, Db> {
         let input_outputs = self.with_frame_mut(ActiveQuery::detach_input_outputs);
         DetachedQuery {
             guard: self,
@@ -2533,13 +2658,17 @@ impl<'me> ActiveQueryGuard<'me> {
     }
 
     /// Invoked when the query has successfully completed execution.
-    fn complete(self, iteration: IterationStamp) -> CompletedQuery {
+    fn complete(self, iteration: IterationStamp) -> CompletedQuery<Db> {
         let query = self.local_state.with_query_stack_mut(|stack| {
-            stack.pop_into_revisions(
+            #[cfg(feature = "accumulator")]
+            let accumulated = self.local_state.take_staged(stack.len());
+            stack.pop_into_revisions::<Db>(
                 self.database_key_index,
                 iteration,
                 #[cfg(debug_assertions)]
                 self.push_len,
+                #[cfg(feature = "accumulator")]
+                accumulated,
             )
         });
         std::mem::forget(self);
@@ -2550,7 +2679,7 @@ impl<'me> ActiveQueryGuard<'me> {
     /// which summarizes the other queries that were accessed during this
     /// query's execution.
     #[inline]
-    pub(crate) fn pop(self, iteration: IterationStamp) -> CompletedQuery {
+    pub(crate) fn pop(self, iteration: IterationStamp) -> CompletedQuery<Db> {
         self.complete(iteration)
     }
 
@@ -2559,15 +2688,19 @@ impl<'me> ActiveQueryGuard<'me> {
         iteration: IterationStamp,
         detached_input_outputs: DetachedInputOutputs,
         force_extra: bool,
-    ) -> QueryCompletion {
+    ) -> QueryCompletion<Db> {
         let completion = self.local_state.with_query_stack_mut(move |stack| {
-            stack.pop_detached_completion(
+            #[cfg(feature = "accumulator")]
+            let accumulated = self.local_state.take_staged(stack.len());
+            stack.pop_detached_completion::<Db>(
                 self.database_key_index,
                 iteration,
                 detached_input_outputs,
                 force_extra,
                 #[cfg(debug_assertions)]
                 self.push_len,
+                #[cfg(feature = "accumulator")]
+                accumulated,
             )
         });
         std::mem::forget(self);
@@ -2575,12 +2708,12 @@ impl<'me> ActiveQueryGuard<'me> {
     }
 }
 
-pub(crate) struct DetachedQuery<'me> {
-    guard: ActiveQueryGuard<'me>,
+pub(crate) struct DetachedQuery<'me, Db: Database> {
+    guard: ActiveQueryGuard<'me, Db>,
     input_outputs: DetachedInputOutputs,
 }
 
-impl DetachedQuery<'_> {
+impl<Db: Database> DetachedQuery<'_, Db> {
     pub(crate) fn input_outputs(&self) -> &[QueryEdge] {
         self.input_outputs.input_outputs()
     }
@@ -2589,7 +2722,7 @@ impl DetachedQuery<'_> {
         self,
         iteration: IterationStamp,
         force_extra: bool,
-    ) -> QueryCompletion {
+    ) -> QueryCompletion<Db> {
         let Self {
             guard,
             input_outputs,
@@ -2598,11 +2731,11 @@ impl DetachedQuery<'_> {
     }
 }
 
-impl Drop for ActiveQueryGuard<'_> {
+impl<Db: Database> Drop for ActiveQueryGuard<'_, Db> {
     fn drop(&mut self) {
         // Drop user values after releasing the stack borrow.
         #[cfg(feature = "accumulator")]
-        let mut discarded = AccumulatedMap::default();
+        let _discarded = self.local_state.take_staged(self.depth());
         self.local_state
             .query_stack
             .borrow_mut()
@@ -2611,10 +2744,7 @@ impl Drop for ActiveQueryGuard<'_> {
                 #[cfg(debug_assertions)]
                 self.push_len,
             )
-            .clear(
-                #[cfg(feature = "accumulator")]
-                &mut discarded,
-            );
+            .clear();
     }
 }
 
@@ -2623,17 +2753,17 @@ pub(crate) mod persistence {
     #[cfg(test)]
     use super::QueryOriginRef;
     use super::{OriginAndExtra, QueryEdge, QueryEdges, QueryRevisions, QueryRevisionsExtra};
-    use crate::DatabaseKeyIndex;
     use crate::sync::atomic::{AtomicBool, Ordering};
+    use crate::{Database, DatabaseKeyIndex};
     use crate::{Durability, Revision};
 
-    impl OriginAndExtra {
+    impl<Db: Database> OriginAndExtra<Db> {
         /// The packed origin of a saved one. Only the references a saved origin has to sets that the state
         /// saved are given an edge each, and only after each has been validated: the edges are packed as
         /// they are given, and not collected before.
         fn new(
             origin: PersistentQueryOrigin,
-            extra: QueryRevisionsExtra,
+            extra: QueryRevisionsExtra<Db>,
         ) -> Result<Self, crate::DependencyRestoreError> {
             Ok(match origin {
                 PersistentQueryOrigin::Assigned(key) => match extra.0 {
@@ -3020,14 +3150,15 @@ pub(crate) mod persistence {
 
     /// A serialization view that separates the packed origin from optional revision data.
     #[derive(serde::Serialize)]
-    pub(crate) struct MappedQueryRevisions<'a> {
+    #[serde(bound = "")]
+    pub(crate) struct MappedQueryRevisions<'a, Db: Database> {
         changed_at: Revision,
         durability: Durability,
         #[serde(rename = "origin")]
         origin: PersistentQueryOrigin,
         #[serde(with = "verified_final")]
         verified_final: AtomicBool,
-        extra: Option<MappedQueryRevisionsExtra<'a>>,
+        extra: Option<MappedQueryRevisionsExtra<'a, Db>>,
         #[cfg(feature = "accumulator")]
         accumulated_inputs: bool,
         #[cfg(feature = "accumulator")]
@@ -3036,30 +3167,33 @@ pub(crate) mod persistence {
         #[cfg(feature = "accumulator")]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub(crate) contribution_snapshot:
-            Option<crate::function::contribution_snapshot::SnapshotForSave<'a>>,
+            Option<crate::function::contribution_snapshot::SnapshotForSave<'a, Db>>,
     }
 
     // Keep the field order and optional-field behavior of QueryRevisionsExtraInner.
     // This view carries save errors explicitly to accumulator payload encoding.
     #[derive(serde::Serialize)]
-    #[serde(rename = "QueryRevisionsExtraInner")]
-    struct MappedQueryRevisionsExtra<'a> {
+    #[serde(rename = "QueryRevisionsExtraInner", bound = "")]
+    struct MappedQueryRevisionsExtra<'a, Db: Database> {
+        #[serde(skip)]
+        _db: std::marker::PhantomData<fn() -> Db>,
         ownership: &'a Option<Box<crate::ownership::MemoOwnership>>,
         tracked_struct_ids: &'a thin_vec::ThinVec<(super::Identity, crate::Id)>,
         cycle_heads: &'a crate::cycle::CycleHeads,
         #[cfg(feature = "accumulator")]
         #[serde(
-            skip_serializing_if = "crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap::is_empty"
+            skip_serializing_if = "crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap::<Db>::is_empty"
         )]
-        accumulated: crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap<'a>,
+        accumulated:
+            crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap<'a, Db>,
     }
 
-    impl QueryRevisions {
+    impl<Db: Database> QueryRevisions<Db> {
         pub(crate) fn with_origin<'a>(
             &'a self,
             serialized_origin: PersistentQueryOrigin,
             _errors: Option<&'a crate::save::SaveContext>,
-        ) -> MappedQueryRevisions<'a> {
+        ) -> MappedQueryRevisions<'a, Db> {
             let QueryRevisions {
                 changed_at,
                 durability,
@@ -3103,6 +3237,7 @@ pub(crate) mod persistence {
                 extra: origin_and_extra
                     .extra()
                     .map(|extra| MappedQueryRevisionsExtra {
+                        _db: std::marker::PhantomData,
                         ownership: &extra.ownership,
                         tracked_struct_ids: &extra.tracked_struct_ids,
                         cycle_heads: &extra.cycle_heads,
@@ -3115,34 +3250,35 @@ pub(crate) mod persistence {
         }
     }
 
-    impl<'de> serde::Deserialize<'de> for QueryRevisions {
+    #[derive(serde::Deserialize)]
+    #[serde(bound = "")]
+    struct DeserializeQueryRevisions<Db: Database> {
+        changed_at: Revision,
+        durability: Durability,
+        #[serde(rename = "origin")]
+        origin: PersistentQueryOrigin,
+        #[serde(with = "verified_final")]
+        verified_final: AtomicBool,
+        extra: QueryRevisionsExtra<Db>,
+        #[cfg(feature = "accumulator")]
+        #[serde(default)]
+        accumulated_inputs: bool,
+        #[cfg(feature = "accumulator")]
+        #[serde(default)]
+        contributors: Option<std::sync::Arc<[QueryEdge]>>,
+        #[cfg(feature = "accumulator")]
+        #[serde(default)]
+        contribution_snapshot: Option<
+            std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>,
+        >,
+    }
+
+    impl<'de, Db: Database> serde::Deserialize<'de> for QueryRevisions<Db> {
         fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
         where
             D: serde::Deserializer<'de>,
         {
-            #[derive(serde::Deserialize)]
-            struct DeserializeQueryRevisions {
-                changed_at: Revision,
-                durability: Durability,
-                #[serde(rename = "origin")]
-                origin: PersistentQueryOrigin,
-                #[serde(with = "verified_final")]
-                verified_final: AtomicBool,
-                extra: QueryRevisionsExtra,
-                #[cfg(feature = "accumulator")]
-                #[serde(default)]
-                accumulated_inputs: bool,
-                #[cfg(feature = "accumulator")]
-                #[serde(default)]
-                contributors: Option<std::sync::Arc<[QueryEdge]>>,
-                #[cfg(feature = "accumulator")]
-                #[serde(default)]
-                contribution_snapshot: Option<
-                    std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>,
-                >,
-            }
-
-            let revisions = DeserializeQueryRevisions::deserialize(deserializer)?;
+            let revisions = DeserializeQueryRevisions::<Db>::deserialize(deserializer)?;
             #[cfg(feature = "accumulator")]
             let mut revisions = revisions;
 
@@ -3259,6 +3395,8 @@ impl ZalsaLocal {
 
 #[cfg(test)]
 mod tests {
+    type TestDb = crate::DatabaseImpl<crate::storage_layout::Empty>;
+
     use std::mem::size_of;
 
     use super::{
@@ -3355,7 +3493,7 @@ mod tests {
                 extra: (None, vec![], super::empty_cycle_heads()),
             };
             let bytes = rmp_serde::to_vec(&old).unwrap();
-            let restored: super::QueryRevisions = rmp_serde::from_slice(&bytes).unwrap();
+            let restored: super::QueryRevisions<TestDb> = rmp_serde::from_slice(&bytes).unwrap();
             assert!(restored.is_derived_untracked());
             assert_eq!(restored.changed_at, old.changed_at);
             #[cfg(feature = "accumulator")]
@@ -3372,7 +3510,7 @@ mod tests {
     fn layer_invalidation_preserves_cycle_finality_and_vice_versa() {
         use std::sync::atomic::Ordering::Relaxed;
 
-        let revisions = super::QueryRevisions::empty();
+        let revisions = super::QueryRevisions::<TestDb>::empty();
         assert!(revisions.verified_final(Relaxed));
         assert!(!revisions.out_of_date(Relaxed));
         revisions.set_out_of_date(true, Relaxed);
@@ -3390,7 +3528,7 @@ mod tests {
     #[test]
     #[cfg(not(shuttle))]
     fn active_query_ignores_popped_frames() {
-        let local = super::ZalsaLocal::new();
+        let local = super::DbLocal::<TestDb>::new();
         let outer = local.push_query(function_key(1, 0, 0));
         let inner = local.push_query(function_key(2, 0, 0));
         assert_eq!(
@@ -3412,7 +3550,7 @@ mod tests {
     fn reentrant_stack_access_checks_both_borrows() {
         use std::panic::catch_unwind;
 
-        let local = super::ZalsaLocal::new();
+        let local = super::DbLocal::<TestDb>::new();
         let frame = local.push_query(function_key(1, 0, 0));
         let revision = crate::Revision::start();
 
@@ -3438,7 +3576,8 @@ mod tests {
     fn query_origin_packs_edges_that_fit() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let other_input = QueryEdge::input(key(232, 10_842_123, 42));
-        let origin = OriginAndExtra::derived([input, other_input].into_iter(), Default::default());
+        let origin =
+            OriginAndExtra::<TestDb>::derived([input, other_input].into_iter(), Default::default());
         let QueryOriginRef::Derived(edges) = origin.origin() else {
             panic!("expected derived origin");
         };
@@ -3461,7 +3600,8 @@ mod tests {
     fn query_origin_spills_all_edges_if_it_contains_an_output() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let output = QueryEdge::output(key(232, 10_842_123, 42));
-        let origin = OriginAndExtra::derived([input, output].into_iter(), Default::default());
+        let origin =
+            OriginAndExtra::<TestDb>::derived([input, output].into_iter(), Default::default());
         let QueryOriginRef::Derived(edges) = origin.origin() else {
             panic!("expected derived origin");
         };
@@ -3482,7 +3622,7 @@ mod tests {
     #[test]
     fn query_origin_packs_largest_supported_generation() {
         let input = QueryEdge::input(key(231, 10_842_122, PackedQueryEdge::GENERATION_MASK));
-        let origin = OriginAndExtra::derived([input].into_iter(), Default::default());
+        let origin = OriginAndExtra::<TestDb>::derived([input].into_iter(), Default::default());
         let QueryOriginRef::Derived(edges) = origin.origin() else {
             panic!("expected derived origin");
         };
@@ -3495,7 +3635,8 @@ mod tests {
     fn query_origin_spills_all_edges_if_generation_does_not_fit() {
         let packed = QueryEdge::input(key(231, 10_842_122, 41));
         let wide = QueryEdge::input(key(232, 10_842_123, PackedQueryEdge::GENERATION_MASK + 1));
-        let origin = OriginAndExtra::derived([packed, wide].into_iter(), Default::default());
+        let origin =
+            OriginAndExtra::<TestDb>::derived([packed, wide].into_iter(), Default::default());
         let QueryOriginRef::Derived(edges) = origin.origin() else {
             panic!("expected derived origin");
         };
@@ -3508,7 +3649,7 @@ mod tests {
     #[test]
     fn query_origin_spills_if_ingredient_does_not_fit() {
         let wide = QueryEdge::input(key(PackedQueryEdge::INGREDIENT_MASK + 1, 10_842_122, 41));
-        let origin = OriginAndExtra::derived([wide].into_iter(), Default::default());
+        let origin = OriginAndExtra::<TestDb>::derived([wide].into_iter(), Default::default());
         let QueryOriginRef::Derived(edges) = origin.origin() else {
             panic!("expected derived origin");
         };
@@ -3524,7 +3665,7 @@ mod tests {
         let wide = QueryEdge::input(key(PackedQueryEdge::INGREDIENT_MASK + 1, 10_842_123, 42));
 
         for edge in [packed, wide] {
-            let mut extra = QueryRevisionsExtraInner::empty();
+            let mut extra = QueryRevisionsExtraInner::<TestDb>::empty();
             extra.cycle_converged = true;
             let mut origin = OriginAndExtra::derived_untracked(
                 [edge].into_iter(),
@@ -3541,7 +3682,7 @@ mod tests {
             assert!(edges.iter().next().is_none());
             assert_eq!(
                 origin.allocation_size(),
-                SliceWithHeader::<QueryRevisionsExtraInner, PackedQueryEdge>::layout(0)
+                SliceWithHeader::<QueryRevisionsExtraInner<TestDb>, PackedQueryEdge>::layout(0)
                     .0
                     .size()
             );
@@ -3554,13 +3695,13 @@ mod tests {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let other_input = QueryEdge::input(key(232, 10_842_123, 42));
         let mut origin =
-            OriginAndExtra::derived([input, other_input].into_iter(), Default::default());
+            OriginAndExtra::<TestDb>::derived([input, other_input].into_iter(), Default::default());
 
         origin.get_or_insert_extra().cycle_converged = true;
 
         assert_eq!(
             origin.allocation_size(),
-            SliceWithHeader::<QueryRevisionsExtraInner, PackedQueryEdge>::layout(2)
+            SliceWithHeader::<QueryRevisionsExtraInner<TestDb>, PackedQueryEdge>::layout(2)
                 .0
                 .size()
         );
@@ -3578,7 +3719,10 @@ mod tests {
         let mut extra = QueryRevisionsExtraInner::empty();
         extra.cycle_converged = true;
 
-        let origin = OriginAndExtra::derived([input].into_iter(), QueryRevisionsExtra(Some(extra)));
+        let origin = OriginAndExtra::<TestDb>::derived(
+            [input].into_iter(),
+            QueryRevisionsExtra(Some(extra)),
+        );
 
         assert!(origin.extra().unwrap().cycle_converged);
         assert_eq!(
@@ -3587,7 +3731,7 @@ mod tests {
         );
         assert_eq!(
             origin.allocation_size(),
-            SliceWithHeader::<QueryRevisionsExtraInner, PackedQueryEdge>::layout(1)
+            SliceWithHeader::<QueryRevisionsExtraInner<TestDb>, PackedQueryEdge>::layout(1)
                 .0
                 .size()
         );
@@ -3597,7 +3741,7 @@ mod tests {
     #[test]
     fn stored_wide_origin_builds_directly_with_extra() {
         let input = QueryEdge::input(key(PackedQueryEdge::INGREDIENT_MASK + 1, 10_842_122, 41));
-        let origin = OriginAndExtra::derived(
+        let origin = OriginAndExtra::<TestDb>::derived(
             [input].into_iter(),
             QueryRevisionsExtra(Some(QueryRevisionsExtraInner::empty())),
         );
@@ -3608,7 +3752,7 @@ mod tests {
         );
         assert_eq!(
             origin.allocation_size(),
-            SliceWithHeader::<QueryRevisionsExtraInner, QueryEdge>::layout(1)
+            SliceWithHeader::<QueryRevisionsExtraInner<TestDb>, QueryEdge>::layout(1)
                 .0
                 .size()
         );
@@ -3618,12 +3762,12 @@ mod tests {
     #[test]
     fn assigned_origin_with_extra_keeps_the_key() {
         let key = key(231, 10_842_122, 41);
-        let mut origin = OriginAndExtra::assigned(key);
+        let mut origin = OriginAndExtra::<TestDb>::assigned(key);
         origin.get_or_insert_extra().cycle_converged = true;
 
         assert_eq!(
             origin.allocation_size(),
-            size_of::<AssignedOriginAndExtra>()
+            size_of::<AssignedOriginAndExtra<TestDb>>()
         );
         assert!(origin.extra().unwrap().cycle_converged);
         let QueryOriginRef::Assigned(stored_key) = origin.origin() else {
@@ -3764,13 +3908,13 @@ mod tests {
     // under callgrind with `--toggle-collect='*timed_*'`, one variant to a run: `EDGE_VARIANT=drain EDGE_COUNT=16`.
     #[inline(never)]
     fn timed_drain(edges: &mut Vec<QueryEdge>) {
-        let origin = OriginAndExtra::derived(edges.drain(..), Default::default());
+        let origin = OriginAndExtra::<TestDb>::derived(edges.drain(..), Default::default());
         std::hint::black_box(&origin);
     }
 
     #[inline(never)]
     fn timed_slice(edges: &mut Vec<QueryEdge>) {
-        let origin = OriginAndExtra::derived(edges.iter().copied(), Default::default());
+        let origin = OriginAndExtra::<TestDb>::derived(edges.iter().copied(), Default::default());
         std::hint::black_box(&origin);
         edges.clear();
     }

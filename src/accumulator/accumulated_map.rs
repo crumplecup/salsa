@@ -1,79 +1,180 @@
 use std::ops;
 
-use rustc_hash::FxBuildHasher;
-
+#[cfg(feature = "persistence")]
 use crate::IngredientIndex;
-use crate::accumulator::accumulated::Accumulated;
-use crate::accumulator::{Accumulator, AccumulatorReadError, AnyAccumulated};
+use crate::accumulated_cells::AccumulatedCells;
+#[cfg(feature = "persistence")]
+use crate::accumulator::accumulated::AccCell;
+use crate::accumulator::{Accumulator, AccumulatorReadError, JarImpl};
+use crate::storage_layout::{HasJars, Jars};
 use crate::sync::atomic::{AtomicBool, Ordering};
+use crate::zalsa::StoresJar;
 
-#[derive(Default)]
-pub struct AccumulatedMap {
-    map: hashbrown::HashMap<IngredientIndex, Box<dyn AnyAccumulated>, FxBuildHasher>,
+/// What a memo holds of the values its query accumulated: the cells of the database, in the shape of its jars, and (after a restore)
+/// the bytes of the cells that have not been read, which are decoded into their cell when the accumulator that reads them says its type.
+pub struct AccumulatedMap<Db: HasJars> {
+    cells: <<Db as HasJars>::Jars as Jars<Db>>::Accumulated,
+    #[cfg(feature = "persistence")]
+    saved: Vec<Saved>,
 }
 
-impl std::fmt::Debug for AccumulatedMap {
+impl<Db: HasJars> Default for AccumulatedMap<Db> {
+    fn default() -> Self {
+        Self {
+            cells: Default::default(),
+            #[cfg(feature = "persistence")]
+            saved: Vec::new(),
+        }
+    }
+}
+
+impl<Db: HasJars> std::fmt::Debug for AccumulatedMap<Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AccumulatedMap")
-            .field("map", &self.map.keys())
+            .field("empty", &self.is_empty())
             .finish()
     }
 }
 
-impl AccumulatedMap {
-    pub fn accumulate<A: Accumulator>(&mut self, index: IngredientIndex, value: A) {
-        self.map
-            .entry(index)
-            .or_insert_with(|| <Box<Accumulated<A>>>::default())
-            .accumulate(value);
-    }
-
-    #[track_caller]
-    pub fn extend_with_accumulated<'slf, A: Accumulator>(
-        &'slf self,
-        index: IngredientIndex,
-        output: &mut Vec<&'slf A>,
-    ) -> Result<(), AccumulatorReadError> {
-        let Some(a) = self.map.get(&index) else {
-            return Ok(());
-        };
-
-        a.values::<A>()?.extend_with_accumulated(output);
-        Ok(())
-    }
-
+impl<Db: HasJars> AccumulatedMap<Db> {
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        #[cfg(feature = "persistence")]
+        if !self.saved.is_empty() {
+            return false;
+        }
+        self.cells.is_empty()
     }
 
     #[cfg(feature = "persistence")]
     pub(crate) fn is_persistable(&self) -> bool {
-        self.map.values().all(|values| values.is_persistable())
+        self.cells.is_persistable()
+    }
+
+    pub fn clear(&mut self) {
+        self.cells.clear();
+        #[cfg(feature = "persistence")]
+        self.saved.clear();
+    }
+
+    pub fn allocation_size(&self) -> usize {
+        #[cfg(feature = "persistence")]
+        let saved = self.saved.capacity() * std::mem::size_of::<Saved>()
+            + self
+                .saved
+                .iter()
+                .map(|saved| saved.bytes.len())
+                .sum::<usize>();
+        #[cfg(not(feature = "persistence"))]
+        let saved = 0;
+        self.cells.allocation_size() + saved
+    }
+}
+
+impl<Db: HasJars> AccumulatedMap<Db> {
+    /// Adds a value to the cell of the accumulator `A`, which is reached through the jar that the database has it in.
+    pub fn accumulate<A: Accumulator>(&mut self, value: A)
+    where
+        Db: StoresJar<JarImpl<A>>,
+    {
+        <Db as StoresJar<JarImpl<A>>>::accumulated_in_mut(&mut self.cells)
+            .push(<Db as StoresJar<JarImpl<A>>>::FIRST, value);
+    }
+
+    /// The values of the accumulator `A`, after the ones in `output`.
+    #[track_caller]
+    pub fn extend_with_accumulated<'slf, A: Accumulator>(
+        &'slf self,
+        output: &mut Vec<&'slf A>,
+    ) -> Result<(), AccumulatorReadError>
+    where
+        Db: StoresJar<JarImpl<A>>,
+    {
+        let cell = <Db as StoresJar<JarImpl<A>>>::accumulated_in(&self.cells);
+        if let Some(accumulated) = cell.get() {
+            accumulated.extend_with_accumulated(output);
+            return Ok(());
+        }
+        #[cfg(feature = "persistence")]
+        if let Some(saved) = self
+            .saved
+            .iter()
+            .find(|saved| saved.index == <Db as StoresJar<JarImpl<A>>>::FIRST)
+        {
+            saved.decode(cell)?.extend_with_accumulated(output);
+        }
+        Ok(())
     }
 
     #[cfg(feature = "persistence")]
     pub(crate) fn for_save<'a>(
         &'a self,
         errors: Option<&'a crate::save::SaveContext>,
-    ) -> persistence::SerializeAccumulatedMap<'a> {
+    ) -> persistence::SerializeAccumulatedMap<'a, Db> {
         persistence::SerializeAccumulatedMap(self, errors)
     }
+}
 
-    pub fn clear(&mut self) {
-        self.map.clear()
+/// The bytes of the values of an accumulator that a restore found in a memo and nothing has read yet.
+#[cfg(feature = "persistence")]
+pub struct Saved {
+    pub(crate) index: IngredientIndex,
+    bytes: Box<[u8]>,
+    // Serialize fallible initialization, without caching failures or decoding
+    // the same payload more than once when readers race.
+    decode_lock: parking_lot::Mutex<()>,
+}
+
+/// An accumulator's values that could not be encoded.
+#[cfg(feature = "persistence")]
+pub struct EncodeFailure {
+    pub(crate) accumulator: &'static str,
+    pub(crate) source: rmp_serde::encode::Error,
+}
+
+#[cfg(feature = "persistence")]
+impl Saved {
+    fn new(index: IngredientIndex, bytes: Box<[u8]>) -> Self {
+        Self {
+            index,
+            bytes,
+            decode_lock: parking_lot::Mutex::new(()),
+        }
     }
 
-    pub fn allocation_size(&self) -> usize {
-        self.map.allocation_size()
+    /// The values the bytes say, decoded into `cell` the first time and found there after.
+    #[track_caller]
+    fn decode<'a, A: Accumulator>(
+        &self,
+        cell: &'a AccCell<A>,
+    ) -> Result<&'a crate::accumulator::accumulated::Accumulated<A>, AccumulatorReadError> {
+        if let Some(decoded) = cell.get() {
+            return Ok(decoded);
+        }
+        let _guard = self.decode_lock.lock();
+        if let Some(decoded) = cell.get() {
+            return Ok(decoded);
+        }
+        let Some(codec) = A::CODEC else {
+            return Err(AccumulatorReadError::missing_codec(A::DEBUG_NAME));
+        };
+        // Call tracked constructors directly: a map_err closure or
+        // function pointer would stop caller propagation here.
+        let values = match codec.decode(&self.bytes) {
+            Ok(values) => values,
+            Err(source) => {
+                return Err(AccumulatorReadError::decode(A::DEBUG_NAME, source));
+            }
+        };
+        Ok(cell.decoded(self.index, values))
     }
 }
 
 #[cfg(feature = "persistence")]
 pub(crate) mod persistence {
     use super::*;
-    use crate::accumulator::accumulated::persistence::SavedAccumulated;
     use serde::de::{self, MapAccess, Visitor};
     use serde::ser::SerializeMap;
+    use std::marker::PhantomData;
 
     struct Bytes<B>(B);
 
@@ -112,75 +213,76 @@ pub(crate) mod persistence {
         }
     }
 
-    impl serde::Serialize for AccumulatedMap {
+    impl<Db: HasJars> serde::Serialize for AccumulatedMap<Db> {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             self.for_save(None).serialize(serializer)
         }
     }
 
-    pub(crate) struct SerializeAccumulatedMap<'a>(
-        pub(super) &'a AccumulatedMap,
+    pub(crate) struct SerializeAccumulatedMap<'a, Db: HasJars>(
+        pub(super) &'a AccumulatedMap<Db>,
         pub(super) Option<&'a crate::save::SaveContext>,
     );
 
-    impl SerializeAccumulatedMap<'_> {
+    impl<Db: HasJars> SerializeAccumulatedMap<'_, Db> {
         pub(crate) fn is_empty(&self) -> bool {
             self.0.is_empty()
         }
     }
 
-    impl serde::Serialize for SerializeAccumulatedMap<'_> {
+    impl<Db: HasJars> serde::Serialize for SerializeAccumulatedMap<'_, Db> {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            // Stable ordering also lets an unread, restored map retain its encoding.
-            let mut entries: Vec<_> = self
-                .0
-                .map
-                .iter()
-                .filter(|(_, values)| values.is_persistable())
-                .collect();
-            entries.sort_unstable_by_key(|(index, _)| **index);
-            let mut map = serializer.serialize_map(Some(entries.len()))?;
-            for (index, values) in entries {
-                let bytes = values.encoded().map_err(|source| {
+            let mut entries = Vec::new();
+            self.0
+                .cells
+                .save(&self.0.saved, &mut entries)
+                .map_err(|failure| {
                     crate::save::encode_error(
                         self.1,
                         crate::SaveErrorKind::Accumulator {
-                            accumulator: values.debug_name(),
+                            accumulator: failure.accumulator,
                         },
-                        source,
+                        failure.source,
                     )
                 })?;
-                map.serialize_entry(index, &Bytes(bytes))?;
+            entries.extend(
+                self.0
+                    .saved
+                    .iter()
+                    .map(|saved| (saved.index, std::borrow::Cow::Borrowed(&saved.bytes[..]))),
+            );
+            // Stable ordering also lets an unread, restored map retain its encoding.
+            entries.sort_unstable_by_key(|(index, _)| *index);
+            let mut map = serializer.serialize_map(Some(entries.len()))?;
+            for (index, bytes) in entries {
+                map.serialize_entry(&index, &Bytes(bytes))?;
             }
             map.end()
         }
     }
 
-    impl<'de> serde::Deserialize<'de> for AccumulatedMap {
+    impl<'de, Db: HasJars> serde::Deserialize<'de> for AccumulatedMap<Db> {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct MapVisitor;
-            impl<'de> Visitor<'de> for MapVisitor {
-                type Value = AccumulatedMap;
+            struct MapVisitor<Db>(PhantomData<fn() -> Db>);
+            impl<'de, Db: HasJars> Visitor<'de> for MapVisitor<Db> {
+                type Value = AccumulatedMap<Db>;
                 fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                     f.write_str("accumulator payloads by ingredient")
                 }
                 fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-                    let mut result = AccumulatedMap::default();
+                    let mut result = AccumulatedMap::<Db>::default();
                     while let Some((index, Bytes(bytes))) =
                         map.next_entry::<IngredientIndex, Bytes<Box<[u8]>>>()?
                     {
-                        if result
-                            .map
-                            .insert(index, Box::new(SavedAccumulated::new(bytes)))
-                            .is_some()
-                        {
+                        if result.saved.iter().any(|saved| saved.index == index) {
                             return Err(de::Error::custom("duplicate accumulator ingredient"));
                         }
+                        result.saved.push(Saved::new(index, bytes));
                     }
                     Ok(result)
                 }
             }
-            deserializer.deserialize_map(MapVisitor)
+            deserializer.deserialize_map(MapVisitor(PhantomData))
         }
     }
 }

@@ -80,7 +80,7 @@ where
     #[allow(clippy::too_many_arguments)]
     fn specify_with(
         self,
-        zalsa_local: &'db crate::zalsa_local::ZalsaLocal,
+        zalsa_local: &'db crate::zalsa_local::DbLocal<C::DbView>,
         key: Id,
         value: C::Output<'db>,
         (active_query_key, current_deps, cycle_heads): (DatabaseKeyIndex, Stamp, CycleHeads),
@@ -225,7 +225,7 @@ pub(super) fn validate_specified_value<Db: Database>(
     zalsa: &Zalsa<Db>,
     executor: DatabaseKeyIndex,
     database_key_index: DatabaseKeyIndex,
-    memo: Option<ErasedMemo<'_>>,
+    memo: Option<ErasedMemo<'_, Db>>,
 ) {
     let Some(memo) = memo else {
         return;

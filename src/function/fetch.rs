@@ -7,7 +7,7 @@ use crate::function::{IngredientImpl, Reentrancy};
 use crate::ingredient_cache::Bound;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
-use crate::zalsa_local::ZalsaLocal;
+use crate::zalsa_local::{DbLocal, ZalsaLocal};
 use crate::{Cancelled, Id};
 
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
@@ -21,7 +21,7 @@ where
     pub fn fetch(
         self,
         db: &'db C::DbView,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &'db DbLocal<C::DbView>,
         id: Id,
     ) -> &'db C::Output<'db> {
         self.zalsa().unwind_if_revision_cancelled(zalsa_local);
@@ -43,7 +43,7 @@ where
     pub fn fetch_in(
         self,
         db: &'db C::DbView,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &'db DbLocal<C::DbView>,
         id: Id,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     ) -> &'db C::Output<'db> {
@@ -65,7 +65,7 @@ where
     fn read_slot(
         self,
         db: &'db C::DbView,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &'db DbLocal<C::DbView>,
         id: Id,
         slot: TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> &'db C::Output<'db> {
@@ -155,7 +155,7 @@ where
     pub(super) fn refresh_accumulated_memo<'db>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &'db DbLocal<C::DbView>,
         id: Id,
     ) -> &'db Memo<C> {
         Self::refresh_memo_for::<false>(bound, db, zalsa_local, id)
@@ -166,7 +166,7 @@ where
     fn refresh_memo_for<'db, const NEEDS_VALUE: bool>(
         this: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &'db DbLocal<C::DbView>,
         id: Id,
     ) -> &'db Memo<C> {
         // Resolve the table once, but reload the pointer after acquiring the claim.
@@ -245,7 +245,7 @@ where
     fn refresh_memo_cold<const NEEDS_VALUE: bool>(
         self,
         db: &'db C::DbView,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &'db DbLocal<C::DbView>,
         id: Id,
     ) -> &'db Memo<C> {
         // Found again, here: a hit is not given the slot, so it is never kept in memory for a miss that may not come.
@@ -266,7 +266,7 @@ where
 
     fn fetch_cold<const NEEDS_VALUE: bool>(
         self,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
         id: Id,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
@@ -331,7 +331,7 @@ where
     #[inline(never)]
     fn fetch_cold_cycle(
         self,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
         id: Id,
         database_key_index: crate::cycle::FunctionKey,

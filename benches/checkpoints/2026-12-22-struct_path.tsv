@@ -51,3 +51,7 @@ persistence-save_segments-test-erased-codec	instr_total	117203156
 persistence-save_segments-test-generic-codec	instr_total	116627707
 persistence-bench-text-bytes-erased-codec	text	3620626
 persistence-bench-text-bytes-generic-codec	text	3576478
+accumulated-cells-before-69fa9f9f	tracked_fetch	237.0
+accumulated-cells-before-69fa9f9f	rerun	2927.2
+accumulated-cells	tracked_fetch	240.0
+accumulated-cells	rerun	2899.6

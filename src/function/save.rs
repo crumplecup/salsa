@@ -61,7 +61,7 @@ pub(super) struct Looking<'a, Db: Database> {
     counts: [u64; 3],
     keys: Vec<String>,
     names: Vec<u64>,
-    headers: Vec<&'a MemoHeader>,
+    headers: Vec<&'a MemoHeader<Db>>,
     clean: Vec<bool>,
     explain: bool,
     shown: u32,
@@ -146,7 +146,12 @@ impl<'a, Db: Database> Looking<'a, Db> {
 
     /// Looks at the memo of `entry`, whose header is `header`: flattens the dependencies it is saved with, unless its bytes are as the
     /// state had them.
-    pub(super) fn look(&mut self, entry: DatabaseKeyIndex, header: &'a MemoHeader, facts: Facts) {
+    pub(super) fn look(
+        &mut self,
+        entry: DatabaseKeyIndex,
+        header: &'a MemoHeader<Db>,
+        facts: Facts,
+    ) {
         let zalsa = self.zalsa;
         let keeping = self.keeping;
         self.count += 1;
@@ -565,7 +570,7 @@ impl Writer {
         zalsa: &Zalsa<Db>,
         reader: &MemoReader<'_, Db>,
         flattener: &mut EdgeFlattener,
-        header: &MemoHeader,
+        header: &MemoHeader<Db>,
         clean: bool,
     ) -> PersistentQueryOrigin {
         // A memo as the last state had it is written with the numbers of the sets it refers to, which are what its
@@ -681,8 +686,8 @@ pub(super) struct VariantParts {
 /// The parts of a kept result that are `read` and its header, and do not depend on its value or the query's type.
 pub(super) fn variant_parts<Db: Database>(
     zalsa: &Zalsa<Db>,
-    read: &crate::variants::Read,
-    header: &MemoHeader,
+    read: &crate::variants::Read<Db>,
+    header: &MemoHeader<Db>,
 ) -> VariantParts {
     let said: Vec<(u32, u64, u64)> = read
         .values()
@@ -819,19 +824,19 @@ pub(super) fn write_held<M: serde::ser::SerializeMap>(
 }
 
 /// A kept memo as writing the kept results sees it: its header, and its encoding as it is saved.
-pub(super) trait VariantMemo<Db: Database>: super::delete::Headed {
+pub(super) trait VariantMemo<Db: Database>: super::delete::Headed<Db = Db> {
     fn encode(
         &self,
         zalsa: &Zalsa<Db>,
         errors: Option<&crate::save::SaveContext>,
-        read: &crate::variants::Read,
+        read: &crate::variants::Read<Db>,
         parts: VariantParts,
     ) -> Result<Vec<u8>, rmp_serde::encode::Error>;
 }
 
 /// One kept result as it is written: what it read and its memo if it is in memory, and the bytes it has saved, which are made when it has none.
-pub(super) struct KeptRef<'a, V> {
-    pub(super) held: Option<(&'a crate::variants::Read, &'a V)>,
+pub(super) struct KeptRef<'a, Db: Database, V> {
+    pub(super) held: Option<(&'a crate::variants::Read<Db>, &'a V)>,
     pub(super) saved: &'a mut Option<Arc<[u8]>>,
     pub(super) idle_since: Option<u64>,
 }
@@ -852,7 +857,7 @@ pub(super) fn write_kept<M: serde::ser::SerializeMap, Db: Database, V: VariantMe
     errors: Option<&crate::save::SaveContext>,
     name: &'static str,
     zalsa: &Zalsa<Db>,
-    kept: &mut [(crate::Id, Vec<KeptRef<'_, V>>)],
+    kept: &mut [(crate::Id, Vec<KeptRef<'_, Db, V>>)],
 ) -> Result<u64, M::Error> {
     kept.sort_unstable_by_key(|(id, _)| id.as_bits());
     let mut native_only_variants = 0u64;
