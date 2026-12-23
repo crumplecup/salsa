@@ -1,5 +1,4 @@
 //! Tests that code using the builder's durability methods compiles.
-
 use salsa::Durability;
 use test_log::test;
 
@@ -15,7 +14,6 @@ impl salsa::Database for TestDb {}
 struct MyInput {
     #[returns(copy)]
     required_field: bool,
-
     #[default]
     #[returns(copy)]
     optional_field: usize,
@@ -24,24 +22,26 @@ struct MyInput {
 #[test]
 fn required_field_durability() {
     let db = TestDb::default();
-
-    let input = MyInput::builder(true)
-        .required_field_durability(Durability::HIGH)
-        .new(&db);
-
-    assert!(input.required_field(&db));
-    assert_eq!(input.optional_field(&db), 0);
+    salsa::with_session(&db, |session| {
+        let input = MyInput::builder(true)
+            .required_field_durability(Durability::HIGH)
+            .new_in(session);
+        assert!(MyInput::required_field_in(input, session));
+        assert_eq!(MyInput::optional_field_in(input, session), 0);
+    })
+    .unwrap();
 }
 
 #[test]
 fn optional_field_durability() {
     let db = TestDb::default();
-
-    let input = MyInput::builder(true)
-        .optional_field(20)
-        .optional_field_durability(Durability::HIGH)
-        .new(&db);
-
-    assert!(input.required_field(&db));
-    assert_eq!(input.optional_field(&db), 20);
+    salsa::with_session(&db, |session| {
+        let input = MyInput::builder(true)
+            .optional_field(20)
+            .optional_field_durability(Durability::HIGH)
+            .new_in(session);
+        assert!(MyInput::required_field_in(input, session));
+        assert_eq!(MyInput::optional_field_in(input, session), 20);
+    })
+    .unwrap();
 }

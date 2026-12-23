@@ -1294,3 +1294,13 @@ handle). Added `Input::new_in(session, ..)` (the session form of the constructor
 Batch 1 (ported): `tracked_fn_on_input`, `tracked_fn_on_interned`, `tracked_fn_on_tracked`, `tracked_fn_constant` (the
 `tracked_custom_db` fn was a duplicate of `tracked_fn`: merged), `tracked_fn_return_ref`, `input_default`, `mutate_in_place`,
 `input_setter_preserves_durability`, `session_names_with_trailing_underscore`.
+
+Batch 2 (ported): `input_field_durability`, `tracked_fn_high_durability_dependency`, `tracked_fn_no_eq` (Query form), `durability`
+(db form, session entry `run`).
+
+**Design gap found while porting.** The Query form takes the query and at most one `Branded` struct, and there is no `in_query` for a
+query whose several arguments are interned. So a multi-argument query stays in the `db` form, and a body that calls another query
+(`add(db, a, b)`) is calling the same free fn that is the plain door from outside. Callers from outside can all go to
+`with_session` + `in_session` now (they intern the arguments in the session); the free fn itself cannot be deleted until a query body
+can call a multi-argument query without a `&Db` (an `in_query` that interns its arguments, or a query form for several keys).
+That is the decision to make before the doors are removed from the macros.
