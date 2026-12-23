@@ -37,14 +37,17 @@ struct Graph {
 }
 
 impl Graph {
-    fn find_node(
+    fn find_node<'s, 'b>(
         &self,
-        db: &impl Needs,
+        session: &salsa::Session<'s, 'b, EventLoggerDatabase>,
         name: &str,
     ) -> Option<salsa::Detached<Node<'static>, EventLoggerDatabase>> {
         self.nodes
             .iter()
-            .find(|node| node.to_db(db).name(db) == name)
+            .find(|node| {
+                let node = session.slotted(session.attach::<Node<'static>>(**node).unwrap());
+                Node::name_in(node, session) == name
+            })
             .copied()
     }
 }
@@ -78,13 +81,23 @@ struct GraphInput {
 }
 
 #[salsa::tracked(returns(ref))]
-fn create_graph(db: &impl Needs, input: GraphInput) -> Graph {
-    if input.simple(db) {
-        let a = Node::new(db, "a".to_string(), vec![], input);
-        let b = Node::new(db, "b".to_string(), vec![Edge { to: 0, cost: 20 }], input);
-        let c = Node::new(db, "c".to_string(), vec![Edge { to: 1, cost: 2 }], input);
+fn create_graph<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, GraphInput>,
+) -> Graph {
+    let simple = GraphInput::simple_in(query.slotted(input), query);
+    let input = query.detach(input).to_db(query.db());
+    if simple {
+        let a = Node::new_in(query, "a".to_string(), vec![], input);
+        let b = Node::new_in(
+            query,
+            "b".to_string(),
+            vec![Edge { to: 0, cost: 20 }],
+            input,
+        );
+        let c = Node::new_in(query, "c".to_string(), vec![Edge { to: 1, cost: 2 }], input);
 
-        keep(db, [a, b, c])
+        keep(query, [a, b, c])
     } else {
         // ```
         // flowchart TD
@@ -99,42 +112,55 @@ fn create_graph(db: &impl Needs, input: GraphInput) -> Graph {
         // D -- 4 --> A
         // D -- 4 --> B
         // ```
-        let a = Node::new(db, "a".to_string(), vec![], input);
-        let b = Node::new(db, "b".to_string(), vec![Edge { to: 3, cost: 20 }], input);
-        let c = Node::new(db, "c".to_string(), vec![Edge { to: 3, cost: 4 }], input);
-        let d = Node::new(
-            db,
+        let a = Node::new_in(query, "a".to_string(), vec![], input);
+        let b = Node::new_in(
+            query,
+            "b".to_string(),
+            vec![Edge { to: 3, cost: 20 }],
+            input,
+        );
+        let c = Node::new_in(query, "c".to_string(), vec![Edge { to: 3, cost: 4 }], input);
+        let d = Node::new_in(
+            query,
             "d".to_string(),
             vec![Edge { to: 0, cost: 4 }, Edge { to: 1, cost: 4 }],
             input,
         );
 
-        keep(db, [a, b, c, d])
+        keep(query, [a, b, c, d])
     }
 }
 
-fn keep<const N: usize>(db: &impl Needs, nodes: [Node<'_>; N]) -> Graph {
-    salsa::with_query(db, |query| Graph {
+fn keep<'db, 'b, const N: usize>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    nodes: [salsa::Made<'db, 'b, Node<'db>>; N],
+) -> Graph {
+    Graph {
         nodes: nodes
             .into_iter()
-            .map(|node| query.detach(query.adopt(node).unwrap()))
+            .map(|node| query.detach(node.slotted().key()))
             .collect(),
-    })
-    .unwrap()
+    }
 }
 
 /// Computes the minimum cost from the node with offset `0` to the given node.
 #[salsa::tracked(returns(copy), cycle_initial=max_initial)]
-fn cost_to_start<'db>(db: &'db impl Needs, node: Node<'db>) -> usize {
+fn cost_to_start<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node<'db>>,
+) -> usize {
+    let node = query.slotted(node);
     let mut min_cost = usize::MAX;
-    let graph = create_graph(db, node.graph(db));
+    let graph_input = Node::graph_in(node, query);
+    let graph = create_graph::in_query(query, query.adopt(graph_input).unwrap());
 
-    for edge in node.edges(db) {
+    for edge in Node::edges_in(node, query) {
         if edge.to == 0 {
             min_cost = min_cost.min(edge.cost);
         }
 
-        let edge_cost_to_start = cost_to_start(db, graph.nodes[edge.to].to_db(db));
+        let next = query.attach::<Node<'static>>(graph.nodes[edge.to]).unwrap();
+        let edge_cost_to_start = *cost_to_start::in_query(query, next);
 
         // We hit a cycle, never take this edge because it will always be more expensive than
         // any other edge
@@ -163,24 +189,33 @@ fn max_initial(
 fn main() {
     let mut db = EventLoggerDatabase::default();
 
-    let input = GraphInput::new(&db, false, 0);
-    let graph = create_graph(&db, input);
-    let c = graph.find_node(&db, "c").unwrap();
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(GraphInput::new_in(session, false, 0).key())
+            .to_db(&db)
+    })
+    .unwrap();
+
+    // The graph, and the cost from `c` to the start, as of the revision that is current.
+    let cost_of_c = |db: &EventLoggerDatabase| {
+        salsa::with_session(db, |session| {
+            let graph = create_graph::in_session(session, session.adopt(input).unwrap());
+            let c = graph.find_node(session, "c").unwrap();
+            cost_to_start::in_session(session, session.attach::<Node<'static>>(c).unwrap())
+        })
+        .unwrap()
+    };
 
     // Query the cost from `c` to `a`.
     // There's a cycle between `b` and `d`, where `d` becomes the cycle head and `b` is a provisional, non finalized result.
-    assert_eq!(cost_to_start(&db, c.to_db(&db)), 8);
+    assert_eq!(cost_of_c(&db), 8);
 
     // Change the graph, this will remove `d`, leaving `b` pointing to a cycle head that's now collected.
     // Querying the cost from `c` to `a` should try to verify the result of `b` and it is important
     // that `b` doesn't try to dereference the cycle head (because its memo is now stored on a tracked
     // struct that has been freed).
     input.set_simple(&mut db).to(true);
-
-    let graph = create_graph(&db, input);
-    let c = graph.find_node(&db, "c").unwrap();
-
-    assert_eq!(cost_to_start(&db, c.to_db(&db)), 22);
+    assert_eq!(cost_of_c(&db), 22);
 
     db.assert_logs(expect![[r#"
         [
@@ -251,21 +286,15 @@ struct IterationNode<'db> {
 /// 4. Third iteration (only for variant=1): returns `[iter_0, iter_1, iter_2]`
 /// 5. Further iterations: no change, fixpoint reached
 #[salsa::tracked(returns(clone), cycle_initial=initial_with_structs)]
-fn create_tracked_in_cycle(
-    db: &impl Needs,
-    input: GraphInput,
-) -> Vec<salsa::Detached<IterationNode<'static>, _>> {
+fn create_tracked_in_cycle<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, GraphInput>,
+) -> Vec<salsa::Detached<IterationNode<'static>, EventLoggerDatabase>> {
     // Check if we should create more nodes based on the input.
-    let variant = input.fixpoint_variant(db);
+    let variant = GraphInput::fixpoint_variant_in(query.slotted(input), query);
+
     let make = |name: String, iteration: usize| {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt(IterationNode::new(db, name, iteration))
-                    .unwrap(),
-            )
-        })
-        .unwrap()
+        query.detach(IterationNode::new_in(query, name, iteration).key())
     };
 
     if variant == 0 {
@@ -273,7 +302,7 @@ fn create_tracked_in_cycle(
         vec![make("base".to_string(), 0)]
     } else {
         // Create a cycle by calling ourselves.
-        let previous = create_tracked_in_cycle(db, input);
+        let previous = Vec::clone(&create_tracked_in_cycle::in_query(query, input));
 
         // In later iterations, create additional tracked structs.
         if previous.is_empty() {
@@ -282,7 +311,6 @@ fn create_tracked_in_cycle(
         } else {
             // Limit based on variant: variant=1 allows 3 nodes, variant=2 allows 2 nodes.
             let limit = if variant == 1 { 3 } else { 2 };
-
             if previous.len() < limit {
                 // Subsequent iterations - add more nodes.
                 let mut nodes = previous;
@@ -312,17 +340,33 @@ fn test_cycle_with_fixpoint_structs() {
     let mut db = EventLoggerDatabase::default();
 
     // Create an input that will trigger the cyclic behavior.
-    let input = GraphInput::new(&db, false, 1);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(GraphInput::new_in(session, false, 1).key())
+            .to_db(&db)
+    })
+    .unwrap();
+
+    // The names of the nodes that the query makes.
+    let names = |db: &EventLoggerDatabase| {
+        salsa::with_session(db, |session| {
+            create_tracked_in_cycle::in_session(session, session.adopt(input).unwrap())
+                .into_iter()
+                .map(|node| {
+                    let node =
+                        session.slotted(session.attach::<IterationNode<'static>>(node).unwrap());
+                    IterationNode::name_in(node, session).clone()
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
 
     // Initial query - this will create structs across multiple iterations.
-    let nodes = create_tracked_in_cycle(&db, input);
-    assert_eq!(nodes.len(), 3);
     // First iteration: previous is empty [], so we get [iter_0]
     // Second iteration: previous is [iter_0], so we get [iter_0, iter_1]
     // Third iteration: previous is [iter_0, iter_1], so we get [iter_0, iter_1, iter_2]
-    assert_eq!(nodes[0].to_db(&db).name(&db), "iter_0");
-    assert_eq!(nodes[1].to_db(&db).name(&db), "iter_1");
-    assert_eq!(nodes[2].to_db(&db).name(&db), "iter_2");
+    assert_eq!(names(&db), ["iter_0", "iter_1", "iter_2"]);
 
     // Clear logs to focus on the change.
     db.clear_logs();
@@ -332,10 +376,7 @@ fn test_cycle_with_fixpoint_structs() {
     input.set_fixpoint_variant(&mut db).to(2);
 
     // Re-query - this should handle the tracked struct changes properly.
-    let nodes = create_tracked_in_cycle(&db, input);
-    assert_eq!(nodes.len(), 2);
-    assert_eq!(nodes[0].to_db(&db).name(&db), "iter_0");
-    assert_eq!(nodes[1].to_db(&db).name(&db), "iter_1");
+    assert_eq!(names(&db), ["iter_0", "iter_1"]);
 
     // Check the logs to ensure proper execution and struct management.
     // We should see the third struct (iter_2) being discarded.
@@ -378,24 +419,19 @@ fn cycle_tracked_struct_with_tracked_field() {
     impl LocalNeeds for LoggerDatabase {}
 
     #[salsa::tracked(returns(copy), cycle_initial=|_, _, _| 0)]
-    fn query_a(db: &impl LocalNeeds) -> u32 {
-        let offset = query_b(db);
-
-        let tracked = NameWithOffset::new(db, "test".to_string(), offset);
-
-        tracked.offset(db)
+    fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl LocalNeeds>) -> u32 {
+        let offset = *query_b::in_query(query);
+        let tracked = NameWithOffset::new_in(query, "test".to_string(), offset);
+        NameWithOffset::offset_in(tracked.slotted(), query)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_b(db: &impl LocalNeeds) -> u32 {
-        let base_offset = query_a(db);
-
+    fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl LocalNeeds>) -> u32 {
+        let base_offset = *query_a::in_query(query);
         (base_offset + 1).min(5)
     }
 
     let db = LoggerDatabase::default();
-
-    let result = query_a(&db);
-
+    let result = salsa::with_session(&db, |session| query_a::in_session(session)).unwrap();
     assert_eq!(result, 5);
 }
