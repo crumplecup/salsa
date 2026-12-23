@@ -2,6 +2,17 @@
 
 use ordered_float::OrderedFloat;
 
+/// A handle to a salsa struct of the calculator's database, kept without a lifetime: what the syntax tree holds.
+pub type Kept<S> = salsa::Detached<S, crate::db::CalcDatabaseImpl>;
+
+/// Keeps a salsa struct that was just made, as the syntax tree holds it: by its id, with no lifetime.
+macro_rules! keep {
+    ($db:expr, $made:expr) => {{
+        let made = $made;
+        salsa::with_session($db, |session| session.detach(session.adopt(made).unwrap())).unwrap()
+    }};
+}
+
 // ANCHOR: input
 #[salsa::input(debug)]
 pub struct SourceProgram {
@@ -29,51 +40,51 @@ pub struct FunctionId<'db> {
 pub struct Program<'db> {
     #[tracked]
     #[returns(deref)]
-    pub statements: Vec<Statement<'db>>,
+    pub statements: Vec<Statement>,
 }
 // ANCHOR_END: program
 
 // ANCHOR: statements_and_expressions
-#[derive(Eq, PartialEq, Debug, Hash, salsa::SalsaValue)]
-pub struct Statement<'db> {
-    pub span: Span<'db>,
+#[derive(Eq, PartialEq, Debug, Hash)]
+pub struct Statement {
+    pub span: Kept<Span<'static>>,
 
-    pub data: StatementData<'db>,
+    pub data: StatementData,
 }
 
-impl<'db> Statement<'db> {
-    pub fn new(span: Span<'db>, data: StatementData<'db>) -> Self {
+impl Statement {
+    pub fn new(span: Kept<Span<'static>>, data: StatementData) -> Self {
         Statement { span, data }
     }
 }
 
-#[derive(Eq, PartialEq, Debug, Hash, salsa::SalsaValue)]
-pub enum StatementData<'db> {
+#[derive(Eq, PartialEq, Debug, Hash)]
+pub enum StatementData {
     /// Defines `fn <name>(<args>) = <body>`
-    Function(Function<'db>),
+    Function(Kept<Function<'static>>),
     /// Defines `print <expr>`
-    Print(Expression<'db>),
+    Print(Expression),
 }
 
-#[derive(Eq, PartialEq, Debug, Hash, salsa::SalsaValue)]
-pub struct Expression<'db> {
-    pub span: Span<'db>,
+#[derive(Eq, PartialEq, Debug, Hash)]
+pub struct Expression {
+    pub span: Kept<Span<'static>>,
 
-    pub data: ExpressionData<'db>,
+    pub data: ExpressionData,
 }
 
-impl<'db> Expression<'db> {
-    pub fn new(span: Span<'db>, data: ExpressionData<'db>) -> Self {
+impl Expression {
+    pub fn new(span: Kept<Span<'static>>, data: ExpressionData) -> Self {
         Expression { span, data }
     }
 }
 
-#[derive(Eq, PartialEq, Debug, Hash, salsa::SalsaValue)]
-pub enum ExpressionData<'db> {
-    Op(Box<Expression<'db>>, Op, Box<Expression<'db>>),
-    Number(#[salsa_value(unsafe(prove_safe_to_retain_manually))] OrderedFloat<f64>),
-    Variable(VariableId<'db>),
-    Call(FunctionId<'db>, Vec<Expression<'db>>),
+#[derive(Eq, PartialEq, Debug, Hash)]
+pub enum ExpressionData {
+    Op(Box<Expression>, Op, Box<Expression>),
+    Number(OrderedFloat<f64>),
+    Variable(Kept<VariableId<'static>>),
+    Call(Kept<FunctionId<'static>>, Vec<Expression>),
 }
 
 #[derive(Eq, PartialEq, Copy, Clone, Hash, Debug, salsa::SalsaValue)]
@@ -89,17 +100,17 @@ pub enum Op {
 #[salsa::tracked(debug)]
 pub struct Function<'db> {
     #[returns(copy)]
-    pub name: FunctionId<'db>,
+    pub name: Kept<FunctionId<'static>>,
 
     #[returns(copy)]
-    name_span: Span<'db>,
+    name_span: Kept<Span<'static>>,
 
     #[tracked]
     #[returns(deref)]
-    pub args: Vec<VariableId<'db>>,
+    pub args: Vec<Kept<VariableId<'static>>>,
 
     #[tracked]
-    pub body: Expression<'db>,
+    pub body: Expression,
 }
 // ANCHOR_END: functions
 

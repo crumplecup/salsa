@@ -41,8 +41,11 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn node_of<'db>(db: &'db impl Needs, cell: Cell) -> Node<'db> {
-    Node::new(db, cell.value(db) + 100)
+fn node_of(db: &impl Needs, cell: Cell) -> salsa::Detached<Node<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt(Node::new(db, cell.value(db) + 100)).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -102,7 +105,7 @@ fn a_key_goes_from_one_player_of_the_movement_to_the_next() {
 fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 5);
-    let node = node_of(&db, cell);
+    let node = node_of(&db, cell).to_db(&db);
     let got = salsa::with_movement(&db, |movement| {
         let key = movement.adopt_slot(node).unwrap().key();
         let handle = db.clone();

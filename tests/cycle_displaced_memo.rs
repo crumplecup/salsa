@@ -81,7 +81,7 @@ fn payload<'db>(_db: &'db impl Needs, _value: Value<'db>) -> String {
 
 #[salsa::tracked(returns(copy))]
 fn consumer<'db>(db: &'db impl Needs, input: Input) -> Option<salsa::Detached<Value<'static>, _>> {
-    salsa::with_query(db, |query| producer(db, input)).unwrap()
+    producer(db, input)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| true)]

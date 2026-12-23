@@ -16,8 +16,14 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(specify)]
-fn tracked_fn<'db>(db: &'db impl Needs, input: MyInterned<'db>) -> MyTracked<'db> {
-    MyTracked::new(db, input.field(db) * 2)
+fn tracked_fn<'db>(
+    db: &'db impl Needs,
+    input: MyInterned<'db>,
+) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt(MyTracked::new(db, input.field(db) * 2)).unwrap())
+    })
+    .unwrap()
 }
 
 fn main() {}

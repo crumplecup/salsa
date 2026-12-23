@@ -16,13 +16,16 @@ fn extra<'db>(_db: &'db impl Needs, _node: Node<'db>) -> u32 {
 }
 
 #[salsa::tracked(returns(copy))]
-fn made_elsewhere(db: &impl Needs, cell: Cell) -> Node<'_> {
-    Node::new(db, *cell.value(db))
+fn made_elsewhere(db: &impl Needs, cell: Cell) -> salsa::Detached<Node<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt(Node::new(db, *cell.value(db))).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked]
 fn specifies(db: &impl Needs, cell: Cell) {
-    let node = made_elsewhere(db, cell);
+    let node = made_elsewhere(db, cell).to_db(db);
     salsa::with_query(db, |query| {
         // The struct was made by another query: the query can adopt it (it is there to be read), and that is not the proof
         // that this query made it, which `specify` needs.

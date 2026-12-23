@@ -1,6 +1,6 @@
 #[salsa::tracked(persist)]
 struct Persistable<'db> {
-    field: NotPersistable<'db>,
+    field: salsa::Detached<NotPersistable<'static>, ()>,
 }
 
 #[salsa::tracked]

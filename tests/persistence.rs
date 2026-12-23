@@ -621,7 +621,7 @@ fn partial_query_interned() {
         input: MyInput,
         value: usize,
     ) -> salsa::Detached<MyInterned<'static>, _> {
-        salsa::with_query(db, |query| do_intern(db, input, value)).unwrap()
+        do_intern(db, input, value)
     }
 
     // Note that the inner query is not persisted, but we should still preserve the dependency on `MyInterned`.

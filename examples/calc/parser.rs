@@ -2,13 +2,16 @@ use ordered_float::OrderedFloat;
 use salsa::Accumulator;
 
 use crate::ir::{
-    Diagnostic, Expression, ExpressionData, Function, FunctionId, Op, Program, SourceProgram, Span,
-    Statement, StatementData, VariableId,
+    Diagnostic, Expression, ExpressionData, Function, FunctionId, Kept, Op, Program, SourceProgram,
+    Span, Statement, StatementData, VariableId,
 };
 
 // ANCHOR: parse_statements
 #[salsa::tracked(returns(copy))]
-pub fn parse_statements(db: &impl crate::Db, source: SourceProgram) -> Program<'_> {
+pub fn parse_statements(
+    db: &impl crate::Db,
+    source: SourceProgram,
+) -> salsa::Detached<Program<'static>, _> {
     // Get the source text from the database
     let source_text = source.text(db);
 
@@ -42,7 +45,7 @@ pub fn parse_statements(db: &impl crate::Db, source: SourceProgram) -> Program<'
         }
     }
 
-    Program::new(db, result)
+    keep!(db, Program::new(db, result))
 }
 // ANCHOR_END: parse_statements
 
@@ -99,8 +102,8 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
     }
 
     // Returns a span ranging from `start_position` until the current position (exclusive)
-    fn span_from(&self, start_position: usize) -> Span<'db> {
-        Span::new(self.db, start_position, self.position)
+    fn span_from(&self, start_position: usize) -> Kept<Span<'static>> {
+        keep!(self.db, Span::new(self.db, start_position, self.position))
     }
 
     fn consume(&mut self, ch: char) {
@@ -119,7 +122,7 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
     }
 
     // ANCHOR: parse_statement
-    fn parse_statement(&mut self) -> Option<Statement<'db>> {
+    fn parse_statement(&mut self) -> Option<Statement> {
         let start_position = self.skip_whitespace();
         let word = self.word()?;
         if word == "fn" {
@@ -141,11 +144,11 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
     // ANCHOR_END: parse_statement
 
     // ANCHOR: parse_function
-    fn parse_function(&mut self) -> Option<Function<'db>> {
+    fn parse_function(&mut self) -> Option<Kept<Function<'static>>> {
         let start_position = self.skip_whitespace();
         let name = self.word()?;
         let name_span = self.span_from(start_position);
-        let name: FunctionId = FunctionId::new(self.db, name);
+        let name = keep!(self.db, FunctionId::new(self.db, name));
         //                     ^^^^^^^^^^^^^^^
         //                Create a new interned struct.
         self.ch('(')?;
@@ -153,13 +156,16 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
         self.ch(')')?;
         self.ch('=')?;
         let body = self.parse_expression()?;
-        Some(Function::new(self.db, name, name_span, args, body))
+        Some(keep!(
+            self.db,
+            Function::new(self.db, name, name_span, args, body)
+        ))
         //   ^^^^^^^^^^^^^
         // Create a new entity struct.
     }
     // ANCHOR_END: parse_function
 
-    fn parse_expression(&mut self) -> Option<Expression<'db>> {
+    fn parse_expression(&mut self) -> Option<Expression> {
         self.parse_op_expression(Self::parse_expression1, Self::low_op)
     }
 
@@ -176,7 +182,7 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
     /// Parses a high-precedence expression (times, div).
     ///
     /// On failure, skips arbitrary tokens.
-    fn parse_expression1(&mut self) -> Option<Expression<'db>> {
+    fn parse_expression1(&mut self) -> Option<Expression> {
         self.parse_op_expression(Self::parse_expression2, Self::high_op)
     }
 
@@ -192,9 +198,9 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
 
     fn parse_op_expression(
         &mut self,
-        mut parse_expr: impl FnMut(&mut Self) -> Option<Expression<'db>>,
+        mut parse_expr: impl FnMut(&mut Self) -> Option<Expression>,
         mut op: impl FnMut(&mut Self) -> Option<Op>,
-    ) -> Option<Expression<'db>> {
+    ) -> Option<Expression> {
         let start_position = self.skip_whitespace();
         let mut expr1 = parse_expr(self)?;
 
@@ -212,11 +218,11 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
     /// Parses a "base expression" (no operators).
     ///
     /// On failure, skips arbitrary tokens.
-    fn parse_expression2(&mut self) -> Option<Expression<'db>> {
+    fn parse_expression2(&mut self) -> Option<Expression> {
         let start_position = self.skip_whitespace();
         if let Some(w) = self.word() {
             if self.ch('(').is_some() {
-                let f = FunctionId::new(self.db, w);
+                let f = keep!(self.db, FunctionId::new(self.db, w));
                 let args = self.parse_expressions()?;
                 self.ch(')')?;
                 return Some(Expression::new(
@@ -225,7 +231,7 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
                 ));
             }
 
-            let v = VariableId::new(self.db, w);
+            let v = keep!(self.db, VariableId::new(self.db, w));
             Some(Expression::new(
                 self.span_from(start_position),
                 ExpressionData::Variable(v),
@@ -244,7 +250,7 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
         }
     }
 
-    fn parse_expressions(&mut self) -> Option<Vec<Expression<'db>>> {
+    fn parse_expressions(&mut self) -> Option<Vec<Expression>> {
         let mut r = vec![];
         loop {
             let expr = self.parse_expression()?;
@@ -259,11 +265,11 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
     /// No trailing commas because I am lazy.
     ///
     /// On failure, skips arbitrary tokens.
-    fn parameters(&mut self) -> Option<Vec<VariableId<'db>>> {
+    fn parameters(&mut self) -> Option<Vec<Kept<VariableId<'static>>>> {
         let mut r = vec![];
         loop {
             let name = self.word()?;
-            let vid = VariableId::new(self.db, name);
+            let vid = keep!(self.db, VariableId::new(self.db, name));
             r.push(vid);
 
             if self.ch(',').is_none() {
@@ -275,7 +281,7 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
     /// Parses a single character.
     ///
     /// Even on failure, only skips whitespace.
-    fn ch(&mut self, c: char) -> Option<Span<'db>> {
+    fn ch(&mut self, c: char) -> Option<Kept<Span<'static>>> {
         let start_position = self.skip_whitespace();
         match self.peek() {
             Some(p) if c == p => {
@@ -353,7 +359,7 @@ fn parse_string(source_text: &str) -> String {
         let accumulated = parse_statements::accumulated::<Diagnostic>(db, source_program);
 
         // Format the result as a string and return it
-        format!("{:#?}", (statements.debug(db), accumulated))
+        format!("{:#?}", (statements.to_db(db).debug(db), accumulated))
     })
 }
 // ANCHOR_END: parse_string
@@ -368,28 +374,28 @@ fn parse_print() {
                 [salsa id]: Id(100),
                 statements: [
                     Statement {
-                        span: Span {
-                            [salsa id]: Id(84),
-                        },
+                        span: Detached(
+                            Id(84),
+                        ),
                         data: Print(
                             Expression {
-                                span: Span {
-                                    [salsa id]: Id(83),
-                                },
+                                span: Detached(
+                                    Id(83),
+                                ),
                                 data: Op(
                                     Expression {
-                                        span: Span {
-                                            [salsa id]: Id(80),
-                                        },
+                                        span: Detached(
+                                            Id(80),
+                                        ),
                                         data: Number(
                                             1.0,
                                         ),
                                     },
                                     Add,
                                     Expression {
-                                        span: Span {
-                                            [salsa id]: Id(82),
-                                        },
+                                        span: Detached(
+                                            Id(82),
+                                        ),
                                         data: Number(
                                             2.0,
                                         ),
@@ -423,51 +429,51 @@ fn parse_example() {
                 [salsa id]: Id(280),
                 statements: [
                     Statement {
-                        span: Span {
-                            [salsa id]: Id(89),
-                        },
+                        span: Detached(
+                            Id(89),
+                        ),
                         data: Function(
-                            Function {
-                                [salsa id]: Id(200),
-                            },
+                            Detached(
+                                Id(200),
+                            ),
                         ),
                     },
                     Statement {
-                        span: Span {
-                            [salsa id]: Id(95),
-                        },
+                        span: Detached(
+                            Id(95),
+                        ),
                         data: Function(
-                            Function {
-                                [salsa id]: Id(201),
-                            },
+                            Detached(
+                                Id(201),
+                            ),
                         ),
                     },
                     Statement {
-                        span: Span {
-                            [salsa id]: Id(9c),
-                        },
+                        span: Detached(
+                            Id(9c),
+                        ),
                         data: Print(
                             Expression {
-                                span: Span {
-                                    [salsa id]: Id(9b),
-                                },
+                                span: Detached(
+                                    Id(9b),
+                                ),
                                 data: Call(
-                                    FunctionId(
+                                    Detached(
                                         Id(100),
                                     ),
                                     [
                                         Expression {
-                                            span: Span {
-                                                [salsa id]: Id(97),
-                                            },
+                                            span: Detached(
+                                                Id(97),
+                                            ),
                                             data: Number(
                                                 3.0,
                                             ),
                                         },
                                         Expression {
-                                            span: Span {
-                                                [salsa id]: Id(99),
-                                            },
+                                            span: Detached(
+                                                Id(99),
+                                            ),
                                             data: Number(
                                                 4.0,
                                             ),
@@ -478,23 +484,23 @@ fn parse_example() {
                         ),
                     },
                     Statement {
-                        span: Span {
-                            [salsa id]: Id(a1),
-                        },
+                        span: Detached(
+                            Id(a1),
+                        ),
                         data: Print(
                             Expression {
-                                span: Span {
-                                    [salsa id]: Id(a0),
-                                },
+                                span: Detached(
+                                    Id(a0),
+                                ),
                                 data: Call(
-                                    FunctionId(
+                                    Detached(
                                         Id(101),
                                     ),
                                     [
                                         Expression {
-                                            span: Span {
-                                                [salsa id]: Id(9e),
-                                            },
+                                            span: Detached(
+                                                Id(9e),
+                                            ),
                                             data: Number(
                                                 1.0,
                                             ),
@@ -505,28 +511,28 @@ fn parse_example() {
                         ),
                     },
                     Statement {
-                        span: Span {
-                            [salsa id]: Id(a6),
-                        },
+                        span: Detached(
+                            Id(a6),
+                        ),
                         data: Print(
                             Expression {
-                                span: Span {
-                                    [salsa id]: Id(a5),
-                                },
+                                span: Detached(
+                                    Id(a5),
+                                ),
                                 data: Op(
                                     Expression {
-                                        span: Span {
-                                            [salsa id]: Id(a2),
-                                        },
+                                        span: Detached(
+                                            Id(a2),
+                                        ),
                                         data: Number(
                                             11.0,
                                         ),
                                     },
                                     Multiply,
                                     Expression {
-                                        span: Span {
-                                            [salsa id]: Id(a4),
-                                        },
+                                        span: Detached(
+                                            Id(a4),
+                                        ),
                                         data: Number(
                                             2.0,
                                         ),

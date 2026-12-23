@@ -14,6 +14,7 @@ use salsa::{Accumulator, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = LazyInputDatabase>
     + Db
     + salsa::Has<File>
     + salsa::Has<Diagnostic>
@@ -199,17 +200,17 @@ struct ParsedFile<'db> {
     #[returns(copy)]
     value: u32,
     #[returns(deref)]
-    links: Vec<ParsedFile<'db>>,
+    links: Vec<salsa::Detached<ParsedFile<'static>, LazyInputDatabase>>,
 }
 
 #[salsa::tracked(returns(copy))]
 fn compile(db: &impl Needs, input: File) -> u32 {
     let parsed = parse(db, input);
-    sum(db, parsed)
+    sum(db, parsed.to_db(db))
 }
 
 #[salsa::tracked(returns(copy))]
-fn parse(db: &impl Needs, input: File) -> ParsedFile<'_> {
+fn parse(db: &impl Needs, input: File) -> salsa::Detached<ParsedFile<'static>, _> {
     let mut lines = input.contents(db).lines();
     let value = match lines.next().map(|line| (line.parse::<u32>(), line)) {
         Some((Ok(num), _)) => num,
@@ -241,7 +242,8 @@ fn parse(db: &impl Needs, input: File) -> ParsedFile<'_> {
             }
         })
         .collect();
-    ParsedFile::new(db, value, links)
+    let parsed = ParsedFile::new(db, value, links);
+    salsa::with_session(db, |session| session.detach(session.adopt(parsed).unwrap())).unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -250,6 +252,6 @@ fn sum<'db>(db: &'db impl Needs, input: ParsedFile<'db>) -> u32 {
         + input
             .links(db)
             .iter()
-            .map(|&file| sum(db, file))
+            .map(|&file| sum(db, file.to_db(db)))
             .sum::<u32>()
 }

@@ -1,5 +1,4 @@
 use std::hint::black_box;
-use std::mem::transmute;
 
 trait Needs:
     salsa::Database
@@ -63,20 +62,22 @@ fn interned_field_read_many(bencher: divan::Bencher) {
         .with_inputs(|| {
             let db = TestDb::default();
             warm_db(&db);
-            let interned_values = (0..MANY)
-                .map(|value| InternedValue::new(black_box(&db), black_box(value)))
-                .collect::<Vec<_>>();
-            // SAFETY: The interned values are returned together with the database they came from.
-            // The benchmark only uses them while that database is still alive.
-            let interned_values: Vec<InternedValue<'static>> =
-                unsafe { transmute(interned_values) };
+            let interned_values = salsa::with_session(&db, |session| {
+                (0..MANY)
+                    .map(|value| {
+                        let made = InternedValue::new(black_box(&db), black_box(value));
+                        session.detach(session.adopt(made).unwrap())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
             (db, interned_values)
         })
         .bench_local_refs(|(db, interned_values)| {
             let mut sum = 0;
 
             for interned in interned_values.iter().copied() {
-                sum += read_interned_field(black_box(db), black_box(interned));
+                sum += read_interned_field(black_box(db), black_box(interned.to_db(db)));
             }
 
             assert_eq!(black_box(sum), expected_sum(MANY));
@@ -91,17 +92,14 @@ fn tracked_field_read_many(bencher: divan::Bencher) {
             let db = TestDb::default();
             warm_db(&db);
             let input = TrackedInput::new(black_box(&db), black_box(MANY));
-            // SAFETY: The tracked values are returned together with the database they came from.
-            // The benchmark only uses them while that database is still alive.
-            let tracked_values: Vec<TrackedValue<'static>> =
-                unsafe { transmute(make_tracked_values(black_box(&db), black_box(input)).clone()) };
+            let tracked_values = make_tracked_values(black_box(&db), black_box(input)).clone();
             (db, tracked_values)
         })
         .bench_local_refs(|(db, tracked_values)| {
             let mut sum = 0;
 
             for tracked in tracked_values.iter().copied() {
-                sum += read_tracked_field(black_box(db), black_box(tracked));
+                sum += read_tracked_field(black_box(db), black_box(tracked.to_db(db)));
             }
 
             assert_eq!(black_box(sum), expected_sum(MANY));
@@ -116,17 +114,14 @@ fn untracked_field_read_many(bencher: divan::Bencher) {
             let db = TestDb::default();
             warm_db(&db);
             let input = TrackedInput::new(black_box(&db), black_box(MANY));
-            // SAFETY: The tracked values are returned together with the database they came from.
-            // The benchmark only uses them while that database is still alive.
-            let tracked_values: Vec<TrackedValue<'static>> =
-                unsafe { transmute(make_tracked_values(black_box(&db), black_box(input)).clone()) };
+            let tracked_values = make_tracked_values(black_box(&db), black_box(input)).clone();
             (db, tracked_values)
         })
         .bench_local_refs(|(db, tracked_values)| {
             let mut sum = 0;
 
             for tracked in tracked_values.iter().copied() {
-                sum += read_untracked_field(black_box(db), black_box(tracked));
+                sum += read_untracked_field(black_box(db), black_box(tracked.to_db(db)));
             }
 
             assert_eq!(black_box(sum), expected_sum(MANY));
@@ -195,12 +190,18 @@ struct TrackedValue<'db> {
 
 #[salsa::tracked(returns(ref))]
 #[inline(never)]
-fn make_tracked_values(db: &impl Needs, input: TrackedInput) -> Vec<TrackedValue<'_>> {
+fn make_tracked_values(
+    db: &impl Needs,
+    input: TrackedInput,
+) -> Vec<salsa::Detached<TrackedValue<'static>, _>> {
     let count = input.count(db);
 
-    (0..count)
-        .map(|value| TrackedValue::new(db, value, value))
-        .collect()
+    salsa::with_query(db, |query| {
+        (0..count)
+            .map(|value| query.detach(query.adopt(TrackedValue::new(db, value, value)).unwrap()))
+            .collect()
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]

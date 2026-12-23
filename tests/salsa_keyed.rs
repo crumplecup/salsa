@@ -160,8 +160,8 @@ struct Held {
 
 /// A reader that says which name it read and takes the field without depending on it, or depends on all of it.
 #[salsa::tracked]
-fn contains<'db>(
-    db: &'db impl Needs,
+fn contains(
+    db: &impl Needs,
     held: Held,
     name: salsa::Detached<Name<'static>, Db>,
     whole: bool,

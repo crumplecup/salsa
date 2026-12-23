@@ -64,7 +64,7 @@ fn total(db: &impl Needs, group: Group) -> usize {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn member<'db>(db: &'db impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
+fn member(db: &impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
     let key = key.to_db(db);
 
     total(db, group) + key.n(db)

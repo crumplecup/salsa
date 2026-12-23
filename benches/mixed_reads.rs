@@ -8,6 +8,7 @@ use std::hint::black_box;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<File>
     + salsa::Has<Name<'static>>
     + salsa::Has<Project>
@@ -61,19 +62,27 @@ fn interleaved_query_and_field_reads_same_revision(bencher: divan::Bencher) {
     bencher.bench_local(|| inspect_symbols(&db, project, &modules, &names));
 }
 
+/// A handle of the database's, kept without a lifetime.
+macro_rules! kept {
+    ($db:expr, $made:expr) => {
+        salsa::with_session($db, |session| session.detach(session.adopt($made).unwrap())).unwrap()
+    };
+}
+
 fn inspect_symbols(db: &impl Needs, project: Project, modules: &[String], names: &[String]) {
     for module in modules {
-        let file = resolve_module(db, project, ModuleName::new(db, module.as_str()));
+        let file = resolve_module(db, project, kept!(db, ModuleName::new(db, module.as_str())));
         let scope = module_scope(db, file);
 
         for name in names {
-            let symbol = Symbol::new(db, scope, Name::new(db, name.as_str()));
+            let name = kept!(db, Name::new(db, name.as_str()));
+            let symbol = Symbol::new(db, scope, name);
             let definition = resolve_symbol(db, symbol);
-            let ty = inferred_type(db, definition);
+            let ty = inferred_type(db, definition.to_db(db));
             black_box((
-                scope.file(db).path(db).as_str(),
-                definition.line(db),
-                ty.text(db).as_str(),
+                scope.to_db(db).file(db).path(db).as_str(),
+                definition.to_db(db).line(db),
+                ty.to_db(db).text(db).as_str(),
             ));
         }
     }
@@ -106,8 +115,12 @@ struct ModuleName<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn resolve_module<'db>(db: &'db impl Needs, project: Project, module: ModuleName<'db>) -> File {
-    let name = module.text(db).as_str();
+fn resolve_module(
+    db: &impl Needs,
+    project: Project,
+    module: salsa::Detached<ModuleName<'static>, TestDb>,
+) -> File {
+    let name = module.to_db(db).text(db).as_str();
     *project
         .files(db)
         .iter()
@@ -121,13 +134,13 @@ struct Scope<'db> {
     file: File,
     #[tracked]
     #[returns(ref)]
-    definitions: Vec<Definition<'db>>,
+    definitions: Vec<salsa::Detached<Definition<'static>, TestDb>>,
 }
 
 #[salsa::tracked]
 struct Definition<'db> {
     #[returns(copy)]
-    name: Name<'db>,
+    name: salsa::Detached<Name<'static>, TestDb>,
     #[tracked]
     #[returns(copy)]
     line: usize,
@@ -137,44 +150,52 @@ struct Definition<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn module_scope(db: &impl Needs, file: File) -> Scope<'_> {
+fn module_scope(db: &impl Needs, file: File) -> salsa::Detached<Scope<'static>, _> {
     let definitions = file
         .source(db)
         .lines()
         .enumerate()
         .map(|(line, assignment)| {
             let (name, literal) = assignment.split_once(" = ").unwrap();
-            Definition::new(db, Name::new(db, name), line + 1, literal.to_owned())
+            let name = kept!(db, Name::new(db, name));
+            kept!(db, Definition::new(db, name, line + 1, literal.to_owned()))
         })
         .collect();
-    Scope::new(db, file, definitions)
+    kept!(db, Scope::new(db, file, definitions))
 }
 
 #[salsa::interned]
 struct Symbol<'db> {
     #[returns(copy)]
-    scope: Scope<'db>,
+    scope: salsa::Detached<Scope<'static>, TestDb>,
     #[returns(copy)]
-    name: Name<'db>,
+    name: salsa::Detached<Name<'static>, TestDb>,
 }
 
 #[salsa::tracked(returns(copy))]
-fn resolve_symbol<'db>(db: &'db impl Needs, symbol: Symbol<'db>) -> Definition<'db> {
+fn resolve_symbol<'db>(
+    db: &'db impl Needs,
+    symbol: Symbol<'db>,
+) -> salsa::Detached<Definition<'static>, _> {
     let name = symbol.name(db);
     *symbol
         .scope(db)
+        .to_db(db)
         .definitions(db)
         .iter()
-        .find(|def| def.name(db) == name)
+        .find(|def| def.to_db(db).name(db) == name)
         .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn inferred_type<'db>(db: &'db impl Needs, definition: Definition<'db>) -> Name<'db> {
+fn inferred_type<'db>(
+    db: &'db impl Needs,
+    definition: Definition<'db>,
+) -> salsa::Detached<Name<'static>, _> {
     let ty = if definition.literal(db).starts_with('"') {
         "str"
     } else {
         "int"
     };
-    Name::new(db, ty)
+    kept!(db, Name::new(db, ty))
 }

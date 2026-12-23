@@ -58,25 +58,38 @@ struct Name<'db> {
 
 #[salsa::tracked(returns(clone))]
 #[inline(never)]
-fn make<'db>(db: &'db impl Needs, seed: Seed) -> Vec<Made<'db>> {
-    (0..COUNT)
-        .map(|i| Made::new(db, seed.value(db) + i))
-        .collect()
+fn make(db: &impl Needs, seed: Seed) -> Vec<salsa::Detached<Made<'static>, _>> {
+    salsa::with_query(db, |query| {
+        (0..COUNT)
+            .map(|i| query.detach(query.adopt(Made::new(db, seed.value(db) + i)).unwrap()))
+            .collect()
+    })
+    .unwrap()
 }
 
 /// As many structs as the seed says: when it says fewer, the rest are deleted with the memos that are in their slots.
 #[salsa::tracked(returns(clone))]
 #[inline(never)]
-fn make_some<'db>(db: &'db impl Needs, seed: Seed) -> Vec<Made<'db>> {
-    (0..seed.value(db)).map(|i| Made::new(db, i)).collect()
+fn make_some(db: &impl Needs, seed: Seed) -> Vec<salsa::Detached<Made<'static>, _>> {
+    salsa::with_query(db, |query| {
+        (0..seed.value(db))
+            .map(|i| query.detach(query.adopt(Made::new(db, i)).unwrap()))
+            .collect()
+    })
+    .unwrap()
 }
 
 /// Interns the same values from a query: each is a value that can be reused, which is in the LRU list.
 #[salsa::tracked(returns(clone))]
 #[inline(never)]
-fn make_names<'db>(db: &'db impl Needs, seed: Seed) -> Vec<Name<'db>> {
+fn make_names(db: &impl Needs, seed: Seed) -> Vec<salsa::Detached<Name<'static>, _>> {
     let _ = seed.value(db);
-    (0..COUNT).map(|i| Name::new(db, i)).collect()
+    salsa::with_query(db, |query| {
+        (0..COUNT)
+            .map(|i| query.detach(query.adopt(Name::new(db, i)).unwrap()))
+            .collect()
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -179,7 +192,7 @@ fn lru_bump(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     for round in 0..rounds {
         seed.set_value(db).to(round + 1);
         for name in make_names(&*db, seed) {
-            sum += name.value(&*db) + 1;
+            sum += name.to_db(&*db).value(&*db) + 1;
         }
     }
     sum
@@ -195,7 +208,7 @@ fn discard(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
         sum += make_some(&*db, seed).len();
         seed.set_value(db).to(COUNT);
         for made in make_some(&*db, seed) {
-            sum += read_made(&*db, made);
+            sum += read_made(&*db, made.to_db(&*db));
         }
     }
     sum
@@ -209,7 +222,7 @@ fn rerun(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     for round in 0..rounds {
         seed.set_value(db).to(round + 1);
         for made in make(&*db, seed) {
-            sum += read_made(&*db, made);
+            sum += read_made(&*db, made.to_db(&*db));
         }
     }
     sum
@@ -243,7 +256,10 @@ fn main() {
     let rounds: usize = args.next().and_then(|it| it.parse().ok()).unwrap_or(1);
     let mut db = TestDb::default();
     let seed = Seed::new(&db, 0);
-    let made = make(&db, seed);
+    let made: Vec<Made<'_>> = make(&db, seed)
+        .into_iter()
+        .map(|made| made.to_db(&db))
+        .collect();
     let names: Vec<Name<'_>> = (0..COUNT).map(|i| Name::new(&db, i)).collect();
     // The memos are made once, so that every fetch that is counted is of a memo.
     let warm: usize = made.iter().map(|&m| read_made(&db, m)).sum();
@@ -265,7 +281,7 @@ fn main() {
             // The memos are made once, so that every round displaces some.
             let _ = make(&db, seed)
                 .iter()
-                .map(|&m| read_made(&db, m))
+                .map(|m| read_made(&db, m.to_db(&db)))
                 .sum::<usize>();
             let once: usize = (0..COUNT).map(|i| i + 1).sum();
             expected_sum = Some(once * rounds + (1..=rounds).map(|r| r * COUNT).sum::<usize>());

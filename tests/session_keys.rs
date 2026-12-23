@@ -2,6 +2,7 @@
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Cell>
     + salsa::Has<Name<'static>>
     + salsa::Has<Node<'static>>
@@ -47,8 +48,11 @@ enum Thing<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn make<'db>(db: &'db impl Needs, cell: Cell) -> Node<'db> {
-    Node::new(db, *cell.value(db) + 100)
+fn make(db: &impl Needs, cell: Cell) -> salsa::Detached<Node<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt(Node::new(db, *cell.value(db) + 100)).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -74,7 +78,7 @@ fn describe<'db>(db: &'db impl Needs, thing: Thing<'db>) -> u32 {
 fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 5);
-    let node = make(&db, cell);
+    let node = make(&db, cell).to_db(&db);
     let name = Name::new(&db, "hello".to_string());
 
     // The same answers as the plain calls, which are computed first.
@@ -112,7 +116,7 @@ impl<'db> Node<'db> {
 fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 5);
-    let node = make(&db, cell);
+    let node = make(&db, cell).to_db(&db);
     let name = Name::new(&db, "hello".to_string());
 
     salsa::with_session(&db, |session| {
@@ -143,7 +147,7 @@ fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept(
 fn a_tracked_method_is_called_on_the_database_of_a_session() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 5);
-    let node = make(&db, cell);
+    let node = make(&db, cell).to_db(&db);
     let plain = node.tripled(&db);
     salsa::with_session(&db, |session| {
         assert_eq!(node.tripled(session.db()), plain);

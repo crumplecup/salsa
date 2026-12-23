@@ -46,8 +46,8 @@ fn query_tracked(db: &impl Needs, input: MyInput) -> salsa::Detached<Tracked<'st
 }
 
 #[salsa::tracked(returns(clone))]
-fn join<'db>(
-    db: &'db impl Needs,
+fn join(
+    db: &impl Needs,
     tracked: salsa::Detached<Tracked<'static>, TestDb>,
     with: String,
 ) -> String {

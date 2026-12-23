@@ -23,14 +23,17 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked]
-fn tracked_fn<'db>(db: &'db impl Needs, input: MyInput) -> MyTracked<'db> {
-    MyTracked::new(db, input.field(db) / 2)
+fn tracked_fn(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt(MyTracked::new(db, input.field(db) / 2)).unwrap())
+    })
+    .unwrap()
 }
 
 fn main() {
     let mut db = TestDb::default();
     let input = MyInput::new(&db, 22);
-    let tracked = tracked_fn(&db, input);
+    let tracked = tracked_fn(&db, input).to_db(&db);
     input.set_field(&mut db).to(24);
     tracked.field(&db); // tracked comes from prior revision
 }

@@ -125,16 +125,20 @@ impl<D, Db> Clone for Detached<D, Db> {
 impl<D, Db> Copy for Detached<D, Db> {}
 
 /// A kept handle is saved as its id: the storage it names is its type's, which a file does not hold.
+///
+/// Only the handle of a struct that is saved itself is saved: `D: Serialize` is the struct's own proof that it
+/// is (`persist`), so a handle that a file holds names a struct the file holds too.
 #[cfg(feature = "persistence")]
-impl<D, Db> serde::Serialize for Detached<D, Db> {
+impl<D: serde::Serialize, Db> serde::Serialize for Detached<D, Db> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.id.serialize(serializer)
     }
 }
 
 /// A kept handle is restored as the handle of the storage the state is restored into, which is its type's: nothing but the id is read.
+/// As when it is saved, the struct it names is one that is restored too (`D: Deserialize`).
 #[cfg(feature = "persistence")]
-impl<'de, D, Db> serde::Deserialize<'de> for Detached<D, Db> {
+impl<'de, D: serde::Deserialize<'de>, Db> serde::Deserialize<'de> for Detached<D, Db> {
     fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
         let id = <Id as serde::Deserialize>::deserialize(deserializer)?;
         Ok(Self {

@@ -32,8 +32,8 @@ struct MyInterned<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn<'db>(
-    db: &'db impl Needs,
+fn tracked_fn(
+    db: &impl Needs,
     input: MyInput,
     interned: salsa::Detached<MyInterned<'static>, TestDb>,
 ) -> u32 {

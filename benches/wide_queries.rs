@@ -611,8 +611,11 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn node_of<'db>(db: &'db impl Needs, cell: Cell) -> Node<'db> {
-    Node::new(db, cell.value(db))
+fn node_of(db: &impl Needs, cell: Cell) -> salsa::Detached<Node<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt(Node::new(db, cell.value(db))).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::interned]
@@ -632,7 +635,10 @@ fn tracked_reads(bencher: divan::Bencher) {
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let nodes: Vec<Node<'_>> = cells.iter().map(|&cell| node_of(db, cell)).collect();
+            let nodes: Vec<Node<'_>> = cells
+                .iter()
+                .map(|&cell| node_of(db, cell).to_db(db))
+                .collect();
             let mut sum = 0_u32;
             for _ in 0..FIELD_PASSES {
                 for &node in &nodes {
@@ -655,7 +661,10 @@ fn tracked_reads_in(bencher: divan::Bencher) {
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let nodes: Vec<Node<'_>> = cells.iter().map(|&cell| node_of(db, cell)).collect();
+            let nodes: Vec<Node<'_>> = cells
+                .iter()
+                .map(|&cell| node_of(db, cell).to_db(db))
+                .collect();
             let mut sum = 0_u32;
             salsa::with_session(db, |session| {
                 for _ in 0..FIELD_PASSES {

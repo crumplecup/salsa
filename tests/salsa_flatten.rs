@@ -641,7 +641,7 @@ static MEMBER_EXECUTIONS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::
 
 /// Persisted, and reads its group's cells (through `total`) and its own number.
 #[salsa::tracked(returns(copy), persist)]
-fn member<'db>(db: &'db impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
+fn member(db: &impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
     let key = key.to_db(db);
 
     MEMBER_EXECUTIONS[*key.n(db) % 2].fetch_add(1, Ordering::SeqCst);
@@ -1301,7 +1301,7 @@ static SIZED_EXECUTIONS: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads only the shape of its group: not the cells.
 #[salsa::tracked(returns(copy), persist)]
-fn sized<'db>(db: &'db impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
+fn sized(db: &impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
     let key = key.to_db(db);
 
     SIZED_EXECUTIONS.fetch_add(1, Ordering::SeqCst);
@@ -1494,8 +1494,8 @@ static READ_THROUGH_A_STRUCT: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads the field of the tracked struct `shaped` makes.
 #[salsa::tracked(returns(copy), persist)]
-fn sized_through_a_struct<'db>(
-    db: &'db impl Needs,
+fn sized_through_a_struct(
+    db: &impl Needs,
     group: Group,
     key: salsa::Detached<Key<'static>, Db>,
 ) -> usize {

@@ -32,8 +32,11 @@ mod producer {
 
     /// A key that has the lifetime of the database.
     #[salsa::tracked(returns(copy))]
-    pub fn make(db: &impl Needs, cell: Cell) -> Item<'_> {
-        Item::new(db, cell.value(db) + 100)
+    pub fn make(db: &impl Needs, cell: Cell) -> salsa::Detached<Item<'static>, _> {
+        salsa::with_query(db, |query| {
+            query.detach(query.adopt(Item::new(db, cell.value(db) + 100)).unwrap())
+        })
+        .unwrap()
     }
 
     #[salsa::tracked(returns(copy))]
@@ -129,7 +132,7 @@ fn a_query_that_is_visible_to_a_parent_module_is_called_from_it() {
 fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 7);
-    let item = make(&db, cell);
+    let item = make(&db, cell).to_db(&db);
     salsa::with_session(&db, |session| {
         assert_eq!(
             number_of::in_session(session, session.adopt(item).unwrap()),

@@ -1,9 +1,9 @@
 error[E0502]: cannot borrow `db` as mutable because it is also borrowed as immutable
-  --> tests/compile-fail/panic-when-reading-fields-of-tracked-structs-from-older-revisions.rs:34:21
+  --> tests/compile-fail/panic-when-reading-fields-of-tracked-structs-from-older-revisions.rs:37:21
    |
-33 |     let tracked = tracked_fn(&db, input);
-   |                              --- immutable borrow occurs here
-34 |     input.set_field(&mut db).to(24);
+36 |     let tracked = tracked_fn(&db, input).to_db(&db);
+   |                                                --- immutable borrow occurs here
+37 |     input.set_field(&mut db).to(24);
    |                     ^^^^^^^ mutable borrow occurs here
-35 |     tracked.field(&db); // tracked comes from prior revision
+38 |     tracked.field(&db); // tracked comes from prior revision
    |     ------- immutable borrow later used here

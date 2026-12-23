@@ -27,7 +27,7 @@ where
     value: Foreign<T>,
 }
 
-#[derive(salsa::SalsaValue)]
+#[derive(Clone, PartialEq, Eq, Hash, salsa::SalsaValue)]
 struct ContainsPhantomRef<'db>(PhantomData<&'db ()>);
 
 #[derive(salsa::SalsaValue)]
@@ -56,26 +56,21 @@ struct AssociatedTypePredicate<F: Family> {
 }
 
 #[salsa::interned]
-struct InternedValue<'db> {
-    text: String,
-}
-
-#[salsa::interned]
 struct ConditionalInterned<'db> {
     #[salsa_value(unsafe(prove(
-        InternedValue<'db>: salsa::SalsaValue,
+        ContainsPhantomRef<'db>: salsa::SalsaValue,
         Self: Sized,
     )))]
-    value: Foreign<InternedValue<'db>>,
+    value: Foreign<ContainsPhantomRef<'db>>,
 }
 
 #[salsa::tracked]
 struct ConditionalTracked<'db> {
     #[salsa_value(unsafe(prove(
-        InternedValue<'db>: salsa::SalsaValue,
+        ContainsPhantomRef<'db>: salsa::SalsaValue,
         Self: Sized,
     )))]
-    value: Foreign<InternedValue<'db>>,
+    value: Foreign<ContainsPhantomRef<'db>>,
 }
 
 fn assert_salsa_value<T: salsa::SalsaValue>() {}

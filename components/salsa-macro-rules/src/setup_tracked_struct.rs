@@ -408,11 +408,6 @@ macro_rules! setup_tracked_struct {
                 fn trace(&self, _tracer: &mut impl $zalsa::Tracer) {}
             }
 
-            // SAFETY: An id holds no handle.
-            unsafe impl $zalsa::Retained for $Struct<'_> {}
-
-            unsafe impl $zalsa::SalsaValue for $Struct<'_> {}
-
             impl<$db_lt> $Struct<$db_lt> {
                 pub fn $new_fn<$Db>(db: &$db_lt $Db, $($field_id: $field_ty),*) -> Self
                 where

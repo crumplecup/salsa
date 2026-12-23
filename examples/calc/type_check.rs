@@ -5,40 +5,46 @@ use salsa::Accumulator;
 use test_log::test;
 
 use crate::ir::{
-    Diagnostic, Expression, Function, FunctionId, Program, Span, StatementData, VariableId,
+    Diagnostic, Expression, Function, FunctionId, Kept, Program, Span, StatementData, VariableId,
 };
 
 // ANCHOR: parse_statements
 #[salsa::tracked(returns(copy))]
 pub fn type_check_program<'db>(db: &'db impl crate::Db, program: Program<'db>) {
+    let kept = salsa::with_session(db, |session| {
+        session.detach(session.adopt(program).unwrap())
+    })
+    .unwrap();
     for statement in program.statements(db) {
         match &statement.data {
-            StatementData::Function(f) => type_check_function(db, *f, program),
-            StatementData::Print(e) => CheckExpression::new(db, program, &[]).check(e),
+            StatementData::Function(f) => type_check_function(db, *f, kept),
+            StatementData::Print(e) => CheckExpression::new(db, kept, &[]).check(e),
         }
     }
 }
 
 #[salsa::tracked(returns(copy))]
-pub fn type_check_function<'db>(
-    db: &'db impl crate::Db,
-    function: Function<'db>,
-    program: Program<'db>,
+pub fn type_check_function(
+    db: &impl crate::Db,
+    function: Kept<Function<'static>>,
+    program: Kept<Program<'static>>,
 ) {
+    let function = function.to_db(db);
     CheckExpression::new(db, program, function.args(db)).check(function.body(db))
 }
 
 #[salsa::tracked(returns(copy))]
-pub fn find_function<'db>(
-    db: &'db impl crate::Db,
-    program: Program<'db>,
-    name: FunctionId<'db>,
-) -> Option<Function<'db>> {
+pub fn find_function(
+    db: &impl crate::Db,
+    program: Kept<Program<'static>>,
+    name: Kept<FunctionId<'static>>,
+) -> Option<Kept<Function<'static>>> {
     program
+        .to_db(db)
         .statements(db)
         .iter()
         .flat_map(|s| match &s.data {
-            StatementData::Function(f) if f.name(db) == name => Some(*f),
+            StatementData::Function(f) if f.to_db(db).name(db) == name => Some(*f),
             _ => None,
         })
         .next()
@@ -46,15 +52,15 @@ pub fn find_function<'db>(
 
 struct CheckExpression<'input, 'db, Db: crate::Db> {
     db: &'db Db,
-    program: Program<'db>,
-    names_in_scope: &'input [VariableId<'db>],
+    program: Kept<Program<'static>>,
+    names_in_scope: &'input [Kept<VariableId<'static>>],
 }
 
 impl<'input, 'db, Db: crate::Db> CheckExpression<'input, 'db, Db> {
     pub fn new(
         db: &'db Db,
-        program: Program<'db>,
-        names_in_scope: &'input [VariableId<'db>],
+        program: Kept<Program<'static>>,
+        names_in_scope: &'input [Kept<VariableId<'static>>],
     ) -> Self {
         CheckExpression {
             db,
@@ -65,7 +71,7 @@ impl<'input, 'db, Db: crate::Db> CheckExpression<'input, 'db, Db> {
 }
 
 impl<'db, Db: crate::Db> CheckExpression<'_, 'db, Db> {
-    fn check(&self, expression: &Expression<'db>) {
+    fn check(&self, expression: &Expression) {
         match &expression.data {
             crate::ir::ExpressionData::Op(left, _, right) => {
                 self.check(left);
@@ -76,7 +82,10 @@ impl<'db, Db: crate::Db> CheckExpression<'_, 'db, Db> {
                 if !self.names_in_scope.contains(v) {
                     self.report_error(
                         expression.span,
-                        format!("the variable `{}` is not declared", v.text(self.db)),
+                        format!(
+                            "the variable `{}` is not declared",
+                            v.to_db(self.db).text(self.db)
+                        ),
                     );
                 }
             }
@@ -84,7 +93,10 @@ impl<'db, Db: crate::Db> CheckExpression<'_, 'db, Db> {
                 if self.find_function(*f).is_none() {
                     self.report_error(
                         expression.span,
-                        format!("the function `{}` is not declared", f.text(self.db)),
+                        format!(
+                            "the function `{}` is not declared",
+                            f.to_db(self.db).text(self.db)
+                        ),
                     );
                 }
                 for arg in args {
@@ -94,11 +106,12 @@ impl<'db, Db: crate::Db> CheckExpression<'_, 'db, Db> {
         }
     }
 
-    fn find_function(&self, f: FunctionId<'db>) -> Option<Function<'db>> {
+    fn find_function(&self, f: Kept<FunctionId<'static>>) -> Option<Kept<Function<'static>>> {
         find_function(self.db, self.program, f)
     }
 
-    fn report_error(&self, span: Span, message: String) {
+    fn report_error(&self, span: Kept<Span<'static>>, message: String) {
+        let span = span.to_db(self.db);
         Diagnostic::new(span.start(self.db), span.end(self.db), message).accumulate(self.db);
     }
 }
@@ -125,7 +138,7 @@ fn check_string(
     let source_program = SourceProgram::new(&db, source_text.to_string());
 
     // Invoke the parser
-    let program = parse_statements(&db, source_program);
+    let program = parse_statements(&db, source_program).to_db(&db);
 
     // Read out any diagnostics
     db.attach(|db| {
@@ -145,7 +158,7 @@ fn check_string(
             .to(new_source_text.to_string());
 
         db.attach(|db| {
-            let program = parse_statements(db, source_program);
+            let program = parse_statements(db, source_program).to_db(db);
             expected_diagnostics
                 .assert_debug_eq(&type_check_program::accumulated::<Diagnostic>(db, program));
         });

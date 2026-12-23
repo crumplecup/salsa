@@ -58,9 +58,12 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn node_of<'db>(db: &'db impl Needs, cell: Cell) -> Option<Node<'db>> {
+fn node_of(db: &impl Needs, cell: Cell) -> Option<salsa::Detached<Node<'static>, _>> {
     let value = *cell.value(db);
-    (value > 0).then(|| Node::new(db, value + 100))
+    salsa::with_query(db, |query| {
+        (value > 0).then(|| query.detach(query.adopt(Node::new(db, value + 100)).unwrap()))
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -129,7 +132,7 @@ fn a_handle_goes_to_another_thread_and_is_attached_by_a_player() {
 fn a_handle_of_a_tracked_and_an_interned_struct_is_found_again() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 5);
-    let node = node_of(&db, cell).unwrap();
+    let node = node_of(&db, cell).unwrap().to_db(&db);
     let name = Name::new(&db, "hello".to_string());
     let (node_kept, name_kept): (
         Detached<Node<'static>, TestDb>,
@@ -173,7 +176,7 @@ fn the_same_struct_is_the_same_handle() {
 fn a_handle_of_a_tracked_struct_that_no_longer_exists_is_not_attached() {
     let mut db = TestDb::default();
     let cell = Cell::new(&db, 5);
-    let node = node_of(&db, cell).unwrap();
+    let node = node_of(&db, cell).unwrap().to_db(&db);
     let kept =
         salsa::with_session(&db, |session| session.detach(session.adopt(node).unwrap())).unwrap();
 
@@ -190,7 +193,7 @@ fn a_handle_of_a_tracked_struct_that_no_longer_exists_is_not_attached() {
 fn a_handle_is_found_again_for_a_database_with_no_session() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 5);
-    let node = node_of(&db, cell).unwrap();
+    let node = node_of(&db, cell).unwrap().to_db(&db);
     let name = Name::new(&db, "hello".to_string());
     let (node_kept, name_kept, cell_kept) = salsa::with_session(&db, |session| {
         (

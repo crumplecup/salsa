@@ -24,7 +24,9 @@ help: the trait `serde::Serialize` is not implemented for `NotPersistable<'_>`
             (T0, T1, T2, T3)
             (T0, T1, T2, T3, T4)
           and $N others
-  = note: required for `(NotPersistable<'_>,)` to implement `serde::Serialize`
+  = note: required for `Detached<NotPersistable<'_>, ()>` to implement `serde::Serialize`
+  = note: 1 redundant requirement hidden
+  = note: required for `(Detached<NotPersistable<'_>, ()>,)` to implement `serde::Serialize`
   = note: this error originates in the macro `salsa::plumbing::setup_tracked_struct` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `NotPersistable<'_>: serde::Deserialize<'de>` is not satisfied
@@ -50,7 +52,9 @@ help: the trait `serde::Deserialize<'_>` is not implemented for `NotPersistable<
             (T0, T1, T2)
             (T0, T1, T2, T3)
           and $N others
-  = note: required for `(NotPersistable<'_>,)` to implement `serde::Deserialize<'_>`
+  = note: required for `Detached<NotPersistable<'_>, ()>` to implement `serde::Deserialize<'_>`
+  = note: 1 redundant requirement hidden
+  = note: required for `(Detached<NotPersistable<'_>, ()>,)` to implement `serde::Deserialize<'_>`
   = note: this error originates in the macro `salsa::plumbing::setup_tracked_struct` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `NotPersistable<'db>: serde::Serialize` is not satisfied
