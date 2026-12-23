@@ -1143,6 +1143,11 @@ session were already 17-26% cheaper than plain (`wide_queries`, `2026-12-17`). A
 measurement; what is not measured is the macro form that gives a body its `Query` and its inputs already branded (the fetch that ran the
 body already holds the guards of its inputs, so the adopt is the one cost that form may remove).
 
+The door's fixed cost bounds what the macro form can remove: the same parent with ONE child costs 3,850 (plain) and 3,858 (`with_query`,
+door + one adopt + one `in_query`) instructions per round, so `attach_query`, the `active_query` lookup and the body's own adopt together are
+8 instructions net of the cheaper read. The macro form therefore changes the API (what a body is handed), not the cost: a proof that rides
+is neutral at one read and 3.3% better at 256.
+
 What cannot ride in a plain `&Db` is a generative brand: `'b` has to be fresh per door, which is a closure (`with_session`, `with_query`) and
 not a value, so a plain `&Db` can only be turned into a proof at an entry, never carry one. `HasStorage`'s `unsafe` therefore goes with the
 last plain door (a read that takes `&Db` and calls `zalsa()` itself), not before.
