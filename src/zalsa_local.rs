@@ -1582,6 +1582,20 @@ where
 {
 }
 
+/// What the payload of an [`OriginAndExtra`] is, read as its tag says.
+enum Decoded<'a, Db: Database> {
+    /// An assigned origin with no extra data: the index is held in the payload.
+    Direct(Id),
+    /// An assigned origin with extra data.
+    Assigned(&'a AssignedOriginAndExtra<Db>),
+    /// A derived origin: its edges, and the extra data in front of them if it has any.
+    Edges {
+        edges: QueryEdges<'a>,
+        extra: Option<&'a QueryRevisionsExtraInner<Db>>,
+        untracked: bool,
+    },
+}
+
 impl<Db: Database> OriginAndExtra<Db> {
     #[inline]
     pub(crate) fn derived<I>(input_outputs: I, extra: QueryRevisionsExtra<Db>) -> Self
@@ -1720,19 +1734,80 @@ impl<Db: Database> OriginAndExtra<Db> {
         (QueryEdgeLayout::Packed, allocation, metadata)
     }
 
-    const fn extra(&self) -> Option<&QueryRevisionsExtraInner<Db>> {
-        match self.tag.layout() {
-            OriginAndExtraLayout::WithExtra => {
-                // Every allocation with extra data puts that data first.
-                // SAFETY: `payload.allocation` points to the live allocation owned by `self`.
-                Some(unsafe {
-                    self.payload
-                        .allocation
-                        .cast::<QueryRevisionsExtraInner<Db>>()
-                        .as_ref()
-                })
+    /// Reads the payload as the tag says it is: the one place that borrows what the payload points to, so that [`Self::origin`] and
+    /// [`Self::extra`] are matches on what is read and not each a copy of the tag's meaning.
+    const fn decode(&self) -> Decoded<'_, Db> {
+        let tag = self.tag.origin();
+        let layout = self.tag.layout();
+        let length = self.metadata as usize;
+        // SAFETY: The tag says which field of the payload is initialized and what the allocation is, whichever way it was made: an
+        // assigned origin without extra data has the index in the payload; with extra data it owns an `AssignedOriginAndExtra`; a derived
+        // origin owns an allocation of the header the layout names (the extra data, first, or none) and `length` edges of the layout the
+        // tag names. `self` owns the allocation and the result borrows from `self`.
+        unsafe {
+            match tag.kind() {
+                QueryOriginKind::Assigned => match layout {
+                    OriginAndExtraLayout::WithoutExtra => Decoded::Direct(self.payload.index),
+                    OriginAndExtraLayout::WithExtra => Decoded::Assigned(
+                        self.payload
+                            .allocation
+                            .cast::<AssignedOriginAndExtra<Db>>()
+                            .as_ref(),
+                    ),
+                },
+                QueryOriginKind::Derived | QueryOriginKind::DerivedUntracked => {
+                    let allocation = self.payload.allocation;
+                    let edges = match (layout, tag.layout()) {
+                        (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Packed) => {
+                            QueryEdges::packed(
+                                SliceWithHeader::<(), PackedQueryEdge>::slice(allocation, length)
+                                    .as_ref(),
+                            )
+                        }
+                        (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Wide) => {
+                            QueryEdges::wide(
+                                SliceWithHeader::<(), QueryEdge>::slice(allocation, length)
+                                    .as_ref(),
+                            )
+                        }
+                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Packed) => {
+                            QueryEdges::packed(
+                                SliceWithHeader::<QueryRevisionsExtraInner<Db>, PackedQueryEdge>::slice(
+                                    allocation, length,
+                                )
+                                .as_ref(),
+                            )
+                        }
+                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Wide) => {
+                            QueryEdges::wide(
+                                SliceWithHeader::<QueryRevisionsExtraInner<Db>, QueryEdge>::slice(
+                                    allocation, length,
+                                )
+                                .as_ref(),
+                            )
+                        }
+                    };
+                    let extra = match layout {
+                        OriginAndExtraLayout::WithExtra => {
+                            Some(allocation.cast::<QueryRevisionsExtraInner<Db>>().as_ref())
+                        }
+                        OriginAndExtraLayout::WithoutExtra => None,
+                    };
+                    Decoded::Edges {
+                        edges,
+                        extra,
+                        untracked: matches!(tag.kind(), QueryOriginKind::DerivedUntracked),
+                    }
+                }
             }
-            OriginAndExtraLayout::WithoutExtra => None,
+        }
+    }
+
+    const fn extra(&self) -> Option<&QueryRevisionsExtraInner<Db>> {
+        match self.decode() {
+            Decoded::Direct(_) => None,
+            Decoded::Assigned(assigned) => Some(&assigned.extra),
+            Decoded::Edges { extra, .. } => extra,
         }
     }
 
@@ -1794,70 +1869,24 @@ impl<Db: Database> OriginAndExtra<Db> {
     }
 
     const fn origin(&self) -> QueryOriginRef<'_> {
-        let tag = self.tag.origin();
-        match tag.kind() {
-            QueryOriginKind::Assigned => {
-                let index = match self.tag.layout() {
-                    OriginAndExtraLayout::WithoutExtra => {
-                        // SAFETY: Direct assigned origins initialize `payload.index`.
-                        unsafe { self.payload.index }
-                    }
-                    OriginAndExtraLayout::WithExtra => {
-                        // SAFETY: Indirect assigned origins use `AssignedOriginAndExtra`.
-                        unsafe {
-                            self.payload
-                                .allocation
-                                .cast::<AssignedOriginAndExtra<Db>>()
-                                .as_ref()
-                                .index
-                        }
-                    }
-                };
-                let ingredient = IngredientIndex::from_stored(self.metadata);
+        let ingredient = IngredientIndex::from_stored(self.metadata);
+        match self.decode() {
+            Decoded::Direct(index) => {
                 QueryOriginRef::Assigned(DatabaseKeyIndex::new(ingredient, index))
             }
-            QueryOriginKind::Derived | QueryOriginKind::DerivedUntracked => {
-                let length = self.metadata as usize;
-                // SAFETY: Derived origins initialize `payload.allocation`, and the tag records the
-                // header and edge layout used to create that allocation.
-                let edges = unsafe {
-                    let allocation = self.payload.allocation;
-                    match (self.tag.layout(), tag.layout()) {
-                        (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Packed) => {
-                            QueryEdges::packed(
-                                SliceWithHeader::<(), PackedQueryEdge>::slice(allocation, length)
-                                    .as_ref(),
-                            )
-                        }
-                        (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Wide) => {
-                            QueryEdges::wide(
-                                SliceWithHeader::<(), QueryEdge>::slice(allocation, length).as_ref(),
-                            )
-                        }
-                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Packed) => {
-                            QueryEdges::packed(
-                                SliceWithHeader::<QueryRevisionsExtraInner<Db>, PackedQueryEdge>::slice(
-                                    allocation, length,
-                                )
-                                .as_ref(),
-                            )
-                        }
-                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Wide) => {
-                            QueryEdges::wide(
-                                SliceWithHeader::<QueryRevisionsExtraInner<Db>, QueryEdge>::slice(
-                                    allocation, length,
-                                )
-                                .as_ref(),
-                            )
-                        }
-                    }
-                };
-                match tag.kind() {
-                    QueryOriginKind::Derived => QueryOriginRef::Derived(edges),
-                    QueryOriginKind::DerivedUntracked => QueryOriginRef::DerivedUntracked(edges),
-                    QueryOriginKind::Assigned => unreachable!(),
-                }
+            Decoded::Assigned(assigned) => {
+                QueryOriginRef::Assigned(DatabaseKeyIndex::new(ingredient, assigned.index))
             }
+            Decoded::Edges {
+                edges,
+                untracked: false,
+                ..
+            } => QueryOriginRef::Derived(edges),
+            Decoded::Edges {
+                edges,
+                untracked: true,
+                ..
+            } => QueryOriginRef::DerivedUntracked(edges),
         }
     }
 

@@ -982,7 +982,7 @@ Generated panics a caller can reach:
   `Panic` strategy, and its cycle is reported before `cycle_initial` is asked), but not by type: three call sites (`fetch.rs`, two in `execute.rs`)
   call `C::cycle_initial` and rely on the strategy const. The typed form: the strategy is an associated type that carries the recovery functions
   (`Panic`, `Fixpoint<initial, recover>`, `FallbackImmediate<initial>`), and only the last two have an `initial`. That touches `Configuration` and every
-  `CYCLE_STRATEGY` read; it belongs with wave 3 (the cycle subsystem), measured by the cycle tests and `struct_path` rerun.
+  `CYCLE_STRATEGY` read; it is its own item (the cycle subsystem, not the plan's wave 3), measured by the cycle tests and `struct_path` rerun.
 - **`supertype` `from_id`: `.expect("invalid enum variant")`.** An id that is none of the variants. The page's type id is looked up at run time
   (`lookup_page_type_id`) and matched against `TypeId`s (`LEAF_TYPE_IDS`, `cast`), the same for each struct kind. This is the one erased identity left in
   the macros: an `Id` is a bare number. It is the identity pillar's last item (ids that carry the ingredient they were made by), and cannot be closed
@@ -993,6 +993,15 @@ Generated panics a caller can reach:
 
 Erasure: only `TypeId` as above, and `&dyn Fn` closures inside the macro crate's own code generation (not generated). No `Any`, no `dyn` in
 generated code.
+
+### Wave 3, step 1: `Decoded`, the origin read once (2026-12-22)
+
+`OriginAndExtra` is a packed tag, an 8-byte union payload and a `u32` (13 bytes), so that `QueryRevisions` is three words. A safe enum of owning
+pointers needs its own discriminant: 16 bytes, so `QueryRevisions` grows to four words (+33% on every memo). That is a size cost and not a cost in
+instructions, and it is not paid. Instead the tag's meaning is read in one place: `decode()` returns `Decoded` (`Direct`, `Assigned`, `Edges` with the
+header if any), and `origin()` and `extra()` are safe matches on it. `unsafe` blocks in the origin read: 4 -> 1 (`zalsa_local.rs` 24 -> 21 sites).
+`struct_path` rerun, tracked_fetch and discard are unchanged (2879.5 -> 2881.5, 216, 2917.6). The typed output edge (step 2) is next; it changes
+`PackedQueryEdge` and so is measured on `persistence_gain` and `wide_queries` before it is kept.
 
 ### Done so far
 
