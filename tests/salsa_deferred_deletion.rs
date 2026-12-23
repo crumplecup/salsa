@@ -6,11 +6,14 @@
 //! modules the first has read in the same revision. A struct that was read in a revision cannot be deleted in it (what read
 //! it may still hold it), so the deletion is left for a later revision.
 
-use salsa::plumbing::FromId;
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
-    salsa::Database + salsa::Has<Source> + salsa::Has<Module<'static>> + salsa::Has<modules>
+    salsa::Database
+    + salsa::Identity<Is = Db>
+    + salsa::Has<Source>
+    + salsa::Has<Module<'static>>
+    + salsa::Has<modules>
 {
 }
 
@@ -38,24 +41,22 @@ impl Database for Db {}
 
 /// Makes the modules the source says: the second of four is not made when the source is 2.
 #[salsa::tracked(returns(ref))]
-fn modules(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            let names: &[usize] = if Source::get(db).value(db) == 2 {
-                &[0, 2, 3]
-            } else {
-                &[0, 1, 2, 3]
-            };
-            names
-                .iter()
-                .map(|name| Module::new(db, *name))
-                .collect::<Vec<_>>()
-        }
+fn modules<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Module<'static>, Db>> {
+    let source = Source::get_in(query).unwrap();
+    let names: &[usize] = if Source::value_in(source, query) == 2 {
+        &[0, 2, 3]
+    } else {
+        &[0, 1, 2, 3]
+    };
+    names
+        .iter()
+        .map(|name| Module::new_in(query, *name))
+        .collect::<Vec<_>>()
         .into_iter()
-        .map(|made| query.detach(query.adopt(made).unwrap()))
+        .map(|made| query.detach(made.slotted().key()))
         .collect()
-    })
-    .unwrap()
 }
 
 /// Whether the module that is about to be deleted is read in the revision that deletes it.
@@ -67,22 +68,36 @@ enum Read {
     NothingToSee,
 }
 
+/// How many modules there are, as the query gives them in a session of the database.
+fn count(db: &Db) -> usize {
+    salsa::with_session(db, |session| modules::in_session(session).len()).unwrap()
+}
+
 /// How many modules there are after the change, and after a further change that makes them all again, with the module
 /// that goes read or not in between.
 fn modules_after_a_change(read: Read) -> (usize, usize) {
     let mut db = Db::default();
-    let source = Source::new(&db, 1);
-    let doomed = modules(&db)[1].id();
+    let source = salsa::with_session(&db, |session| {
+        session.detach(Source::new_in(session, 1).key()).to_db(&db)
+    })
+    .unwrap();
+    let doomed = salsa::with_session(&db, |session| modules::in_session(session)[1]).unwrap();
+
     source.set_value(&mut db).to(2);
+
     if matches!(read, Read::SomethingToCatch) {
         // Held by something that is not a query, as the snapshot of another map's modules is: it names a struct of the
         // revision before, which is still there.
-        let held: Module<'_> = Module::from_id(doomed);
-        assert_eq!(held.name(&db), 1);
+        salsa::with_session(&db, |session| {
+            let held = session.slotted(session.attach::<Module<'static>>(doomed).unwrap());
+            assert_eq!(Module::name_in(held, session), 1);
+        })
+        .unwrap();
     }
-    let after_the_change = modules(&db).len();
+    let after_the_change = count(&db);
+
     source.set_value(&mut db).to(1);
-    (after_the_change, modules(&db).len())
+    (after_the_change, count(&db))
 }
 
 #[test]

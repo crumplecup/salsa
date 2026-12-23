@@ -11,6 +11,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = EventLoggerDatabase>
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
     + salsa::Has<function>
@@ -42,37 +43,57 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn function(db: &impl Needs, input: MyInput) -> (usize, usize) {
+fn function<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> (usize, usize) {
+    let input = query.slotted(input);
+
     // Read input 1
-    let _field1 = input.field1(db);
+    let _field1 = MyInput::field1_in(input, query);
 
     // **BAD:** Leak in the value of the counter non-deterministically
     let counter = COUNTER.with(|c| c.get());
 
     // Create the tracked struct, which (from salsa's POV), only depends on field1;
     // but which actually depends on the leaked value.
-    let tracked = MyTracked::new(db, counter);
+    let tracked = MyTracked::new_in(query, counter);
 
     // Read the tracked field
-    let result = counter_field(db, tracked);
+    let result = *counter_field::in_query(query, tracked.slotted().key());
 
     // Read input 2. This will cause us to re-execute on revision 2.
-    let _field2 = input.field2(db);
+    let _field2 = MyInput::field2_in(input, query);
 
-    (result, tracked.counter(db))
+    (result, MyTracked::counter_in(tracked.slotted(), query))
 }
 
 #[salsa::tracked(returns(copy))]
-fn counter_field<'db>(db: &'db impl Needs, tracked: MyTracked<'db>) -> usize {
-    tracked.counter(db)
+fn counter_field<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
+) -> usize {
+    MyTracked::counter_in(query.slotted(tracked), query)
 }
 
 #[test]
 fn test_leaked_inputs_ignored() {
     let mut db = EventLoggerDatabase::default();
 
-    let input = MyInput::new(&db, 10, 20);
-    let result_in_rev_1 = function(&db, input);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(MyInput::new_in(session, 10, 20).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &EventLoggerDatabase| {
+        salsa::with_session(db, |session| {
+            function::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+
+    let result_in_rev_1 = run(&db);
     db.assert_logs(expect![[r#"
         [
             "WillCheckCancellation",
@@ -80,7 +101,6 @@ fn test_leaked_inputs_ignored() {
             "WillCheckCancellation",
             "WillExecute { database_key: counter_field(Id(80)) }",
         ]"#]]);
-
     assert_eq!(result_in_rev_1, (0, 0));
 
     // Modify field2 so that `function` is seen to have changed --
@@ -90,7 +110,7 @@ fn test_leaked_inputs_ignored() {
     // Also modify the thread-local counter
     COUNTER.with(|c| c.set(100));
 
-    let result_in_rev_2 = function(&db, input);
+    let result_in_rev_2 = run(&db);
     db.assert_logs(expect![[r#"
         [
             "DidSetCancellationFlag",
