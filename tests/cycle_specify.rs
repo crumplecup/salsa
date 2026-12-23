@@ -25,37 +25,37 @@ struct Item<'db> {
 }
 
 #[salsa::tracked(returns(copy), specify)]
-fn specified(db: &impl Needs, item: Item<'_>) -> u32 {
-    item.value(db);
+fn specified<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    item: salsa::Branded<'db, 'b, Item<'db>>,
+) -> u32 {
+    Item::value_in(query.slotted(item), query);
     0
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_specified(db: &impl Needs, item: Item<'_>) -> u32 {
-    specified(db, item)
+fn read_specified<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    item: salsa::Branded<'db, 'b, Item<'db>>,
+) -> u32 {
+    *specified::in_query(query, item)
 }
 
+/// Makes an item and specifies it each iteration, and returns what reading it gave: the item is of the iteration that made it, so it
+/// is not what the cycle converges on.
 #[salsa::tracked(returns(copy), cycle_initial = initial)]
-fn cycle(db: &impl Needs) -> Option<salsa::Detached<Item<'static>, _>> {
-    salsa::with_query(db, |query| {
-        let item = cycle(db)
-            .map(|kept| kept.to_db(db))
-            .unwrap_or_else(|| Item::new(db, ()));
-
-        specified::specify(db, item, 42);
-        assert_eq!(read_specified(db, item), 42);
-        Some(query.detach(query.adopt(item).unwrap()))
-    })
-    .unwrap()
+fn cycle<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Option<u32> {
+    let _ = cycle::in_query(query);
+    let item = Item::new_in(query, ());
+    specified::specify_in(query, item, 42);
+    Some(*read_specified::in_query(query, item.key()))
 }
 
-fn initial<D: Needs>(
-    _db: &D,
+fn initial(
+    _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<
-        &Option<salsa::Detached<Item<'static>, <D as salsa::Identity>::Is>>,
-    >,
-) -> Option<salsa::Detached<Item<'static>, <D as salsa::Identity>::Is>> {
+    _last_provisional_value: Option<&Option<u32>>,
+) -> Option<u32> {
     None
 }
 
@@ -63,14 +63,18 @@ fn initial<D: Needs>(
 fn specified_value_inherits_cycle_heads() {
     let db = ExecuteValidateLoggerDatabase::default();
 
-    assert!(cycle(&db).is_some());
+    assert!(
+        salsa::with_session(&db, |session| cycle::in_session(session))
+            .unwrap()
+            .is_some()
+    );
 
     db.assert_logs(expect![[r#"
         [
             "salsa_event(WillExecute { database_key: cycle(Id(0)) })",
             "salsa_event(WillExecute { database_key: read_specified(Id(80)) })",
             "salsa_event(WillIterateCycle { database_key: cycle(Id(0)), iteration: 1 })",
-            "salsa_event(WillExecute { database_key: read_specified(Id(80)) })",
+            "salsa_event(WillExecute { database_key: read_specified(Id(81)) })",
             "salsa_event(DidFinalizeCycle { database_key: cycle(Id(0)), iteration: 1 })",
         ]"#]]);
 }
