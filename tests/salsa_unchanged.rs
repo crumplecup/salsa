@@ -9,6 +9,7 @@ use salsa::{Database, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Source>
     + salsa::Has<Other>
     + salsa::Has<Key<'static>>
@@ -46,31 +47,74 @@ struct Db {
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref), persist)]
-fn derived<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
-    format!("{}:{}", key.n(db), Source::get(db).value(db))
+fn derived<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> String {
+    let source = Source::get_in(query).unwrap();
+    format!(
+        "{}:{}",
+        Key::n_in(query.slotted(key), query),
+        Source::value_in(source, query)
+    )
 }
 
 #[salsa::tracked(returns(ref), persist)]
-fn independent<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
-    format!("{}:{}", key.n(db), Other::get(db).value(db))
+fn independent<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> String {
+    let other = Other::get_in(query).unwrap();
+    format!(
+        "{}:{}",
+        Key::n_in(query.slotted(key), query),
+        Other::value_in(other, query)
+    )
 }
 
 #[salsa::tracked(returns(ref))]
-fn keys(db: &impl Needs) -> Vec<salsa::Detached<Key<'static>, _>> {
-    salsa::with_query(db, |query| {
-        { (0..5).map(|n| Key::new(db, n)).collect::<Vec<_>>() }
-            .into_iter()
-            .map(|made| query.detach(query.adopt(made).unwrap()))
-            .collect()
-    })
-    .unwrap()
+fn keys<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Key<'static>, Db>> {
+    (0..5)
+        .map(|n| Key::new_in(query, n))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|made| query.detach(made.key()))
+        .collect()
 }
 
 fn populate(db: &Db) {
-    for key in keys(db) {
-        derived(db, key.to_db(db));
-        independent(db, key.to_db(db));
-    }
+    salsa::with_session(db, |session| {
+        for key in keys::in_session(session) {
+            let key = session.attach::<Key<'static>>(*key).unwrap();
+            derived::in_session(session, key);
+            independent::in_session(session, key);
+        }
+    })
+    .unwrap();
+}
+
+/// A database with the two inputs, and what is derived of the keys.
+fn populated() -> Db {
+    let db = Db::default();
+    salsa::with_session(&db, |session| {
+        Source::new_in(session, 1);
+        Other::new_in(session, 1);
+    })
+    .unwrap();
+    populate(&db);
+    db
+}
+
+/// The input that the database has one of.
+fn source(db: &Db) -> Source {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Source::get_in(session).unwrap().key())
+            .to_db(db)
+    })
+    .unwrap()
 }
 
 struct Saved {
@@ -144,10 +188,7 @@ fn assert_unchanged_means_same_bytes(first: &Saved, second: &Saved) {
 
 #[test]
 fn a_restored_database_that_changed_nothing_says_every_ingredient_is_unchanged() {
-    let mut db = Db::default();
-    Source::new(&db, 1);
-    Other::new(&db, 1);
-    populate(&db);
+    let mut db = populated();
     let first = save(&mut db);
 
     drop(db);
@@ -167,15 +208,12 @@ fn a_restored_database_that_changed_nothing_says_every_ingredient_is_unchanged()
 
 #[test]
 fn a_write_changes_the_ingredients_it_reaches_and_no_others() {
-    let mut db = Db::default();
-    Source::new(&db, 1);
-    Other::new(&db, 1);
-    populate(&db);
+    let mut db = populated();
     let first = save(&mut db);
 
     drop(db);
     let mut restored = restore(&first);
-    Source::get(&restored).set_value(&mut restored).to(2);
+    source(&restored).set_value(&mut restored).to(2);
     // Run the queries again: the ones that read what was written run again, and the others are as they were.
     populate(&restored);
     let second = save(&mut restored);
@@ -193,16 +231,16 @@ fn a_write_changes_the_ingredients_it_reaches_and_no_others() {
 
 #[test]
 fn a_new_value_in_an_interner_changes_it() {
-    let mut db = Db::default();
-    Source::new(&db, 1);
-    Other::new(&db, 1);
-    populate(&db);
+    let mut db = populated();
     let first = save(&mut db);
 
     drop(db);
     let mut restored = restore(&first);
     populate(&restored);
-    Key::new(&restored, 99);
+    salsa::with_session(&restored, |session| {
+        Key::new_in(session, 99);
+    })
+    .unwrap();
     let second = save(&mut restored);
     assert!(!unchanged(&second, "Key"));
     assert!(unchanged(&second, "Source"));
@@ -211,10 +249,7 @@ fn a_new_value_in_an_interner_changes_it() {
 
 #[test]
 fn a_save_after_a_save_says_unchanged_what_nothing_was_done_in_since_the_first() {
-    let mut db = Db::default();
-    Source::new(&db, 1);
-    Other::new(&db, 1);
-    populate(&db);
+    let mut db = populated();
     let first = save(&mut db);
     assert!(
         !unchanged(&first, "derived"),
@@ -222,7 +257,7 @@ fn a_save_after_a_save_says_unchanged_what_nothing_was_done_in_since_the_first()
     );
     salsa::Database::mark_saved(&mut db);
 
-    Source::get(&db).set_value(&mut db).to(2);
+    source(&db).set_value(&mut db).to(2);
     populate(&db);
     let second = save(&mut db);
     assert!(!unchanged(&second, "Source"), "the input was written");
