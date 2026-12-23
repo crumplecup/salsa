@@ -904,7 +904,6 @@ fn restore<C: Configuration>(
     };
     // The value may name rows of the table of the database that is reading it: the one `zalsa` is the state of.
     let table = crate::rows::RowsIngredient::table_of(zalsa);
-    let _rows = crate::rows::Scope::reading(&table);
     // What is decoded is the value of a memo, which the walk of the memos keeps the handles of.
     let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps();
     match C::deserialize(
@@ -1220,12 +1219,6 @@ pub(crate) mod persistence {
                 (Some(encoded), _) => encoded,
                 (None, Some(value)) => {
                     // A value may name rows where the save of an ingredient gave a table, and is written in full where it did not.
-                    let _rows = match rows {
-                        Some(table) if crate::rows::writing_enabled() => {
-                            crate::rows::Scope::writing(table)
-                        }
-                        _ => crate::rows::Scope::none(),
-                    };
                     let writer = crate::rows::RowWriter::new(rows.map(|table| &**table));
                     SerializeValue::<C>(value, &writer)
                         .serialize(&mut rmp_serde::Serializer::new(&mut *owned))

@@ -1097,3 +1097,32 @@ hir-ide hits +0.5% to +2.8% per item, colds -1.4% to +1.0%, `.text` +1.6%; the w
 - No new `unsafe`; if a step needs one it is stopped and discussed. Panics and checks count in the census as much as `unsafe`.
 - Focused tests per step (`--lib`, `--test NAME`); the whole suite and Miri at the end of the plan.
 - Each step is committed with its census and instruction numbers; checkpoints are tagged only when asked.
+
+### Rows Stage C: the thread-local is gone (2026-12-22)
+
+`CONTEXT`, `Scope`, `LOCAL` (`src/rows/local.rs`) and the free functions (`intern`, `read`, `cached`, `shared`, `known`, `remember`,
+`with_scratch`, `writing`) are deleted. What they kept per thread now lives where the type says:
+
+- A save's decisions (`known`/`remember`) are in the table, in 64 shards, with the writer's own map in front of them (the writer is
+  one save's, so a hit is a lookup in a map no other thread writes). `forget_decided` clears the shards.
+- What a reader made of a row (`RowReader::cached`) is in the row's page, in a `OnceLock` per row, set once and read by every thread
+  with no lock. The reader holds the table's list of pages as of when it was made (`Arc<Vec<Arc<Page>>>`), so finding the page is a
+  binary search in memory nothing writes. A row that no file has yet (pending) is read through the table and is not kept: a restored
+  table has only pages, which is the case that matters.
+- `set_writing` is one process-wide flag (it only ever switched rows off to measure them); `with_scratch` and `shared` had no user
+  left once the writer owned its state.
+
+Measured (`benches/rows_restore.rs`, callgrind, 2000 memos, total instructions in `read_all`; `benches/checkpoints/2026-12-22-rows_restore.tsv`):
+
+| | thread-local | context in the call (stage B) | stage C |
+|---|---|---|---|
+| read, each row built where it is named | 98,876,426 | 97,614,474 (-1.3%) | 90,006,102 (-9.0%) |
+| `cached`, a row built once and cloned | 12,564,034 | 12,666,411 (+0.8%) | 8,348,790 (-33.6%) |
+
+The stage B +0.8% was the missing per-thread made-cache: the first typed `cached` took a table lock on every hit. With the made-value in
+the page it is below the thread-local, not level with it. `benches/rows_threads.rs` (time, ratios only) for `cached` on 1/4/8 threads:
+2.4 / 2.5 / 4.7 ms, flat where the same work was 3.7 / 10 / 17 ms through the locked map. `known` of a thing that was decided is 1.9 / 2.1 / 4.2 ms on 1/4/8 threads. The other
+`rows_threads` benches have no thread-local baseline taken in this session (the old API is gone), so they are recorded, not compared.
+
+What RA must change to build: `Symbol`, `Interned<T>`, `Ty` and the two tests that call `set_writing` use the free functions and the
+scope; they move to `RowWriter`/`RowReader` in the RA port.

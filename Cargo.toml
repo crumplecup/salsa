@@ -199,6 +199,11 @@ harness = false
 required-features = ["persistence"]
 
 [[bench]]
+name = "rows_restore"
+harness = false
+required-features = ["persistence"]
+
+[[bench]]
 name = "rows_threads"
 harness = false
 required-features = ["persistence"]

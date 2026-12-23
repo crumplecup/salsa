@@ -1,0 +1,7 @@
+label	mode	instructions_total_2000_memos
+thread-local-legacy	read	98876426
+context-in-call-9e60d7c4	read	97614474
+context-in-call-stagec	read	90006102
+thread-local-legacy	cached	12564034
+context-in-call-9e60d7c4	cached	12666411
+context-in-call-stagec	cached	8348790

@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use salsa::container::{SavedFile, save};
-use salsa::rows::{self, RowId};
-use salsa::{Database, Setter, Storage};
+use salsa::rows::{self, RowId, RowReader, RowWriter};
+use salsa::{Database, Persist, Setter, Storage};
+use serde::{Deserialize as _, Serialize as _};
 
 trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<All> + salsa::Has<shape> {}
 
@@ -55,23 +56,26 @@ struct PairKind;
 static UNDECIDED: AtomicUsize = AtomicUsize::new(0);
 static MET: AtomicUsize = AtomicUsize::new(0);
 
-fn write(tree: &Tree) -> Wire {
+fn write(tree: &Tree, rows: &RowWriter<'_>) -> Wire {
     match tree {
         Tree::Leaf(n) => Wire::Leaf(*n),
         Tree::Pair(pair) => {
             MET.fetch_add(1, Ordering::Relaxed);
             let address = Arc::as_ptr(pair) as usize;
-            match rows::known::<PairKind>(address) {
+            match rows.known::<PairKind>(address) {
                 rows::Known::Row(row) => return Wire::Row(row.get()),
                 rows::Known::Unknown => {
                     UNDECIDED.fetch_add(1, Ordering::Relaxed);
                 }
                 rows::Known::Inline | rows::Known::NoRows => {}
             }
-            let node = Wire::Pair(Box::new(write(&pair.0)), Box::new(write(&pair.1)));
+            let node = Wire::Pair(
+                Box::new(write(&pair.0, rows)),
+                Box::new(write(&pair.1, rows)),
+            );
             let bytes = rmp_serde::to_vec(&node).unwrap();
-            let row = rows::intern(&bytes);
-            rows::remember::<PairKind>(address, row);
+            let row = rows.intern(&bytes);
+            rows.remember::<PairKind>(address, row);
             match row {
                 Some(row) => Wire::Row(row.get()),
                 None => node,
@@ -80,34 +84,40 @@ fn write(tree: &Tree) -> Wire {
     }
 }
 
-fn read(wire: Wire) -> Result<Tree, String> {
+fn read(wire: Wire, rows: &RowReader<'_>) -> Result<Tree, String> {
     Ok(match wire {
         Wire::Leaf(n) => Tree::Leaf(n),
-        Wire::Pair(left, right) => Tree::Pair(Arc::new((read(*left)?, read(*right)?))),
+        Wire::Pair(left, right) => Tree::Pair(Arc::new((read(*left, rows)?, read(*right, rows)?))),
         Wire::Row(number) => {
-            let node = rows::read(RowId::new(number), |bytes| {
-                rmp_serde::from_slice::<Wire>(bytes).map_err(|error| error.to_string())
-            })
-            .ok_or_else(|| format!("row {number} is not in the table"))??;
-            read(node)?
+            let node = rows
+                .read(RowId::new(number), |bytes| {
+                    rmp_serde::from_slice::<Wire>(bytes).map_err(|error| error.to_string())
+                })
+                .ok_or_else(|| format!("row {number} is not in the table"))??;
+            read(node, rows)?
         }
     })
-}
-
-impl serde::Serialize for Tree {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        write(self).serialize(serializer)
-    }
 }
 
 /// How many trees were decoded.
 static DECODED: AtomicUsize = AtomicUsize::new(0);
 
-impl<'de> serde::Deserialize<'de> for Tree {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+impl Persist for Tree {
+    fn save<S: serde::Serializer>(
+        &self,
+        rows: &RowWriter<'_>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        write(self, rows).serialize(serializer)
+    }
+
+    fn load<'de, D: serde::Deserializer<'de>>(
+        rows: &RowReader<'_>,
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
         DECODED.fetch_add(1, Ordering::Relaxed);
         let wire = Wire::deserialize(deserializer)?;
-        read(wire).map_err(serde::de::Error::custom)
+        read(wire, rows).map_err(serde::de::Error::custom)
     }
 }
 
@@ -197,7 +207,11 @@ fn restored(file: &SavedFile) -> Db {
 fn in_full(trees: &[Tree]) -> usize {
     trees
         .iter()
-        .map(|tree| rmp_serde::to_vec(&write(tree)).unwrap().len())
+        .map(|tree| {
+            rmp_serde::to_vec(&write(tree, &RowWriter::into_nothing()))
+                .unwrap()
+                .len()
+        })
         .sum()
 }
 
@@ -395,10 +409,18 @@ fn memos_that_are_decoded_on_many_threads_at_once_read_the_same_rows() {
 
 #[test]
 fn a_value_is_written_in_full_where_there_is_no_table() {
-    assert_eq!(rows::intern(b"anything"), None);
+    let none = RowWriter::into_nothing();
+    assert_eq!(none.intern(b"anything"), None);
     let tree = grow(3, 1);
-    let bytes = rmp_serde::to_vec(&tree).unwrap();
-    let again: Tree = rmp_serde::from_slice(&bytes).unwrap();
+    let mut bytes = Vec::new();
+    tree.save(&none, &mut rmp_serde::Serializer::new(&mut bytes))
+        .unwrap();
+    let table = rows::RowTable::new();
+    let again = Tree::load(
+        &RowReader::of_table(&table),
+        &mut rmp_serde::Deserializer::from_read_ref(&bytes),
+    )
+    .unwrap();
     assert_eq!(again, tree);
     assert!(bytes.len() > 20, "the whole tree is in it");
 }

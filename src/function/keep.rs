@@ -333,7 +333,6 @@ impl<C: super::Configuration> KeptMemo for super::memo::Memo<C> {
             }
             None => {
                 let table = crate::rows::RowsIngredient::table_of(zalsa);
-                let _rows = crate::rows::Scope::reading(&table);
                 let decoded = C::deserialize(
                     &crate::rows::RowReader::new(&table),
                     &mut rmp_serde::Deserializer::from_read_ref(

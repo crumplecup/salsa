@@ -63,11 +63,29 @@ struct Page {
     /// Where each row ends in `bytes`.
     ends: Box<[u32]>,
     bytes: Box<[u8]>,
+    /// What the code that reads rows made of each (see [`RowReader::cached`]), set once and read by every thread with no lock: made when
+    /// a row of the page is first made into something.
+    made: std::sync::OnceLock<Box<[Made]>>,
 }
+
+/// What was made of a row: set once, and then read by anything that asks.
+type Made = std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>;
 
 impl Page {
     fn count(&self) -> u32 {
         self.ends.len() as u32
+    }
+
+    /// Whether the page has the row.
+    fn has(&self, number: u32) -> bool {
+        number >= self.first && number - self.first < self.count()
+    }
+
+    /// What was made of the row `number` of this page.
+    fn made(&self, number: u32) -> Option<&Made> {
+        self.made
+            .get_or_init(|| (0..self.ends.len()).map(|_| Made::new()).collect())
+            .get((number - self.first) as usize)
     }
 
     fn row(&self, number: u32) -> &[u8] {
@@ -124,6 +142,7 @@ impl Page {
             first,
             ends,
             bytes: bytes.into(),
+            made: std::sync::OnceLock::new(),
         })
     }
 }
@@ -171,6 +190,7 @@ impl Pending {
                         .map(|end| end - base as u32)
                         .collect(),
                     bytes: self.bytes[base..end as usize].into(),
+                    made: std::sync::OnceLock::new(),
                 });
                 from = at + 1;
                 start = end as usize;
@@ -210,8 +230,9 @@ fn hash_of(bytes: &[u8]) -> u64 {
 
 #[derive(Debug, Default)]
 struct Inner {
-    /// The rows that are in a file, as pages in order.
-    pages: Vec<Arc<Page>>,
+    /// The rows that are in a file, as pages in order: shared with the readers that were made since the last page was added, which find
+    /// a row in them with no lock.
+    pages: Arc<Vec<Arc<Page>>>,
     /// How many rows the pages have.
     len: u32,
     pending: Pending,
@@ -263,30 +284,36 @@ impl Inner {
     }
 }
 
-mod local;
+/// How many parts what a table keeps for the code that reads and writes is in, each with a lock of its own: threads that save or read at
+/// once ask about different things, and meet in a lock only where the things are in the same part.
+const SHARDS: usize = 64;
 
-/// Which table, among those of the process: what a thread keeps of one (see [`local`]) is not taken for another's.
-#[derive(Debug)]
-struct TableId(u64);
+/// What a save decided of the things it met, by kind and address: a row, or that the thing is too small to be one (`INLINE`).
+type Decisions = FxHashMap<(std::any::TypeId, usize), u32>;
 
-impl Default for TableId {
+/// The decision that a thing is too small to be a row (a row number is less than this, see `NONE`).
+const INLINE: u32 = u32::MAX;
+
+/// The rows of a database: see the [module](self).
+pub struct RowTable {
+    inner: RwLock<Inner>,
+    /// What the saves of the table decided of what they met (see [`RowWriter::known`]).
+    decided: Box<[RwLock<Decisions>]>,
+}
+
+impl Default for RowTable {
     fn default() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        Self {
+            inner: RwLock::default(),
+            decided: (0..SHARDS).map(|_| RwLock::default()).collect(),
+        }
     }
 }
 
-/// The rows of a database: see the [module](self).
-#[derive(Default)]
-pub struct RowTable {
-    id: TableId,
-    /// Which save of the table is being made, or was: what a save decided is not there for the next.
-    epoch: std::sync::atomic::AtomicU64,
-    inner: RwLock<Inner>,
-    /// What the code that reads rows made of them (see [`cached`]), by row.
-    made: RwLock<FxHashMap<u32, Arc<dyn std::any::Any + Send + Sync>>>,
-    /// What the code that writes rows keeps for as long as the table is (see [`shared`]), one of each kind.
-    shared: std::sync::Mutex<Vec<(std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>)>>,
+/// Where a thing that is at `address` is decided: threads that save at once meet things at different addresses.
+fn shard_of(address: usize) -> usize {
+    (((address >> 3) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - SHARDS.trailing_zeros()))
+        as usize
 }
 
 impl std::fmt::Debug for RowTable {
@@ -360,57 +387,26 @@ impl RowTable {
     /// What the save that is over decided of what it met is forgotten: it was of where things were, which is not where they are
     /// when the next save is made, and was held for the many millions of them there are.
     pub(crate) fn forget_decided(&self) {
-        self.epoch
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.shared
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        for shard in &*self.decided {
+            let mut shard = shard.write();
+            shard.clear();
+            shard.shrink_to_fit();
+        }
     }
 
-    /// The one `T` of this table: made with `T::default()` the first time it is asked for.
-    pub(crate) fn shared<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
-        let id = std::any::TypeId::of::<T>();
-        let mut shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
-        // What is kept under a `TypeId` is of that type: a value that is not is replaced, not trusted.
-        let at = shared.iter().position(|(kind, _)| *kind == id);
-        if let Some(found) = at.and_then(|at| Arc::clone(&shared[at].1).downcast::<T>().ok()) {
-            return found;
-        }
-        let made = Arc::new(T::default());
-        let kept = (
-            id,
-            Arc::clone(&made) as Arc<dyn std::any::Any + Send + Sync>,
-        );
-        match at {
-            Some(at) => shared[at] = kept,
-            None => shared.push(kept),
-        }
-        made
+    /// What a save decided of the thing of kind `kind` at `address`: `Some(INLINE)` if it is too small to be a row.
+    fn decision(&self, kind: std::any::TypeId, address: usize) -> Option<u32> {
+        self.decided[shard_of(address)]
+            .read()
+            .get(&(kind, address))
+            .copied()
     }
 
-    /// What `make` makes of the row, made once for the table: a row that is read many times is turned into what it stands for once.
-    pub(crate) fn cached<T: Clone + Send + Sync + 'static>(
-        &self,
-        row: RowId,
-        make: impl FnOnce(&[u8]) -> Option<T>,
-    ) -> Option<T> {
-        let found = self.made.read().get(&row.0).cloned();
-        if let Some(found) = found {
-            if let Some(value) = found.downcast_ref::<T>() {
-                let value = value.clone();
-                local::make(self.id.0, row.0, found);
-                return Some(value);
-            }
-            // Another kind of thing was made of this row: not kept.
-            return self.read(row, make)?;
-        }
-        let value = self.read(row, make)??;
-        self.made
+    fn decide(&self, kind: std::any::TypeId, address: usize, value: u32) {
+        self.decided[shard_of(address)]
             .write()
-            .entry(row.0)
-            .or_insert_with(|| Arc::new(value.clone()));
-        Some(value)
+            .entry((kind, address))
+            .or_insert(value);
     }
 
     /// Whether rows were made that no file has.
@@ -423,8 +419,10 @@ impl RowTable {
         self.read_inner().total()
     }
 
-    /// The rows that a file has now: the pending ones are written, so they are pages.
-    pub(crate) fn promote(&self) {
+    /// The rows that a file has now: the pending ones are written, so they are pages. A save does this once it is written; a table that
+    /// is used with no database does it where it stands for a state that was restored (whose rows are all pages, which is what
+    /// [`RowReader::cached`] keeps what it makes of).
+    pub fn promote(&self) {
         let mut inner = self.write_inner();
         if inner.pending.ends.is_empty() {
             return;
@@ -432,7 +430,7 @@ impl RowTable {
         let pending = std::mem::take(&mut inner.pending);
         for page in pending.pages(inner.len) {
             inner.len += page.count();
-            inner.pages.push(Arc::new(page));
+            Arc::make_mut(&mut inner.pages).push(Arc::new(page));
         }
     }
 
@@ -460,84 +458,14 @@ impl RowTable {
         let len = pages.last().map_or(0, |page| page.first + page.count());
         Self {
             inner: RwLock::new(Inner {
-                pages: pages.into_iter().map(Arc::new).collect(),
+                pages: Arc::new(pages.into_iter().map(Arc::new).collect()),
                 len,
                 pending: Pending::default(),
                 index: None,
             }),
-            made: RwLock::default(),
-            shared: std::sync::Mutex::default(),
-            id: TableId::default(),
-            epoch: std::sync::atomic::AtomicU64::default(),
+            decided: (0..SHARDS).map(|_| RwLock::default()).collect(),
         }
     }
-}
-
-struct Context {
-    table: Arc<RowTable>,
-    writing: bool,
-    /// What the code that reads or writes values keeps while one is (see [`with_scratch`]): one of each kind.
-    scratch: Vec<(std::any::TypeId, Box<dyn std::any::Any>)>,
-}
-
-thread_local! {
-    /// The table of the database whose values this thread is saving or restoring, and whether it is saving them.
-    static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) };
-}
-
-/// For as long as it is held, the code on this thread that writes a value ([`intern`]) or reads one ([`read`]) is given
-/// `table`.
-#[must_use = "rows are available for as long as this is held"]
-pub struct Scope(Option<Context>);
-
-impl Scope {
-    fn enter(table: &Arc<RowTable>, writing: bool) -> Self {
-        Self(CONTEXT.with(|it| {
-            it.replace(Some(Context {
-                table: Arc::clone(table),
-                writing,
-                scratch: Vec::new(),
-            }))
-        }))
-    }
-
-    /// Rows may be made as well as read: a value is being saved.
-    pub fn writing(table: &Arc<RowTable>) -> Self {
-        Self::enter(table, true)
-    }
-
-    /// Rows may be read: a value is being decoded.
-    pub fn reading(table: &Arc<RowTable>) -> Self {
-        Self::enter(table, false)
-    }
-
-    /// No rows: what is written inside is written in full, and a row that is named inside is not found.
-    pub(crate) fn none() -> Self {
-        Self(CONTEXT.with(|it| it.replace(None)))
-    }
-}
-
-impl Drop for Scope {
-    fn drop(&mut self) {
-        // The thread may be ending: then there is nothing to put back.
-        let _ = CONTEXT.try_with(|it| it.replace(self.0.take()));
-    }
-}
-
-/// The number of a row that holds `bytes`, made if there is none: `Some` while a value is being saved into a state with a table
-/// of rows, and `None` where there is none (a value that is spilled to the store, or saved by anything that is not a save of a
-/// database), where what is written has to be the whole of it.
-///
-/// A value that is written with rows must be read with them: write the number, and the bytes of a part that was not made a row
-/// beside it, so that a reader can tell which it is given.
-pub fn intern(bytes: &[u8]) -> Option<RowId> {
-    // `intern` calls nothing of the scope's, so the table is used where it is, and not counted as held for the call.
-    CONTEXT.with(|it| {
-        it.borrow()
-            .as_ref()
-            .filter(|context| context.writing)
-            .map(|context| context.table.intern(bytes))
-    })
 }
 
 static WRITING_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -554,244 +482,17 @@ pub(crate) fn writing_enabled() -> bool {
     WRITING_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether [`intern`] gives rows: a value is being saved into a state with a table. What is worth writing as a row is a question
-/// that costs something to ask (the bytes of a part are made to be named), and is not asked where there is no table.
-pub fn writing() -> bool {
-    CONTEXT.with(|it| it.borrow().as_ref().is_some_and(|context| context.writing))
-}
-
-/// What the row `row` holds, given to `then`: `None` if no table of rows is given to this thread, or it has no such row, which a
-/// value that was not made by a save of this state or one that it was restored from does not name.
-pub fn read<R>(row: RowId, then: impl FnOnce(&[u8]) -> R) -> Option<R> {
-    let table = CONTEXT.with(|it| {
-        it.borrow()
-            .as_ref()
-            .map(|context| Arc::clone(&context.table))
-    })?;
-    table.read(row, then)
-}
-
-/// What `make` makes of the bytes of the row `row`, made once for the database and kept: the same as [`read`] for a row that is read
-/// once, and a row that a thousand values name is made into what it stands for the first time and cloned after. `T` is what the
-/// code that reads the row means by it (a type, say, that the bytes say how to build and that is interned when built). `None` as
-/// `read` says it, or if `make` says so.
-///
-/// `make` runs where no lock is held, and may read other rows. Two threads that ask at once may both make it: they make the same
-/// thing, and one is kept.
-pub fn cached<T: Clone + Send + Sync + 'static>(
-    row: RowId,
-    make: impl FnOnce(&[u8]) -> Option<T>,
-) -> Option<T> {
-    // What this thread has made of the row is found without taking the table, or a lock, or a count of the table's holders.
-    let (table, hit) = CONTEXT.with(|it| {
-        let it = it.borrow();
-        let context = it.as_ref()?;
-        let id = context.table.id.0;
-        Some(match local::made::<T, T>(id, row.0, T::clone) {
-            Some(value) => (None, Some(value)),
-            None => (Some(Arc::clone(&context.table)), None),
-        })
-    })?;
-    match (hit, table) {
-        (Some(value), _) => Some(value),
-        (None, Some(table)) => table.cached(row, make),
-        (None, None) => None,
-    }
-}
-
-/// The one `T` that is kept for the save that is being made, made with `T::default()` the first time it is asked for. `None` where
-/// there is no scope. What is worked out of a part that is in many values (the row a type is, say) is worked out for the first of
-/// them and found by the rest: the same part is the same row in every value of the save. Several threads that save at once share it,
-/// so `T` is what keeps itself safe to (a lock, a map that is concurrent).
-///
-/// A `T` is of the save, and is dropped when it is over: what it holds may be of where things are, and they are held for the save.
-pub fn shared<T: Default + Send + Sync + 'static>() -> Option<Arc<T>> {
-    let table = CONTEXT.with(|it| {
-        it.borrow()
-            .as_ref()
-            .map(|context| Arc::clone(&context.table))
-    })?;
-    Some(table.shared::<T>())
-}
-
-/// What a save decided of a thing that it met (see [`known`]).
+/// What a save decided of a thing that it met (see [`RowWriter::known`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Known {
     /// No rows are being made: write the thing in full.
     NoRows,
-    /// Nothing was decided of the thing yet: decide, and [`remember`] it.
+    /// Nothing was decided of the thing yet: decide, and [`RowWriter::remember`] it.
     Unknown,
     /// It is too small to be a row, and is written in full wherever it is met.
     Inline,
     /// It is this row, wherever it is met.
     Row(RowId),
-}
-
-/// What a save decided of the things of kind `K`, by where they are (their address, for a thing that is interned: the
-/// same thing is at one address, and its twin is not at another).
-/// What a save decided, by where the thing is: a row, or `None` for a thing that is too small to be one.
-type Decisions = FxHashMap<usize, Option<u32>>;
-
-struct Remembered<K> {
-    shards: Box<[RwLock<Decisions>]>,
-    kind: std::marker::PhantomData<fn() -> K>,
-}
-
-/// How many parts the decisions of a kind are in, each with a lock of its own: threads that save at once decide different things,
-/// and meet in a lock only where the things are in the same part.
-const DECIDED_SHARDS: usize = 64;
-
-impl<K> Remembered<K> {
-    fn shard(&self, address: usize) -> &RwLock<Decisions> {
-        let at = ((address >> 3) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            >> (64 - DECIDED_SHARDS.trailing_zeros());
-        &self.shards[at as usize]
-    }
-
-    fn get(&self, address: usize) -> Option<Option<u32>> {
-        self.shard(address).read().get(&address).copied()
-    }
-
-    fn insert(&self, address: usize, row: Option<u32>) {
-        self.shard(address).write().entry(address).or_insert(row);
-    }
-}
-
-impl<K> Default for Remembered<K> {
-    fn default() -> Self {
-        Self {
-            shards: (0..DECIDED_SHARDS).map(|_| RwLock::default()).collect(),
-            kind: std::marker::PhantomData,
-        }
-    }
-}
-
-/// A scope's own handle to the table's [`Remembered`], found once in the scope and not for each thing.
-struct Handle<K>(Option<Arc<Remembered<K>>>);
-
-impl<K> Default for Handle<K> {
-    fn default() -> Self {
-        Self(None)
-    }
-}
-
-/// What the save decided of the thing of kind `K` that is at `address`. A kind is a type that names what is
-/// remembered (the type that is interned, say), so that things of different kinds that are at one address do not meet.
-///
-/// A thing that is met many times in the values of a save is asked about each time, and a row is made for it the first time:
-///
-/// ```ignore
-/// match rows::known::<Name>(address) {
-///     Known::Row(row) => /* write the number */,
-///     Known::Inline | Known::NoRows => /* write it in full */,
-///     Known::Unknown => { /* make its bytes, rows::intern them, rows::remember the answer, write as above */ }
-/// }
-/// ```
-///
-/// This is one lookup, with no allocation and no atomic operation on the thing.
-pub fn known<K: 'static>(address: usize) -> Known {
-    use std::sync::atomic::Ordering::Relaxed;
-    // What this thread has of the answer is found without a lock or a count that other threads write.
-    let Some((table, epoch, hit)) = CONTEXT.with(|it| {
-        let it = it.borrow();
-        let context = it.as_ref().filter(|context| context.writing)?;
-        let (table, epoch) = (context.table.id.0, context.table.epoch.load(Relaxed));
-        Some((table, epoch, local::decided::<K>(table, epoch, address)))
-    }) else {
-        return Known::NoRows;
-    };
-    if let Some(value) = hit {
-        return if value == local::INLINE {
-            Known::Inline
-        } else {
-            Known::Row(RowId(value))
-        };
-    }
-    let looked = |handle: &mut Handle<K>| {
-        handle.0.as_ref().map(|remembered| {
-            remembered.get(address).map_or(Known::Unknown, |decided| {
-                decided.map_or(Known::Inline, |row| Known::Row(RowId(row)))
-            })
-        })
-    };
-    let known = match with_scratch(looked) {
-        None => Known::NoRows,
-        Some(Some(known)) => known,
-        Some(None) => {
-            // The table's map is asked for outside of what runs in the scope's scratch, which holds the scope while it does.
-            let Some(remembered) = shared::<Remembered<K>>() else {
-                return Known::NoRows;
-            };
-            with_scratch(|handle: &mut Handle<K>| handle.0 = Some(remembered));
-            with_scratch(looked).flatten().unwrap_or(Known::NoRows)
-        }
-    };
-    match known {
-        Known::Row(row) => local::decide::<K>(table, epoch, address, row.0),
-        Known::Inline => local::decide::<K>(table, epoch, address, local::INLINE),
-        Known::Unknown | Known::NoRows => {}
-    }
-    known
-}
-
-/// What was decided of the thing of kind `K` at `address`: that it is `row`, or that it is too small to be one (`None`). It is held
-/// until the save is over, which holds the things, so that the address is the thing's for as long as it is remembered.
-pub fn remember<K: 'static>(address: usize, row: Option<RowId>) {
-    let row = row.map(|row| row.0);
-    // The save asked first, so its scope has the decisions: what a thing is remembered in is not found through the table's lock.
-    let kept = with_scratch(|handle: &mut Handle<K>| {
-        handle
-            .0
-            .as_ref()
-            .map(|remembered| remembered.insert(address, row))
-    })
-    .flatten()
-    .is_some();
-    if !kept {
-        let Some(remembered) = shared::<Remembered<K>>() else {
-            return;
-        };
-        remembered.insert(address, row);
-    }
-    if let Some((table, epoch)) = CONTEXT.with(|it| {
-        it.borrow().as_ref().map(|context| {
-            (
-                context.table.id.0,
-                context
-                    .table
-                    .epoch
-                    .load(std::sync::atomic::Ordering::Relaxed),
-            )
-        })
-    }) {
-        local::decide::<K>(table, epoch, address, row.unwrap_or(local::INLINE));
-    }
-}
-
-/// Run `then` with a `T` that is kept for as long as the value that is being saved or read is: made with `T::default()` the first
-/// time it is asked for in it. `None` where there is no scope. What a value is made of repeats within it (the types of the
-/// variables of one body are the same few), and a thing that is worked out for a part is not worked out again for the same part
-/// there.
-///
-/// `then` must not ask for a `T` itself: look, leave, and put back.
-pub fn with_scratch<T: Default + 'static, R>(then: impl FnOnce(&mut T) -> R) -> Option<R> {
-    CONTEXT.with(|it| {
-        let mut it = it.borrow_mut();
-        let context = it.as_mut()?;
-        let id = std::any::TypeId::of::<T>();
-        let at = match context.scratch.iter().position(|(kind, _)| *kind == id) {
-            Some(at) => at,
-            None => {
-                context.scratch.push((id, Box::<T>::default()));
-                context.scratch.len() - 1
-            }
-        };
-        // What is kept under a `TypeId` is of that type: a value that is not is replaced, not trusted.
-        if !context.scratch[at].1.is::<T>() {
-            context.scratch[at].1 = Box::<T>::default();
-        }
-        context.scratch[at].1.downcast_mut::<T>().map(then)
-    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -808,7 +509,7 @@ pub struct RowWriter<'t> {
     /// Whether rows are made: they are not where a save turned them off ([`set_writing`]) or where the save has no table.
     enabled: bool,
     /// What this save has decided of the things it met, by kind and address: found without asking the table's lock.
-    decided: RefCell<FxHashMap<(std::any::TypeId, usize), u32>>,
+    decided: RefCell<Decisions>,
 }
 
 impl<'t> RowWriter<'t> {
@@ -844,55 +545,70 @@ impl<'t> RowWriter<'t> {
         self.enabled.then(|| self.table.intern(bytes))
     }
 
-    /// What this save decided of the thing of kind `K` that is at `address`: see [`known`].
+    /// What this save decided of the thing of kind `K` that is at `address`: what the things of a kind that are met many times in
+    /// the values of a save are asked about each time, and a row is made for one the first time. A kind is a type that names what is
+    /// remembered (the type that is interned, say), so that things of different kinds that are at one address do not meet.
+    ///
+    /// ```ignore
+    /// match rows.known::<Name>(address) {
+    ///     Known::Row(row) => /* write the number */,
+    ///     Known::Inline | Known::NoRows => /* write it in full */,
+    ///     Known::Unknown => { /* make its bytes, rows.intern them, rows.remember the answer, write as above */ }
+    /// }
+    /// ```
     pub fn known<K: 'static>(&self, address: usize) -> Known {
         if !self.enabled {
             return Known::NoRows;
         }
-        let key = (std::any::TypeId::of::<K>(), address);
-        if let Some(&value) = self.decided.borrow().get(&key) {
+        let kind = std::any::TypeId::of::<K>();
+        // What this save has of the answer is found without a lock that other threads write.
+        if let Some(&value) = self.decided.borrow().get(&(kind, address)) {
             return Self::known_of(value);
         }
-        match self.table.shared::<Remembered<K>>().get(address) {
+        match self.table.decision(kind, address) {
             None => Known::Unknown,
-            Some(row) => {
-                let value = row.unwrap_or(local::INLINE);
-                self.decided.borrow_mut().insert(key, value);
+            Some(value) => {
+                self.decided.borrow_mut().insert((kind, address), value);
                 Self::known_of(value)
             }
         }
     }
 
     fn known_of(value: u32) -> Known {
-        if value == local::INLINE {
+        if value == INLINE {
             Known::Inline
         } else {
             Known::Row(RowId(value))
         }
     }
 
-    /// What was decided of the thing of kind `K` at `address`: that it is `row`, or that it is too small to be one (`None`).
+    /// What was decided of the thing of kind `K` at `address`: that it is `row`, or that it is too small to be one (`None`). It is held
+    /// until the save is over, which holds the things, so that the address is the thing's for as long as it is remembered.
     pub fn remember<K: 'static>(&self, address: usize, row: Option<RowId>) {
         if !self.enabled {
             return;
         }
-        let row = row.map(|row| row.0);
-        self.table.shared::<Remembered<K>>().insert(address, row);
-        self.decided.borrow_mut().insert(
-            (std::any::TypeId::of::<K>(), address),
-            row.unwrap_or(local::INLINE),
-        );
+        let kind = std::any::TypeId::of::<K>();
+        let value = row.map_or(INLINE, |row| row.0);
+        self.table.decide(kind, address, value);
+        self.decided.borrow_mut().insert((kind, address), value);
     }
 }
 
 /// What the code that reads a value is given to find rows with: the table of the database that it is reading, for as long as `'t` is.
 pub struct RowReader<'t> {
     table: &'t RowTable,
+    /// The pages that the table had when the reader was made: a row of a file is found in them with no lock, and what is made of it is
+    /// kept in its page, set once.
+    pages: Arc<Vec<Arc<Page>>>,
 }
 
 impl<'t> RowReader<'t> {
     pub(crate) fn new(table: &'t RowTable) -> RowReader<'t> {
-        RowReader { table }
+        RowReader {
+            pages: Arc::clone(&table.read_inner().pages),
+            table,
+        }
     }
 
     /// A reader of `table`, for a state that is restored outside a database.
@@ -900,19 +616,53 @@ impl<'t> RowReader<'t> {
         Self::new(table)
     }
 
+    /// The page of the file that has the row, if there is one.
+    fn page_of(&self, row: RowId) -> Option<&Arc<Page>> {
+        let at = self
+            .pages
+            .partition_point(|page| page.first + page.count() <= row.0);
+        self.pages.get(at).filter(|page| page.has(row.0))
+    }
+
     /// What the row `row` holds, given to `then`: `None` if it has no such row, which a value that was not made by a save of this state
     /// or one that it was restored from does not name.
     pub fn read<R>(&self, row: RowId, then: impl FnOnce(&[u8]) -> R) -> Option<R> {
-        self.table.read(row, then)
+        match self.page_of(row) {
+            Some(page) => Some(then(page.row(row.0))),
+            // Not in a file when this reader was made: the table has it, if it has it at all.
+            None => self.table.read(row, then),
+        }
     }
 
-    /// What `make` makes of the bytes of the row `row`, made once for the database and kept: see [`cached`].
+    /// What `make` makes of the bytes of the row `row`, made once for the database and kept: the same as [`read`](Self::read) for a row
+    /// that is read once, and a row that a thousand values name is made into what it stands for the first time and cloned after. `T` is
+    /// what the code that reads the row means by it (a type, say, that the bytes say how to build and that is interned when built). `None`
+    /// as `read` says it, or if `make` says so.
+    ///
+    /// `make` runs where no lock is held, and may read other rows. Two threads that ask at once may both make it: they make the same
+    /// thing, and one is kept. A row that is found again is read from memory that nothing writes, so threads that read the same rows do
+    /// not wait for each other.
     pub fn cached<T: Clone + Send + Sync + 'static>(
         &self,
         row: RowId,
         make: impl FnOnce(&[u8]) -> Option<T>,
     ) -> Option<T> {
-        self.table.cached(row, make)
+        let Some(page) = self.page_of(row) else {
+            // A row that no file has yet: only a value that was made in this process names it, and it is not kept.
+            return self.table.read(row, make)?;
+        };
+        let slot = page.made(row.0)?;
+        if let Some(found) = slot.get() {
+            return match found.downcast_ref::<T>() {
+                Some(value) => Some(value.clone()),
+                // Another kind of thing was made of this row: not kept.
+                None => make(page.row(row.0)),
+            };
+        }
+        let value = make(page.row(row.0))?;
+        // Another thread may have set it since: what it set is the same, and is the one that is kept.
+        let _ = slot.set(Arc::new(value.clone()));
+        Some(value)
     }
 }
 
@@ -1410,61 +1160,53 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_made_and_read_where_a_scope_gives_the_table_and_not_otherwise() {
-        let table = Arc::new(RowTable::default());
-        assert_eq!(intern(b"x"), None, "no scope");
-        let id = {
-            let _writing = Scope::writing(&table);
-            let id = intern(b"x").expect("a table is given");
-            assert_eq!(read(id, |row| row.to_vec()), Some(b"x".to_vec()));
-            {
-                let _none = Scope::none();
-                assert_eq!(
-                    intern(b"y"),
-                    None,
-                    "what is written inside is written in full"
-                );
-                assert_eq!(read(id, |_| ()), None);
-            }
-            assert_eq!(intern(b"x"), Some(id), "the scope is back");
-            id
-        };
-        assert_eq!(intern(b"x"), None, "the scope is gone");
-        {
-            let _reading = Scope::reading(&table);
-            assert_eq!(intern(b"z"), None, "a value that is read is not made");
-            assert_eq!(read(id, |row| row.len()), Some(1));
-            // A read may read another row: nothing is held while it runs.
-            assert_eq!(read(id, |_| read(id, |row| row.len())), Some(Some(1)));
-        }
+    fn rows_are_made_where_a_writer_has_a_table_and_not_otherwise() {
+        let table = RowTable::new();
+        let none = RowWriter::into_nothing();
+        assert_eq!(none.intern(b"x"), None, "no table");
+        assert!(!none.is_writing());
+        let writer = RowWriter::into_table(&table);
+        assert!(writer.is_writing());
+        let id = writer.intern(b"x").expect("a table is given");
+        assert_eq!(writer.intern(b"x"), Some(id));
+        let reader = RowReader::of_table(&table);
+        assert_eq!(reader.read(id, |row| row.to_vec()), Some(b"x".to_vec()));
+        // A read may read another row: nothing is held while it runs.
+        assert_eq!(
+            reader.read(id, |_| reader.read(id, |row| row.len())),
+            Some(Some(1))
+        );
+        assert_eq!(reader.read(RowId::new(9), |_| ()), None, "no such row");
     }
 
     #[test]
     fn what_is_made_of_a_row_is_made_once_and_not_kept_when_it_is_not_made() {
-        let table = Arc::new(RowTable::default());
+        let table = RowTable::new();
         let id = table.intern(b"seven");
-        let _reading = Scope::reading(&table);
+        let other = table.intern(b"other");
+        // Rows that a file has (a restored table has no others) keep what is made of them; the pending ones are not kept.
+        table.promote();
+        let reader = RowReader::of_table(&table);
         let made = std::cell::Cell::new(0);
         let length = |bytes: &[u8]| {
             made.set(made.get() + 1);
             Some(bytes.len())
         };
-        assert_eq!(cached(id, length), Some(5));
-        assert_eq!(cached(id, length), Some(5));
+        assert_eq!(reader.cached(id, length), Some(5));
+        assert_eq!(reader.cached(id, length), Some(5));
         assert_eq!(made.get(), 1, "the second is the first, kept");
         // Another kind of thing made of the row is made, and does not replace the first.
         assert_eq!(
-            cached(id, |bytes| Some(bytes.to_vec())),
+            reader.cached(id, |bytes| Some(bytes.to_vec())),
             Some(b"seven".to_vec())
         );
-        assert_eq!(cached(id, length), Some(5));
+        assert_eq!(reader.cached(id, length), Some(5));
         // A row that makes nothing is asked again.
-        let other = table.intern(b"other");
-        assert_eq!(cached::<usize>(other, |_| None), None);
-        assert_eq!(cached(other, length), Some(5));
-        assert_eq!(cached(RowId::new(99), length), None, "no such row");
+        assert_eq!(reader.cached::<usize>(other, |_| None), None);
+        assert_eq!(reader.cached(other, length), Some(5));
+        assert_eq!(reader.cached(RowId::new(99), length), None, "no such row");
         // Making one thing may read another.
-        let outer = cached(id, |_| cached(other, |bytes| Some(bytes.len() + 1)));
+        let outer = reader.cached(id, |_| reader.cached(other, |bytes| Some(bytes.len() + 1)));
         assert_eq!(
             outer,
             Some(5),
@@ -1473,123 +1215,91 @@ mod tests {
     }
 
     #[test]
-    fn what_is_shared_is_one_for_a_table_and_outlasts_the_scopes() {
-        assert!(shared::<std::sync::Mutex<Vec<u32>>>().is_none(), "no scope");
-        let (table, other) = (Arc::new(RowTable::default()), Arc::new(RowTable::default()));
-        {
-            let _writing = Scope::writing(&table);
-            shared::<std::sync::Mutex<Vec<u32>>>()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .push(7);
-        }
-        {
-            let _reading = Scope::reading(&table);
-            let kept = shared::<std::sync::Mutex<Vec<u32>>>().unwrap();
-            assert_eq!(
-                *kept.lock().unwrap(),
-                vec![7],
-                "the same one in the next scope"
-            );
-            let string = shared::<std::sync::Mutex<String>>().unwrap();
-            assert!(string.lock().unwrap().is_empty(), "one of each kind");
-        }
-        let _writing = Scope::writing(&other);
-        let theirs = shared::<std::sync::Mutex<Vec<u32>>>().unwrap();
-        assert!(theirs.lock().unwrap().is_empty(), "a table of its own");
-    }
-
-    #[test]
     fn what_a_save_decided_of_a_thing_is_found_for_every_value_and_kinds_do_not_meet() {
         struct Names;
         struct Paths;
-        assert_eq!(known::<Names>(0x10), Known::NoRows, "no scope");
+        let none = RowWriter::into_nothing();
+        assert_eq!(none.known::<Names>(0x10), Known::NoRows, "no table");
         let table = RowTable::new();
         {
-            let _reading = Scope::reading(&table);
+            let writer = RowWriter::into_table(&table);
+            assert_eq!(writer.known::<Names>(0x10), Known::Unknown);
+            let row = writer.intern(b"a name that is long").unwrap();
+            writer.remember::<Names>(0x10, Some(row));
+            writer.remember::<Names>(0x18, None);
+            assert_eq!(writer.known::<Names>(0x10), Known::Row(row));
+            assert_eq!(writer.known::<Names>(0x18), Known::Inline);
             assert_eq!(
-                known::<Names>(0x10),
-                Known::NoRows,
-                "a scope that does not write"
+                writer.known::<Paths>(0x10),
+                Known::Unknown,
+                "a kind of its own"
             );
-        }
-        {
-            let _writing = Scope::writing(&table);
-            assert_eq!(known::<Names>(0x10), Known::Unknown);
-            let row = intern(b"a name that is long").unwrap();
-            remember::<Names>(0x10, Some(row));
-            remember::<Names>(0x18, None);
-            assert_eq!(known::<Names>(0x10), Known::Row(row));
-            assert_eq!(known::<Names>(0x18), Known::Inline);
-            assert_eq!(known::<Paths>(0x10), Known::Unknown, "a kind of its own");
         }
         // The next value that is saved into the table in the save finds what was decided, and the next save does not: the
         // things are not where they were.
-        let _writing = Scope::writing(&table);
-        assert!(matches!(known::<Names>(0x10), Known::Row(_)));
-        assert_eq!(known::<Names>(0x18), Known::Inline);
+        let writer = RowWriter::into_table(&table);
+        assert!(matches!(writer.known::<Names>(0x10), Known::Row(_)));
+        assert_eq!(writer.known::<Names>(0x18), Known::Inline);
         table.forget_decided();
-        {
-            let _next = Scope::writing(&table);
-            assert_eq!(
-                known::<Names>(0x10),
-                Known::Unknown,
-                "what a save decided is of the save"
-            );
-        }
+        assert_eq!(
+            RowWriter::into_table(&table).known::<Names>(0x10),
+            Known::Unknown,
+            "what a save decided is of the save"
+        );
         // Another table has not decided it.
         let other = RowTable::new();
-        let _other = Scope::writing(&other);
-        assert_eq!(known::<Names>(0x10), Known::Unknown);
+        assert_eq!(
+            RowWriter::into_table(&other).known::<Names>(0x10),
+            Known::Unknown
+        );
     }
 
     #[test]
-    fn what_a_thread_keeps_of_what_was_decided_is_right_when_there_are_more_things_than_it_keeps() {
+    fn what_is_decided_is_right_when_there_are_many_things() {
         struct Things;
         let table = RowTable::new();
-        let _writing = Scope::writing(&table);
-        // Three times the slots, and each is asked about twice: once where it may be kept, once where it was most likely taken.
+        let writer = RowWriter::into_table(&table);
         const THINGS: usize = 3 * (1 << 13);
         let rows: Vec<Option<RowId>> = (0..THINGS)
             .map(|n| {
-                intern(format!("a thing that is long enough {n}").as_bytes()).filter(|_| n % 7 != 0)
+                writer
+                    .intern(format!("a thing that is long enough {n}").as_bytes())
+                    .filter(|_| n % 7 != 0)
             })
             .collect();
         for (n, row) in rows.iter().enumerate() {
-            remember::<Things>(0x1000 + n * 16, *row);
+            writer.remember::<Things>(0x1000 + n * 16, *row);
         }
-        for _ in 0..2 {
+        // What the writer has, and what a writer of the same table that has not seen the things finds in the table.
+        let fresh = RowWriter::into_table(&table);
+        for writer in [&writer, &fresh] {
             for (n, row) in rows.iter().enumerate().rev() {
                 let expected = row.map_or(Known::Inline, Known::Row);
-                assert_eq!(known::<Things>(0x1000 + n * 16), expected, "thing {n}");
+                assert_eq!(
+                    writer.known::<Things>(0x1000 + n * 16),
+                    expected,
+                    "thing {n}"
+                );
             }
         }
-        // A save that is over has decided nothing of the next (a value of it is saved in a scope of its own).
-        drop(_writing);
-        table.forget_decided();
-        let _next = Scope::writing(&table);
-        assert_eq!(known::<Things>(0x1000), Known::Unknown);
-        assert_eq!(known::<Things>(0x1000 + 16), Known::Unknown);
-        // And what another table decided of the same addresses is not this one's.
-        let other = RowTable::new();
-        let _other = Scope::writing(&other);
-        assert_eq!(known::<Things>(0x1000 + 16), Known::Unknown);
     }
 
     #[test]
-    fn what_a_thread_keeps_of_what_was_made_of_a_row_is_right_when_there_are_more_rows_than_it_keeps()
-     {
+    fn what_is_made_of_a_row_is_right_when_there_are_many_rows() {
         let table = RowTable::new();
-        let _writing = Scope::writing(&table);
+        let writer = RowWriter::into_table(&table);
         const ROWS: usize = 3 * (1 << 13);
         let rows: Vec<RowId> = (0..ROWS)
-            .map(|n| intern(format!("a row that is long enough {n}").as_bytes()).unwrap())
+            .map(|n| {
+                writer
+                    .intern(format!("a row that is long enough {n}").as_bytes())
+                    .unwrap()
+            })
             .collect();
-        let _reading = Scope::reading(&table);
+        let reader = RowReader::of_table(&table);
         for _ in 0..2 {
             for (n, row) in rows.iter().enumerate() {
-                let length = cached(*row, |bytes| Some(bytes.len())).unwrap();
+                let length = reader.cached(*row, |bytes| Some(bytes.len())).unwrap();
                 assert_eq!(
                     length,
                     format!("a row that is long enough {n}").len(),
@@ -1599,56 +1309,20 @@ mod tests {
         }
         // What was made as one thing is not given as another.
         assert_eq!(
-            cached(rows[5], |bytes| Some(bytes.to_vec())).map(|it| it.len()),
+            reader
+                .cached(rows[5], |bytes| Some(bytes.to_vec()))
+                .map(|it| it.len()),
             Some("a row that is long enough 5".len())
         );
         // Another table's row of the same number is not this one's.
         let other = RowTable::new();
-        let _other_writing = Scope::writing(&other);
-        let theirs = intern(b"another table's row, that is long enough").unwrap();
+        let theirs = RowWriter::into_table(&other)
+            .intern(b"another table's row, that is long enough")
+            .unwrap();
         assert_eq!(theirs.get(), 0);
-        let _other_reading = Scope::reading(&other);
-        assert_eq!(cached(theirs, |bytes| Some(bytes.len())), Some(40));
-    }
-
-    #[test]
-    fn scratch_is_kept_for_the_scope_it_is_asked_for_in_and_is_new_in_the_next() {
-        assert_eq!(with_scratch::<Vec<u32>, _>(|_| ()), None, "no scope");
-        let table = Arc::new(RowTable::default());
-        {
-            let _writing = Scope::writing(&table);
-            with_scratch::<Vec<u32>, _>(|kept| kept.push(1)).unwrap();
-            with_scratch::<Vec<u32>, _>(|kept| kept.push(2)).unwrap();
-            with_scratch::<String, _>(|kept| kept.push('x')).unwrap();
-            assert_eq!(
-                with_scratch::<Vec<u32>, _>(|kept| kept.clone()),
-                Some(vec![1, 2])
-            );
-            assert_eq!(
-                with_scratch::<String, _>(|kept| kept.clone()),
-                Some("x".into())
-            );
-            assert!(writing());
-            {
-                let _reading = Scope::reading(&table);
-                assert!(!writing());
-                assert_eq!(
-                    with_scratch::<Vec<u32>, _>(|kept| kept.len()),
-                    Some(0),
-                    "a scope of its own"
-                );
-            }
-            assert_eq!(
-                with_scratch::<Vec<u32>, _>(|kept| kept.len()),
-                Some(2),
-                "and the outer one is back"
-            );
-        }
-        let _writing = Scope::writing(&table);
         assert_eq!(
-            with_scratch::<Vec<u32>, _>(|kept| kept.len()),
-            Some(0),
-            "a new scope is new"
+            RowReader::of_table(&other).cached(theirs, |bytes| Some(bytes.len())),
+            Some(40)
         );
     }
 
@@ -1663,10 +1337,13 @@ mod tests {
             for thread in 0..8 {
                 let (table, ids) = (&table, &ids);
                 scope.spawn(move || {
-                    let _reading = Scope::reading(table);
+                    let reader = RowReader::of_table(table);
                     for (n, id) in ids.iter().enumerate().skip(thread) {
                         let expected = format!("row {n}");
-                        assert_eq!(read(*id, |row| row == expected.as_bytes()), Some(true));
+                        assert_eq!(
+                            reader.read(*id, |row| row == expected.as_bytes()),
+                            Some(true)
+                        );
                     }
                 });
             }

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::thread;
 
-use salsa::rows::{self, Known, RowId, RowTable, Scope};
+use salsa::rows::{Known, RowId, RowReader, RowTable, RowWriter};
 
 fn main() {
     divan::main();
@@ -33,17 +33,19 @@ fn prepared() -> (Arc<RowTable>, Vec<RowId>, Vec<Vec<u8>>) {
     let table = RowTable::new();
     let texts: Vec<Vec<u8>> = (0..ROWS).map(text).collect();
     let rows = {
-        let _writing = Scope::writing(&table);
+        let writer = RowWriter::into_table(&table);
         texts
             .iter()
             .enumerate()
             .map(|(n, bytes)| {
-                let row = rows::intern(bytes).expect("a table is given");
-                rows::remember::<Kind>(address(n), Some(row));
+                let row = writer.intern(bytes).expect("a table is given");
+                writer.remember::<Kind>(address(n), Some(row));
                 row
             })
             .collect()
     };
+    // A restored table has only the rows that a file has.
+    table.promote();
     (table, rows, texts)
 }
 
@@ -61,9 +63,9 @@ fn intern_row_that_is_there(bencher: divan::Bencher, threads: usize) {
     let (table, _, texts) = prepared();
     bencher.bench_local(|| {
         on_threads(threads, || {
-            let _writing = Scope::writing(&table);
+            let writer = RowWriter::into_table(&table);
             for op in 0..OPS {
-                divan::black_box(rows::intern(&texts[op % ROWS]));
+                divan::black_box(writer.intern(&texts[op % ROWS]));
             }
         });
     });
@@ -75,9 +77,10 @@ fn known_thing_that_was_decided(bencher: divan::Bencher, threads: usize) {
     let (table, _, _) = prepared();
     bencher.bench_local(|| {
         on_threads(threads, || {
-            let _writing = Scope::writing(&table);
+            // A writer for each thread, as a save has: what it asks, it has the next time.
+            let writer = RowWriter::into_table(&table);
             for op in 0..OPS {
-                let known = rows::known::<Kind>(address(op % ROWS));
+                let known = writer.known::<Kind>(address(op % ROWS));
                 assert!(matches!(known, Known::Row(_)));
                 divan::black_box(known);
             }
@@ -90,16 +93,16 @@ fn known_thing_that_was_decided(bencher: divan::Bencher, threads: usize) {
 fn cached_row_that_was_made(bencher: divan::Bencher, threads: usize) {
     let (table, rows, _) = prepared();
     {
-        let _reading = Scope::reading(&table);
+        let reader = RowReader::of_table(&table);
         for &row in &rows {
-            rows::cached(row, |bytes| Some(bytes.len()));
+            reader.cached(row, |bytes| Some(bytes.len()));
         }
     }
     bencher.bench_local(|| {
         on_threads(threads, || {
-            let _reading = Scope::reading(&table);
+            let reader = RowReader::of_table(&table);
             for op in 0..OPS {
-                divan::black_box(rows::cached(rows[op % ROWS], |bytes| Some(bytes.len())));
+                divan::black_box(reader.cached(rows[op % ROWS], |bytes| Some(bytes.len())));
             }
         });
     });
@@ -117,12 +120,12 @@ fn intern_rows_that_are_new(bencher: divan::Bencher, threads: usize) {
                 for thread in 0..threads {
                     let table = &table;
                     scope.spawn(move || {
-                        let _writing = Scope::writing(table);
+                        let writer = RowWriter::into_table(table);
                         for n in 0..NEW {
                             let bytes = format!(
                                 "a new row that is long enough: thread {thread} number {n:08}"
                             );
-                            divan::black_box(rows::intern(bytes.as_bytes()));
+                            divan::black_box(writer.intern(bytes.as_bytes()));
                         }
                     });
                 }
@@ -141,15 +144,15 @@ fn decide_things_that_are_new(bencher: divan::Bencher, threads: usize) {
                 for thread in 0..threads {
                     let table = &table;
                     scope.spawn(move || {
-                        let _writing = Scope::writing(table);
+                        let writer = RowWriter::into_table(table);
                         for n in 0..NEW {
                             let address = (thread + 1) << 32 | (n * 16);
-                            if rows::known::<Kind>(address) == Known::Unknown {
+                            if writer.known::<Kind>(address) == Known::Unknown {
                                 let bytes = format!(
                                     "a thing that is long enough: thread {thread} number {n:08}"
                                 );
-                                let row = rows::intern(bytes.as_bytes());
-                                rows::remember::<Kind>(address, row);
+                                let row = writer.intern(bytes.as_bytes());
+                                writer.remember::<Kind>(address, row);
                             }
                         }
                     });
