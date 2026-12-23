@@ -1161,6 +1161,15 @@ tuples, no unit input). Measured in one binary (`nested_*_256`, instructions per
 The 3.3% of the first prototype did not survive a rebuild (plain got cheaper, `with_query` dearer between binaries): a proof that rides is
 **neutral** at this size, and what it buys is type safety (no `zalsa()` call, no `Result` on the key), not instructions.
 
+**Lifetime-free handles in memos (2026-12-23, exploring replacing `Retained`/`SalsaValue` and the `Erasure` transmutes).** A handle kept with no
+lifetime (`Detached`) is `'static`, so a memo that holds only those needs no marker and no transmute: `Erasure::lifetime_free()` is checked by
+the compiler. What the `'db` of a handle never gave was *which storage* (two storages of one type share a region; that is the plain door's
+`foreign_handle` panic); what it does give is *not stale*, which matters for mortal kinds (tracked structs) and not for immortal ones (inputs,
+interned: `Fate::open` is total). Cost of reading such a handle through the checked door (`Query::attach`: storage nonce, then the slot) against
+the branded key (`nested_kept_256` vs `nested_proof_256`, same binary): 244,254 vs 240,414 per round, +15 instructions per handle (+1.6%). That
+check is the one a token from the fetch would remove (a handle read out of a memo of this storage is of this storage), which needs the
+storage to be a type-level fact and not a nonce: the open design question.
+
 What cannot ride in a plain `&Db` is a generative brand: `'b` has to be fresh per door, which is a closure (`with_session`, `with_query`) and
 not a value, so a plain `&Db` can only be turned into a proof at an entry, never carry one. What that leaves for the plain door is the
 `foreign_handle`/`foreign_struct` panic, which goes with the last plain door (a read that takes `&Db`), and not an `unsafe`.
