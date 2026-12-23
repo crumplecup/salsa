@@ -129,13 +129,11 @@ impl DatabaseKeyIndex {
         database_key_index: DatabaseKeyIndex,
     ) {
         let ingredient = zalsa.ingredient_at(self.ingredient_index());
-        let function = ingredient;
-        if !function.is_function() {
-            // Only a query specifies a value.
-            debug_assert!(false, "{ingredient:?} specifies no value");
-            return;
+        // Only a query specifies a value. An edge restored from a saved state names an ingredient only by its number, so one that is
+        // not a function's is a state that is wrong and not a bug here: it vouches for nothing.
+        if ingredient.is_function() {
+            ingredient.mark_validated_output(database_key_index, self.key_index());
         }
-        function.mark_validated_output(database_key_index, self.key_index());
     }
 }
 

@@ -1014,11 +1014,11 @@ packed. Three panics in the origin code had no fact to hold, only a shape that t
 - `validate_specified_value`'s `assert_eq!`/`panic!` on the origin shape: the memo at an output key is a shared slot, so its owner is data and no
   type can state it. The function is total: only a memo that `executor` assigned is verified by it; any other is left for its own origin to verify.
 
-What a token can say is the output edge's kind, and that is not done: outputs are only ever made from a function's key (`specify`), so
-`QueryEdge::output` can take a `DatabaseKeyIndex<Function>`. What stops the typed read is a saved edge: `QueryEdge::saved` reads the tag and the
-ingredient from a file, with no `Zalsa` to say it is a function. The kind of a restored output has to be admitted once, at restore, where the
-registry is in hand, and that is the next piece: it changes restore and not the packed edge, so `persistence_gain` and `wide_queries` are not touched by
-it.
+The output edge's kind is not made a token, and the reason is the file: a saved edge names its ingredient by a number that restore checks only
+against the index range (`QueryEdge::saved`), so no proof that it is a function exists at restore without a registry pass over every edge, a cost
+paid on every restore to remove one check on a cold path. `mark_validated_output` keeps its `is_function` test, and its `debug_assert!(false)` is
+gone: a saved state could reach it, and a wrong state is not a bug here. `QueryEdge::output` taking a `DatabaseKeyIndex<Function>` (outputs are
+only made by `specify`) is the producer half and is cheap, but without the consumer half it is a type that says nothing to the reader.
 
 ### Done so far
 
