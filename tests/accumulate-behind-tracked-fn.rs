@@ -7,7 +7,7 @@
 //! without re-executing (its inputs haven't changed).
 
 use expect_test::expect;
-use salsa::{Accumulator, Setter};
+use salsa::{Accumulator, Branded, Query, Setter};
 use test_log::test;
 
 trait Needs:
@@ -44,27 +44,43 @@ struct Integers(u32);
 
 /// Outer tracked fn: iterates the list and delegates accumulation to `compute_single`.
 #[salsa::tracked(returns(copy))]
-fn compute(db: &impl Needs, input: List) {
-    compute_single(db, input);
-    if let Some(next) = input.next(db) {
-        compute(db, next);
+fn compute<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, List>) {
+    compute_single::in_query(query, input);
+    if let Some(next) = List::next_in(query.slotted(input), query) {
+        compute::in_query(query, query.adopt(next).unwrap());
     }
 }
 
 /// Inner tracked fn: performs the actual accumulation.
 #[salsa::tracked(returns(copy))]
-fn compute_single(db: &impl Needs, input: List) {
-    Integers(input.value(db)).accumulate(db);
+fn compute_single<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, List>) {
+    Integers(List::value_in(query.slotted(input), query)).accumulate_in(query);
 }
 
 #[test]
 fn accumulated_values_not_lost_after_partial_reuse() {
     let mut db = TestDb::default();
 
-    let l0 = List::new(&db, 1, None);
-    let l1 = List::new(&db, 10, Some(l0));
+    let [l0, l1] = salsa::with_session(&db, |session| {
+        let l0 = session
+            .detach(List::new_in(session, 1, None).key())
+            .to_db(session.db());
+        let l1 = List::new_in(session, 10, Some(l0));
+        [l0, session.detach(l1.key()).to_db(session.db())]
+    })
+    .unwrap();
+    let accumulated = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            let l1 = session.adopt(l1).unwrap();
+            compute::in_session(session, l1);
+            compute::accumulated_in::<Integers, _>(session, l1)
+                .into_iter()
+                .copied()
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
 
-    compute(&db, l1);
     expect![[r#"
         [
             Integers(
@@ -75,12 +91,11 @@ fn accumulated_values_not_lost_after_partial_reuse() {
             ),
         ]
     "#]]
-    .assert_debug_eq(&compute::accumulated::<Integers>(&db, l1));
+    .assert_debug_eq(&accumulated(&db));
 
     // Mutate l1; l0 is unchanged so compute(l0) / compute_single(l0) should be reused.
     // Reused memos must still report their accumulated values so callers don't skip them.
     l1.set_value(&mut db).to(11);
-    compute(&db, l1);
     expect![[r#"
         [
             Integers(
@@ -91,5 +106,5 @@ fn accumulated_values_not_lost_after_partial_reuse() {
             ),
         ]
     "#]]
-    .assert_debug_eq(&compute::accumulated::<Integers>(&db, l1));
+    .assert_debug_eq(&accumulated(&db));
 }
