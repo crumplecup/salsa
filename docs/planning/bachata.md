@@ -1169,6 +1169,12 @@ interned: `Fate::open` is total). Cost of reading such a handle through the chec
 the branded key (`nested_kept_256` vs `nested_proof_256`, same binary): 244,254 vs 240,414 per round, +15 instructions per handle (+1.6%). That
 check is the one a token from the fetch would remove (a handle read out of a memo of this storage is of this storage), which needs the
 storage to be a type-level fact and not a nonce: the open design question.
+Measured (the compare removed in a scratch edit, reverted): `nested_kept_256` 243,485 per round against 244,254 with it, so **the identity check is
+3 of the 15 instructions** and the other 12 are not identity: `Zalsa::open_for` is `inline(never)` with persistence, so each attach is an
+out-of-line call. A type-level identity therefore buys the compare and, more, the unsafe (no marker, no transmute); the instructions come from
+inlining the immortal-kind open. Design consequence for the macros: a handle that a memo holds names its `Db` (`Detached<D, Db>`), and a tracked fn
+is generic over its database, so the macro writes the `Db` where the user wrote `_` (as it already writes `'db` for an elided lifetime).
+One live storage per `Db` type (a lease taken where the storage is made, not by the staged storage of a restore) is what makes the type an identity.
 
 What cannot ride in a plain `&Db` is a generative brand: `'b` has to be fresh per door, which is a closure (`with_session`, `with_query`) and
 not a value, so a plain `&Db` can only be turned into a proof at an entry, never carry one. What that leaves for the plain door is the
