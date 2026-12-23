@@ -55,3 +55,7 @@ accumulated-cells-before-69fa9f9f	tracked_fetch	237.0
 accumulated-cells-before-69fa9f9f	rerun	2927.2
 accumulated-cells	tracked_fetch	240.0
 accumulated-cells	rerun	2899.6
+accumulated-cells-before-69fa9f9f-default	accumulate_rerun	3267.0
+accumulated-cells-before-69fa9f9f-default	rerun	2500.9
+accumulated-cells-default	accumulate_rerun	3012.0
+accumulated-cells-default	rerun	2535.7

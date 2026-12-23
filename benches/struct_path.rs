@@ -6,7 +6,7 @@
 
 use std::hint::black_box;
 
-use salsa::Setter;
+use salsa::{Accumulator, Setter};
 
 const COUNT: usize = 256;
 
@@ -24,10 +24,12 @@ trait Needs:
     + salsa::Has<make_some>
     + salsa::Has<read_made>
     + salsa::Has<read_name>
+    + salsa::Has<Note>
+    + salsa::Has<noting>
 {
 }
 
-#[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, make_names, make_some, read_made, read_name), scratch(Kept))]
+#[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, make_names, make_some, read_made, read_name, Note, noting), scratch(Kept))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -48,6 +50,19 @@ struct Made<'db> {
     #[tracked]
     #[returns(copy)]
     value: usize,
+}
+
+/// What a query that accumulates pushes, and pops: the cost of a query that runs again and has accumulated values.
+#[salsa::accumulator]
+struct Note(#[allow(dead_code)] usize);
+
+#[salsa::tracked]
+#[inline(never)]
+fn noting(db: &impl Needs, seed: Seed, index: usize) -> usize {
+    let value = seed.value(db) + index;
+    Note(value).accumulate(db);
+    Note(value + 1).accumulate(db);
+    value
 }
 
 #[salsa::interned]
@@ -215,6 +230,19 @@ fn rerun(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     sum
 }
 
+/// Each round writes the seed, so that every `noting` runs again and pushes two values: `accumulate_rerun` is the function to `--toggle-collect`.
+#[inline(never)]
+fn accumulate_rerun(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
+    let mut sum = 0;
+    for round in 0..rounds {
+        seed.set_value(db).to(round + 1);
+        for index in 0..COUNT {
+            sum += noting(&*db, seed, index);
+        }
+    }
+    sum
+}
+
 struct Kept;
 
 impl salsa::Scratch for Kept {
@@ -276,6 +304,17 @@ fn main() {
             drop(names);
             expected_sum = Some(rounds * expected);
             discard(&mut db, seed, rounds)
+        }
+        "accumulate_rerun" => {
+            drop(made);
+            drop(names);
+            // `noting` is `seed + index` each round, which is `round + 1 + index` after the write: the sum is not the default's.
+            expected_sum = Some(
+                (1..=rounds)
+                    .map(|r| (0..COUNT).map(|i| r + i).sum::<usize>())
+                    .sum(),
+            );
+            accumulate_rerun(&mut db, seed, rounds)
         }
         "lru_bump" => {
             drop(made);
