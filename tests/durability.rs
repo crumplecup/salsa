@@ -23,7 +23,8 @@ struct N {
 
 #[salsa::tracked(returns(copy))]
 fn add3(db: &impl Needs, a: N, b: N, c: N) -> u32 {
-    add(db, a, b) + c.value(db)
+    // The call is read by the query that is running, with the arguments interned in its storage: no `&Db` door.
+    salsa::with_query(db, |query| *add::in_query(query, a, b) + c.value(db)).unwrap()
 }
 
 #[salsa::tracked(returns(copy))]

@@ -1304,3 +1304,8 @@ query whose several arguments are interned. So a multi-argument query stays in t
 `with_session` + `in_session` now (they intern the arguments in the session); the free fn itself cannot be deleted until a query body
 can call a multi-argument query without a `&Db` (an `in_query` that interns its arguments, or a query form for several keys).
 That is the decision to make before the doors are removed from the macros.
+
+**Gap closed (2026-12-23).** A multi-argument query now has `in_query(query, args..)`: the arguments are interned in the query's own
+storage and the value comes back `Seared`, the same proof as the single-key form. A `db`-form body reaches it with `with_query`
+(`durability.rs`), so a body no longer needs the free fn to call another query. What is left before the plain call door can leave the
+macros is porting the remaining callers.
