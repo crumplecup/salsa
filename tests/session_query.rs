@@ -13,10 +13,12 @@ trait Needs:
     + salsa::Has<make_node>
     + salsa::Has<read_node>
     + salsa::Has<read_node_held>
+    + salsa::Has<make_node_if_even>
+    + salsa::Has<read_node_if_even>
 {
 }
 
-#[salsa::db(jars(Cell, Node<'static>, make_node, read_node, read_node_held))]
+#[salsa::db(jars(Cell, Node<'static>, make_node, read_node, read_node_held, make_node_if_even, read_node_if_even))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -71,6 +73,44 @@ fn read_node_held(db: &impl Needs, cell: Cell) -> u32 {
         *Node::weight_in(query.slotted(node), query)
     })
     .unwrap()
+}
+
+/// Makes the struct only while the cell is even: what it gives back is the handle, or nothing.
+#[salsa::tracked(returns(copy))]
+fn make_node_if_even(db: &impl Needs, cell: Cell) -> Option<Detached<Node<'static>, _>> {
+    salsa::with_query(db, |query| {
+        (*cell.value(db)).is_multiple_of(2).then(|| {
+            let node = Node::new_in(query, *cell.value(db));
+            query.detach(node.key())
+        })
+    })
+    .unwrap()
+}
+
+/// Opens the handle in what it read, with no check, whenever there is one.
+#[salsa::tracked(returns(copy))]
+fn read_node_if_even(db: &impl Needs, cell: Cell) -> Option<u32> {
+    salsa::with_query(db, |query| {
+        let key = query.adopt(cell).unwrap();
+        let held = make_node_if_even::in_query(query, key);
+        let held = held.some()?;
+        let node = query.open::<Node<'_>>(held);
+        Some(*Node::weight_in(query.slotted(node), query))
+    })
+    .unwrap()
+}
+
+/// What is read is never a struct that its maker stopped making: the maker's output changed, so the reader ran again.
+#[test]
+fn a_struct_that_its_maker_stopped_making_is_not_opened_by_what_read_it() {
+    let mut db = TestDb::default();
+    let cell = Cell::new(&db, 2);
+    assert_eq!(read_node_if_even(&db, cell), Some(2));
+    for value in [3, 4, 5, 6, 8, 9] {
+        cell.set_value(&mut db).to(value);
+        let expected = u32::is_multiple_of(value, 2).then_some(value);
+        assert_eq!(read_node_if_even(&db, cell), expected, "{value}");
+    }
 }
 
 #[test]

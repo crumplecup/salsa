@@ -249,11 +249,12 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
         Made(self.session.adopt_made_slot(made))
     }
 
-    /// The struct that a handle names, when the handle is in a value that this query read: it is not looked for, because what
-    /// the memo holds is not freed while it is held (a collection finds what a memo names), and the value in hand was read now.
+    /// The struct that a handle names, when the handle is in a value that this query read: its slot is not checked to be live.
     ///
-    /// This is the door that a read of a field of the struct's own kind has already gone through, and it asks nothing more: the
-    /// proof is the [`Seared`], which only a read makes, so a handle kept from before (a [`Detached`] in hand) does not take it.
+    /// A value that a read gave is of a memo that was verified in this revision, and a verified memo names only structs that the
+    /// queries it depends on still make: a query that stops making one has changed its output, and what read that output runs again.
+    /// So the handle in hand is live, which is the proof the [`Seared`] stands for, and which only a read makes: a handle kept from
+    /// before (a [`Detached`] in hand) does not take this door.
     #[inline]
     pub fn open<S: Detachable + crate::salsa_struct::InDb<Db>>(
         &self,
@@ -347,6 +348,17 @@ impl<T: ?Sized> Clone for Seared<'_, '_, T> {
 }
 
 impl<T: ?Sized> Copy for Seared<'_, '_, T> {}
+
+impl<'s, 'b, T> Seared<'s, 'b, Option<T>> {
+    /// What was read is something or nothing, and what it holds is read too.
+    #[inline(always)]
+    pub fn some(self) -> Option<Seared<'s, 'b, T>> {
+        self.value.as_ref().map(|value| Seared {
+            value,
+            _brand: Brand(PhantomData),
+        })
+    }
+}
 
 impl<'s, 'b, T: ?Sized> Seared<'s, 'b, T> {
     /// A part of a value that was read is read too: a field, an element, what a reference in it names. It is what a function
