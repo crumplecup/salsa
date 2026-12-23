@@ -58,31 +58,40 @@ struct Interned<'db> {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial)]
-fn head(db: &impl Needs, input: Input) -> salsa::Detached<Interned<'static>, _> {
+fn head<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Interned<'static>, TestDb> {
     // The first read creates the cycle's initial value.
-    let initial = head(db, input);
-    reader(db, input);
+    let initial = *head::in_query(query, input);
+    reader::in_query(query, input);
     initial
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
-fn reader(db: &impl Needs, input: Input) -> u32 {
+fn reader<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
     // Start a subcycle before reading the head's initial value.
-    reader(db, input);
-    consume(db, input, head(db, input))
+    reader::in_query(query, input);
+    let head = *head::in_query(query, input);
+    *consume::in_query(
+        query,
+        input,
+        query.attach::<Interned<'static>>(head).unwrap(),
+    )
 }
 
 #[salsa::tracked(returns(copy))]
-fn consume(
-    db: &impl Needs,
-    input: Input,
-    value: salsa::Detached<Interned<'static>, TestDb>,
+fn consume<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+    value: salsa::Branded<'db, 'b, Interned<'db>>,
 ) -> u32 {
-    let value = value.to_db(db);
-
     // Reexecute during reader validation, before using the interned argument.
-    input.revision(db);
-    value.value(db)
+    Input::revision_in(query.slotted(input), query);
+    Interned::value_in(query.slotted(value), query)
 }
 
 fn initial<D: Needs>(
@@ -94,7 +103,15 @@ fn initial<D: Needs>(
     input: Input,
 ) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt(Interned::new(db, input.value(db))).unwrap())
+        let input = query.slotted(query.adopt(input).unwrap());
+        query.detach(Interned::new_in(query, Input::value_in(input, query)).key())
+    })
+    .unwrap()
+}
+
+fn new_input(db: &TestDb) -> Input {
+    salsa::with_session(db, |session| {
+        session.detach(Input::new_in(session, 0, 0).key()).to_db(db)
     })
     .unwrap()
 }
@@ -102,20 +119,38 @@ fn initial<D: Needs>(
 #[test]
 fn initial_value_is_validated_before_its_consumer() {
     let mut db = TestDb::default();
-    let input = Input::new(&db, 0, 0);
-    head(&db, input);
+    let input = new_input(&db);
+    salsa::with_session(&db, |session| {
+        head::in_session(session, session.adopt(input).unwrap());
+    })
+    .unwrap();
 
     // The initial payload stays unchanged; only its consumer is invalidated.
     input.set_revision(&mut db).to(1);
-    assert_eq!(reader(&db, input), 0);
+    assert_eq!(
+        salsa::with_session(&db, |session| {
+            reader::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap(),
+        0
+    );
 }
 
 #[test]
 fn initial_value_changes_invalidate_other_cycle_heads() {
     let mut db = TestDb::default();
-    let input = Input::new(&db, 0, 0);
-    head(&db, input);
+    let input = new_input(&db);
+    salsa::with_session(&db, |session| {
+        head::in_session(session, session.adopt(input).unwrap());
+    })
+    .unwrap();
 
     input.set_value(&mut db).to(9);
-    assert_eq!(reader(&db, input), 9);
+    assert_eq!(
+        salsa::with_session(&db, |session| {
+            reader::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap(),
+        9
+    );
 }
