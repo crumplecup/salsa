@@ -961,6 +961,29 @@ Order: A with the spill store; B and C after the accumulated map and wave 3, sin
 settled. Containment until C: nothing new in salsa depends on the thread-local, and each stage is measured in instructions on `persistence`
 and `rows_threads` before it is kept.
 
+### Rows Stage B: sizing the port, and a second route (2026-12-22)
+
+What RA does with rows is small and sits in leaf types: `Symbol` (`intern/symbol.rs`), `Interned<T>` (`intern/intern.rs`) and `Ty`
+(`hir-ty/next_solver/saved.rs`) call `known`, `intern`, `remember` and `cached` from inside their own `Serialize`/`Deserialize`, and
+`set_writing` is toggled by two tests; 32 call sites in all. Those leaves are held by serde-derived containers all through the persisted types
+(every struct and enum with a `Symbol`, a `Name`, or a `Ty` in it).
+
+- **Route 1, the plan's (a `salsa::Persist` derive that threads `&RowWriter<'_, Db>` to each field).** Typed all the way: `RowId<'t>` is branded, `known`
+  is a field of the writer, no `TypeId` for scratch. The port is every persisted container in RA, not the three leaves: each derive of
+  `Serialize`/`Deserialize` over a type that reaches a leaf becomes `Persist`, and each hand impl is rewritten. That is the effort the plan names;
+  it is hundreds of types, and every one of them gains a database parameter.
+- **Route 2 (serde does have a channel: the serializer).** `salsa` serializes a memo through a forwarding `Serializer` (and `Deserializer`) that it
+  owns and that holds the writer (reader). A leaf asks it by a helper, `rows::write(serializer, key, bytes)`, which is a call on a plain serializer
+  that writes the bytes in full, and on the forwarding one writes the row's number; the read side is the same with the table. Containers are
+  untouched, because serde passes the same serializer down through `serialize_element`/`serialize_field`. The thread-local, `Scope` and `CONTEXT`
+  go; `known` is state of the forwarding serializer. What it costs: the forwarding layers (about 30 methods and seven compound types for the
+  serializer, and visitor and seed wrappers for the deserializer; mechanical, monomorphized, no `dyn`), and the row number is not a branded
+  `RowId<'t>` where it crosses a serde format (the brand holds inside the writer and reader and not across the bytes, which no type carries
+  in either route). The leaf calls are `Symbol`, `Interned`, `Ty`: three files.
+
+Route 1 closes pillar 1 for the row number in the type of every container and is the larger port by two orders; route 2 closes the same
+hole at the serializer, and keeps serde's derives. Neither is started: they differ in what RA becomes, so this is decided before the first line.
+
 ### The proc-macro audit (2026-12-22)
 
 Scope: `components/salsa-macros` and `components/salsa-macro-rules`: what the code they generate holds of `unsafe`, panics a caller can reach, and
