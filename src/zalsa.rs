@@ -769,6 +769,13 @@ impl<Db: Database> Zalsa<Db> {
             .is_some_and(T::is_slot_type)
     }
 
+    /// `id` as the tag of a slot of the struct `T`, if it is an initialized slot of that kind in this storage: the page that holds it
+    /// is of the struct's slot type, which is what its shape says.
+    #[inline]
+    pub fn tag_if_a<T: SalsaStructInDb>(&self, id: Id) -> Option<Id<T::Shape>> {
+        self.names_a::<T>(id).then(|| id.of_kind())
+    }
+
     /// Says that `id` names no slot of this storage, for the one who was given it as a handle of a struct of it: it is a handle of another
     /// database, or one that was made up.
     #[cold]

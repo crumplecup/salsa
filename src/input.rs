@@ -10,7 +10,7 @@ pub mod singleton;
 use input_field::FieldIngredientImpl;
 
 use crate::function::VerifyResult;
-use crate::id::{AsId, FromId, FromIdWithDb};
+use crate::id::AsId;
 use crate::ingredient::Ingredient;
 use crate::input::singleton::{Singleton, SingletonChoice};
 use crate::key::DatabaseKeyIndex;
@@ -38,8 +38,7 @@ pub trait Configuration: Any + Sized {
     type Singleton: SingletonChoice + Send + Sync;
 
     /// The input struct (which wraps an `Id`)
-    type Struct: FromId
-        + crate::id::FromMinted<Kind = crate::table::column::One<Value<Self>>>
+    type Struct: crate::id::FromMinted<Kind = crate::table::column::One<Value<Self>>>
         + AsId
         + 'static
         + Send
@@ -266,13 +265,14 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// Get the singleton input previously created (if any).
     #[doc(hidden)]
-    pub fn get_singleton_input<Db: Database>(&self, zalsa: &Zalsa<Db>) -> Option<C::Struct>
+    pub fn get_singleton_input(&self) -> Option<C::Struct>
     where
         C: Configuration<Singleton = Singleton>,
     {
         self.singleton
             .index()
-            .map(|id| FromIdWithDb::from_id(id, zalsa))
+            .and_then(|id| self.pages.get_tagged(id))
+            .map(|(tag, _)| crate::id::FromMinted::from_minted(tag))
     }
 
     /// Finds the slot of `id` and the ingredient it belongs to, for a session to keep.
@@ -344,6 +344,7 @@ impl<C: Configuration> IngredientImpl<C> {
         self.pages.iter().map(|(id, value)| StructEntry {
             value,
             key: self.database_key_index(id.erase()),
+            tag: id,
         })
     }
 
@@ -368,6 +369,7 @@ where
     #[cfg_attr(not(feature = "salsa_unstable"), allow(dead_code))]
     value: &'db Value<C>,
     key: DatabaseKeyIndex,
+    tag: Id<crate::table::column::One<Value<C>>>,
 }
 
 impl<'db, C> StructEntry<'db, C>
@@ -381,7 +383,7 @@ where
 
     /// Returns the input struct.
     pub fn as_struct(&self) -> C::Struct {
-        FromId::from_id(self.key.key_index())
+        crate::id::FromMinted::from_minted(self.tag)
     }
 
     #[cfg(feature = "salsa_unstable")]

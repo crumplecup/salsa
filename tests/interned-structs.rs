@@ -431,9 +431,6 @@ fn interning_with_packed_handles() {
         assert_eq!(PackedString::data_in(slot, session), "hello");
     })
     .unwrap();
-
-    let next = tagged.1.as_id().next_generation().unwrap();
-    assert_eq!(PackedString::from_id(next).as_id(), next);
 }
 
 #[test]

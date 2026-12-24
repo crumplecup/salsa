@@ -208,10 +208,21 @@ impl Id {
 }
 
 impl Id {
+    /// This id as one of the kind `K`: for the code that has found out, from the page that holds its slot, that it names one.
+    #[inline(always)]
+    pub(crate) fn of_kind<K>(self) -> Id<K> {
+        Id {
+            index: self.index,
+            generation: self.generation,
+            kind: PhantomData,
+        }
+    }
+
     /// This id as one of the shape that `guard` is of: the guard was made for the slot of the id, which the code that holds both says, so
     /// the id names a slot of that shape.
     #[inline(always)]
-    pub(crate) fn of_guard<Sh>(self, _guard: &crate::table::column::SlotGuard<'_, Sh>) -> Id<Sh> {
+    #[doc(hidden)]
+    pub fn of_guard<Sh>(self, _guard: &crate::table::column::SlotGuard<'_, Sh>) -> Id<Sh> {
         Id {
             index: self.index,
             generation: self.generation,
@@ -222,12 +233,24 @@ impl Id {
 
 impl<K> Id<K> {
     /// The id of the same slot at the generation `of` has: a slot that was reused is restored with the generation that it was saved at.
-    #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn in_generation_of(self, of: Id) -> Self {
         Id {
             index: self.index,
             generation: of.generation,
+            kind: PhantomData,
+        }
+    }
+
+    /// The id of a slot of the kind `K` that a restored value names, which is the saved state's word that the slot is of this kind: the
+    /// one place where a number is let in as a tag, and only while a value is decoded.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    #[inline]
+    pub fn of_restored(id: Id, _evidence: crate::Restoring) -> Self {
+        Id {
+            index: id.index,
+            generation: id.generation,
             kind: PhantomData,
         }
     }
@@ -381,19 +404,6 @@ impl<T: FromMinted> FromTagIn for T {
     #[inline]
     fn from_tag<Db: Database>(tag: Id<Self::Kind>, _zalsa: &Zalsa<Db>) -> Self {
         FromMinted::from_minted(tag)
-    }
-}
-
-/// Enums cannot use [`FromId`] because they need access to the DB to tell the `TypeId` of the variant,
-/// so they use this trait instead, that has a blanket implementation for `FromId`.
-pub trait FromIdWithDb {
-    fn from_id<Db: Database>(id: Id, zalsa: &Zalsa<Db>) -> Self;
-}
-
-impl<T: FromId> FromIdWithDb for T {
-    #[inline]
-    fn from_id<Db: Database>(id: Id, _zalsa: &Zalsa<Db>) -> Self {
-        FromId::from_id(id)
     }
 }
 

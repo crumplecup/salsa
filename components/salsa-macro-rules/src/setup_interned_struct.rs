@@ -239,12 +239,6 @@ macro_rules! setup_interned_struct {
                 }
             }
 
-            impl< $($db_lt_arg)? > $zalsa::FromId for $Struct< $($db_lt_arg)? > {
-                fn from_id(id: ::salsa::Id) -> Self {
-                    Self(<$Id>::from_id(id), ::std::marker::PhantomData)
-                }
-            }
-
             $zalsa::macro_if! { $generate_debug_impl =>
                 impl< $($db_lt_arg)? > ::std::fmt::Debug for $Struct< $($db_lt_arg)? > {
                     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -339,10 +333,10 @@ macro_rules! setup_interned_struct {
                         D: $zalsa::serde::Deserializer<'de>,
                     {
                         let id = $zalsa::Id::deserialize(deserializer)?;
-                        if ::salsa::Restoring::current().is_none() {
+                        let ::std::option::Option::Some(evidence) = ::salsa::Restoring::current() else {
                             return ::std::result::Result::Err(<D::Error as $zalsa::serde::de::Error>::custom("a handle is read only as part of a restored value"));
-                        }
-                        Ok($zalsa::FromId::from_id(id))
+                        };
+                        Ok($zalsa::FromMinted::from_minted($zalsa::Id::of_restored(id, evidence)))
                     }
                 }
             }
@@ -397,7 +391,7 @@ macro_rules! setup_interned_struct {
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     $(for<'__trivial_bounds> $field_ty: ::std::fmt::Debug),*
                 {
-                    Self::debug(<Self as $zalsa::FromId>::from_id(slot.id()), session.db())
+                    Self::debug(<Self as $zalsa::FromMinted>::from_minted(slot.key().tag()), session.db())
                 }
             }
 

@@ -180,12 +180,6 @@ macro_rules! setup_input_struct {
                 }
             }
 
-            impl $zalsa::FromId for $Struct {
-                fn from_id(id: salsa::Id) -> Self {
-                    Self(id)
-                }
-            }
-
             impl $zalsa::FromMinted for $Struct {
                 type Kind = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
 
@@ -289,10 +283,10 @@ macro_rules! setup_input_struct {
                         D: $zalsa::serde::Deserializer<'de>,
                     {
                         let id = $zalsa::Id::deserialize(deserializer)?;
-                        if ::salsa::Restoring::current().is_none() {
+                        let ::std::option::Option::Some(evidence) = ::salsa::Restoring::current() else {
                             return ::std::result::Result::Err(<D::Error as $zalsa::serde::de::Error>::custom("a handle is read only as part of a restored value"));
-                        }
-                        Ok($zalsa::FromId::from_id(id))
+                        };
+                        Ok($zalsa::FromMinted::from_minted($zalsa::Id::of_restored(id, evidence)))
                     }
                 }
             }
@@ -358,7 +352,7 @@ macro_rules! setup_input_struct {
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     {
                         let zalsa = db.zalsa();
-                        $Configuration::ingredient_(zalsa).get_singleton_input(zalsa)
+                        $Configuration::ingredient_(zalsa).get_singleton_input()
                     }
 
                     /// The singleton in a session, if it was made: found live there, so what is read of it is read with no look.
@@ -400,7 +394,7 @@ macro_rules! setup_input_struct {
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     $(for<'__trivial_bounds> $field_ty: ::std::fmt::Debug),*
                 {
-                    Self::debug(<Self as $zalsa::FromId>::from_id(slot.id()), session.db())
+                    Self::debug(<Self as $zalsa::FromMinted>::from_minted(slot.key().tag()), session.db())
                 }
 
                 /// This struct with the values of its fields, which are read from `db`, as something that is `Debug`.

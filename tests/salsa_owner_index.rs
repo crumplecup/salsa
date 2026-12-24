@@ -2,7 +2,7 @@
 
 //! Native reverse links follow exact memo publications and semantic argument owners.
 
-use salsa::plumbing::{AsId, FromId};
+use salsa::plumbing::AsId;
 use salsa::{Database, Id, QueryOwnership, Setter, Storage};
 
 trait Needs:
@@ -35,7 +35,7 @@ macro_rules! run {
         let db: &Db = &*$db;
         let id = $id;
         salsa::with_session(db, |session| {
-            $query::in_session(session, session.adopt(Arguments::from_id(id)).unwrap()).clone()
+            $query::in_session(session, session.adopt_id::<Arguments>(id).unwrap()).clone()
         })
         .unwrap()
     }};
@@ -98,7 +98,7 @@ fn second<'db, 'b>(
 
 fn owners(db: &Db, id: Id) -> QueryOwnership {
     let owners = salsa::with_session(db, |session| {
-        let arguments = session.adopt(Arguments::from_id(id)).unwrap();
+        let arguments = session.adopt_id::<Arguments>(id).unwrap();
         Source::owners_in(source_of(session, arguments), session).clone()
     })
     .unwrap();

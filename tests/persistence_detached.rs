@@ -156,9 +156,8 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
 /// an error, not a handle of nowhere.
 #[test]
 fn a_detached_handle_is_read_as_its_id_with_no_storage_to_say() {
-    // Which storage a handle is of is its type, so reading one asks nothing of the thread.
-    let kept = serde_json::from_str::<Detached<Number, Db>>("1").unwrap();
-    assert_eq!(serde_json::to_string(&kept).unwrap(), "1");
+    // Which storage a handle is of is its type, but that its id names a slot is the state's word, which only a restore has.
+    assert!(serde_json::from_str::<Detached<Number, Db>>("1").is_err());
 }
 
 /// Collects the header and each ingredient as the bytes MessagePack writes.

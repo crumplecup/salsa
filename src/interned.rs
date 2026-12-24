@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 use crate::durability::{AtomicDurability, Durability};
 use crate::function::VerifyResult;
 use crate::hash::{FxHashSet, FxIndexSet};
-use crate::id::{AsId, FromId};
+use crate::id::AsId;
 use crate::ingredient::Ingredient;
 use crate::plumbing::{self, Jar, ZalsaLocal};
 use crate::revision::AtomicRevision;
@@ -55,7 +55,6 @@ pub trait Configuration: Sized + 'static {
 
     /// The end user struct
     type Struct<'db>: Copy
-        + FromId
         + crate::id::FromMinted<Kind = crate::table::column::One<Value<Self>>>
         + AsId;
 
@@ -838,6 +837,7 @@ where
                 let slot = ValidatedSlot::current(bound, value)?;
                 Some(StructEntry {
                     key: bound.database_key_index(slot.id()),
+                    tag: value.lru.id.load(),
                     slot,
                 })
             })
@@ -1199,6 +1199,7 @@ where
     #[cfg_attr(not(feature = "salsa_unstable"), allow(dead_code))]
     slot: ValidatedSlot<'db, C>,
     key: DatabaseKeyIndex,
+    tag: Id<crate::table::column::One<Value<C>>>,
 }
 
 impl<'db, C> StructEntry<'db, C>
@@ -1212,7 +1213,7 @@ where
 
     /// Returns the interned struct.
     pub fn as_struct(&self) -> C::Struct<'_> {
-        FromId::from_id(self.key.key_index())
+        crate::id::FromMinted::from_minted(self.tag)
     }
 
     #[cfg(feature = "salsa_unstable")]
@@ -2208,12 +2209,6 @@ mod _static_assertions {
         }
     }
 
-    impl plumbing::FromId for DummyStruct {
-        fn from_id(id: Id) -> Self {
-            Self(id)
-        }
-    }
-
     impl plumbing::FromMinted for DummyStruct {
         type Kind = plumbing::One<Value<DummyConfiguration>>;
 
@@ -2260,12 +2255,6 @@ mod tests {
     impl plumbing::AsId for TestStruct {
         fn as_id(&self) -> Id {
             self.0
-        }
-    }
-
-    impl plumbing::FromId for TestStruct {
-        fn from_id(id: Id) -> Self {
-            Self(id)
         }
     }
 

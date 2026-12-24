@@ -153,10 +153,9 @@ macro_rules! ask {
 /// The text of an interned struct that a query gave the id of.
 macro_rules! interned_field {
     ($db:expr, $id:expr) => {{
-        use salsa::plumbing::FromId;
         let id = $id;
         salsa::with_session($db, |session| {
-            let slot = session.adopt_slot(MyInterned::from_id(id)).unwrap();
+            let slot = session.slotted(session.adopt_id::<MyInterned>(id).unwrap());
             MyInterned::field_in(slot, session).clone()
         })
         .unwrap()

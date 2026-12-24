@@ -245,13 +245,10 @@ fn either_of_input(db: &Db, input: Input) -> Seen {
 }
 
 fn either_of_alternate(db: &Db, id: Id) -> Seen {
-    use salsa::plumbing::FromId;
     salsa::with_session(db, |session| {
         Seen::of(either_payload::in_session(
             session,
-            session
-                .adopt(Either::Alternate(Alternate::from_id(id)))
-                .unwrap(),
+            session.adopt_id::<Either>(id).unwrap(),
         ))
     })
     .unwrap()
@@ -428,10 +425,9 @@ impl Fixture {
         common::set_spill_store(Some(store.clone()));
         let mut db = Db::default();
         fn owners(db: &Db, id: Id) -> QueryOwnership {
-            use salsa::plumbing::FromId;
             let owner = salsa::with_session(db, |session| {
                 Input::owner_in(
-                    session.slotted(session.adopt(Input::from_id(id)).unwrap()),
+                    session.slotted(session.adopt_id::<Input>(id).unwrap()),
                     session,
                 )
             })

@@ -211,13 +211,6 @@ macro_rules! setup_tracked_fn {
                         }
                     }
 
-                    impl $zalsa::FromId for $InternedData<'_> {
-                        #[inline]
-                        fn from_id(id: ::salsa::Id) -> Self {
-                            Self(id, ::core::marker::PhantomData)
-                        }
-                    }
-
                     impl $zalsa::interned::Configuration for $Configuration {
                         const LOCATION: $zalsa::Location = $zalsa::Location {
                             file: file!(),

@@ -124,11 +124,11 @@ pub trait InDb<Db: Database>: SalsaStructInDb {
 /// handle, and be found again in a session of the same storage.
 pub trait Detachable: SalsaStructInDb + crate::id::AsId {
     /// The same struct with no lifetime, which is what a detached handle names.
-    type Static: 'static;
+    type Static: 'static + SalsaStructInDb<Shape = Self::Shape>;
 
     /// The same struct for the borrow `'db` of a database: what a handle gives back, which is not
     /// for longer than the database is borrowed.
-    type At<'db>: crate::id::FromId;
+    type At<'db>: crate::id::FromTagIn<Kind = Self::Shape>;
 }
 
 pub trait SalsaStructInDb: Sized {

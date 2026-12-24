@@ -110,9 +110,17 @@ impl<S: SalsaStructInDb, Sh> Branded<'_, '_, S, Sh> {
     pub fn id(self) -> Id {
         self.id.erase()
     }
+
+    /// The id, of the shape of the slot that the table found it to name: for the code that the macros write, which makes the
+    /// struct of it.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn tag(self) -> Id<Sh> {
+        self.id
+    }
 }
 
-impl<S: Detachable, Sh> Branded<'_, '_, S, Sh> {
+impl<S: Detachable> Branded<'_, '_, S> {
     /// The part of this key that a query with several arguments keeps in its own key: `'static`, and of no database in its type, since the
     /// interner it is kept in is the storage's own and it is opened again only by the query that runs with it ([`Query::reopen`]).
     ///
@@ -121,7 +129,7 @@ impl<S: Detachable, Sh> Branded<'_, '_, S, Sh> {
     #[inline(always)]
     pub fn keyed(self) -> Detached<S::Static, ()> {
         Detached {
-            id: self.id.erase(),
+            id: self.id,
             _of: PhantomData,
         }
     }
@@ -135,67 +143,74 @@ impl<S: Detachable, Sh> Branded<'_, '_, S, Sh> {
 /// by nothing else, so its id was a real slot of the storage of `Db`, of which there is one alive at a time (the lease taken where a
 /// storage is made): the storage it names is a fact of its type, and nothing is compared where it is read. A session of another
 /// database does not take it because it does not type-check; one that finds the slot gone does not take it either.
-pub struct Detached<D, Db> {
-    id: Id,
+pub struct Detached<D: SalsaStructInDb, Db> {
+    id: Id<D::Shape>,
     _of: PhantomData<fn() -> (D, Db)>,
 }
 
-impl<D, Db> Clone for Detached<D, Db> {
+impl<D: SalsaStructInDb, Db> Clone for Detached<D, Db> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<D, Db> Copy for Detached<D, Db> {}
+impl<D: SalsaStructInDb, Db> Copy for Detached<D, Db> {}
 
 /// A kept handle is saved as its id: the storage it names is its type's, which a file does not hold.
 ///
 /// Only the handle of a struct that is saved itself is saved: `D: Serialize` is the struct's own proof that it
 /// is (`persist`), so a handle that a file holds names a struct the file holds too.
 #[cfg(feature = "persistence")]
-impl<D: serde::Serialize, Db> serde::Serialize for Detached<D, Db> {
+impl<D: serde::Serialize + SalsaStructInDb, Db> serde::Serialize for Detached<D, Db> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.id.serialize(serializer)
+        self.id.erase().serialize(serializer)
     }
 }
 
 /// A kept handle is restored as the handle of the storage the state is restored into, which is its type's: nothing but the id is read.
 /// As when it is saved, the struct it names is one that is restored too (`D: Deserialize`).
 #[cfg(feature = "persistence")]
-impl<'de, D: serde::Deserialize<'de>, Db> serde::Deserialize<'de> for Detached<D, Db> {
+impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db> serde::Deserialize<'de>
+    for Detached<D, Db>
+{
     fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
         let id = <Id as serde::Deserialize>::deserialize(deserializer)?;
+        let Some(evidence) = crate::Restoring::current() else {
+            return Err(<De::Error as serde::de::Error>::custom(
+                "a kept handle is read only as part of a restored value",
+            ));
+        };
         Ok(Self {
-            id,
+            id: Id::of_restored(id, evidence),
             _of: PhantomData,
         })
     }
 }
 
-impl<D, Db> PartialEq for Detached<D, Db> {
+impl<D: SalsaStructInDb, Db> PartialEq for Detached<D, Db> {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
     }
 }
 
-impl<D, Db> Eq for Detached<D, Db> {}
+impl<D: SalsaStructInDb, Db> Eq for Detached<D, Db> {}
 
-impl<D, Db> std::hash::Hash for Detached<D, Db> {
+impl<D: SalsaStructInDb, Db> std::hash::Hash for Detached<D, Db> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.id.hash(state);
     }
 }
 
-impl<D, Db> std::fmt::Debug for Detached<D, Db> {
+impl<D: SalsaStructInDb, Db> std::fmt::Debug for Detached<D, Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Detached").field(&self.id).finish()
     }
 }
 
-impl<D, Db> Detached<D, Db> {
+impl<D: SalsaStructInDb, Db> Detached<D, Db> {
     /// The id, for a key that is kept as a number.
     pub fn id(self) -> Id {
-        self.id
+        self.id.erase()
     }
 }
 
@@ -205,8 +220,7 @@ impl<D: Detachable, Is> Detached<D, Is> {
     /// looked at; what is at the slot is looked at when it is read, as for any key.
     #[inline]
     pub fn to_db<'db, Db: Database + crate::Identity<Is = Is>>(self, db: &'db Db) -> D::At<'db> {
-        let _ = db;
-        <D::At<'db> as crate::id::FromId>::from_id(self.id)
+        <D::At<'db> as crate::id::FromTagIn>::from_tag(self.id, db.zalsa())
     }
 }
 
@@ -289,9 +303,9 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
         held: Seared<'s, 'b, Detached<S::Static, <Db as crate::Identity>::Is>>,
     ) -> Branded<'s, 'b, S> {
         let id = held.value.id;
-        let guard = S::guard(self.session.zalsa, id);
+        let guard = S::guard(self.session.zalsa, id.erase());
         Branded {
-            id: id.of_guard(&guard),
+            id,
             guard,
             _brand: Brand(PhantomData),
             _of: PhantomData,
@@ -313,9 +327,9 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
             + crate::salsa_struct::InDb<Db>
             + crate::salsa_struct::SalsaStructInDb<Fate = crate::salsa_struct::Immortal>,
     {
-        let guard = S::guard(self.session.zalsa, key.id);
+        let guard = S::guard(self.session.zalsa, key.id.erase());
         Branded {
-            id: key.id.of_guard(&guard),
+            id: key.id,
             guard,
             _brand: Brand(PhantomData),
             _of: PhantomData,
@@ -627,7 +641,15 @@ fn adopt_to<'s, 'b, S: crate::salsa_struct::InDb<Db> + AsId, Db: Database>(
     zalsa: &'s Zalsa<Db>,
     key: S,
 ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
-    let id = key.as_id();
+    adopt_id_to(zalsa, key.as_id())
+}
+
+/// [`adopt_to`] for an id that a caller kept as a number: it is the same door, since a handle is only as good as its id.
+#[inline]
+fn adopt_id_to<'s, 'b, S: crate::salsa_struct::InDb<Db>, Db: Database>(
+    zalsa: &'s Zalsa<Db>,
+    id: Id,
+) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
     let guard = S::guard_if_of(zalsa, id).ok_or(UnknownStruct)?;
     Ok(Branded {
         id: id.of_guard(&guard),
@@ -642,9 +664,9 @@ fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database
     zalsa: &'s Zalsa<Db>,
     detached: Detached<S::Static, <Db as crate::Identity>::Is>,
 ) -> Result<Branded<'s, 'b, S>, AttachError> {
-    let guard = S::open(zalsa, detached.id)?;
+    let guard = S::open(zalsa, detached.id.erase())?;
     Ok(Branded {
-        id: detached.id.of_guard(&guard),
+        id: detached.id,
         guard,
         _brand: Brand(PhantomData),
         _of: PhantomData,
@@ -672,6 +694,16 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
         adopt_to(self.zalsa, key)
     }
 
+    /// [`Self::adopt`] for the id of a struct that is kept as a number (see [`Detached::id`]): the same door, since only an id that is an
+    /// initialized slot of the kind of `S` in this storage is let in.
+    #[inline]
+    pub fn adopt_id<S: crate::salsa_struct::InDb<Db>>(
+        &self,
+        id: Id,
+    ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
+        adopt_id_to(self.zalsa, id)
+    }
+
     /// [`Self::adopt`] for a struct whose slot is kept too, as [`Session::adopt_slot`].
     #[inline]
     pub fn adopt_slot<S: SlotStruct + ResolveIn<Db>>(
@@ -692,7 +724,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
         key: Branded<'s, 'b, S>,
     ) -> Detached<S::Static, <Db as crate::Identity>::Is> {
         Detached {
-            id: key.id.erase(),
+            id: key.id,
             _of: PhantomData,
         }
     }
@@ -762,6 +794,16 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         key: S,
     ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
         adopt_to(self.zalsa, key)
+    }
+
+    /// [`Self::adopt`] for the id of a struct that is kept as a number (see [`Detached::id`]): the same door, since only an id that is an
+    /// initialized slot of the kind of `S` in this storage is let in.
+    #[inline]
+    pub fn adopt_id<S: crate::salsa_struct::InDb<Db>>(
+        &self,
+        id: Id,
+    ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
+        adopt_id_to(self.zalsa, id)
     }
 
     /// The value of the query of `C` for `key`.
@@ -1014,7 +1056,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         key: Branded<'s, 'b, S>,
     ) -> Detached<S::Static, <Db as crate::Identity>::Is> {
         Detached {
-            id: key.id.erase(),
+            id: key.id,
             _of: PhantomData,
         }
     }

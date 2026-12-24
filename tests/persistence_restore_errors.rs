@@ -96,11 +96,13 @@ macro_rules! make_entry {
 /// What the tracked struct that `node` made for an entry holds.
 macro_rules! node_value {
     ($db:expr, $entry:expr) => {{
-        use salsa::plumbing::FromId;
         let entry = $entry;
         salsa::with_session($db, |session| {
             let id = node::in_session(session, session.adopt(entry).unwrap());
-            Node::value_in(session.adopt_slot(Node::from_id(id)).unwrap(), session)
+            Node::value_in(
+                session.slotted(session.adopt_id::<Node>(id).unwrap()),
+                session,
+            )
         })
         .unwrap()
     }};

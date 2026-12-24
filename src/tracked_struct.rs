@@ -15,7 +15,7 @@ use tracked_field::FieldIngredientImpl;
 use crate::durability::AtomicDurability;
 use crate::function::VerifyResult;
 use crate::hash::FxHashMap;
-use crate::id::{AsId, FromId};
+use crate::id::AsId;
 use crate::ingredient::{Ingredient, Jar};
 use crate::key::DatabaseKeyIndex;
 use crate::plumbing::{self, ZalsaLocal};
@@ -72,7 +72,6 @@ pub trait Configuration: Sized + 'static {
     type Revisions: Send + Sync + Index<usize, Output = AtomicRevision>;
 
     type Struct<'db>: Copy
-        + FromId
         + crate::id::FromMinted<Kind = crate::table::column::One<Value<Self>>>
         + AsId;
 
@@ -1317,16 +1316,18 @@ where
                 return None;
             }
             // The id the table gives is of the slot; the generation is the value's.
+            let tag = id.in_generation_of(
+                id.erase().with_generation(
+                    metadata
+                        .generation
+                        .load(std::sync::atomic::Ordering::Acquire),
+                ),
+            );
             Some(StructEntry {
                 zalsa,
                 ingredient: this,
-                key: this.database_key_index(
-                    id.erase().with_generation(
-                        metadata
-                            .generation
-                            .load(std::sync::atomic::Ordering::Acquire),
-                    ),
-                ),
+                key: this.database_key_index(tag.erase()),
+                tag,
             })
         })
     }
@@ -1342,6 +1343,7 @@ where
     #[cfg_attr(not(feature = "salsa_unstable"), allow(dead_code))]
     ingredient: &'db IngredientImpl<C>,
     key: DatabaseKeyIndex,
+    tag: Id<crate::table::column::One<Value<C>>>,
 }
 
 impl<'db, C, Db: Database> StructEntry<'db, C, Db>
@@ -1355,7 +1357,7 @@ where
 
     /// Returns the tracked struct.
     pub fn as_struct(&self) -> C::Struct<'_> {
-        FromId::from_id(self.key.key_index())
+        crate::id::FromMinted::from_minted(self.tag)
     }
 
     #[cfg(feature = "salsa_unstable")]

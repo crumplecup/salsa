@@ -397,10 +397,9 @@ fn looked_up_of_one(db: &Db) -> usize {
 
 /// What a name holds now, said by the owner of the keys: a name nothing holds says so too.
 fn name_holds(db: &Db, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
-    use salsa::plumbing::FromId as _;
     let wanted = salsa::with_session(db, |session| {
         *Name::n_in(
-            session.slotted(session.adopt(Name::from_id(key)).unwrap()),
+            session.slotted(session.adopt_id::<Name>(key).unwrap()),
             session,
         )
     })

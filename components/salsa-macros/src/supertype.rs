@@ -56,22 +56,6 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
         }
     };
 
-    let from_id = quote! {
-        impl #impl_generics zalsa::FromIdWithDb for #enum_name #type_generics
-        #where_clause {
-            #[inline]
-            fn from_id<__SalsaDb: zalsa::Database>(__id: zalsa::Id, zalsa: &zalsa::Zalsa<__SalsaDb>) -> Self {
-                // The variant whose slot it is: each is asked, by the type of the slot, and builds itself from the id.
-                #(
-                    if zalsa.names_a::<#variant_types>(__id) {
-                        return Self::#variant_names(<#variant_types as zalsa::FromIdWithDb>::from_id(__id, zalsa));
-                    }
-                )*
-                zalsa.foreign_struct(__id)
-            }
-        }
-    };
-
     let from_tag = quote! {
         impl #impl_generics zalsa::FromTagIn for #enum_name #type_generics
         #where_clause {
@@ -79,7 +63,13 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
 
             #[inline]
             fn from_tag<__SalsaDb: zalsa::Database>(__tag: zalsa::Id<zalsa::Many>, zalsa: &zalsa::Zalsa<__SalsaDb>) -> Self {
-                <Self as zalsa::FromIdWithDb>::from_id(__tag.erase(), zalsa)
+                // The variant whose slot it is: each is asked for the guard of it, which makes the tag of the variant's own shape.
+                #(
+                    if let ::core::option::Option::Some(__variant_tag) = zalsa.tag_if_a::<#variant_types>(__tag.erase()) {
+                        return Self::#variant_names(<#variant_types as zalsa::FromTagIn>::from_tag(__variant_tag, zalsa));
+                    }
+                )*
+                zalsa.foreign_struct(__tag.erase())
             }
         }
     };
@@ -264,7 +254,6 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             use salsa::plumbing as zalsa;
 
             #as_id
-            #from_id
             #from_tag
             #salsa_struct_in_db
             #in_db

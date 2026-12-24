@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use salsa::plumbing::{AsId, FromId, ZalsaDatabase};
+use salsa::plumbing::{AsId, ZalsaDatabase};
 use salsa::{Database, Id, QueryOwnership, Setter, SpillKey, SpillStore, Storage};
 
 trait Needs:
@@ -56,8 +56,7 @@ macro_rules! seen {
     ($db:expr, $query:ident, $key:expr) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            let payload =
-                $query::in_session(session, session.adopt(Arguments::from_id($key)).unwrap());
+            let payload = $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap());
             Seen {
                 alive: Arc::downgrade(&payload.alive),
                 bytes: payload.bytes.clone(),
@@ -72,7 +71,7 @@ macro_rules! value {
     ($db:expr, $query:ident, $key:expr) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            $query::in_session(session, session.adopt(Arguments::from_id($key)).unwrap())
+            $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap())
         })
         .unwrap()
     }};
@@ -178,7 +177,7 @@ fn volatile<'db, 'b>(
 /// What owns the source of the arguments that have the id.
 fn owners_of_source(db: &Db, id: Id) -> Vec<Id> {
     salsa::with_session(db, |session| {
-        let arguments = session.adopt(Arguments::from_id(id)).unwrap();
+        let arguments = session.adopt_id::<Arguments>(id).unwrap();
         let source = source_of(session, arguments);
         Source::owners_in(source, session).clone()
     })
@@ -561,7 +560,7 @@ fn reused_payload<'db, 'b>(
 
 fn reused_owners(db: &Db, id: Id) -> QueryOwnership {
     let owners = salsa::with_session(db, |session| {
-        let key = session.slotted(session.adopt(Reusable::from_id(id)).unwrap());
+        let key = session.slotted(session.adopt_id::<Reusable>(id).unwrap());
         let source = session
             .adopt_slot(*Reusable::source_in(key, session))
             .unwrap();
@@ -639,7 +638,7 @@ fn assign<'db, 'b>(
 
 fn assigned_owners(db: &Db, id: Id) -> QueryOwnership {
     let owners = salsa::with_session(db, |session| {
-        let key = session.slotted(session.adopt(Assigned::from_id(id)).unwrap());
+        let key = session.slotted(session.adopt_id::<Assigned>(id).unwrap());
         let source = session
             .adopt_slot(*Assigned::source_in(key, session))
             .unwrap();
@@ -721,7 +720,7 @@ fn retirement_cancels_an_inflight_query_before_mutating_storage() {
     let other = db.clone();
     let worker = std::thread::spawn(move || {
         salsa::with_session(&other, |session| {
-            cancellable::in_session(session, session.adopt(Arguments::from_id(key)).unwrap());
+            cancellable::in_session(session, session.adopt_id::<Arguments>(key).unwrap());
         })
     });
     wait.recv_timeout(std::time::Duration::from_secs(10))

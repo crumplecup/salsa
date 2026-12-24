@@ -8,7 +8,6 @@
 //! a cfg that is flipped and flipped back leaves the items of the modules it added in that state. Forgetting the
 //! memos keyed by those items makes what read them find "no memo, so changed" without running them.
 
-use salsa::plumbing::FromId;
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -109,7 +108,7 @@ fn item_of(db: &Db, module: salsa::Detached<Module<'static>, Db>, n: usize) -> s
 /// What `describe` says of the item that has the id.
 fn describe_of(db: &Db, item: salsa::Id) -> String {
     salsa::with_session(db, |session| {
-        describe::in_session(session, session.adopt(Item::from_id(item)).unwrap()).clone()
+        describe::in_session(session, session.adopt_id::<Item>(item).unwrap()).clone()
     })
     .unwrap()
 }
@@ -117,7 +116,7 @@ fn describe_of(db: &Db, item: salsa::Id) -> String {
 /// What `stable` says of the item that has the id.
 fn stable_of(db: &Db, item: salsa::Id) -> usize {
     salsa::with_session(db, |session| {
-        stable::in_session(session, session.adopt(Item::from_id(item)).unwrap())
+        stable::in_session(session, session.adopt_id::<Item>(item).unwrap())
     })
     .unwrap()
 }
