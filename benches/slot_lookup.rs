@@ -9,11 +9,6 @@ use std::hint::black_box;
 
 const COUNT: usize = 256;
 
-trait Needs:
-    salsa::Database + salsa::Identity<Is = TestDb> + salsa::Has<Cell> + salsa::Has<Name<'static>>
-{
-}
-
 #[salsa::db(jars(Cell, Name<'static>))]
 #[derive(Default, Clone)]
 struct TestDb {
