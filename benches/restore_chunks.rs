@@ -33,7 +33,14 @@ use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Forest> + salsa::Has<total> {}
+trait Needs:
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Node>
+    + salsa::Has<Forest>
+    + salsa::Has<total>
+{
+}
 
 #[salsa::db(jars(Node, Forest, total))]
 #[derive(Default, Clone)]
@@ -277,12 +284,16 @@ struct Forest {
 static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn total(db: &impl Needs, node: Node) -> usize {
+fn total<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node>,
+) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
-    node.children(db)
+    let node = query.slotted(node);
+    Node::children_in(node, query)
         .iter()
-        .map(|&child| total(db, child))
-        .fold(node.value(db), usize::wrapping_add)
+        .map(|&child| *total::in_query(query, query.adopt(child).unwrap()))
+        .fold(Node::value_in(node, query), usize::wrapping_add)
 }
 
 /// What a tree is made of, in the order its nodes are made: for each node, which of the earlier ones are its children.
@@ -315,25 +326,34 @@ fn build(db: &mut TestDb, shape: Shape, creation: Creation) -> Vec<Vec<u64>> {
             .flat_map(|node| (0..TREES).map(move |tree| (tree, node)))
             .collect(),
     };
-    let mut nodes: Vec<Vec<Node>> = vec![Vec::new(); TREES];
-    for (value, (tree, node)) in order.into_iter().enumerate() {
-        let children = plan[node].iter().map(|&child| nodes[tree][child]).collect();
-        let made = Node::new(db, value, children);
-        nodes[tree].push(made);
-    }
-    let roots = nodes.iter().map(|tree| tree[plan.len() - 1]).collect();
-    Forest::new(db, roots);
+    let nodes = salsa::with_session(&*db, |session| {
+        let mut nodes: Vec<Vec<Node>> = vec![Vec::new(); TREES];
+        for (value, (tree, node)) in order.into_iter().enumerate() {
+            let children = plan[node].iter().map(|&child| nodes[tree][child]).collect();
+            let made = session
+                .detach(Node::new_in(session, value, children).key())
+                .to_db(session.db());
+            nodes[tree].push(made);
+        }
+        let roots = nodes.iter().map(|tree| tree[plan.len() - 1]).collect();
+        Forest::new_in(session, roots);
+        nodes
+    })
+    .unwrap();
     nodes
         .iter()
         .map(|tree| tree.iter().map(|node| node.as_id().as_bits()).collect())
         .collect()
 }
 
-fn read_trees(db: &impl Needs, count: usize) -> usize {
-    let roots = Forest::get(db).roots(db);
-    (0..count)
-        .map(|tree| total(db, black_box(roots[tree])))
-        .fold(0, usize::wrapping_add)
+fn read_trees(db: &TestDb, count: usize) -> usize {
+    salsa::with_session(db, |session| {
+        let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
+        (0..count)
+            .map(|tree| total::in_session(session, session.adopt(black_box(roots[tree])).unwrap()))
+            .fold(0, usize::wrapping_add)
+    })
+    .unwrap()
 }
 
 #[inline(never)]

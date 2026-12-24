@@ -23,7 +23,7 @@
 //! Before the timed benchmarks, the allocations of restoring and of reading everything after it
 //! are counted and printed to stderr. They are exact, where times are not.
 //!
-//! It uses only what upstream salsa has too, so the same file runs against it.
+//! It uses the session forms, which upstream salsa does not have: it measures this fork only.
 //!
 //! Database-owning benchmarks use single-iteration samples to avoid batching multiple databases.
 
@@ -33,7 +33,14 @@ use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Forest> + salsa::Has<total> {}
+trait Needs:
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Node>
+    + salsa::Has<Forest>
+    + salsa::Has<total>
+{
+}
 
 #[salsa::db(jars(Node, Forest, total))]
 #[derive(Default, Clone)]
@@ -197,12 +204,16 @@ struct Forest {
 static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn total(db: &impl Needs, node: Node) -> usize {
+fn total<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node>,
+) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
-    node.children(db)
+    let node = query.slotted(node);
+    Node::children_in(node, query)
         .iter()
-        .map(|&child| total(db, child))
-        .fold(node.value(db), usize::wrapping_add)
+        .map(|&child| *total::in_query(query, query.adopt(child).unwrap()))
+        .fold(Node::value_in(node, query), usize::wrapping_add)
 }
 
 /// Nodes in a tree of this shape.
@@ -213,33 +224,51 @@ fn nodes(shape: Shape) -> usize {
 }
 
 fn build(db: &mut TestDb, shape: Shape) {
-    fn grow(db: &mut TestDb, shape: Shape, level: usize, next: &mut usize) -> Node {
+    fn grow(
+        session: &salsa::Session<'_, '_, TestDb>,
+        shape: Shape,
+        level: usize,
+        next: &mut usize,
+    ) -> Node {
         let children = if level == shape.depth {
             Vec::new()
         } else {
             (0..shape.fanout)
-                .map(|_| grow(db, shape, level + 1, next))
+                .map(|_| grow(session, shape, level + 1, next))
                 .collect()
         };
         *next += 1;
-        Node::new(db, *next, children)
+        session
+            .detach(Node::new_in(session, *next, children).key())
+            .to_db(session.db())
     }
-    let mut next = 0;
-    let roots = (0..TREES).map(|_| grow(db, shape, 0, &mut next)).collect();
-    Forest::new(db, roots);
+    salsa::with_session(&*db, |session| {
+        let mut next = 0;
+        let roots = (0..TREES)
+            .map(|_| grow(session, shape, 0, &mut next))
+            .collect();
+        Forest::new_in(session, roots);
+    })
+    .unwrap();
 }
 
 /// The totals of `count` trees: the first ones, or ones spread evenly.
-fn read_trees(db: &impl Needs, count: usize, spread: bool) -> usize {
-    let roots = Forest::get(db).roots(db);
-    let stride = if spread && count > 0 {
-        TREES / count
-    } else {
-        1
-    };
-    (0..count)
-        .map(|tree| total(db, black_box(roots[tree * stride])))
-        .fold(0, usize::wrapping_add)
+fn read_trees(db: &TestDb, count: usize, spread: bool) -> usize {
+    salsa::with_session(db, |session| {
+        let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
+        let stride = if spread && count > 0 {
+            TREES / count
+        } else {
+            1
+        };
+        (0..count)
+            .map(|tree| {
+                let root = session.adopt(black_box(roots[tree * stride])).unwrap();
+                total::in_session(session, root)
+            })
+            .fold(0, usize::wrapping_add)
+    })
+    .unwrap()
 }
 
 /// A database that computed everything, as the bytes that restore it.

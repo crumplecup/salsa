@@ -29,6 +29,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Node>
     + salsa::Has<Forest>
     + salsa::Has<leaf_saved>
@@ -223,32 +224,44 @@ struct Forest {
 static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn leaf_saved(db: &impl Needs, node: Node) -> usize {
+fn leaf_saved<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node>,
+) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
-    mix(node.value(db))
+    mix(Node::value_in(query.slotted(node), query))
 }
 
 #[salsa::tracked(returns(copy))]
-fn leaf_left(db: &impl Needs, node: Node) -> usize {
+fn leaf_left<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node>,
+) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
-    mix(node.value(db))
+    mix(Node::value_in(query.slotted(node), query))
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn total_saved(db: &impl Needs, node: Node) -> usize {
+fn total_saved<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node>,
+) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
-    node.children(db)
+    Node::children_in(query.slotted(node), query)
         .iter()
-        .map(|&child| leaf_saved(db, child))
+        .map(|&child| *leaf_saved::in_query(query, query.adopt(child).unwrap()))
         .fold(0, usize::wrapping_add)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn total_left(db: &impl Needs, node: Node) -> usize {
+fn total_left<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node>,
+) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
-    node.children(db)
+    Node::children_in(query.slotted(node), query)
         .iter()
-        .map(|&child| leaf_left(db, child))
+        .map(|&child| *leaf_left::in_query(query, query.adopt(child).unwrap()))
         .fold(0, usize::wrapping_add)
 }
 
@@ -262,48 +275,71 @@ fn compute(db: &mut TestDb, leaves: Leaves) -> usize {
 
 /// Reads every root of a restored database, in a function of its own for the same reason.
 #[inline(never)]
-fn read_restored(db: &impl Needs, leaves: Leaves) -> usize {
+fn read_restored(db: &TestDb, leaves: Leaves) -> usize {
     read_trees(db, leaves)
 }
 
 #[inline(never)]
 fn build(db: &mut TestDb) {
-    let mut next = 0;
-    let roots = (0..TREES)
-        .map(|_| {
-            let children = (0..WIDTH)
-                .map(|_| {
-                    next += 1;
-                    Node::new(db, next, Vec::new())
-                })
-                .collect();
-            next += 1;
-            Node::new(db, next, children)
-        })
-        .collect();
-    Forest::new(db, roots);
+    salsa::with_session(&*db, |session| {
+        let mut next = 0;
+        let roots = (0..TREES)
+            .map(|_| {
+                let children = (0..WIDTH)
+                    .map(|_| {
+                        next += 1;
+                        session
+                            .detach(Node::new_in(session, next, Vec::new()).key())
+                            .to_db(session.db())
+                    })
+                    .collect();
+                next += 1;
+                session
+                    .detach(Node::new_in(session, next, children).key())
+                    .to_db(session.db())
+            })
+            .collect();
+        Forest::new_in(session, roots);
+    })
+    .unwrap();
 }
 
 #[inline(never)]
-fn read_trees(db: &impl Needs, leaves: Leaves) -> usize {
-    Forest::get(db)
-        .roots(db)
-        .iter()
-        .map(|&root| match leaves {
-            Leaves::Saved => total_saved(db, black_box(root)),
-            Leaves::Left => total_left(db, black_box(root)),
-        })
-        .fold(0, usize::wrapping_add)
+fn read_trees(db: &TestDb, leaves: Leaves) -> usize {
+    salsa::with_session(db, |session| {
+        Forest::roots_in(Forest::get_in(session).unwrap(), session)
+            .iter()
+            .map(|&root| {
+                let root = session.adopt(black_box(root)).unwrap();
+                match leaves {
+                    Leaves::Saved => total_saved::in_session(session, root),
+                    Leaves::Left => total_left::in_session(session, root),
+                }
+            })
+            .fold(0, usize::wrapping_add)
+    })
+    .unwrap()
 }
 
 /// Changes the first leaf of `changed` of every thousand trees, spread evenly, and says how many.
 fn edit(db: &mut TestDb, changed: usize) -> usize {
-    let roots = Forest::get(db).roots(db).clone();
     let stride = 1000 / changed;
+    let leaves: Vec<(Node, usize)> = salsa::with_session(&*db, |session| {
+        let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
+        roots
+            .iter()
+            .step_by(stride)
+            .map(|&root| {
+                let root = session.slotted(session.adopt(root).unwrap());
+                let leaf = Node::children_in(root, session)[0];
+                let value = Node::value_in(session.slotted(session.adopt(leaf).unwrap()), session);
+                (leaf, value)
+            })
+            .collect()
+    })
+    .unwrap();
     let mut edited = 0;
-    for &root in roots.iter().step_by(stride) {
-        let leaf = root.children(db)[0];
-        let value = leaf.value(db);
+    for (leaf, value) in leaves {
         leaf.set_value(db).to(value + 1_000_000);
         edited += 1;
     }
