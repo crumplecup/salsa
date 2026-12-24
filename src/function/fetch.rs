@@ -470,7 +470,7 @@ where
             db,
             id,
             last_provisional_memo.and_then(|memo| memo.value(zalsa)),
-            C::id_to_input(zalsa, id),
+            C::id_to_input(zalsa, C::tag_of_live(zalsa, id)),
         );
 
         let revisions = complete_cycle_query(zalsa, active_query, iteration)

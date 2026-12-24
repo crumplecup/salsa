@@ -72,6 +72,18 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
         }
     };
 
+    let from_tag = quote! {
+        impl #impl_generics zalsa::FromTagIn for #enum_name #type_generics
+        #where_clause {
+            type Kind = zalsa::Many;
+
+            #[inline]
+            fn from_tag<__SalsaDb: zalsa::Database>(__tag: zalsa::Id<zalsa::Many>, zalsa: &zalsa::Zalsa<__SalsaDb>) -> Self {
+                <Self as zalsa::FromIdWithDb>::from_id(__tag.erase(), zalsa)
+            }
+        }
+    };
+
     // Build variant types with all enum lifetime params replaced by 'static,
     // for use in const context (where generic lifetime params are not available).
     let enum_lifetimes: Vec<syn::Lifetime> = enum_item
@@ -253,6 +265,7 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
 
             #as_id
             #from_id
+            #from_tag
             #salsa_struct_in_db
             #in_db
         };

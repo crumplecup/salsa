@@ -138,12 +138,12 @@ macro_rules! setup_tracked_fn {
             $vis struct $FnConfiguration<$DB>(::std::marker::PhantomData<fn() -> $DB>);
 
             impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::function::Inputs for $FnConfiguration<$DB> {
-                fn id_to_input<$db_lt>(zalsa: &$db_lt $zalsa::Zalsa<$DB>, key: ::salsa::Id) -> Self::Input<$db_lt> {
+                fn id_to_input<$db_lt>(zalsa: &$db_lt $zalsa::Zalsa<$DB>, key: $zalsa::Id<Self::StructShape>) -> Self::Input<$db_lt> {
                     $zalsa::macro_if! {
                         if $needs_interner {
-                            $fn_name::intern_ingredient_(zalsa).fields_by_id(zalsa, key).clone()
+                            $fn_name::intern_ingredient_(zalsa).fields_by_id(zalsa, key.erase()).clone()
                         } else {
-                            $zalsa::FromIdWithDb::from_id(key, zalsa)
+                            $zalsa::FromTagIn::from_tag(key, zalsa)
                         }
                     }
                 }

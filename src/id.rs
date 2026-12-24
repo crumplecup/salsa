@@ -348,6 +348,24 @@ pub trait FromMinted: Sized {
     fn from_minted(tag: Id<Self::Kind>) -> Self;
 }
 
+/// [`FromMinted`] for the handles that need the database to be made: an enum of salsa structs finds which variant the slot is of.
+pub trait FromTagIn {
+    /// The shape of the slot it names.
+    type Kind;
+
+    /// The handle for the slot that `tag` was made for.
+    fn from_tag<Db: Database>(tag: Id<Self::Kind>, zalsa: &Zalsa<Db>) -> Self;
+}
+
+impl<T: FromMinted> FromTagIn for T {
+    type Kind = <T as FromMinted>::Kind;
+
+    #[inline]
+    fn from_tag<Db: Database>(tag: Id<Self::Kind>, _zalsa: &Zalsa<Db>) -> Self {
+        FromMinted::from_minted(tag)
+    }
+}
+
 /// Enums cannot use [`FromId`] because they need access to the DB to tell the `TypeId` of the variant,
 /// so they use this trait instead, that has a blanket implementation for `FromId`.
 pub trait FromIdWithDb {

@@ -71,6 +71,12 @@ pub use cycle_strategy::{CycleStrategy, NoRecovery, Recovers, Recovery};
 
 pub type Memo<C> = memo::Memo<C>;
 
+/// What finds the input of a query from the id of the slot of its key.
+type InputOf<'db, C> = fn(
+    &'db Zalsa<<C as Configuration>::DbView>,
+    Id<<C as Configuration>::StructShape>,
+) -> <C as Configuration>::Input<'db>;
+
 /// What a query is run with: the fetch that runs it has found the slot of its key, so a body that wants its key as a proof is given it
 /// as one, and does not look for it again.
 pub struct Run<'db, C: Configuration> {
@@ -81,7 +87,7 @@ pub struct Run<'db, C: Configuration> {
     guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     /// What finds the input from the key: it is the configuration's, which this one cannot name (it is not known here that the database
     /// has the jar of the function).
-    input_of: fn(&'db Zalsa<C::DbView>, Id) -> C::Input<'db>,
+    input_of: InputOf<'db, C>,
 }
 
 impl<'db, C: Inputs> Run<'db, C> {
@@ -117,7 +123,7 @@ impl<'db, C: Configuration> Run<'db, C> {
     /// The input, as a body that takes the plain door has it.
     #[inline(always)]
     pub fn input(&self) -> C::Input<'db> {
-        (self.input_of)(self.zalsa, self.running.key_index())
+        (self.input_of)(self.zalsa, self.running.key_index().of_guard(&self.guard))
     }
 
     /// The database, as a body that takes the plain door has it.
@@ -152,7 +158,13 @@ impl<'db, C: Configuration> Run<'db, C> {
 pub trait Inputs: Configuration {
     /// Convert from the id used internally to the value that execute is expecting.
     /// This is a no-op if the input to the function is a salsa struct.
-    fn id_to_input(zalsa: &Zalsa<Self::DbView>, key: Id) -> Self::Input<'_>;
+    fn id_to_input(zalsa: &Zalsa<Self::DbView>, key: Id<Self::StructShape>) -> Self::Input<'_>;
+
+    /// The id `id` as that of a slot of the struct, for a key that the table holds, whose struct is live while the key is.
+    #[inline]
+    fn tag_of_live(zalsa: &Zalsa<Self::DbView>, id: Id) -> Id<Self::StructShape> {
+        id.of_guard(&Self::guard_of_live(zalsa, id))
+    }
 
     /// The guard of the slot of the struct `id` that the function is of, for a caller that holds a handle of the struct (see
     /// [`InDb::guard`](crate::salsa_struct::InDb::guard)): where the struct that interns the arguments of the function has its slots is
