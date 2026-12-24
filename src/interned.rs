@@ -188,7 +188,7 @@ where
     C: Configuration,
 {
     /// The state used by the LRU scan.
-    lru: LruEntry,
+    lru: LruEntry<crate::table::column::One<Value<C>>>,
 
     /// The index of the shard containing this value.
     ///
@@ -218,7 +218,7 @@ where
 }
 
 /// The state of a value in the LRU list.
-struct LruEntry {
+struct LruEntry<K = crate::id::Erased> {
     /// The neighbours towards the front and the back of the list, or `Unlinked` for both when the value is not in it. Accessed
     /// only while holding the owning shard lock.
     prev: lru::AtomicLink,
@@ -238,7 +238,7 @@ struct LruEntry {
     /// *create* a reusable interned value record dependency edges to ensure the
     /// value is re-interned with a new ID.
     /// Only accessed while holding the shard lock or with exclusive database access.
-    id: crate::id::AtomicId,
+    id: crate::id::AtomicId<K>,
 
     /// The revision the value was most recently interned in. Writers hold the shard lock
     /// and release-publish this only after the fields and memos are ready to read.
@@ -311,9 +311,12 @@ where
         pages: &'a crate::table::owned::OwnedPages<Value<C>>,
         inspection: &'a crate::zalsa::MemoInspection<'_, Db>,
     ) -> impl Iterator<Item = (Id, Inspected<'a, C>)> + 'a {
-        pages
-            .iter()
-            .map(|(_, value)| (value.lru.id.load(), Inspected::of(value, inspection)))
+        pages.iter().map(|(_, value)| {
+            (
+                value.lru.id.load().erase(),
+                Inspected::of(value, inspection),
+            )
+        })
     }
 
     /// Returns memory usage information about the interned value that `self` is the slot `id` of.
@@ -460,7 +463,7 @@ where
         zalsa: &'db Zalsa<Db>,
         zalsa_local: &'db ZalsaLocal,
         key: Key,
-    ) -> crate::Id
+    ) -> Id<crate::table::column::One<Value<C>>>
     where
         Key: Hash,
         // We'd want the following predicate, but this currently implies `'static` due to a rustc
@@ -485,7 +488,7 @@ where
                 let value = member.value;
                 let id = locked.id(&member);
                 let mut durability = value.durability.load();
-                let index = self.database_key_index(id);
+                let index = self.database_key_index(id.erase());
 
                 // Validate the value in this revision to avoid reuse.
                 if value.lru.last_interned_at.load() < current_revision {
@@ -576,7 +579,7 @@ where
 
             let old_hash = locked.hash_of(&stale.member);
 
-            let index = self.database_key_index(stale.new_id);
+            let index = self.database_key_index(stale.new_id.erase());
 
             // Record a dependency on the new value if its slot can be reused.
             //
@@ -649,7 +652,7 @@ where
         zalsa_local: &ZalsaLocal,
         locked: &mut Locked<'_, 'db, C>,
         hash: u64,
-    ) -> crate::Id
+    ) -> Id<crate::table::column::One<Value<C>>>
     where
         Key: Hash,
         C::Fields: HashEqLike<Key>,
@@ -695,8 +698,7 @@ where
         // Insert the newly allocated value.
         locked.insert(hash, value);
 
-        let id = id.erase();
-        let index = self.database_key_index(id);
+        let index = self.database_key_index(id.erase());
 
         // Record a dependency on the newly interned value if its slot can be reused.
         //
@@ -807,7 +809,7 @@ where
 
         debug_assert_eq!(
             id,
-            value.lru.id.load(),
+            value.lru.id.load().erase(),
             "Interned ID for `{}` refers to a reused slot",
             C::DEBUG_NAME,
         );
@@ -952,15 +954,15 @@ impl<C: Configuration> Copy for Member<'_, '_, C> {}
 /// reused, and is stale: no one is using its fields or memos, and no one can until the lock is released.
 struct Stale<'g, 'db, C: Configuration> {
     member: Member<'g, 'db, C>,
-    old_id: Id,
-    new_id: Id,
+    old_id: Id<crate::table::column::One<Value<C>>>,
+    new_id: Id<crate::table::column::One<Value<C>>>,
 }
 
 /// A stale value is held as its type says: no one is using its fields or memos, and no one can until the lock of its
 /// shard is released (it was not interned in this revision, which `Locked::oldest_stale` has checked before it makes one).
 impl<C: Configuration> crate::table::SlotExclusion for Stale<'_, '_, C> {
     fn slot(&self) -> Id {
-        self.old_id
+        self.old_id.erase()
     }
 }
 
@@ -1012,7 +1014,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     }
 
     /// The id of the value.
-    fn id(&self, member: &Member<'g, 'db, C>) -> Id {
+    fn id(&self, member: &Member<'g, 'db, C>) -> crate::Id<crate::table::column::One<Value<C>>> {
         member.value.lru.id.load()
     }
 
@@ -1023,7 +1025,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// The entry of a value of this ingredient that a link names.
     #[inline]
-    fn entry(&self, id: Id) -> Option<&'db LruEntry> {
+    fn entry(&self, id: Id) -> Option<&'db LruEntry<crate::table::column::One<Value<C>>>> {
         self.ingredient.pages.get(id).map(|value| &value.lru)
     }
 
@@ -1061,7 +1063,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// Puts a value of the shard, that is not in the list, at the front of it.
     fn link_front(&mut self, value: &Value<C>) {
-        let me = lru::Link::To(value.lru.id.load());
+        let me = lru::Link::To(value.lru.id.load().erase());
         let old = self.shard.lru.front;
         value.lru.prev.store(lru::Link::End);
         value.lru.next.store(old);
@@ -1144,7 +1146,10 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// Takes the key of a value out of the key map, where it is under the hash that its fields had.
     fn forget(&mut self, hash: u64, member: &Member<'g, 'db, C>) {
-        let removed = self.shard.key_map.remove(hash, member.value.lru.id.load());
+        let removed = self
+            .shard
+            .key_map
+            .remove(hash, member.value.lru.id.load().erase());
         assert!(removed, "interned value in LRU so must be in key_map");
     }
 
@@ -1155,7 +1160,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// Puts the key of a value of the shard into the key map.
     fn keep_key(&mut self, hash: u64, value: &Value<C>) {
-        self.shard.key_map.insert(hash, value.lru.id.load());
+        self.shard.key_map.insert(hash, value.lru.id.load().erase());
     }
 
     /// Replaces the fields of a stale value, and gives back the old.
@@ -1299,7 +1304,7 @@ where
         let Some(value) = self.pages.get(id) else {
             return false;
         };
-        value.lru.id.load() == id
+        value.lru.id.load().erase() == id
     }
 
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
@@ -2108,12 +2113,13 @@ mod persistence {
                 let hash = ingredient.hasher.hash_one(&value.fields.0);
                 let shard_index = ingredient.shard(hash);
 
-                let value = Value::<C> {
+                let saved_generation = id;
+                let value = |tag: crate::Id<crate::table::column::One<Value<C>>>| Value::<C> {
                     shard: shard_index.as_u16(),
                     lru: LruEntry {
                         prev: super::lru::AtomicLink::new(super::lru::Link::Unlinked),
                         next: super::lru::AtomicLink::new(super::lru::Link::Unlinked),
-                        id: crate::id::AtomicId::new(id),
+                        id: crate::id::AtomicId::new(tag.in_generation_of(saved_generation)),
                         // A value that never expires stays so; any other was interned as of the
                         // save, in a state saved with canonical stamps.
                         last_interned_at: AtomicRevision::new(

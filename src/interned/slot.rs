@@ -64,8 +64,8 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
         }
         let id = {
             let _shard = ingredient.shards[value.shard as usize].lock();
-            let id = value.lru.id.load();
-            if expected.is_some_and(|expected| id != expected) {
+            let id = value.lru.id.load().erase();
+            if expected.is_some_and(|expected| id.erase() != expected) {
                 return None;
             }
             // Preserve the maximum stamp used by values interned outside queries.

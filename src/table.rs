@@ -513,7 +513,7 @@ mod tests {
             &pages,
             IngredientIndex::new(0),
             Id::from_bits(u64::from(u32::MAX)),
-            Probe(0),
+            |_| Probe(0),
         );
         assert_eq!(refused.err(), Some(RestoreAllocationError::OutOfRange));
         assert_eq!(table.page_count(), 0);
@@ -531,12 +531,12 @@ mod tests {
         table.push_restored_owned_page(ingredient, &columns, owned::OwnedMeta::of::<Probe>());
         // The first id of the second page: there is one page.
         let second = Id::from_bits(PAGE_LEN as u64 + 1);
-        let refused = table.allocate_restored_owned(&pages, ingredient, second, Probe(0));
+        let refused = table.allocate_restored_owned(&pages, ingredient, second, |_| Probe(0));
         assert_eq!(refused.err(), Some(RestoreAllocationError::OutOfRange));
         assert_eq!(table.page_count(), 1);
         assert!(
             table
-                .allocate_restored_owned(&pages, ingredient, Id::from_bits(1), Probe(0))
+                .allocate_restored_owned(&pages, ingredient, Id::from_bits(1), |_| Probe(0))
                 .is_ok()
         );
         assert_eq!(table.page_owner(0), Some(ingredient));
@@ -613,10 +613,10 @@ mod tests {
         table.push_restored_owned_page(ingredient, &columns, owned::OwnedMeta::of::<Probe>());
         assert!(
             table
-                .allocate_restored_owned(&pages, ingredient, id, Probe(0))
+                .allocate_restored_owned(&pages, ingredient, id, |_| Probe(0))
                 .is_ok()
         );
-        let refused = table.allocate_restored_owned(&others, ingredient, id, Other);
+        let refused = table.allocate_restored_owned(&others, ingredient, id, |_| Other);
         assert_eq!(refused.err(), Some(RestoreAllocationError::OtherType));
         assert_eq!(table.page_count(), 1);
     }

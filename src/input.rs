@@ -849,7 +849,7 @@ mod persistence {
                                 &ingredient.pages,
                                 ingredient.ingredient_index,
                                 id,
-                                value,
+                                |_| value,
                             )
                             .map_err(|error| {
                                 crate::restore::allocation_error::<M::Error>(id, error)

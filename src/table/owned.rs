@@ -184,6 +184,15 @@ impl<T: Slot> OwnedPages<T> {
         self.page(page)?.slots[slot].get()
     }
 
+    /// The slot `id` names, with `id` as that of a slot of this ingredient: the page that has the slot is what says so.
+    #[inline(always)]
+    pub(crate) fn get_tagged(&self, id: Id) -> Option<(Id<One<T>>, &T)> {
+        let (page, slot) = locate(id);
+        let page = self.page(page)?;
+        let value = page.slots[slot].get()?;
+        Some((id.of_owned(page), value))
+    }
+
     /// The slot `id` names, and the guard of it, in one look: what the page has is what a guard of its slot is made from.
     #[inline]
     pub(crate) fn get_guarded(&self, id: Id) -> Option<(&T, SlotGuard<'_, One<T>>)> {
@@ -333,7 +342,7 @@ impl Table {
         value: V,
     ) -> Result<(Id<One<T>>, &'p T), V>
     where
-        V: FnOnce(Id) -> T,
+        V: FnOnce(Id<One<T>>) -> T,
     {
         let Some(header) = self.pages.get(writer.page.0) else {
             return Err(value);
@@ -347,11 +356,12 @@ impl Table {
         let Some(cell) = page.slots.get(index) else {
             return Err(value);
         };
+        let id = id.of_owned(page);
         let slot = cell.get_or_init(|| value(id));
         header
             .allocated
             .store((index + 1) as u32, std::sync::atomic::Ordering::Release);
-        Ok((id.of_owned(page), slot))
+        Ok((id, slot))
     }
 
     /// Restore a saved slot into the owned pages of `ingredient`: as `allocate_restored`, for a page that the ingredient owns.
@@ -361,7 +371,7 @@ impl Table {
         pages: &'p OwnedPages<T>,
         ingredient: IngredientIndex,
         id: Id,
-        value: T,
+        value: impl FnOnce(Id<One<T>>) -> T,
     ) -> Result<(Id<One<T>>, &'p T), RestoreAllocationError> {
         let page_idx = PageIndex::restored(id).ok_or(RestoreAllocationError::OutOfRange)?;
         let header = self
@@ -373,7 +383,7 @@ impl Table {
         }
         // `&mut self` makes this the unique writer to the page, which is what a writer of it says.
         let mut writer = PageWriter { page: page_idx };
-        self.allocate_owned(pages, &mut writer, |_| value)
+        self.allocate_owned(pages, &mut writer, value)
             .map_err(|_| RestoreAllocationError::Full)
     }
 

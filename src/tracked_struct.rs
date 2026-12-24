@@ -674,7 +674,7 @@ impl<C: Configuration> Value<C> {
     }
 
     /// Whether the slot holds the struct that `id` names, or one of the generation of it.
-    fn matches(&self, id: Id) -> bool {
+    fn matches<K>(&self, id: Id<K>) -> bool {
         self.generation.load(std::sync::atomic::Ordering::Acquire) == id.generation()
     }
 }
@@ -849,18 +849,18 @@ where
             );
 
             fields = match update_result {
-                Ok(updated_id) if updated_id != id => {
-                    entry.insert(zalsa_local, updated_id);
-                    return FromId::from_id(updated_id);
+                Ok(updated_id) if updated_id.erase() != id => {
+                    entry.insert(zalsa_local, updated_id.erase());
+                    return crate::id::FromMinted::from_minted(updated_id);
                 }
 
                 // The id has not changed. One taken from the saved database is not in the
                 // active query's identity map yet.
                 Ok(id) => {
                     if restored {
-                        entry.insert(zalsa_local, id);
+                        entry.insert(zalsa_local, id.erase());
                     }
-                    return FromId::from_id(id);
+                    return crate::id::FromMinted::from_minted(id);
                 }
 
                 // Failed to perform the update, we are forced to allocate a new slot.
@@ -879,10 +879,10 @@ where
         );
         crate::tracing::trace!(
             "Allocated new tracked struct {key:?}",
-            key = this.database_key_index(id)
+            key = this.database_key_index(id.erase())
         );
-        entry.insert(zalsa_local, id);
-        FromId::from_id(id)
+        entry.insert(zalsa_local, id.erase());
+        crate::id::FromMinted::from_minted(id)
     }
 
     fn allocate<'db, Db: Database>(
@@ -891,12 +891,12 @@ where
         current_deps: &Stamp,
         identity: Identity,
         fields: C::Fields,
-    ) -> Id {
+    ) -> Id<crate::table::column::One<Value<C>>> {
         #[cfg(not(feature = "persistence"))]
         let _ = identity;
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         let current_revision = zalsa.current_revision();
-        let value = |id: Id| {
+        let value = |id: Id<crate::table::column::One<Value<C>>>| {
             Value::<C>::from_parts(Parts {
                 #[cfg(feature = "persistence")]
                 identity,
@@ -916,7 +916,7 @@ where
             let Some(id) = free.next_id() else {
                 crate::tracing::info!(
                     "leaking tracked struct {:?} due to generation overflow",
-                    this.database_key_index(free.retired_id())
+                    this.database_key_index(free.retired_id().erase())
                 );
                 continue;
             };
@@ -933,7 +933,7 @@ where
             value,
         );
 
-        id.erase()
+        id
     }
 
     /// The right to reuse the next deleted slot of this ingredient, in the ingredient and the storage that `bound` says are one another's.
@@ -956,7 +956,7 @@ where
         id: Id,
         current_deps: &Stamp,
         fields: C::Fields,
-    ) -> Result<Id, C::Fields> {
+    ) -> Result<Id<crate::table::column::One<Value<C>>>, C::Fields> {
         let this = bound.ingredient();
         #[cfg(feature = "persistence")]
         let zalsa = bound.zalsa();
@@ -976,7 +976,8 @@ where
                         .changed
                         .store(true, std::sync::atomic::Ordering::Release);
                 }
-                return Ok(id);
+                // The slot is there, and read: the lookup that found it says which it is.
+                return this.pages.get_tagged(id).map(|(tag, _)| tag).ok_or(fields);
             }
             Err(reason) => {
                 crate::tracing::diag!(DEBUG, target: "salsa::create",
@@ -2300,7 +2301,7 @@ mod slot_lifecycle_tests {
         );
         IngredientImpl::delete_entity(ingredient, id);
         assert!(ingredient.free_list.is_empty());
-        assert_eq!(slot.publish(), id);
+        assert_eq!(slot.publish().erase(), id);
         let fields =
             ReadSlot::<Output<'static>>::new(Output::ingredient_(db.zalsa()), db.zalsa(), id)
                 .unwrap()

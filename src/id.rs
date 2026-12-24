@@ -163,23 +163,30 @@ impl Id {
 ///
 /// Reads and writes are relaxed: what orders them is the protocol of whoever owns it (a lock, a revision that cannot end), as it was
 /// for a cell. The difference is that a reader that breaks the protocol reads an old id, and does not read a torn one.
-pub(crate) struct AtomicId(crate::sync::atomic::AtomicU64);
+pub(crate) struct AtomicId<K = Erased>(crate::sync::atomic::AtomicU64, PhantomData<fn() -> K>);
 
-impl AtomicId {
-    pub(crate) fn new(id: Id) -> Self {
-        Self(crate::sync::atomic::AtomicU64::new(id.as_bits()))
+impl<K> AtomicId<K> {
+    pub(crate) fn new(id: Id<K>) -> Self {
+        Self(
+            crate::sync::atomic::AtomicU64::new(id.as_bits()),
+            PhantomData,
+        )
     }
 
     #[inline]
-    pub(crate) fn load(&self) -> Id {
+    pub(crate) fn load(&self) -> Id<K> {
         let bits = self.0.load(crate::sync::atomic::Ordering::Relaxed);
         // Written only from an `Id`, whose index word is never zero, so the fallback is not taken: it is what makes this total.
         let index = NonZeroU32::new(bits as u32).unwrap_or(NonZeroU32::MIN);
-        Id::of_parts(index, (bits >> 32) as u32)
+        Id {
+            index,
+            generation: (bits >> 32) as u32,
+            kind: PhantomData,
+        }
     }
 
     #[inline]
-    pub(crate) fn store(&self, id: Id) {
+    pub(crate) fn store(&self, id: Id<K>) {
         self.0
             .store(id.as_bits(), crate::sync::atomic::Ordering::Relaxed);
     }
@@ -214,6 +221,17 @@ impl Id {
 }
 
 impl<K> Id<K> {
+    /// The id of the same slot at the generation `of` has: a slot that was reused is restored with the generation that it was saved at.
+    #[cfg(feature = "persistence")]
+    #[inline]
+    pub(crate) fn in_generation_of(self, of: Id) -> Self {
+        Id {
+            index: self.index,
+            generation: of.generation,
+            kind: PhantomData,
+        }
+    }
+
     /// This id as one of no kind in particular.
     #[inline]
     pub const fn erase(self) -> Id {

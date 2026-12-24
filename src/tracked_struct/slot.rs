@@ -45,7 +45,7 @@ impl<'db, C: Configuration> SlotMetadata<'db, C> {
         self.value.updated_at()
     }
 
-    pub fn matches(&self, id: Id) -> bool {
+    pub fn matches<K>(&self, id: Id<K>) -> bool {
         self.generation.load(Ordering::Acquire) == id.generation()
     }
 
@@ -163,7 +163,7 @@ pub(super) enum WriteSlotError {
 pub(super) struct WriteSlot<'db, C: Configuration, Db: Database> {
     ingredient: &'db IngredientImpl<C>,
     zalsa: &'db Zalsa<Db>,
-    id: Id,
+    id: Id<crate::table::column::One<Value<C>>>,
     metadata: SlotMetadata<'db, C>,
     /// The write lock of the slot, which only a successful claim of it has.
     claim: Claim<'db, State<C>>,
@@ -173,7 +173,7 @@ pub(super) struct WriteSlot<'db, C: Configuration, Db: Database> {
 /// reference to a memo of the slot is live, and none can be made, until it is published or retired.
 impl<C: Configuration, Db: Database> crate::table::SlotExclusion for WriteSlot<'_, C, Db> {
     fn slot(&self) -> Id {
-        self.id
+        self.id.erase()
     }
 }
 
@@ -194,9 +194,10 @@ impl<'db, C: Configuration, Db: Database> WriteSlot<'db, C, Db> {
         id: Id,
     ) -> Result<Self, WriteSlotError> {
         let (ingredient, zalsa) = (bound.ingredient(), bound.zalsa());
-        let Some(value) = ingredient.pages.get(id) else {
+        let Some((tag, value)) = ingredient.pages.get_tagged(id) else {
             return Err(WriteSlotError::Missing);
         };
+        let id = tag;
         let metadata = SlotMetadata::<C>::of(value);
         if !metadata.matches(id) {
             return Err(WriteSlotError::Replaced);
@@ -255,7 +256,7 @@ impl<'db, C: Configuration, Db: Database> WriteSlot<'db, C, Db> {
         self.metadata.changed.store(true, Ordering::Release);
     }
 
-    pub fn advance_generation(&mut self) -> Option<Id> {
+    pub fn advance_generation(&mut self) -> Option<Id<crate::table::column::One<Value<C>>>> {
         self.id = self.id.next_generation()?;
         self.metadata
             .generation
@@ -270,10 +271,10 @@ impl<'db, C: Configuration, Db: Database> WriteSlot<'db, C, Db> {
         // The guard is the claim on the slot's memos, which the write guard of the slot is.
         let columns = &self.ingredient.columns;
         let mut guard = zalsa.table().exclusive_guard(self);
-        columns.discard_slot(zalsa, &mut guard, id);
+        columns.discard_slot(zalsa, &mut guard, id.erase());
     }
 
-    pub fn publish(self) -> Id {
+    pub fn publish(self) -> Id<crate::table::column::One<Value<C>>> {
         self.claim.publish(self.zalsa.current_revision_of_storage());
         self.id
     }
@@ -293,7 +294,7 @@ impl<'db, C: Configuration, Db: Database> WriteSlot<'db, C, Db> {
 /// A deleted slot that waits in the free list of its ingredient: only the id, which is all that the list holds. The right to reuse it is
 /// a [`FreeSlot`], which the list gives to the ingredient in its own storage (see [`IngredientImpl::pop_free`]).
 pub(super) struct RetiredSlot<C: Configuration> {
-    id: Id,
+    id: Id<crate::table::column::One<Value<C>>>,
     configuration: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -301,7 +302,7 @@ pub(super) struct RetiredSlot<C: Configuration> {
 /// holds that `Bound`: what it is reused in is the ingredient it came out of, in the storage that has the ingredient, so there is no other
 /// ingredient or storage to give it, and nothing to check. Consuming it prevents duplicate reuse.
 pub(super) struct FreeSlot<'z, C: Configuration, Db: Database> {
-    id: Id,
+    id: Id<crate::table::column::One<Value<C>>>,
     bound: crate::ingredient_cache::Bound<'z, IngredientImpl<C>, Db>,
 }
 
@@ -342,7 +343,9 @@ impl<C: Configuration> RetiredSlot<C> {
         let deleted = value.updated_at().is_none();
         let (allocated, _) = zalsa
             .table_mut()
-            .allocate_restored_owned(&ingredient.pages, ingredient.ingredient_index, id, value)
+            .allocate_restored_owned(&ingredient.pages, ingredient.ingredient_index, id, |_| {
+                value
+            })
             .map_err(|error| match error {
                 RestoreAllocationError::OutOfRange => RestoreSlotError::PageOutOfRange,
                 RestoreAllocationError::Full => RestoreSlotError::PageFull,
@@ -353,7 +356,7 @@ impl<C: Configuration> RetiredSlot<C> {
         }
         if deleted {
             ingredient.free_list.push(Self {
-                id,
+                id: allocated.in_generation_of(id),
                 configuration: std::marker::PhantomData,
             });
         }
@@ -362,21 +365,24 @@ impl<C: Configuration> RetiredSlot<C> {
 }
 
 impl<C: Configuration, Db: Database> FreeSlot<'_, C, Db> {
-    pub fn retired_id(&self) -> Id {
+    pub fn retired_id(&self) -> Id<crate::table::column::One<Value<C>>> {
         self.id
     }
 
-    pub fn next_id(&self) -> Option<Id> {
+    pub fn next_id(&self) -> Option<Id<crate::table::column::One<Value<C>>>> {
         self.id.next_generation()
     }
 
     /// Put `replacement` in this free slot, of the ingredient that it came out of the free list of.
-    pub fn reuse(self, replacement: Value<C>) -> Result<Id, ReuseSlotError> {
+    pub fn reuse(
+        self,
+        replacement: Value<C>,
+    ) -> Result<Id<crate::table::column::One<Value<C>>>, ReuseSlotError> {
         let ingredient = self.bound.ingredient();
         let zalsa = self.bound.zalsa();
         // One checked lookup: the slot is initialized and belongs to this ingredient, so it
         // holds a `Value<C>`.
-        let Some(value) = ingredient.pages.get(self.id) else {
+        let Some(value) = ingredient.pages.get(self.id.erase()) else {
             return Err(ReuseSlotError::InvalidSlot);
         };
         if !value.matches(self.id) || value.updated_at().is_some() {

@@ -898,9 +898,9 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         let ingredient = ingredient(self.zalsa);
         let id = ingredient.intern_id(self.zalsa, self.zalsa_local, key);
         // The slot is of the ingredient that made it, in the storage it was found in.
-        let guard = ingredient.guard(self.zalsa, id);
+        let guard = ingredient.guard(self.zalsa, id.erase());
         Branded {
-            id: id.of_guard(&guard),
+            id,
             guard,
             _brand: Brand(PhantomData),
             _of: PhantomData,
@@ -934,8 +934,8 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     {
         let id = ingredient(self.zalsa).intern_id(self.zalsa, self.zalsa_local, key);
         Slotted {
-            key: self.adopt_known(id),
-            resolved: <C::Struct<'s> as ResolveIn<Db>>::resolve(self.zalsa, id),
+            key: self.adopt_known(id.erase()),
+            resolved: <C::Struct<'s> as ResolveIn<Db>>::resolve(self.zalsa, id.erase()),
         }
     }
 
