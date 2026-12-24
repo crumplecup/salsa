@@ -27,6 +27,9 @@ pub struct KeepPass<Db: crate::Database> {
     /// What the snapshots of the pass share.
     #[cfg(feature = "accumulator")]
     snapshots: crate::function::contribution_snapshot::SnapshotTable<Db>,
+    /// Which database the pass is for, when no snapshot names it.
+    #[cfg(not(feature = "accumulator"))]
+    _db: std::marker::PhantomData<fn() -> Db>,
 }
 
 impl<Db: crate::Database> Default for KeepPass<Db> {
@@ -38,6 +41,8 @@ impl<Db: crate::Database> Default for KeepPass<Db> {
             reads: Default::default(),
             #[cfg(feature = "accumulator")]
             snapshots: Default::default(),
+            #[cfg(not(feature = "accumulator"))]
+            _db: std::marker::PhantomData,
         }
     }
 }

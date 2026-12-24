@@ -7,7 +7,9 @@ use crate::function::{IngredientImpl, Reentrancy};
 use crate::ingredient_cache::Bound;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
-use crate::zalsa_local::{DbLocal, ZalsaLocal};
+use crate::zalsa_local::DbLocal;
+#[cfg(any(not(feature = "persistence"), feature = "accumulator"))]
+use crate::zalsa_local::ZalsaLocal;
 use crate::{Cancelled, Id};
 
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>

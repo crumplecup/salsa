@@ -620,7 +620,7 @@ impl<C: Configuration> Memo<C> {
     }
 
     /// The value if it is in memory, as computed or already decoded; a value that is only bytes is not decoded to be looked at.
-    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
+    #[cfg(feature = "salsa_unstable")]
     pub(super) fn value_in_memory(&self) -> Option<&C::Output> {
         #[cfg(feature = "persistence")]
         let value = match self.value.as_ref() {

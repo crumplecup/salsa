@@ -350,12 +350,14 @@ impl<'a, C: Configuration> Inspected<'a, C> {
 
     /// The fields as they are held: the inspection holds the exclusive guard of the storage, so nothing reuses the slot or writes
     /// its fields while this lives.
+    #[cfg(all(not(shuttle), feature = "salsa_unstable"))]
     pub(crate) fn internal_fields(&self) -> &'a C::Fields {
         // SAFETY: As above: an `Inspected` is made only with an inspection.
         unsafe { &*self.0.fields.get() }
     }
 
     /// The fields.
+    #[cfg(all(not(shuttle), feature = "salsa_unstable"))]
     pub(crate) fn fields(&self) -> &'a C::Fields {
         self.internal_fields()
     }

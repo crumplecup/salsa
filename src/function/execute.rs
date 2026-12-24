@@ -185,6 +185,8 @@ struct Searched<Db: crate::Database> {
     #[cfg(feature = "accumulator")]
     matched_snapshot:
         Option<std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>>,
+    #[cfg(not(feature = "accumulator"))]
+    db: std::marker::PhantomData<fn() -> Db>,
 }
 
 /// The index of the first kept result whose dependencies each hold what they held.
@@ -411,6 +413,8 @@ fn search_kept<Db: Database>(
         accumulated_inputs,
         #[cfg(feature = "accumulator")]
         matched_snapshot,
+        #[cfg(not(feature = "accumulator"))]
+        db: std::marker::PhantomData,
     }
 }
 
