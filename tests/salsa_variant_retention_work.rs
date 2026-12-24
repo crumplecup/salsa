@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Input>
     + salsa::Has<Output<'static>>
     + salsa::Has<Diagnostic>
@@ -64,11 +65,24 @@ struct Output<'db> {
 struct Diagnostic;
 
 #[salsa::tracked(returns(copy))]
-fn native(db: &impl Needs, input: Input) -> usize {
-    let previous = input
-        .previous(db)
-        .map_or(0, |previous| native(db, previous));
-    *Output::new(db, previous + input.value(db).0).value(db)
+fn native<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> usize {
+    let input = query.slotted(input);
+    let previous = (*Input::previous_in(input, query)).map_or(0, |previous| {
+        *native::in_query(query, query.adopt(previous).unwrap())
+    });
+    let output = Output::new_in(query, previous + Input::value_in(input, query).0);
+    *Output::value_in(output.slotted(), query)
+}
+
+/// What `native` gives for the input.
+fn native_of(db: &Db, input: Input) -> usize {
+    salsa::with_session(db, |session| {
+        native::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::db(jars(Input, Output<'static>, Diagnostic, native))]
@@ -90,7 +104,14 @@ fn keeping(count: usize, chain: bool) -> (usize, salsa::plumbing::KeepWork) {
     let mut inputs = Vec::new();
     for _ in 0..count {
         let previous = if chain { inputs.last() } else { inputs.first() }.copied();
-        inputs.push(Input::new(&db, Value(1), previous));
+        inputs.push(
+            salsa::with_session(&db, |session| {
+                session
+                    .detach(Input::new_in(session, Value(1), previous).key())
+                    .to_db(&db)
+            })
+            .unwrap(),
+        );
     }
     db.record_memo_layer();
     for (index, input) in inputs.iter().enumerate() {
@@ -99,7 +120,7 @@ fn keeping(count: usize, chain: bool) -> (usize, salsa::plumbing::KeepWork) {
         } else {
             usize::from(index > 0) + 1
         };
-        assert_eq!(native(&db, *input), expected);
+        assert_eq!(native_of(&db, *input), expected);
     }
     SERIALIZATIONS.store(0, Ordering::Relaxed);
     let pass = salsa::plumbing::KeepPass::begin();

@@ -15,7 +15,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
-    salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<saved_of>
+    salsa::Database
+    + salsa::Identity<Is = Db>
+    + salsa::Has<Source>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<saved_of>
 {
 }
 
@@ -44,16 +48,39 @@ impl Database for Db {}
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(ref), persist)]
-fn saved_of<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
+fn saved_of<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> String {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    format!("{}:{}", key.n(db), Source::get(db).value(db))
+    let value = Source::value_in(Source::get_in(query).unwrap(), query);
+    format!("{}:{}", Key::n_in(query.slotted(key), query), value)
+}
+
+/// What `saved_of` gives for the key of the number, which is interned if it is not.
+fn saved(db: &Db, n: usize) -> String {
+    salsa::with_session(db, |session| {
+        saved_of::in_session(session, Key::new_in(session, n).key()).clone()
+    })
+    .unwrap()
+}
+
+/// The key of the number, interned if it is not.
+fn saved_key(db: &Db, n: usize) {
+    salsa::with_session(db, |session| {
+        Key::new_in(session, n);
+    })
+    .unwrap();
 }
 
 /// How many times `saved_of` runs when a database restored from a save of the database after the two parts of a verification
 /// reads the three keys.
 fn executions_after_a_restore(second_key_has_a_memo_when_the_first_part_runs: bool) -> usize {
     let mut db = Db::default();
-    let source = Source::new(&db, 1);
+    let source = salsa::with_session(&db, |session| {
+        session.detach(Source::new_in(session, 1).key()).to_db(&db)
+    })
+    .unwrap();
     // The first of the three keys has a memo when the first part runs, or only when the second does.
     let early: &[usize] = if second_key_has_a_memo_when_the_first_part_runs {
         &[0, 1, 2]
@@ -66,15 +93,15 @@ fn executions_after_a_restore(second_key_has_a_memo_when_the_first_part_runs: bo
         &[0]
     };
     for n in 0..3 {
-        Key::new(&db, n);
+        saved_key(&db, n);
     }
     for n in early {
-        saved_of(&db, Key::new(&db, *n));
+        saved(&db, *n);
     }
     source.set_value(&mut db).to(2);
     salsa::PersistenceExt::verify_persisted_memos_part(&db, 1, 2);
     for n in late {
-        saved_of(&db, Key::new(&db, *n));
+        saved(&db, *n);
     }
     salsa::PersistenceExt::verify_persisted_memos_part(&db, 0, 2);
 
@@ -106,10 +133,7 @@ fn executions_after_a_restore(second_key_has_a_memo_when_the_first_part_runs: bo
 
     let before = EXECUTED.load(Ordering::SeqCst);
     for n in 0..3 {
-        assert_eq!(
-            *saved_of(&restored, Key::new(&restored, n)),
-            format!("{n}:2")
-        );
+        assert_eq!(saved(&restored, n), format!("{n}:2"));
     }
     EXECUTED.load(Ordering::SeqCst) - before
 }

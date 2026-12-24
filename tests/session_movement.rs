@@ -7,6 +7,7 @@ use salsa::{Cancelled, Database};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Cell>
     + salsa::Has<Node<'static>>
     + salsa::Has<double>
@@ -30,9 +31,20 @@ struct Cell {
     value: u32,
 }
 
+/// A new cell, as the database holds it.
+fn cell(db: &TestDb, value: u32) -> Cell {
+    salsa::with_session(db, |session| {
+        session.detach(Cell::new_in(session, value).key()).to_db(db)
+    })
+    .unwrap()
+}
+
 #[salsa::tracked(returns(copy))]
-fn double(db: &impl Needs, cell: Cell) -> u32 {
-    cell.value(db) * 2
+fn double<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    Cell::value_in(query.slotted(cell), query) * 2
 }
 
 #[salsa::tracked]
@@ -41,22 +53,26 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn node_of(db: &impl Needs, cell: Cell) -> salsa::Detached<Node<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt(Node::new(db, cell.value(db) + 100)).unwrap())
-    })
-    .unwrap()
+fn node_of<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> salsa::Detached<Node<'static>, TestDb> {
+    let value = Cell::value_in(query.slotted(cell), query);
+    query.detach(Node::new_in(query, value + 100).key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn weight_of<'db>(db: &'db impl Needs, node: Node<'db>) -> u32 {
-    node.weight(db) * 2
+fn weight_of<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node<'db>>,
+) -> u32 {
+    *Node::weight_in(query.slotted(node), query) * 2
 }
 
 #[test]
 fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
     let db = TestDb::default();
-    let cells: Vec<Cell> = (1..=4).map(|n| Cell::new(&db, n)).collect();
+    let cells: Vec<Cell> = (1..=4).map(|n| cell(&db, n)).collect();
 
     let got = salsa::with_movement(&db, |movement| {
         let keys: Vec<_> = cells
@@ -88,7 +104,7 @@ fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
 #[test]
 fn a_key_goes_from_one_player_of_the_movement_to_the_next() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 21);
+    let cell = cell(&db, 21);
     let got = salsa::with_movement(&db, |movement| {
         // What a player gives back may be a key of the movement, and another player takes it.
         let key = movement
@@ -104,8 +120,11 @@ fn a_key_goes_from_one_player_of_the_movement_to_the_next() {
 #[test]
 fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 5);
-    let node = node_of(&db, cell).to_db(&db);
+    let cell = cell(&db, 5);
+    let node = salsa::with_session(&db, |session| {
+        node_of::in_session(session, session.adopt(cell).unwrap()).to_db(&db)
+    })
+    .unwrap();
     let got = salsa::with_movement(&db, |movement| {
         let key = movement.adopt_slot(node).unwrap().key();
         let handle = db.clone();
@@ -132,7 +151,7 @@ fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
 #[test]
 fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 4);
+    let cell = cell(&db, 4);
     let got = salsa::with_movement(&db, |movement| {
         let key = movement.adopt(cell).unwrap();
         let handle = db.clone();
@@ -155,7 +174,7 @@ fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does(
 #[test]
 fn a_movement_none_of_whose_players_was_cancelled_is_ok() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 4);
+    let cell = cell(&db, 4);
     let got = salsa::with_movement(&db, |movement| {
         let key = movement.adopt(cell).unwrap();
         let handle = db.clone();

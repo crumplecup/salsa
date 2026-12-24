@@ -13,7 +13,11 @@ use std::sync::{Arc, Mutex};
 use salsa::{Database, Setter, SpillKey, SpillStore, Storage};
 
 trait Needs:
-    salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<described>
+    salsa::Database
+    + salsa::Identity<Is = Db>
+    + salsa::Has<Source>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<described>
 {
 }
 
@@ -42,9 +46,21 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 /// A persisted query whose value is bigger than a number, so that what comes back is the value.
 #[salsa::tracked(returns(ref), persist)]
-fn described<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
+fn described<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> String {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    format!("{}:{}", key.n(db), Source::get(db).value(db))
+    let value = Source::value_in(Source::get_in(query).unwrap(), query);
+    format!("{}:{}", Key::n_in(query.slotted(key), query), value)
+}
+
+/// What `described` gives for the key of the number, which is interned if it is not.
+fn described_of(db: &Db, n: usize) -> String {
+    salsa::with_session(db, |session| {
+        described::in_session(session, Key::new_in(session, n).key()).clone()
+    })
+    .unwrap()
 }
 
 /// A store in memory, which counts what is asked of it.
@@ -82,12 +98,11 @@ fn read_twice(between: Between) -> (usize, usize, usize, Vec<String>, Db, Arc<Co
     let store = Arc::new(Counting::default());
     common::set_spill_store(Some(store.clone()));
     let mut db = Db::default();
-    Source::new(&db, 1);
-    let read = |db: &Db| -> Vec<String> {
-        (0..KEYS)
-            .map(|n| described(db, Key::new(db, n)).clone())
-            .collect()
-    };
+    salsa::with_session(&db, |session| {
+        Source::new_in(session, 1);
+    })
+    .unwrap();
+    let read = |db: &Db| -> Vec<String> { (0..KEYS).map(|n| described_of(db, n)).collect() };
     read(&db);
     let (before, puts_before) = (
         EXECUTED.load(Ordering::SeqCst),
@@ -138,7 +153,7 @@ fn a_value_read_back_is_not_written_again_and_an_edit_still_reaches_a_spilled_me
 
     let before = EXECUTED.load(Ordering::SeqCst);
     Source::get(&db).set_value(&mut db).to(2);
-    let value = described(&db, Key::new(&db, 3)).clone();
+    let value = described_of(&db, 3);
     assert_eq!(value, "3:2", "the edit reached the spilled memo");
     assert_eq!(
         EXECUTED.load(Ordering::SeqCst) - before,

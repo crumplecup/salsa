@@ -14,7 +14,10 @@ use salsa::rows::{RowId, RowReader, RowWriter};
 use salsa::{Database, Persist, Setter, Storage};
 use serde::{Deserialize, Serialize};
 
-trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<All> + salsa::Has<shape> {}
+trait Needs:
+    salsa::Database + salsa::Identity<Is = Db> + salsa::Has<Node> + salsa::Has<All> + salsa::Has<shape>
+{
+}
 
 impl Needs for Db {}
 
@@ -177,8 +180,11 @@ fn shaped_of(value: u32) -> Shaped {
 }
 
 #[salsa::tracked(returns(clone), persist)]
-fn shape(db: &impl Needs, node: Node) -> Shaped {
-    shaped_of(node.value(db))
+fn shape<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node>,
+) -> Shaped {
+    shaped_of(Node::value_in(query.slotted(node), query))
 }
 
 #[salsa::db(jars(Node, All, shape))]
@@ -198,17 +204,24 @@ fn directory(test: &str) -> PathBuf {
 
 fn live() -> Db {
     let db = Db::default();
-    let nodes = (0..NODES as u32).map(|n| Node::new(&db, n)).collect();
-    All::new(&db, nodes);
+    salsa::with_session(&db, |session| {
+        let nodes = (0..NODES as u32)
+            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
+            .collect();
+        All::new_in(session, nodes);
+    })
+    .unwrap();
     db
 }
 
-fn answers(db: &impl Needs) -> Vec<Shaped> {
-    All::get(db)
-        .nodes(db)
-        .iter()
-        .map(|&node| shape(db, node))
-        .collect()
+fn answers(db: &Db) -> Vec<Shaped> {
+    salsa::with_session(db, |session| {
+        All::nodes_in(All::get_in(session).unwrap(), session)
+            .iter()
+            .map(|&node| shape::in_session(session, session.adopt(node).unwrap()))
+            .collect()
+    })
+    .unwrap()
 }
 
 fn expected() -> Vec<Shaped> {
@@ -272,7 +285,10 @@ fn an_edit_after_a_restore_is_saved_and_restored() {
     let file = SavedFile::open(&first).unwrap();
     drop(db);
     let mut db = restored(&file);
-    let node = All::get(&db).nodes(&db)[NODES / 2];
+    let node = salsa::with_session(&db, |session| {
+        All::nodes_in(All::get_in(session).unwrap(), session)[NODES / 2]
+    })
+    .unwrap();
     node.set_value(&mut db).to(1_000_001);
     let mut want = expected();
     want[NODES / 2] = shaped_of(1_000_001);

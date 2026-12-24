@@ -8,7 +8,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
-    salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<described>
+    salsa::Database
+    + salsa::Identity<Is = Db>
+    + salsa::Has<Source>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<described>
 {
 }
 
@@ -56,16 +60,39 @@ impl<'de> serde::Deserialize<'de> for Counted {
 }
 
 #[salsa::tracked(returns(ref), persist)]
-fn described<'db>(db: &'db impl Needs, key: Key<'db>) -> Counted {
+fn described<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> Counted {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    Counted(format!("{}:{}", key.n(db), Source::get(db).value(db)))
+    let value = Source::value_in(Source::get_in(query).unwrap(), query);
+    Counted(format!(
+        "{}:{}",
+        Key::n_in(query.slotted(key), query),
+        value
+    ))
+}
+
+/// A new source, as the database holds it.
+fn new_source(db: &Db, value: usize) {
+    salsa::with_session(db, |session| {
+        Source::new_in(session, value);
+    })
+    .unwrap();
 }
 
 const KEYS: usize = 25;
 
 fn read(db: &Db, count: usize) -> Vec<String> {
     (0..count)
-        .map(|n| described(db, Key::new(db, n)).0.clone())
+        .map(|n| {
+            salsa::with_session(db, |session| {
+                described::in_session(session, Key::new_in(session, n).key())
+                    .0
+                    .clone()
+            })
+            .unwrap()
+        })
         .collect()
 }
 
@@ -102,7 +129,7 @@ struct Run {
 
 fn run(read_count: usize) -> Run {
     let db = Db::default();
-    Source::new(&db, 1);
+    new_source(&db, 1);
     read(&db, KEYS);
     let first = save(db);
 
@@ -153,13 +180,12 @@ fn a_restored_value_is_saved_again_as_the_bytes_it_was() {
 #[test]
 fn an_edit_reaches_a_value_that_was_never_decoded() {
     let db = Db::default();
-    let source = Source::new(&db, 1);
+    new_source(&db, 1);
     read(&db, KEYS);
     let saved = save(db);
     let mut restored = restore(&saved);
     let before = EXECUTED.load(Ordering::SeqCst);
     Source::get(&restored).set_value(&mut restored).to(2);
-    let _ = source;
     assert_eq!(
         read(&restored, 3)[1],
         "1:2",
@@ -176,7 +202,7 @@ fn an_edit_reaches_a_value_that_was_never_decoded() {
 #[test]
 fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
     let mut db = Db::default();
-    Source::new(&db, 1);
+    new_source(&db, 1);
     read(&db, KEYS);
     let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));

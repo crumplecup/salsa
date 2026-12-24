@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use salsa::Setter;
 use serde::{Deserialize, Serialize, Serializer};
 
-trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<answer> {}
+trait Needs:
+    salsa::Database + salsa::Identity<Is = TestDb> + salsa::Has<Setting> + salsa::Has<answer>
+{
+}
 
 #[salsa::db(jars(Setting, answer))]
 #[derive(Default, Clone)]
@@ -40,31 +43,43 @@ struct Setting {
 }
 
 #[salsa::tracked(persist, returns(ref))]
-fn answer(db: &impl Needs) -> String {
+fn answer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> String {
     RUNS.fetch_add(1, Ordering::SeqCst);
-    Setting::get(db).value(db).0.to_string()
+    Setting::value_in(Setting::get_in(query).unwrap(), query)
+        .0
+        .to_string()
+}
+
+/// What `answer` gives.
+fn answered(db: &TestDb) -> String {
+    salsa::with_session(db, |session| answer::in_session(session).clone()).unwrap()
 }
 
 #[test]
 fn a_codec_panic_preserves_retained_variants_for_the_next_attempt() {
     let mut db = TestDb::default();
-    let setting = Setting::new(&db, Value(1));
-    assert_eq!(answer(&db), "1");
+    let setting = salsa::with_session(&db, |session| {
+        session
+            .detach(Setting::new_in(session, Value(1)).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    assert_eq!(answered(&db), "1");
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(Value(2));
-    assert_eq!(answer(&db), "2");
+    assert_eq!(answered(&db), "2");
     salsa::PersistenceExt::keep_variants(&db);
     setting.set_value(&mut db).to(Value(1));
     drop(salsa::Database::end_memo_layer(&mut db));
-    assert_eq!(answer(&db), "1");
+    assert_eq!(answered(&db), "1");
     setting.set_value(&mut db).to(Value(2));
 
     PANIC_IN_CODEC.store(true, Ordering::SeqCst);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&db)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answered(&db)));
     PANIC_IN_CODEC.store(false, Ordering::SeqCst);
     assert!(result.is_err());
     let runs = RUNS.load(Ordering::SeqCst);
-    let value = answer(&db);
+    let value = answered(&db);
     assert_eq!(value, "2");
     assert_eq!(
         RUNS.load(Ordering::SeqCst),
