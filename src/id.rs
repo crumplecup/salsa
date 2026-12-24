@@ -200,6 +200,19 @@ impl Id {
     }
 }
 
+impl Id {
+    /// This id as one of the shape that `guard` is of: the guard was made for the slot of the id, which the code that holds both says, so
+    /// the id names a slot of that shape.
+    #[inline(always)]
+    pub(crate) fn of_guard<Sh>(self, _guard: &crate::table::column::SlotGuard<'_, Sh>) -> Id<Sh> {
+        Id {
+            index: self.index,
+            generation: self.generation,
+            kind: PhantomData,
+        }
+    }
+}
+
 impl<K> Id<K> {
     /// This id as one of no kind in particular.
     #[inline]

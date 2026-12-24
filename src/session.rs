@@ -89,7 +89,7 @@ pub struct Session<'s, 'b, Db: Database> {
 /// The shape is a parameter of its own, with the one `S` says as its default, so that the type stays covariant in what `S` borrows: a
 /// projection of `S` in a field would not.
 pub struct Branded<'s, 'b, S: SalsaStructInDb, Sh = <S as SalsaStructInDb>::Shape> {
-    id: Id,
+    id: Id<Sh>,
     guard: SlotGuard<'s, Sh>,
     _brand: Brand<'b>,
     _of: PhantomData<fn() -> S>,
@@ -108,7 +108,7 @@ impl<S: SalsaStructInDb, Sh> Branded<'_, '_, S, Sh> {
     #[doc(hidden)]
     #[inline(always)]
     pub fn id(self) -> Id {
-        self.id
+        self.id.erase()
     }
 }
 
@@ -121,7 +121,7 @@ impl<S: Detachable, Sh> Branded<'_, '_, S, Sh> {
     #[inline(always)]
     pub fn keyed(self) -> Detached<S::Static, ()> {
         Detached {
-            id: self.id,
+            id: self.id.erase(),
             _of: PhantomData,
         }
     }
@@ -289,9 +289,10 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
         held: Seared<'s, 'b, Detached<S::Static, <Db as crate::Identity>::Is>>,
     ) -> Branded<'s, 'b, S> {
         let id = held.value.id;
+        let guard = S::guard(self.session.zalsa, id);
         Branded {
-            id,
-            guard: S::guard(self.session.zalsa, id),
+            id: id.of_guard(&guard),
+            guard,
             _brand: Brand(PhantomData),
             _of: PhantomData,
         }
@@ -312,9 +313,10 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
             + crate::salsa_struct::InDb<Db>
             + crate::salsa_struct::SalsaStructInDb<Fate = crate::salsa_struct::Immortal>,
     {
+        let guard = S::guard(self.session.zalsa, key.id);
         Branded {
-            id: key.id,
-            guard: S::guard(self.session.zalsa, key.id),
+            id: key.id.of_guard(&guard),
+            guard,
             _brand: Brand(PhantomData),
             _of: PhantomData,
         }
@@ -491,7 +493,7 @@ pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, R>(
             running,
         },
         Branded {
-            id: running.key_index(),
+            id: running.key_index().of_guard(&guard),
             guard,
             _brand: Brand(PhantomData),
             _of: PhantomData,
@@ -626,9 +628,10 @@ fn adopt_to<'s, 'b, S: crate::salsa_struct::InDb<Db> + AsId, Db: Database>(
     key: S,
 ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
     let id = key.as_id();
+    let guard = S::guard_if_of(zalsa, id).ok_or(UnknownStruct)?;
     Ok(Branded {
-        id,
-        guard: S::guard_if_of(zalsa, id).ok_or(UnknownStruct)?,
+        id: id.of_guard(&guard),
+        guard,
         _brand: Brand(PhantomData),
         _of: PhantomData,
     })
@@ -639,9 +642,10 @@ fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database
     zalsa: &'s Zalsa<Db>,
     detached: Detached<S::Static, <Db as crate::Identity>::Is>,
 ) -> Result<Branded<'s, 'b, S>, AttachError> {
+    let guard = S::open(zalsa, detached.id)?;
     Ok(Branded {
-        id: detached.id,
-        guard: S::open(zalsa, detached.id)?,
+        id: detached.id.of_guard(&guard),
+        guard,
         _brand: Brand(PhantomData),
         _of: PhantomData,
     })
@@ -688,7 +692,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
         key: Branded<'s, 'b, S>,
     ) -> Detached<S::Static, <Db as crate::Identity>::Is> {
         Detached {
-            id: key.id,
+            id: key.id.erase(),
             _of: PhantomData,
         }
     }
@@ -773,7 +777,12 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     where
         C: Inputs<DbView = Db>,
     {
-        ingredient(self.db, self.zalsa).fetch_in(self.db, self.zalsa_local, key.id, key.guard)
+        ingredient(self.db, self.zalsa).fetch_in(
+            self.db,
+            self.zalsa_local,
+            key.id.erase(),
+            key.guard,
+        )
     }
 }
 
@@ -843,7 +852,7 @@ impl<'s, 'b, S: SlotStruct> Slotted<'s, 'b, S> {
     /// The id of the struct.
     #[inline(always)]
     pub fn id(self) -> Id {
-        self.key.id
+        self.key.id.erase()
     }
 }
 
@@ -862,7 +871,7 @@ where
     ) -> &'s <S::Configuration as input::Configuration>::Fields {
         input::IngredientImpl::<S::Configuration>::field_in(
             session.zalsa_local,
-            self.key.id,
+            self.key.id.erase(),
             self.resolved,
             field_index,
         )
@@ -889,9 +898,10 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         let ingredient = ingredient(self.zalsa);
         let id = ingredient.intern_id(self.zalsa, self.zalsa_local, key);
         // The slot is of the ingredient that made it, in the storage it was found in.
+        let guard = ingredient.guard(self.zalsa, id);
         Branded {
-            id,
-            guard: ingredient.guard(self.zalsa, id),
+            id: id.of_guard(&guard),
+            guard,
             _brand: Brand(PhantomData),
             _of: PhantomData,
         }
@@ -975,9 +985,10 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     /// The key of a slot that was made in this session's storage, whose table is looked for once.
     #[inline(always)]
     fn adopt_known<S: crate::salsa_struct::InDb<Db>>(&self, id: Id) -> Branded<'s, 'b, S> {
+        let guard = self.zalsa.guard_of_live::<S>(id);
         Branded {
-            id,
-            guard: self.zalsa.guard_of_live::<S>(id),
+            id: id.of_guard(&guard),
+            guard,
             _brand: Brand(PhantomData),
             _of: PhantomData,
         }
@@ -1003,7 +1014,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         key: Branded<'s, 'b, S>,
     ) -> Detached<S::Static, <Db as crate::Identity>::Is> {
         Detached {
-            id: key.id,
+            id: key.id.erase(),
             _of: PhantomData,
         }
     }
@@ -1029,9 +1040,10 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         &self,
         key: Branded<'s, 'b, S>,
     ) -> Option<Branded<'s, 'b, V>> {
+        let guard = V::guard_if_of(self.zalsa, key.id.erase())?;
         Some(Branded {
-            id: key.id,
-            guard: V::guard_if_of(self.zalsa, key.id)?,
+            id: key.id.erase().of_guard(&guard),
+            guard,
             _brand: key._brand,
             _of: PhantomData,
         })
@@ -1046,7 +1058,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     ) -> Slotted<'s, 'b, S> {
         Slotted {
             key,
-            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, key.id),
+            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, key.id.erase()),
         }
     }
 
