@@ -1,7 +1,7 @@
 #!/bin/zsh
-# Instruction counts of the wide_queries cases, for a checkpoint: what a read through a plain database costs next to
-# what the same read through a session costs. Whole-process counts, set-up included, which the pairs share, so it is
-# the difference of a pair that says what a read costs.
+# Instruction counts of the wide_queries cases, for a checkpoint: what a read costs through the paths a program takes, over
+# 8, 32 and 128 functions. One case to a process (a storage is one to a process), whole-process counts, set-up included,
+# which cases that share it share too, so it is the difference of two cases that says what the difference between them costs.
 #
 # usage: benches/checkpoint_wide.sh BIN LABEL > counts.tsv
 #
@@ -14,21 +14,20 @@ bin=$1; label=$2
 [ -x "$bin" ] || { echo "usage: $0 BIN LABEL" >&2; exit 1; }
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/checkpoint.XXXXXX") || exit 1
 
-count() { # case, then the options that leave out the cases whose name it is a part of
-  name=$1; shift
-  valgrind --tool=callgrind --callgrind-out-file=$tmp/out $bin --bench $name "$@" --sample-count 1 --sample-size 1 \
-    >/dev/null 2>$tmp/err
+count() { # the case and its argument, if it has one
+  name="$*"
+  valgrind --tool=callgrind --callgrind-out-file=$tmp/out $bin "$@" >/dev/null 2>$tmp/err
   n=$(awk '/Collected/ {print $NF}' $tmp/err)
   [ -n "$n" ] || { echo "no count for $name" >&2; return 1; }
-  printf '%s\t%s\t%d\n' "$label" "$name" $n
+  printf '%s\t%s\t%d\n' "$label" "${name// /::}" $n
 }
 
-for pair in cached field_reads tracked_reads interned_reads; do
-  count $pair --skip ${pair}_in
-  count ${pair}_in
+for case in cached verified executed nested incremental; do
+  for types in 8 32 128; do
+    count $case $types
+  done
 done
-count adopt_cells
-count attach_cells
-count players_sessions
-count players_movement
+for case in adopt_cells attach_cells players_sessions players_movement pairs_cached field_reads tracked_reads interned_reads; do
+  count $case
+done
 command rm -rf "$tmp"

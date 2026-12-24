@@ -8,7 +8,11 @@
 //! that what is repeated for each of them shows up as the number of types grows.
 //!
 //! Each function reads one field of one input, so what differs between the benchmarks is the
-//! path taken, and between the arguments only how many functions take it.
+//! path taken, and between the arguments only how many functions take it (8, 32 and 128 in the checkpoints).
+//!
+//! A plain `main` and one case to a process, as a storage is one to a process: the case is the first argument, and `types`,
+//! where a case has it, the second. The whole process is counted, the set-up with it, which a pair of cases shares; the
+//! function `timed` is what a profiler can toggle on to count the timed part alone.
 
 use std::hint::black_box;
 
@@ -19,10 +23,6 @@ const ROWS: usize = 64;
 
 /// Times `cached` goes over every memo.
 const PASSES: usize = 64;
-
-fn main() {
-    divan::main();
-}
 
 #[salsa::input]
 struct Cell {
@@ -228,8 +228,6 @@ wide! {
     q127 = 127,
 }
 
-const TYPES: &[usize] = &[8, 32, 128];
-
 /// Runs the first `types` functions for every cell, in a session: each cell is adopted once, and every query is run for what was found.
 fn run_all(db: &TestDb, cells: &[Cell], types: usize) -> u32 {
     salsa::with_session(db, |session| {
@@ -263,20 +261,19 @@ fn cells(db: &TestDb) -> Vec<Cell> {
 ///
 /// The passes keep what is timed far larger than the setup, which runs every query, so that
 /// profiles of this benchmark are of the fetch.
-#[divan::bench(args = TYPES)]
-fn cached(bencher: divan::Bencher, types: usize) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            let expected = run_all(&db, &cells, types);
-            (db, cells, expected)
-        })
-        .bench_local_refs(|(db, cells, expected)| {
-            for _ in 0..PASSES {
-                assert_eq!(black_box(run_all(db, cells, types)), *expected);
-            }
-        });
+fn cached(types: usize) {
+    let mut state = {
+        let db = TestDb::default();
+        let cells = cells(&db);
+        let expected = run_all(&db, &cells, types);
+        (db, cells, expected)
+    };
+    let (db, cells, expected) = &mut state;
+    timed(|| {
+        for _ in 0..PASSES {
+            assert_eq!(black_box(run_all(db, cells, types)), *expected);
+        }
+    });
 }
 
 /// Fetches memos in a revision in which none of their inputs changed.
@@ -285,23 +282,22 @@ fn cached(bencher: divan::Bencher, types: usize) {
 /// setup: compute every memo -> change an input nothing reads
 /// timed: fetch every memo (each is verified, none runs)
 /// ```
-#[divan::bench(args = TYPES)]
-fn verified(bencher: divan::Bencher, types: usize) {
-    bencher
-        .with_inputs(|| {
-            let mut db = TestDb::default();
-            let cells = cells(&db);
-            let other = salsa::with_session(&db, |session| {
-                session.detach(Other::new_in(session, 0).key()).to_db(&db)
-            })
-            .unwrap();
-            let expected = run_all(&db, &cells, types);
-            other.set_value(&mut db).to(1);
-            (db, cells, expected)
+fn verified(types: usize) {
+    let mut state = {
+        let mut db = TestDb::default();
+        let cells = cells(&db);
+        let other = salsa::with_session(&db, |session| {
+            session.detach(Other::new_in(session, 0).key()).to_db(&db)
         })
-        .bench_local_refs(|(db, cells, expected)| {
-            assert_eq!(black_box(run_all(db, cells, types)), *expected);
-        });
+        .unwrap();
+        let expected = run_all(&db, &cells, types);
+        other.set_value(&mut db).to(1);
+        (db, cells, expected)
+    };
+    let (db, cells, expected) = &mut state;
+    timed(|| {
+        assert_eq!(black_box(run_all(db, cells, types)), *expected);
+    });
 }
 
 /// [`run_all`] for cells that were detached, which a session attaches instead of adopting.
@@ -320,45 +316,43 @@ fn run_attached(db: &TestDb, kept: &[salsa::Detached<Cell, TestDb>], types: usiz
 }
 
 /// A session that adopts each cell it was given, as the one to compare [`attach_cells`] with.
-#[divan::bench]
-fn adopt_cells(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            let expected = run_all(&db, &cells, PLAYER_TYPES);
-            (db, cells, expected)
-        })
-        .bench_local_refs(|(db, cells, expected)| {
-            for _ in 0..PASSES {
-                assert_eq!(black_box(run_all(db, cells, PLAYER_TYPES)), *expected);
-            }
-        });
+fn adopt_cells() {
+    let mut state = {
+        let db = TestDb::default();
+        let cells = cells(&db);
+        let expected = run_all(&db, &cells, PLAYER_TYPES);
+        (db, cells, expected)
+    };
+    let (db, cells, expected) = &mut state;
+    timed(|| {
+        for _ in 0..PASSES {
+            assert_eq!(black_box(run_all(db, cells, PLAYER_TYPES)), *expected);
+        }
+    });
 }
 
 /// [`adopt_cells`] for cells that were detached and are attached: the same, and one look at the
 /// identity of the storage more.
-#[divan::bench]
-fn attach_cells(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            let expected = run_all(&db, &cells, PLAYER_TYPES);
-            let kept: Vec<salsa::Detached<Cell, TestDb>> = salsa::with_session(&db, |session| {
-                cells
-                    .iter()
-                    .map(|&cell| session.detach(session.adopt(cell).unwrap()))
-                    .collect()
-            })
-            .unwrap();
-            (db, kept, expected)
+fn attach_cells() {
+    let mut state = {
+        let db = TestDb::default();
+        let cells = cells(&db);
+        let expected = run_all(&db, &cells, PLAYER_TYPES);
+        let kept: Vec<salsa::Detached<Cell, TestDb>> = salsa::with_session(&db, |session| {
+            cells
+                .iter()
+                .map(|&cell| session.detach(session.adopt(cell).unwrap()))
+                .collect()
         })
-        .bench_local_refs(|(db, kept, expected)| {
-            for _ in 0..PASSES {
-                assert_eq!(black_box(run_attached(db, kept, PLAYER_TYPES)), *expected);
-            }
-        });
+        .unwrap();
+        (db, kept, expected)
+    };
+    let (db, kept, expected) = &mut state;
+    timed(|| {
+        for _ in 0..PASSES {
+            assert_eq!(black_box(run_attached(db, kept, PLAYER_TYPES)), *expected);
+        }
+    });
 }
 
 /// How many handlers run over the same cells, and how many queries each runs for a cell.
@@ -402,37 +396,35 @@ fn run_players_movement(db: &TestDb, cells: &[Cell]) -> u32 {
 }
 
 /// Handlers that each open a session over the same cells: every one admits them again.
-#[divan::bench]
-fn players_sessions(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            let expected = run_all(&db, &cells, PLAYER_TYPES).wrapping_mul(PLAYERS as u32);
-            (db, cells, expected)
-        })
-        .bench_local_refs(|(db, cells, expected)| {
-            for _ in 0..PASSES {
-                assert_eq!(black_box(run_players_sessions(db, cells)), *expected);
-            }
-        });
+fn players_sessions() {
+    let mut state = {
+        let db = TestDb::default();
+        let cells = cells(&db);
+        let expected = run_all(&db, &cells, PLAYER_TYPES).wrapping_mul(PLAYERS as u32);
+        (db, cells, expected)
+    };
+    let (db, cells, expected) = &mut state;
+    timed(|| {
+        for _ in 0..PASSES {
+            assert_eq!(black_box(run_players_sessions(db, cells)), *expected);
+        }
+    });
 }
 
 /// [`players_sessions`] as the players of a movement: the cells are admitted once.
-#[divan::bench]
-fn players_movement(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            let expected = run_all(&db, &cells, PLAYER_TYPES).wrapping_mul(PLAYERS as u32);
-            (db, cells, expected)
-        })
-        .bench_local_refs(|(db, cells, expected)| {
-            for _ in 0..PASSES {
-                assert_eq!(black_box(run_players_movement(db, cells)), *expected);
-            }
-        });
+fn players_movement() {
+    let mut state = {
+        let db = TestDb::default();
+        let cells = cells(&db);
+        let expected = run_all(&db, &cells, PLAYER_TYPES).wrapping_mul(PLAYERS as u32);
+        (db, cells, expected)
+    };
+    let (db, cells, expected) = &mut state;
+    timed(|| {
+        for _ in 0..PASSES {
+            assert_eq!(black_box(run_players_movement(db, cells)), *expected);
+        }
+    });
 }
 
 macro_rules! pairs {
@@ -492,20 +484,19 @@ database!(
 );
 
 /// Queries of two arguments, whose key is interned for each call.
-#[divan::bench]
-fn pairs_cached(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            let expected = pairs_sum(&db, &cells);
-            (db, cells, expected)
-        })
-        .bench_local_refs(|(db, cells, expected)| {
-            for _ in 0..PASSES {
-                assert_eq!(black_box(pairs_sum(db, cells)), *expected);
-            }
-        });
+fn pairs_cached() {
+    let mut state = {
+        let db = TestDb::default();
+        let cells = cells(&db);
+        let expected = pairs_sum(&db, &cells);
+        (db, cells, expected)
+    };
+    let (db, cells, expected) = &mut state;
+    timed(|| {
+        for _ in 0..PASSES {
+            assert_eq!(black_box(pairs_sum(db, cells)), *expected);
+        }
+    });
 }
 
 /// Runs every query of two arguments for every cell, in one session.
@@ -530,29 +521,28 @@ const READS: usize = 4;
 const FIELD_PASSES: usize = 4096;
 
 /// Reads the field of every cell, as a handler does.
-#[divan::bench]
-fn field_reads(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            (db, cells)
-        })
-        .bench_local_refs(|(db, cells)| {
-            let mut sum = 0_u32;
-            salsa::with_session(db, |session| {
-                for _ in 0..FIELD_PASSES {
-                    for &cell in cells.iter() {
-                        let slot = session.adopt_slot(black_box(cell)).unwrap();
-                        for _ in 0..READS {
-                            sum = sum.wrapping_add(Cell::value_in(slot, session));
-                        }
+fn field_reads() {
+    let mut state = {
+        let db = TestDb::default();
+        let cells = cells(&db);
+        (db, cells)
+    };
+    let (db, cells) = &mut state;
+    timed(|| {
+        let mut sum = 0_u32;
+        salsa::with_session(db, |session| {
+            for _ in 0..FIELD_PASSES {
+                for &cell in cells.iter() {
+                    let slot = session.adopt_slot(black_box(cell)).unwrap();
+                    for _ in 0..READS {
+                        sum = sum.wrapping_add(Cell::value_in(slot, session));
                     }
                 }
-            })
-            .unwrap();
-            black_box(sum);
-        });
+            }
+        })
+        .unwrap();
+        black_box(sum);
+    });
 }
 
 #[salsa::tracked]
@@ -577,76 +567,73 @@ struct Name<'db> {
 
 /// Reads the field of a tracked struct, as a handler does: each struct is adopted once per pass, and its field read from the slot. The structs
 /// are made in the timed part, which is a small part of what is counted.
-#[divan::bench]
-fn tracked_reads(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            (db, cells)
+fn tracked_reads() {
+    let mut state = {
+        let db = TestDb::default();
+        let cells = cells(&db);
+        (db, cells)
+    };
+    let (db, cells) = &mut state;
+    timed(|| {
+        let nodes: Vec<Node<'_>> = salsa::with_session(&*db, |session| {
+            cells
+                .iter()
+                .map(|&cell| {
+                    node_of::in_session(session, session.adopt(cell).unwrap()).to_db(session.db())
+                })
+                .collect()
         })
-        .bench_local_refs(|(db, cells)| {
-            let nodes: Vec<Node<'_>> = salsa::with_session(&*db, |session| {
-                cells
-                    .iter()
-                    .map(|&cell| {
-                        node_of::in_session(session, session.adopt(cell).unwrap())
-                            .to_db(session.db())
-                    })
-                    .collect()
-            })
-            .unwrap();
-            let mut sum = 0_u32;
-            salsa::with_session(db, |session| {
-                for _ in 0..FIELD_PASSES {
-                    for &node in &nodes {
-                        let slot = session.adopt_slot(black_box(node)).unwrap();
-                        for _ in 0..READS {
-                            sum = sum.wrapping_add(*Node::weight_in(slot, session));
-                        }
+        .unwrap();
+        let mut sum = 0_u32;
+        salsa::with_session(db, |session| {
+            for _ in 0..FIELD_PASSES {
+                for &node in &nodes {
+                    let slot = session.adopt_slot(black_box(node)).unwrap();
+                    for _ in 0..READS {
+                        sum = sum.wrapping_add(*Node::weight_in(slot, session));
                     }
                 }
-            })
-            .unwrap();
-            black_box(sum);
-        });
+            }
+        })
+        .unwrap();
+        black_box(sum);
+    });
 }
 
 /// Reads the field of an interned struct.
-#[divan::bench]
-fn interned_reads(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let names: Vec<u32> = (0..ROWS as u32).collect();
-            (db, names)
+fn interned_reads() {
+    let mut state = {
+        let db = TestDb::default();
+        let names: Vec<u32> = (0..ROWS as u32).collect();
+        (db, names)
+    };
+    let (db, names) = &mut state;
+    timed(|| {
+        let names: Vec<Name<'_>> = salsa::with_session(&*db, |session| {
+            names
+                .iter()
+                .map(|n| {
+                    session
+                        .detach(Name::new_in(session, format!("name {n}")).key())
+                        .to_db(session.db())
+                })
+                .collect()
         })
-        .bench_local_refs(|(db, names)| {
-            let names: Vec<Name<'_>> = salsa::with_session(&*db, |session| {
-                names
-                    .iter()
-                    .map(|n| {
-                        session
-                            .detach(Name::new_in(session, format!("name {n}")).key())
-                            .to_db(session.db())
-                    })
-                    .collect()
-            })
-            .unwrap();
-            let mut sum = 0_usize;
-            salsa::with_session(db, |session| {
-                for _ in 0..FIELD_PASSES {
-                    for &name in &names {
-                        let slot = session.adopt_slot(black_box(name)).unwrap();
-                        for _ in 0..READS {
-                            sum = sum.wrapping_add(Name::text_in(slot, session).len());
-                        }
+        .unwrap();
+        let mut sum = 0_usize;
+        salsa::with_session(db, |session| {
+            for _ in 0..FIELD_PASSES {
+                for &name in &names {
+                    let slot = session.adopt_slot(black_box(name)).unwrap();
+                    for _ in 0..READS {
+                        sum = sum.wrapping_add(Name::text_in(slot, session).len());
                     }
                 }
-            })
-            .unwrap();
-            black_box(sum);
-        });
+            }
+        })
+        .unwrap();
+        black_box(sum);
+    });
 }
 
 /// Runs every query again because its input changed.
@@ -655,19 +642,18 @@ fn interned_reads(bencher: divan::Bencher) {
 /// setup: compute every memo -> change every cell
 /// timed: fetch every memo (each runs again)
 /// ```
-#[divan::bench(args = TYPES)]
-fn executed(bencher: divan::Bencher, types: usize) {
-    bencher
-        .with_inputs(|| {
-            let mut db = TestDb::default();
-            let cells = cells(&db);
-            run_all(&db, &cells, types);
-            change_cells(&mut db, &cells);
-            (db, cells)
-        })
-        .bench_local_refs(|(db, cells)| {
-            black_box(run_all(db, cells, types));
-        });
+fn executed(types: usize) {
+    let mut state = {
+        let mut db = TestDb::default();
+        let cells = cells(&db);
+        run_all(&db, &cells, types);
+        change_cells(&mut db, &cells);
+        (db, cells)
+    };
+    let (db, cells) = &mut state;
+    timed(|| {
+        black_box(run_all(db, cells, types));
+    });
 }
 
 /// Runs a query that reads memos that are cached, as queries do.
@@ -678,21 +664,20 @@ fn executed(bencher: divan::Bencher, types: usize) {
 /// ```
 ///
 /// Within a query the database is attached already, which `cached` pays for on every fetch.
-#[divan::bench(args = TYPES)]
-fn nested(bencher: divan::Bencher, types: usize) {
-    bencher
-        .with_inputs(|| {
-            let mut db = TestDb::default();
-            let cells = cells(&db);
-            let config = new_config(&db, types);
-            let expected = run_parents(&db, &cells);
-            config.set_stamp(&mut db).to(1);
-            (db, cells, expected)
-        })
-        .bench_local_refs(|(db, cells, expected)| {
-            let sum = run_parents(db, cells);
-            assert_eq!(black_box(sum), *expected);
-        });
+fn nested(types: usize) {
+    let mut state = {
+        let mut db = TestDb::default();
+        let cells = cells(&db);
+        let config = new_config(&db, types);
+        let expected = run_parents(&db, &cells);
+        config.set_stamp(&mut db).to(1);
+        (db, cells, expected)
+    };
+    let (db, cells, expected) = &mut state;
+    timed(|| {
+        let sum = run_parents(db, cells);
+        assert_eq!(black_box(sum), *expected);
+    });
 }
 
 /// Runs parents again after what every child reads has changed, so that the children run within them.
@@ -703,21 +688,20 @@ fn nested(bencher: divan::Bencher, types: usize) {
 /// ```
 ///
 /// What a program does after an edit: queries that run within queries, none of them from outside.
-#[divan::bench(args = TYPES)]
-fn incremental(bencher: divan::Bencher, types: usize) {
-    bencher
-        .with_inputs(|| {
-            let mut db = TestDb::default();
-            let cells = cells(&db);
-            new_config(&db, types);
-            black_box(run_parents(&db, &cells));
-            change_cells(&mut db, &cells);
-            (db, cells)
-        })
-        .bench_local_refs(|(db, cells)| {
-            let sum = run_parents(db, cells);
-            black_box(sum);
-        });
+fn incremental(types: usize) {
+    let mut state = {
+        let mut db = TestDb::default();
+        let cells = cells(&db);
+        new_config(&db, types);
+        black_box(run_parents(&db, &cells));
+        change_cells(&mut db, &cells);
+        (db, cells)
+    };
+    let (db, cells) = &mut state;
+    timed(|| {
+        let sum = run_parents(db, cells);
+        black_box(sum);
+    });
 }
 
 /// The configuration that has the parents read the first `types` functions.
@@ -752,5 +736,38 @@ fn change_cells(db: &mut TestDb, cells: &[Cell]) {
     .unwrap();
     for (&cell, value) in cells.iter().zip(values) {
         cell.set_value(db).to(value + 1000);
+    }
+}
+
+/// What is counted of a case: its setup is not.
+#[inline(never)]
+fn timed<R>(run: impl FnOnce() -> R) -> R {
+    run()
+}
+
+/// One case to a process, as one storage is: the first argument is the case, and the second, where it has one, a number.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let number = |at: usize| -> usize {
+        args.get(at)
+            .unwrap_or_else(|| panic!("argument {at} is missing"))
+            .parse()
+            .unwrap_or_else(|_| panic!("argument {at} is not a number"))
+    };
+    match args.first().map(String::as_str).expect("a case") {
+        "cached" => cached(number(1)),
+        "verified" => verified(number(1)),
+        "adopt_cells" => adopt_cells(),
+        "attach_cells" => attach_cells(),
+        "players_sessions" => players_sessions(),
+        "players_movement" => players_movement(),
+        "pairs_cached" => pairs_cached(),
+        "field_reads" => field_reads(),
+        "tracked_reads" => tracked_reads(),
+        "interned_reads" => interned_reads(),
+        "executed" => executed(number(1)),
+        "nested" => nested(number(1)),
+        "incremental" => incremental(number(1)),
+        other => panic!("unknown case {other}"),
     }
 }
