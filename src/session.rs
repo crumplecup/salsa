@@ -1018,6 +1018,25 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         attach_to(self.zalsa, detached)
     }
 
+    /// The key of a supertype as the key of the variant whose slot it names, or nothing if the slot is another's: what a query over a
+    /// supertype does to read a field of what it was given. The slot is looked at once, by the variant, which says whether it is its own,
+    /// so what is given back is a key of a slot of that kind.
+    ///
+    /// For the code that the macros write (`Supertype` derives `split` from it).
+    #[doc(hidden)]
+    #[inline]
+    pub fn variant<S: SalsaStructInDb, V: crate::salsa_struct::InDb<Db>>(
+        &self,
+        key: Branded<'s, 'b, S>,
+    ) -> Option<Branded<'s, 'b, V>> {
+        Some(Branded {
+            id: key.id,
+            guard: V::guard_if_of(self.zalsa, key.id)?,
+            _brand: key._brand,
+            _of: PhantomData,
+        })
+    }
+
     /// The slot of a struct that was admitted already, by this session or by the movement it is a
     /// player of: it is not looked up again to see that it is of the storage, which it says it is.
     #[inline]

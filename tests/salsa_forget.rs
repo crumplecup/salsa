@@ -8,7 +8,7 @@
 //! a cfg that is flipped and flipped back leaves the items of the modules it added in that state. Forgetting the
 //! memos keyed by those items makes what read them find "no memo, so changed" without running them.
 
-use salsa::plumbing::{AsId, FromId};
+use salsa::plumbing::FromId;
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -24,6 +24,17 @@ trait Needs:
 }
 
 impl Needs for Db {}
+
+/// A new input, as the database holds it.
+macro_rules! make {
+    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+        let db: &Db = &*$db;
+        salsa::with_session(db, |session| {
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+        })
+        .unwrap()
+    }};
+}
 
 #[salsa::input(persist, singleton)]
 struct Switch {
@@ -53,46 +64,80 @@ struct Db {
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref))]
-fn modules<'db>(db: &'db impl Needs, switch: Switch) -> Vec<salsa::Detached<Module<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            let mut found = vec![Module::new(db, "a".to_owned())];
-            if switch.on(db) {
-                found.push(Module::new(db, "b".to_owned()));
-            }
-            found
-        }
-        .into_iter()
-        .map(|made| query.detach(query.adopt(made).unwrap()))
-        .collect()
-    })
-    .unwrap()
+fn modules<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    switch: salsa::Branded<'db, 'b, Switch>,
+) -> Vec<salsa::Detached<Module<'static>, Db>> {
+    let mut found = vec![query.detach(Module::new_in(query, "a".to_owned()).slotted().key())];
+    if Switch::on_in(query.slotted(switch), query) {
+        found.push(query.detach(Module::new_in(query, "b".to_owned()).slotted().key()));
+    }
+    found
 }
 
 /// What is known of an item: it reads the switch, so it is stale when the switch is written, and the name of
 /// the module its id holds.
 #[salsa::tracked(persist)]
-fn describe<'db>(db: &'db impl Needs, item: Item<'db>) -> String {
-    let _ = Switch::get(db).on(db);
-    format!("{}:{}", item.module(db).to_db(db).name(db), item.n(db))
+fn describe<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    item: salsa::Branded<'db, 'b, Item<'db>>,
+) -> String {
+    let _ = Switch::on_in(Switch::get_in(query).unwrap(), query);
+    let item = query.slotted(item);
+    let module = *Item::module_in(item, query);
+    let module = query.slotted(query.attach::<Module<'static>>(module).unwrap());
+    format!(
+        "{}:{}",
+        Module::name_in(module, query),
+        Item::n_in(item, query)
+    )
+}
+
+/// The modules there are, as the switch says.
+fn modules_of(db: &Db, switch: Switch) -> Vec<salsa::Detached<Module<'static>, Db>> {
+    salsa::with_session(db, |session| {
+        modules::in_session(session, session.adopt(switch).unwrap()).clone()
+    })
+    .unwrap()
+}
+
+/// An item of the module, by the id it has.
+fn item_of(db: &Db, module: salsa::Detached<Module<'static>, Db>, n: usize) -> salsa::Id {
+    salsa::with_session(db, |session| Item::new_in(session, module, n).key().id()).unwrap()
+}
+
+/// What `describe` says of the item that has the id.
+fn describe_of(db: &Db, item: salsa::Id) -> String {
+    salsa::with_session(db, |session| {
+        describe::in_session(session, session.adopt(Item::from_id(item)).unwrap()).clone()
+    })
+    .unwrap()
+}
+
+/// What `stable` says of the item that has the id.
+fn stable_of(db: &Db, item: salsa::Id) -> usize {
+    salsa::with_session(db, |session| {
+        stable::in_session(session, session.adopt(Item::from_id(item)).unwrap())
+    })
+    .unwrap()
 }
 
 #[test]
 fn a_memo_of_an_item_of_a_module_that_is_gone_is_forgotten_and_not_run_again() {
     let mut db = Db::default();
-    let switch = Switch::new(&db, true);
+    let switch = make!(&db, Switch, true);
     // The ids of the items, which outlive a borrow of the database.
     let (kept, gone) = {
-        let all = modules(&db, switch);
-        let (kept, gone) = (Item::new(&db, all[0], 1), Item::new(&db, all[1], 2));
-        assert_eq!(describe(&db, kept), "a:1");
-        assert_eq!(describe(&db, gone), "b:2");
-        (kept.as_id(), gone.as_id())
+        let all = modules_of(&db, switch);
+        let (kept, gone) = (item_of(&db, all[0], 1), item_of(&db, all[1], 2));
+        assert_eq!(describe_of(&db, kept), "a:1");
+        assert_eq!(describe_of(&db, gone), "b:2");
+        (kept, gone)
     };
 
     // The switch goes off and the module `b` is not made again: it is deleted.
     switch.set_on(&mut db).to(false);
-    assert_eq!(modules(&db, switch).len(), 1);
+    assert_eq!(modules_of(&db, switch).len(), 1);
 
     // What was computed for the item of the module that is gone is forgotten, and nothing else.
     let forgotten = salsa::Database::forget_memos_for_inputs(&mut db, &[gone]);
@@ -100,16 +145,16 @@ fn a_memo_of_an_item_of_a_module_that_is_gone_is_forgotten_and_not_run_again() {
 
     // Verifying every persisted memo, as a save does, does not run the memo of the item that is gone.
     salsa::PersistenceExt::verify_persisted_memos(&db);
-    assert_eq!(describe(&db, Item::from_id(kept)), "a:1");
+    assert_eq!(describe_of(&db, kept), "a:1");
 }
 
 #[test]
 fn a_tracked_struct_says_whether_it_exists_deleted_or_replaced_without_being_read() {
     use salsa::Existence;
     let mut db = Db::default();
-    let switch = Switch::new(&db, true);
+    let switch = make!(&db, Switch, true);
     let b = {
-        let all = modules(&db, switch);
+        let all = modules_of(&db, switch);
         assert_eq!(
             salsa::Database::existence(&db, all[0].id()),
             Existence::Exists
@@ -123,12 +168,12 @@ fn a_tracked_struct_says_whether_it_exists_deleted_or_replaced_without_being_rea
 
     // `b` is not made again: it is deleted, and asking says so; its fields are not read.
     switch.set_on(&mut db).to(false);
-    assert_eq!(modules(&db, switch).len(), 1);
+    assert_eq!(modules_of(&db, switch).len(), 1);
     assert_eq!(salsa::Database::existence(&db, b), Existence::Deleted);
 
     // Made again, it takes the slot back with the next generation: the old id is not the new struct.
     switch.set_on(&mut db).to(true);
-    let again = modules(&db, switch)[1].id();
+    let again = modules_of(&db, switch)[1].id();
     assert_ne!(again, b);
     assert_eq!(salsa::Database::existence(&db, again), Existence::Exists);
     assert_eq!(salsa::Database::existence(&db, b), Existence::Replaced);
@@ -137,13 +182,13 @@ fn a_tracked_struct_says_whether_it_exists_deleted_or_replaced_without_being_rea
 #[test]
 fn a_query_says_which_keys_it_holds_a_memo_for() {
     let mut db = Db::default();
-    let switch = Switch::new(&db, true);
+    let switch = make!(&db, Switch, true);
     let (asked, never) = {
-        let all = modules(&db, switch);
-        let items: Vec<_> = (0..3).map(|n| Item::new(&db, all[0], n)).collect();
-        describe(&db, items[0]);
-        describe(&db, items[2]);
-        (vec![items[0].as_id(), items[2].as_id()], items[1].as_id())
+        let all = modules_of(&db, switch);
+        let items: Vec<_> = (0..3).map(|n| item_of(&db, all[0], n)).collect();
+        describe_of(&db, items[0]);
+        describe_of(&db, items[2]);
+        (vec![items[0], items[2]], items[1])
     };
     let mut held = salsa::Database::memo_keys(&mut db, &["describe"]);
     held.sort_by_key(|id| id.as_bits());
@@ -157,38 +202,41 @@ fn a_query_says_which_keys_it_holds_a_memo_for() {
 }
 
 /// What does not read the switch.
-#[salsa::tracked(persist)]
-fn stable<'db>(db: &'db impl Needs, item: Item<'db>) -> usize {
-    item.n(db) * 10
+#[salsa::tracked(persist, returns(copy))]
+fn stable<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    item: salsa::Branded<'db, 'b, Item<'db>>,
+) -> usize {
+    Item::n_in(query.slotted(item), query) * 10
 }
 
 #[test]
 fn what_changed_while_a_switch_was_on_is_forgotten_and_what_did_not_is_kept() {
     let mut db = Db::default();
-    let switch = Switch::new(&db, false);
+    let switch = make!(&db, Switch, false);
     let kept = {
-        let all = modules(&db, switch);
-        let kept = Item::new(&db, all[0], 1);
-        assert_eq!(describe(&db, kept), "a:1");
-        assert_eq!(*stable(&db, kept), 10);
-        kept.as_id()
+        let all = modules_of(&db, switch);
+        let kept = item_of(&db, all[0], 1);
+        assert_eq!(describe_of(&db, kept), "a:1");
+        assert_eq!(stable_of(&db, kept), 10);
+        kept
     };
     let before = salsa::plumbing::current_revision(&db);
 
     // The switch is on for a while: `b` exists, and what reads the switch is computed for it.
     switch.set_on(&mut db).to(true);
     let gone = {
-        let all = modules(&db, switch);
-        let (kept, gone) = (Item::from_id(kept), Item::new(&db, all[1], 2));
-        assert_eq!(describe(&db, gone), "b:2");
+        let all = modules_of(&db, switch);
+        let gone = item_of(&db, all[1], 2);
+        assert_eq!(describe_of(&db, gone), "b:2");
         // First computed while the switch was on, and it does not read the switch: what the earlier state would give.
-        assert_eq!(*stable(&db, gone), 20);
+        assert_eq!(stable_of(&db, gone), 20);
         // Verified again with the switch on, and the same: it did not change.
-        assert_eq!(describe(&db, kept), "a:1");
-        gone.as_id()
+        assert_eq!(describe_of(&db, kept), "a:1");
+        gone
     };
     switch.set_on(&mut db).to(false);
-    let _ = modules(&db, switch);
+    let _ = modules_of(&db, switch);
 
     let held = |db: &mut Db, name: &str| salsa::Database::memo_keys(db, &[name]);
     assert!(held(&mut db, "describe").contains(&gone));
@@ -215,67 +263,31 @@ fn what_changed_while_a_switch_was_on_is_forgotten_and_what_did_not_is_kept() {
     );
 }
 
-/// Records the events about reads of tracked structs that are gone.
-#[derive(Clone, Default)]
-struct DeadReads(std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>);
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DeadReads {
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        struct Fields(String, String);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                match field.name() {
-                    "struct_kind" => self.0 = format!("{value:?}"),
-                    "state" => self.1 = format!("{value:?}"),
-                    // The queries that were running, which says who read it.
-                    "queries" => self.1.push_str(&format!(" in {value:?}")),
-                    _ => {}
-                }
-            }
-        }
-        if event.metadata().target() != "salsa::dead_read" {
-            return;
-        }
-        let mut fields = Fields(String::new(), String::new());
-        event.record(&mut fields);
-        self.0.lock().unwrap().push((fields.0, fields.1));
-    }
-}
-
 #[test]
-fn a_read_of_a_tracked_struct_that_is_gone_says_which_before_it_fails() {
-    use tracing_subscriber::layer::SubscriberExt;
+fn a_handle_to_a_tracked_struct_that_is_gone_is_refused_where_it_is_attached_and_nothing_reads_it()
+{
     let mut db = Db::default();
-    let switch = Switch::new(&db, true);
+    let switch = make!(&db, Switch, true);
     // An item of the module that will be gone, which nothing has asked about yet.
-    let (b, item) = {
-        let all = modules(&db, switch);
-        (all[1].id(), Item::new(&db, all[1], 9).as_id())
-    };
+    let all = modules_of(&db, switch);
+    let (b, item) = (all[1], item_of(&db, all[1], 9));
     switch.set_on(&mut db).to(false);
-    assert_eq!(modules(&db, switch).len(), 1);
+    assert_eq!(modules_of(&db, switch).len(), 1);
     assert_eq!(
-        salsa::Database::existence(&db, b),
+        salsa::Database::existence(&db, b.id()),
         salsa::Existence::Deleted
     );
 
-    let reads = DeadReads::default();
-    let subscriber = tracing_subscriber::registry().with(reads.clone());
-    // The read of what is gone is a panic, as it always was; what is new is that the log says what it was, and
-    // which query was reading it.
-    let failed = tracing::subscriber::with_default(subscriber, || {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            describe(&db, Item::from_id(item)).clone()
-        }))
-        .is_err()
-    });
+    // The handle is of a struct that is gone, and the session says so where the handle is let in: a typed
+    // refusal, and not a read that fails later.
+    let gone = salsa::dead_reads();
+    let refused =
+        salsa::with_session(&db, |session| session.attach::<Module<'static>>(b).err()).unwrap();
+    assert_eq!(refused, Some(salsa::AttachError::Deleted));
+    assert_eq!(salsa::dead_reads(), gone, "nothing read what is gone");
+
+    // The item that holds the handle is still there, and what reads through the handle is refused in turn.
+    let failed =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| describe_of(&db, item))).is_err();
     assert!(failed);
-    let said = reads.0.lock().unwrap().clone();
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert_eq!(said[0].0, "\"Module\"");
-    assert!(said[0].1.starts_with("Deleted"), "{said:?}");
-    assert!(
-        said[0].1.contains("describe"),
-        "the query that read it is named: {said:?}"
-    );
 }

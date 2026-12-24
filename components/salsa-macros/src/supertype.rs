@@ -196,6 +196,57 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
         }
     };
 
+    // The variants of a key of the supertype, as keys of their own: what a query over the supertype matches on, since the slot a key names
+    // is of one of the variants, which is looked at once.
+    let vis = &enum_item.vis;
+    let split_name = quote::format_ident!("{}Split", enum_name);
+    let generic_params: Vec<_> = enum_item.generics.params.iter().collect();
+    let generic_names: Vec<TokenStream> = enum_item
+        .generics
+        .params
+        .iter()
+        .map(|param| match param {
+            syn::GenericParam::Lifetime(lt) => {
+                let lifetime = &lt.lifetime;
+                quote!(#lifetime)
+            }
+            syn::GenericParam::Type(ty) => {
+                let ident = &ty.ident;
+                quote!(#ident)
+            }
+            syn::GenericParam::Const(c) => {
+                let ident = &c.ident;
+                quote!(#ident)
+            }
+        })
+        .collect();
+    let split = quote! {
+        #[doc = concat!("The key of a [`", stringify!(#enum_name), "`] as the key of the variant whose slot it names (see [`", stringify!(#enum_name), "::split`]).")]
+        #[derive(Clone, Copy)]
+        #vis enum #split_name<'__salsa_s, '__salsa_b #(, #generic_params)*> {
+            #( #variant_names(salsa::plumbing::Branded<'__salsa_s, '__salsa_b, #variant_types>), )*
+        }
+
+        impl #impl_generics #enum_name #type_generics #where_clause {
+            /// The key as the key of the variant whose slot it names.
+            #vis fn split<'__salsa_s, '__salsa_b, __SalsaDb>(
+                key: salsa::plumbing::Branded<'__salsa_s, '__salsa_b, Self>,
+                session: &salsa::plumbing::Session<'__salsa_s, '__salsa_b, __SalsaDb>,
+            ) -> #split_name<'__salsa_s, '__salsa_b #(, #generic_names)*>
+            where
+                __SalsaDb: salsa::plumbing::Database,
+                #( #variant_types: salsa::plumbing::InDb<__SalsaDb>, )*
+            {
+                #(
+                    if let ::core::option::Option::Some(variant) = session.variant::<Self, #variant_types>(key) {
+                        return #split_name::#variant_names(variant);
+                    }
+                )*
+                session.zalsa().foreign_struct(key.id())
+            }
+        }
+    };
+
     let all_impls = quote! {
         const _: () = {
             use salsa::plumbing as zalsa;
@@ -205,6 +256,8 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             #salsa_struct_in_db
             #in_db
         };
+
+        #split
     };
     Ok(all_impls)
 }

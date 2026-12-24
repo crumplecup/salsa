@@ -7,6 +7,7 @@ use salsa::{Database, Id, QueryOwnership, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Source>
     + salsa::Has<Arguments<'static>>
     + salsa::Has<first>
@@ -16,6 +17,37 @@ trait Needs:
 }
 
 impl Needs for Db {}
+
+/// A new input, as the database holds it.
+macro_rules! make {
+    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+        let db: &Db = &*$db;
+        salsa::with_session(db, |session| {
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
+/// What a query gives for the arguments that have the id.
+macro_rules! run {
+    ($db:expr, $query:ident, $id:expr) => {{
+        let db: &Db = &*$db;
+        let id = $id;
+        salsa::with_session(db, |session| {
+            $query::in_session(session, session.adopt(Arguments::from_id(id)).unwrap()).clone()
+        })
+        .unwrap()
+    }};
+}
+
+/// The id of the arguments for the source and the offset.
+fn arguments_id(db: &Db, source: Source, offset: u32) -> Id {
+    salsa::with_session(db, |session| {
+        Arguments::new_in(session, source, offset).key().id()
+    })
+    .unwrap()
+}
 
 #[salsa::input(persist)]
 struct Source {
@@ -37,19 +69,40 @@ struct Db {
 
 impl Database for Db {}
 
-#[salsa::tracked(returns(ref))]
-fn first(db: &impl Needs, arguments: Arguments<'_>) -> Vec<u32> {
-    vec![arguments.source(db).value(db) + arguments.offset(db); 16]
+/// The source the arguments are of, read in a session.
+fn source_of<'db, 'b>(
+    session: &salsa::Session<'db, 'b, impl Needs>,
+    arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
+) -> salsa::Slotted<'db, 'b, Source> {
+    session
+        .adopt_slot(*Arguments::source_in(session.slotted(arguments), session))
+        .unwrap()
 }
 
 #[salsa::tracked(returns(ref))]
-fn second(db: &impl Needs, arguments: Arguments<'_>) -> Vec<u32> {
-    vec![*arguments.source(db).value(db); 8]
+fn first<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
+) -> Vec<u32> {
+    let value = *Source::value_in(source_of(query, arguments), query);
+    vec![value + Arguments::offset_in(query.slotted(arguments), query); 16]
 }
 
-fn owners(db: &impl Needs, id: Id) -> QueryOwnership {
-    let arguments = Arguments::from_id(id);
-    QueryOwnership::owned(arguments.source(db).owners(db).iter().copied())
+#[salsa::tracked(returns(ref))]
+fn second<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
+) -> Vec<u32> {
+    vec![*Source::value_in(source_of(query, arguments), query); 8]
+}
+
+fn owners(db: &Db, id: Id) -> QueryOwnership {
+    let owners = salsa::with_session(db, |session| {
+        let arguments = session.adopt(Arguments::from_id(id)).unwrap();
+        Source::owners_in(source_of(session, arguments), session).clone()
+    })
+    .unwrap();
+    QueryOwnership::owned(owners)
 }
 
 fn configured() -> Db {
@@ -62,14 +115,14 @@ fn configured() -> Db {
 #[test]
 fn exact_functions_and_combinations_have_separate_memberships() {
     let mut db = configured();
-    let root = Source::new(&db, vec![], 0);
+    let root = make!(&db, Source, vec![], 0);
     salsa::activate_owner_roots(&mut db, &[root.as_id(), root.as_id()]);
-    let source = Source::new(&db, vec![root.as_id(), root.as_id()], 7);
-    let a = Arguments::new(&db, source, 1);
-    let b = Arguments::new(&db, source, 2);
-    assert_eq!(first(&db, a), &[8; 16]);
-    first(&db, b);
-    second(&db, a);
+    let source = make!(&db, Source, vec![root.as_id(), root.as_id()], 7);
+    let a = arguments_id(&db, source, 1);
+    let b = arguments_id(&db, source, 2);
+    assert_eq!(run!(&db, first, a), &[8; 16]);
+    run!(&db, first, b);
+    run!(&db, second, a);
     let a = a.as_id();
     let stats = salsa::owner_index_stats(&mut db);
     assert_eq!(
@@ -81,7 +134,7 @@ fn exact_functions_and_combinations_have_separate_memberships() {
         ),
         (1, 1, 1, 3)
     );
-    first(&db, Arguments::from_id(a));
+    run!(&db, first, a);
     assert_eq!(
         salsa::owner_index_stats(&mut db),
         stats,
@@ -92,19 +145,19 @@ fn exact_functions_and_combinations_have_separate_memberships() {
 #[test]
 fn replacement_detaches_the_previous_owner_set() {
     let mut db = configured();
-    let left = Source::new(&db, vec![], 0);
-    let right = Source::new(&db, vec![], 0);
+    let left = make!(&db, Source, vec![], 0);
+    let right = make!(&db, Source, vec![], 0);
     salsa::activate_owner_roots(&mut db, &[left.as_id(), right.as_id()]);
-    let source = Source::new(&db, vec![left.as_id(), right.as_id()], 7);
-    first(&db, Arguments::new(&db, source, 1));
+    let source = make!(&db, Source, vec![left.as_id(), right.as_id()], 7);
+    run!(&db, first, arguments_id(&db, source, 1));
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 2);
     // Only the resolver reads this field: its reads must invalidate the memo normally.
     source.set_owners(&mut db).to(vec![right.as_id()]);
-    first(&db, Arguments::new(&db, source, 1));
+    run!(&db, first, arguments_id(&db, source, 1));
     let stats = salsa::owner_index_stats(&mut db);
     assert_eq!((stats.buckets, stats.memberships), (1, 1));
     source.set_owners(&mut db).to(vec![]);
-    first(&db, Arguments::new(&db, source, 1));
+    run!(&db, first, arguments_id(&db, source, 1));
     let stats = salsa::owner_index_stats(&mut db);
     assert_eq!(
         (stats.buckets, stats.memberships, stats.capacity),
@@ -115,26 +168,26 @@ fn replacement_detaches_the_previous_owner_set() {
 #[test]
 fn shared_and_unconfigured_queries_do_not_allocate_owner_buckets() {
     let mut db = configured();
-    let source = Source::new(&db, vec![], 1);
-    first(&db, Arguments::new(&db, source, 0));
+    let source = make!(&db, Source, vec![], 1);
+    run!(&db, first, arguments_id(&db, source, 0));
     assert_eq!(salsa::owner_index_stats(&mut db).shared, 1);
     drop(db);
     let mut plain = Db::default();
-    let source = Source::new(&plain, vec![source.as_id()], 2);
-    first(&plain, Arguments::new(&plain, source, 0));
+    let source = make!(&plain, Source, vec![source.as_id()], 2);
+    run!(&plain, first, arguments_id(&plain, source, 0));
     assert_eq!(salsa::owner_index_stats(&mut plain), Default::default());
 }
 
 #[test]
 fn all_owners_must_finish_and_reentry_reattaches_without_an_edit() {
     let mut db = configured();
-    let left = Source::new(&db, vec![], 0);
-    let right = Source::new(&db, vec![], 0);
+    let left = make!(&db, Source, vec![], 0);
+    let right = make!(&db, Source, vec![], 0);
     let roots = [left.as_id(), right.as_id()];
     salsa::activate_owner_roots(&mut db, &roots);
-    let source = Source::new(&db, roots.to_vec(), 7);
-    let key = Arguments::new(&db, source, 1).as_id();
-    first(&db, Arguments::from_id(key));
+    let source = make!(&db, Source, roots.to_vec(), 7);
+    let key = arguments_id(&db, source, 1);
+    run!(&db, first, key);
     let report = salsa::retire_owned_values(&mut db, &roots[..1]);
     assert_eq!(
         (
@@ -153,7 +206,7 @@ fn all_owners_must_finish_and_reentry_reattaches_without_an_edit() {
     assert_eq!(salsa::owner_index_stats(&mut db).capacity, 0);
     assert_eq!(salsa::retire_owned_values(&mut db, &roots).selected, 0);
     salsa::activate_owner_roots(&mut db, &roots);
-    assert_eq!(first(&db, Arguments::from_id(key)), &[8; 16]);
+    assert_eq!(run!(&db, first, key), &[8; 16]);
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 2);
     assert_eq!(salsa::retire_owned_values(&mut db, &roots).released, 1);
 }
@@ -161,9 +214,9 @@ fn all_owners_must_finish_and_reentry_reattaches_without_an_edit() {
 #[test]
 fn unknown_owners_fail_closed_and_are_reported() {
     let mut db = configured();
-    let root = Source::new(&db, vec![], 0);
-    let source = Source::new(&db, vec![root.as_id()], 2);
-    first(&db, Arguments::new(&db, source, 0));
+    let root = make!(&db, Source, vec![], 0);
+    let source = make!(&db, Source, vec![root.as_id()], 2);
+    run!(&db, first, arguments_id(&db, source, 0));
     let stats = salsa::owner_index_stats(&mut db);
     assert_eq!(
         (stats.roots, stats.memberships, stats.unclassified),
@@ -178,33 +231,33 @@ fn retirement_work_is_independent_of_shared_and_completed_history() {
         for shared_entries in [1, 64] {
             for historical_contexts in [0, 32] {
                 let mut db = configured();
-                let shared = Source::new(&db, vec![], 17);
+                let shared = make!(&db, Source, vec![], 17);
                 let shared_keys: Vec<_> = (0..shared_entries)
-                    .map(|offset| Arguments::new(&db, shared, offset).as_id())
+                    .map(|offset| arguments_id(&db, shared, offset))
                     .collect();
                 for &key in &shared_keys {
-                    first(&db, Arguments::from_id(key));
+                    run!(&db, first, key);
                 }
                 for _ in 0..historical_contexts {
-                    let root = Source::new(&db, vec![], 0).as_id();
+                    let root = make!(&db, Source, vec![], 0).as_id();
                     salsa::activate_owner_roots(&mut db, &[root]);
-                    let source = Source::new(&db, vec![root], 3);
-                    first(&db, Arguments::new(&db, source, 0));
+                    let source = make!(&db, Source, vec![root], 3);
+                    run!(&db, first, arguments_id(&db, source, 0));
                     assert_eq!(salsa::retire_owned_values(&mut db, &[root]).released, 1);
                 }
                 let roots: Vec<_> = (0..contexts)
-                    .map(|_| Source::new(&db, vec![], 0).as_id())
+                    .map(|_| make!(&db, Source, vec![], 0).as_id())
                     .collect();
                 salsa::activate_owner_roots(&mut db, &roots);
                 let expected: Vec<_> = roots
                     .iter()
                     .enumerate()
                     .map(|(index, &root)| {
-                        let source = Source::new(&db, vec![root], index as u32);
-                        let key = Arguments::new(&db, source, 2);
-                        first(&db, key);
-                        second(&db, key);
-                        (key.as_id(), index as u32)
+                        let source = make!(&db, Source, vec![root], index as u32);
+                        let key = arguments_id(&db, source, 2);
+                        run!(&db, first, key);
+                        run!(&db, second, key);
+                        (key, index as u32)
                     })
                     .collect();
                 assert_eq!(salsa::owner_index_stats(&mut db).memberships, contexts * 2);
@@ -231,11 +284,11 @@ fn retirement_work_is_independent_of_shared_and_completed_history() {
                     // Read the independent expected unfinished/shared populations. Hits must
                     // neither reclassify ownership nor grow the reverse index.
                     for &(key, value) in &expected[retired + 1..] {
-                        assert_eq!(first(&db, Arguments::from_id(key)), &[value + 2; 16]);
-                        assert_eq!(second(&db, Arguments::from_id(key)), &[value; 8]);
+                        assert_eq!(run!(&db, first, key), &[value + 2; 16]);
+                        assert_eq!(run!(&db, second, key), &[value; 8]);
                     }
                     for &key in &shared_keys {
-                        first(&db, Arguments::from_id(key));
+                        run!(&db, first, key);
                     }
                     assert_eq!(salsa::owner_index_stats(&mut db), stats);
                 }
@@ -244,7 +297,7 @@ fn retirement_work_is_independent_of_shared_and_completed_history() {
                 assert_eq!(stats.roots, contexts + historical_contexts);
                 let (key, value) = expected[0];
                 salsa::activate_owner_roots(&mut db, &roots[..1]);
-                assert_eq!(first(&db, Arguments::from_id(key)), &[value + 2; 16]);
+                assert_eq!(run!(&db, first, key), &[value + 2; 16]);
                 assert_eq!(salsa::retire_owned_values(&mut db, &roots[..1]).released, 1);
             }
         }
@@ -252,11 +305,14 @@ fn retirement_work_is_independent_of_shared_and_completed_history() {
 }
 
 #[salsa::tracked(returns(ref))]
-fn footprint(db: &impl Needs, arguments: Arguments<'_>) -> Vec<u32> {
+fn footprint<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
+) -> Vec<u32> {
     // Keep the read set identical with and without the ownership callback.
-    let source = arguments.source(db);
-    std::hint::black_box(source.owners(db));
-    vec![*source.value(db); 16]
+    let source = source_of(query, arguments);
+    std::hint::black_box(Source::owners_in(source, query));
+    vec![*Source::value_in(source, query); 16]
 }
 
 #[test]
@@ -268,11 +324,11 @@ fn metadata_cost_uses_actual_records_and_owner_arrays() {
             salsa::register_query_ownership::<footprint, Db>(&mut db, owners).unwrap();
         }
         let roots: Vec<_> = (0..owner_count)
-            .map(|_| Source::new(&db, vec![], 0).as_id())
+            .map(|_| make!(&db, Source, vec![], 0).as_id())
             .collect();
         salsa::activate_owner_roots(&mut db, &roots);
-        let source = Source::new(&db, roots, 1);
-        footprint(&db, Arguments::new(&db, source, 0));
+        let source = make!(&db, Source, roots, 1);
+        run!(&db, footprint, arguments_id(&db, source, 0));
         let report = salsa::MemoryUsageExt::memory_usage(&mut db);
         let info = &report.queries["footprint"];
         assert_eq!(info.count(), 1);
