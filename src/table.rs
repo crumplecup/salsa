@@ -186,16 +186,6 @@ impl SlotIndex {
     }
 }
 
-impl Table {
-    /// Says that `id` names no slot of this table (see [`foreign_handle`]).
-    #[cold]
-    #[inline(never)]
-    #[track_caller]
-    pub(crate) fn foreign(&self, id: Id) -> ! {
-        foreign_handle(self, id, None)
-    }
-}
-
 impl Default for Table {
     fn default() -> Self {
         Self {

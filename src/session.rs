@@ -1187,6 +1187,23 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         })
     }
 
+    /// The key as the variant `V` that none of the others of its supertype said it was: the last, as a `Many` key was made from the slot
+    /// of one of them. For the code that the macros write.
+    #[doc(hidden)]
+    #[inline]
+    pub fn variant_of_the_rest<S: SalsaStructInDb, V: crate::salsa_struct::InDb<Db>>(
+        &self,
+        key: Branded<'s, 'b, S>,
+    ) -> Branded<'s, 'b, V> {
+        let guard = V::guard(self.zalsa, key.id.erase());
+        Branded {
+            id: key.id.erase().of_guard(&guard),
+            guard,
+            _brand: key._brand,
+            _of: PhantomData,
+        }
+    }
+
     /// The slot of a struct that was admitted already, by this session or by the movement it is a
     /// player of: it is not looked up again to see that it is of the storage, which it says it is.
     #[inline]

@@ -194,22 +194,25 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
 
             #[inline]
             fn guard(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> zalsa::SlotGuard<'_, Self::Shape> {
-                // The `Id` could map to any variant of the supertype enum.
-                match <Self as zalsa::InDb<__SalsaDb>>::guard_if_of(zalsa, id) {
-                    ::core::option::Option::Some(guard) => guard,
-                    ::core::option::Option::None => zalsa.foreign_struct(id),
-                }
+                // The `Id` could map to any variant of the supertype enum: the last is the one that none of the others says it is.
+                #(
+                    if zalsa.names_a::<#init_types>(id) {
+                        return <<#init_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(<#init_types as zalsa::InDb<__SalsaDb>>::guard(zalsa, id));
+                    }
+                )*
+                <<#last_type as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(<#last_type as zalsa::InDb<__SalsaDb>>::guard(zalsa, id))
             }
 
             #[inline]
             fn try_guard(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> ::core::result::Result<zalsa::SlotGuard<'_, Self::Shape>, zalsa::Gone> {
                 #(
-                    if zalsa.names_a::<#variant_types>(id) {
-                        return <#variant_types as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, id)
-                            .map(<<#variant_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many);
+                    if zalsa.names_a::<#init_types>(id) {
+                        return <#init_types as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, id)
+                            .map(<<#init_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many);
                     }
                 )*
-                zalsa.foreign_struct(id)
+                <#last_type as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, id)
+                    .map(<<#last_type as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many)
             }
         }
     };
@@ -256,11 +259,11 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
                 #( #variant_types: salsa::plumbing::InDb<__SalsaDb>, )*
             {
                 #(
-                    if let ::core::option::Option::Some(variant) = session.variant::<Self, #variant_types>(key) {
-                        return #split_name::#variant_names(variant);
+                    if let ::core::option::Option::Some(variant) = session.variant::<Self, #init_types>(key) {
+                        return #split_name::#init_names(variant);
                     }
                 )*
-                session.zalsa().foreign_struct(key.id())
+                #split_name::#last_name(session.variant_of_the_rest::<Self, #last_type>(key))
             }
         }
     };

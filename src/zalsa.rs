@@ -808,15 +808,6 @@ impl<Db: Database> Zalsa<Db> {
         many.erase().of_kind()
     }
 
-    /// Says that `id` names no slot of this storage, for the one who was given it as a handle of a struct of it: it is a handle of another
-    /// database, or one that was made up.
-    #[cold]
-    #[inline(never)]
-    #[track_caller]
-    pub fn foreign_struct(&self, id: Id) -> ! {
-        self.table().foreign(id)
-    }
-
     /// Whether this storage has an ingredient with this index: an index that came from a saved state is only as good as the state.
     #[cfg(feature = "persistence")]
     #[inline]
