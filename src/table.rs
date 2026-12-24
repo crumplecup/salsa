@@ -202,8 +202,8 @@ impl Table {
         self.page_of(id).ingredient
     }
 
-    /// The page that `id` names, which a handle of this table has: an id of another table may name no page here, and the plain door says so
-    /// ([`foreign_handle`]).
+    /// The page that `id` names, which a handle of this table has. A process has one storage, so an id this storage made always names a
+    /// page; one that names none was made up (a number read back from outside), and the plain door says so ([`foreign_handle`]).
     #[inline]
     fn page_of(&self, id: Id) -> &Page {
         match self.pages.get(split_id(id).0.0) {
@@ -404,7 +404,8 @@ impl Page {
 }
 
 /// The plain door's one failure: an id that names no slot of the type that was asked for in this table. An id that this table made, asked
-/// for as the type of the struct it was made for, always names one, so it is an id of another database (or one that was made up): the
+/// for as the type of the struct it was made for, always names one, so it is an id that was made up (a process has one storage, so it
+/// is not one of another database): the
 /// misuse that the typed door, `Session::adopt`, answers with an `Err`. Every lookup of the table that has no way to say so ends here, and
 /// nowhere else, so what is wrong is said once, and is looked for only when it is.
 ///
@@ -432,7 +433,7 @@ fn foreign_handle(table: &Table, id: Id, wanted: Option<(TypeId, &'static str)>)
             ),
         },
     };
-    panic!("`{id:?}` {reason}: it is a handle of another database")
+    panic!("`{id:?}` {reason}: it was not made by this storage")
 }
 
 fn make_id(page: PageIndex, slot: SlotIndex) -> Id {

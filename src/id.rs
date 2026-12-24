@@ -22,7 +22,7 @@ use crate::zalsa::Zalsa;
 ///
 /// An `Id<K>` names a slot of the shape `K` (`One<T>`: a slot of type `T`): a page makes one when it allocates the slot, so it needs no
 /// look to know it. The plain `Id` is of no shape in particular (`Erased`), which is what an id is when it comes from outside (a saved
-/// state, a handle of another database) and has not been let in. It is the same size as an `Id`, and has the same niche.
+/// state, or made up) and has not been let in. It is the same size as an `Id`, and has the same niche.
 pub struct Id<K = Erased> {
     index: NonZeroU32,
     generation: u32,
