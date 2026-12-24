@@ -31,6 +31,87 @@ common::logger_database!(
 
 impl Needs for LoggerDatabase {}
 
+/// A new input, as the database holds it.
+macro_rules! make {
+    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+        let db = &*$db;
+        salsa::with_session(db, |session| {
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
+/// A new input of a durability.
+macro_rules! make_durable {
+    ($db:expr, $value:expr, $durability:expr) => {{
+        let db = &*$db;
+        salsa::with_session(db, |session| {
+            session
+                .detach(
+                    Input::builder($value)
+                        .durability($durability)
+                        .new_in(session)
+                        .key(),
+                )
+                .to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
+/// What a query that is keyed on an input gives, with the arguments that follow the input.
+macro_rules! ask {
+    ($db:expr, $query:ident, $input:expr $(, $arg:expr)*) => {{
+        let db = &*$db;
+        let input = $input;
+        salsa::with_session(db, |session| {
+            $query::in_session(session, session.adopt(input).unwrap() $(, $arg)*)
+        })
+        .unwrap()
+    }};
+}
+
+/// What a query that is keyed on an input and more gives, with the arguments that follow the input.
+macro_rules! ask_keyed {
+    ($db:expr, $query:ident, $input:expr $(, $arg:expr)*) => {{
+        let db = &*$db;
+        let input = $input;
+        salsa::with_session(db, |session| {
+            $query::in_session(session, session.adopt(input).unwrap() $(, $arg)*)
+        })
+        .unwrap()
+    }};
+}
+
+/// What a query that is keyed on an interned value that was kept gives.
+macro_rules! ask_kept {
+    ($db:expr, $query:ident, $struct:ident, $kept:expr) => {{
+        let db = &*$db;
+        let kept = $kept;
+        salsa::with_session(db, |session| {
+            $query::in_session(session, session.attach::<$struct<'static>>(kept).unwrap())
+        })
+        .unwrap()
+    }};
+}
+
+/// What the first field of an interned value that was kept holds.
+macro_rules! first_field {
+    ($db:expr, $struct:ident, $kept:expr) => {{
+        let db = &*$db;
+        let kept = $kept;
+        salsa::with_session(db, |session| {
+            $struct::field1_in(
+                session.slotted(session.attach::<$struct<'static>>(kept).unwrap()),
+                session,
+            )
+            .0
+        })
+        .unwrap()
+    }};
+}
+
 #[salsa::input]
 struct Input {
     #[returns(copy)]
@@ -81,18 +162,14 @@ struct PanickingInterned<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intern_panicking(
-    db: &impl Needs,
-    input: Input,
-) -> salsa::Detached<PanickingInterned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ PanickingInterned::new(db, PanickingLookup(input.field1(db))) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn intern_panicking<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Id {
+    let field1 = Input::field1_in(query.slotted(input), query);
+    PanickingInterned::new_in(query, PanickingLookup(field1))
+        .key()
+        .id()
 }
 
 #[test]
@@ -100,25 +177,25 @@ fn panic_during_reuse_does_not_orphan_slot() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let mut db = LoggerDatabase::default();
-    let input = Input::new(&db, 0);
+    let input = make!(&db, Input, 0);
 
-    let first_id = intern_panicking(&db, input).id();
+    let first_id = ask!(&db, intern_panicking, input);
     input.set_field1(&mut db).to(1);
-    let second_id = intern_panicking(&db, input).id();
+    let second_id = ask!(&db, intern_panicking, input);
     assert_eq!(second_id, first_id.next_generation().unwrap());
 
     input.set_field1(&mut db).to(2);
-    let result = catch_unwind(AssertUnwindSafe(|| intern_panicking(&db, input)));
+    let result = catch_unwind(AssertUnwindSafe(|| ask!(&db, intern_panicking, input)));
     assert!(result.is_err());
 
     input.set_field1(&mut db).to(3);
-    let recovered_id = intern_panicking(&db, input).id();
+    let recovered_id = ask!(&db, intern_panicking, input);
     assert_eq!(recovered_id, second_id.next_generation().unwrap());
 }
 
 #[test]
 fn test_intern_new() {
-    trait LocalNeeds: Needs + salsa::Has<function> {}
+    trait LocalNeeds: Needs + salsa::Identity<Is = EventLoggerDatabase> + salsa::Has<function> {}
 
     common::event_logger_database!(
         jars(
@@ -135,28 +212,30 @@ fn test_intern_new() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
-                    .unwrap(),
+    fn function<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        query.detach({
+            Interned::new_in(
+                query,
+                BadHash(Input::field1_in(query.slotted(input), query)),
             )
+            .key()
         })
-        .unwrap()
     }
 
     let mut db = EventLoggerDatabase::default();
-    let input = Input::new(&db, 0);
+    let input = make!(&db, Input, 0);
 
-    let result_in_rev_1 = function(&db, input);
-    assert_eq!(result_in_rev_1.to_db(&db).field1(&db).0, 0);
+    let result_in_rev_1 = ask!(&db, function, input);
+    assert_eq!(first_field!(&db, Interned, result_in_rev_1), 0);
 
     // Modify the input to force a new value to be created.
     input.set_field1(&mut db).to(1);
 
-    let result_in_rev_2 = function(&db, input);
-    assert_eq!(result_in_rev_2.to_db(&db).field1(&db).0, 1);
+    let result_in_rev_2 = ask!(&db, function, input);
+    assert_eq!(first_field!(&db, Interned, result_in_rev_2), 1);
 
     db.assert_logs(expect![[r#"
         [
@@ -172,7 +251,7 @@ fn test_intern_new() {
 
 #[test]
 fn test_reintern() {
-    trait LocalNeeds: Needs + salsa::Has<function> {}
+    trait LocalNeeds: Needs + salsa::Identity<Is = EventLoggerDatabase> + salsa::Has<function> {}
 
     common::event_logger_database!(
         jars(
@@ -189,24 +268,20 @@ fn test_reintern() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({
-                        let _ = input.field1(db);
-                        Interned::new(db, BadHash(0))
-                    })
-                    .unwrap(),
-            )
+    fn function<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        query.detach({
+            let _ = Input::field1_in(query.slotted(input), query);
+            Interned::new_in(query, BadHash(0)).key()
         })
-        .unwrap()
     }
 
     let mut db = EventLoggerDatabase::default();
 
-    let input = Input::new(&db, 0);
-    let result_in_rev_1 = function(&db, input);
+    let input = make!(&db, Input, 0);
+    let result_in_rev_1 = ask!(&db, function, input);
     db.assert_logs(expect![[r#"
         [
             "WillCheckCancellation",
@@ -214,12 +289,12 @@ fn test_reintern() {
             "DidInternValue { key: Interned(Id(80)), revision: R1 }",
         ]"#]]);
 
-    assert_eq!(result_in_rev_1.to_db(&db).field1(&db).0, 0);
+    assert_eq!(first_field!(&db, Interned, result_in_rev_1), 0);
 
     // Modify the input to force the value to be re-interned.
     input.set_field1(&mut db).to(1);
 
-    let result_in_rev_2 = function(&db, input);
+    let result_in_rev_2 = ask!(&db, function, input);
     db.assert_logs(expect![[r#"
         [
             "DidSetCancellationFlag",
@@ -228,12 +303,12 @@ fn test_reintern() {
             "DidValidateInternedValue { key: Interned(Id(80)), revision: R2 }",
         ]"#]]);
 
-    assert_eq!(result_in_rev_2.to_db(&db).field1(&db).0, 0);
+    assert_eq!(first_field!(&db, Interned, result_in_rev_2), 0);
 }
 
 #[test]
 fn test_durability() {
-    trait LocalNeeds: Needs + salsa::Has<function> {}
+    trait LocalNeeds: Needs + salsa::Identity<Is = EventLoggerDatabase> + salsa::Has<function> {}
 
     common::event_logger_database!(
         jars(
@@ -250,25 +325,25 @@ fn test_durability() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn function(db: &impl LocalNeeds, _input: Input) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(query.adopt({ Interned::new(db, BadHash(0)) }).unwrap())
-        })
-        .unwrap()
+    fn function<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        _input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        query.detach({ Interned::new_in(query, BadHash(0)).key() })
     }
 
     let mut db = EventLoggerDatabase::default();
-    let input = Input::new(&db, 0);
+    let input = make!(&db, Input, 0);
 
-    let result_in_rev_1 = function(&db, input);
-    assert_eq!(result_in_rev_1.to_db(&db).field1(&db).0, 0);
+    let result_in_rev_1 = ask!(&db, function, input);
+    assert_eq!(first_field!(&db, Interned, result_in_rev_1), 0);
 
     // Modify the input to bump the revision without re-interning the value, as there
     // is no read dependency.
     input.set_field1(&mut db).to(1);
 
-    let result_in_rev_2 = function(&db, input);
-    assert_eq!(result_in_rev_2.to_db(&db).field1(&db).0, 0);
+    let result_in_rev_2 = ask!(&db, function, input);
+    assert_eq!(first_field!(&db, Interned, result_in_rev_2), 0);
 
     db.assert_logs(expect![[r#"
         [
@@ -283,7 +358,7 @@ fn test_durability() {
 
 #[test]
 fn test_non_reusable_new_value_does_not_record_dependency() {
-    trait LocalNeeds: Needs + salsa::Has<function> {}
+    trait LocalNeeds: Needs + salsa::Identity<Is = EventLoggerDatabase> + salsa::Has<function> {}
 
     common::event_logger_database!(
         jars(
@@ -300,30 +375,26 @@ fn test_non_reusable_new_value_does_not_record_dependency() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({
-                        let _ = input.field1(db);
-                        Interned::new(db, BadHash(0))
-                    })
-                    .unwrap(),
-            )
+    fn function<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        query.detach({
+            let _ = Input::field1_in(query.slotted(input), query);
+            Interned::new_in(query, BadHash(0)).key()
         })
-        .unwrap()
     }
 
     for durability in [Durability::MEDIUM, Durability::HIGH] {
         let mut db = EventLoggerDatabase::default();
-        let input = Input::builder(0).durability(durability).new(&db);
+        let input = make_durable!(&db, 0, durability);
 
-        let _ = function(&db, input);
+        let _ = ask!(&db, function, input);
         db.clear_logs();
 
         db.synthetic_write(durability);
 
-        let _ = function(&db, input);
+        let _ = ask!(&db, function, input);
         db.assert_logs(expect![[r#"
             [
                 "DidSetCancellationFlag",
@@ -335,7 +406,7 @@ fn test_non_reusable_new_value_does_not_record_dependency() {
 
 #[test]
 fn test_non_reusable_existing_value_does_not_record_dependency() {
-    trait LocalNeeds: Needs + salsa::Has<function> {}
+    trait LocalNeeds: Needs + salsa::Identity<Is = EventLoggerDatabase> + salsa::Has<function> {}
 
     common::event_logger_database!(
         jars(
@@ -352,32 +423,28 @@ fn test_non_reusable_existing_value_does_not_record_dependency() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({
-                        let _ = input.field1(db);
-                        Interned::new(db, BadHash(0))
-                    })
-                    .unwrap(),
-            )
+    fn function<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        query.detach({
+            let _ = Input::field1_in(query.slotted(input), query);
+            Interned::new_in(query, BadHash(0)).key()
         })
-        .unwrap()
     }
 
     for durability in [Durability::MEDIUM, Durability::HIGH] {
         let mut db = EventLoggerDatabase::default();
-        let input0 = Input::builder(0).durability(durability).new(&db);
-        let input1 = Input::builder(0).durability(durability).new(&db);
+        let input0 = make_durable!(&db, 0, durability);
+        let input1 = make_durable!(&db, 0, durability);
 
-        let _ = function(&db, input0);
-        let _ = function(&db, input1);
+        let _ = ask!(&db, function, input0);
+        let _ = ask!(&db, function, input1);
         db.clear_logs();
 
         db.synthetic_write(durability);
 
-        let _ = function(&db, input1);
+        let _ = ask!(&db, function, input1);
         db.assert_logs(expect![[r#"
             [
                 "DidSetCancellationFlag",
@@ -389,7 +456,13 @@ fn test_non_reusable_existing_value_does_not_record_dependency() {
 
 #[test]
 fn test_non_reusable_value_still_updates_query_stamp() {
-    trait LocalNeeds: Needs + salsa::Has<outer> + salsa::Has<intern_from_input> {}
+    trait LocalNeeds:
+        Needs
+        + salsa::Identity<Is = EventLoggerDatabase>
+        + salsa::Has<outer>
+        + salsa::Has<intern_from_input>
+    {
+    }
 
     common::event_logger_database!(
         jars(
@@ -407,47 +480,52 @@ fn test_non_reusable_value_still_updates_query_stamp() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn outer(db: &impl LocalNeeds, input: Input) -> bool {
-        let _ = input.field1(db);
-        let _ = Interned::new(db, BadHash(0));
+    fn outer<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> bool {
+        let _ = Input::field1_in(query.slotted(input), query);
+        let _ = Interned::new_in(query, BadHash(0));
         true
     }
 
     #[salsa::tracked(returns(copy))]
-    fn intern_from_input(
-        db: &impl LocalNeeds,
-        input: Input,
-    ) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
-                    .unwrap(),
+    fn intern_from_input<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        query.detach({
+            Interned::new_in(
+                query,
+                BadHash(Input::field1_in(query.slotted(input), query)),
             )
+            .key()
         })
-        .unwrap()
     }
 
     let mut db = EventLoggerDatabase::default();
-    let input = Input::new(&db, 0);
+    let input = make!(&db, Input, 0);
 
     // Create an interned value with low durability in a revision after the outer query's other
     // inputs last changed. This makes the outer query's `changed_at` depend on the interned value.
     db.synthetic_write(Durability::LOW);
-    assert!(outer(&db, input));
+    assert!(ask!(&db, outer, input));
 
     // Collect the original interned value, then recreate it outside an active query. This gives the
     // new generation high durability, making it non-reusable.
     for key in 1..10 {
         db.synthetic_write(Durability::LOW);
-        let _ = intern_from_input(&db, Input::new(&db, key));
+        let _ = ask!(&db, intern_from_input, make!(&db, Input, key));
     }
-    let _ = Interned::new(&db, BadHash(0));
+    salsa::with_session(&db, |session| {
+        Interned::new_in(session, BadHash(0));
+    })
+    .unwrap();
 
     // Revalidating `outer` observes that the old interned value was collected and executes it
     // again. Even though the replacement is non-reusable and needs no dependency edge, its revision
     // must still contribute to the new query stamp.
-    assert!(outer(&db, input));
+    assert!(ask!(&db, outer, input));
 }
 
 #[salsa::interned(revisions = usize::MAX)]
@@ -464,7 +542,7 @@ struct SpilledInterned<'db> {
 
 #[test]
 fn test_revisions_above_inline_capacity() {
-    trait LocalNeeds: Needs + salsa::Has<function> {}
+    trait LocalNeeds: Needs + salsa::Identity<Is = EventLoggerDatabase> + salsa::Has<function> {}
 
     common::event_logger_database!(
         jars(
@@ -481,44 +559,43 @@ fn test_revisions_above_inline_capacity() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn function(
-        db: &impl LocalNeeds,
-        input: Input,
-    ) -> salsa::Detached<SpilledInterned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({ SpilledInterned::new(db, BadHash(input.field1(db))) })
-                    .unwrap(),
+    fn function<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<SpilledInterned<'static>, EventLoggerDatabase> {
+        query.detach({
+            SpilledInterned::new_in(
+                query,
+                BadHash(Input::field1_in(query.slotted(input), query)),
             )
+            .key()
         })
-        .unwrap()
     }
 
     let mut db = EventLoggerDatabase::default();
-    let input = Input::new(&db, 0);
+    let input = make!(&db, Input, 0);
 
-    let result = function(&db, input);
-    assert_eq!(result.to_db(&db).field1(&db).0, 0);
+    let result = ask!(&db, function, input);
+    assert_eq!(first_field!(&db, SpilledInterned, result), 0);
     assert_eq!(result.id().generation(), 0);
 
     for i in 1..4 {
         input.set_field1(&mut db).to(i);
 
-        let result = function(&db, input);
-        assert_eq!(result.to_db(&db).field1(&db).0, i);
+        let result = ask!(&db, function, input);
+        assert_eq!(first_field!(&db, SpilledInterned, result), i);
         assert_eq!(result.id().generation(), 0);
     }
 
     input.set_field1(&mut db).to(4);
-    let result = function(&db, input);
-    assert_eq!(result.to_db(&db).field1(&db).0, 4);
+    let result = ask!(&db, function, input);
+    assert_eq!(first_field!(&db, SpilledInterned, result), 4);
     assert_eq!(result.id().generation(), 1);
 }
 
 #[test]
 fn test_immortal() {
-    trait LocalNeeds: Needs + salsa::Has<function> {}
+    trait LocalNeeds: Needs + salsa::Identity<Is = EventLoggerDatabase> + salsa::Has<function> {}
 
     common::event_logger_database!(
         jars(
@@ -535,37 +612,39 @@ fn test_immortal() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Immortal<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({ Immortal::new(db, BadHash(input.field1(db))) })
-                    .unwrap(),
+    fn function<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Immortal<'static>, EventLoggerDatabase> {
+        query.detach({
+            Immortal::new_in(
+                query,
+                BadHash(Input::field1_in(query.slotted(input), query)),
             )
+            .key()
         })
-        .unwrap()
     }
 
     let mut db = EventLoggerDatabase::default();
-    let input = Input::new(&db, 0);
+    let input = make!(&db, Input, 0);
 
-    let result = function(&db, input);
-    assert_eq!(result.to_db(&db).field1(&db).0, 0);
+    let result = ask!(&db, function, input);
+    assert_eq!(first_field!(&db, Immortal, result), 0);
 
     // Modify the input to bump the revision and intern a new value.
     //
     // No values should ever be reused with `revisions = usize::MAX`.
     for i in 1..if cfg!(miri) { 50 } else { 1000 } {
         input.set_field1(&mut db).to(i);
-        let result = function(&db, input);
-        assert_eq!(result.to_db(&db).field1(&db).0, i);
+        let result = ask!(&db, function, input);
+        assert_eq!(first_field!(&db, Immortal, result), i);
         assert_eq!(result.id().generation(), 0);
     }
 }
 
 #[test]
 fn test_reuse() {
-    trait LocalNeeds: Needs + salsa::Has<function> {}
+    trait LocalNeeds: Needs + salsa::Identity<Is = EventLoggerDatabase> + salsa::Has<function> {}
 
     common::event_logger_database!(
         jars(
@@ -582,22 +661,24 @@ fn test_reuse() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
-                    .unwrap(),
+    fn function<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        query.detach({
+            Interned::new_in(
+                query,
+                BadHash(Input::field1_in(query.slotted(input), query)),
             )
+            .key()
         })
-        .unwrap()
     }
 
     let mut db = EventLoggerDatabase::default();
-    let input = Input::new(&db, 0);
+    let input = make!(&db, Input, 0);
 
-    let result = function(&db, input);
-    assert_eq!(result.to_db(&db).field1(&db).0, 0);
+    let result = ask!(&db, function, input);
+    assert_eq!(first_field!(&db, Interned, result), 0);
 
     // Modify the input to bump the revision and intern a new value.
     //
@@ -606,14 +687,14 @@ fn test_reuse() {
     for i in 1..10 {
         input.set_field1(&mut db).to(i);
 
-        let result = function(&db, input);
-        assert_eq!(result.to_db(&db).field1(&db).0, i);
+        let result = ask!(&db, function, input);
+        assert_eq!(first_field!(&db, Interned, result), i);
     }
 
     // Values that have been reused should be re-interned.
     for i in 1..10 {
-        let result = function(&db, Input::new(&db, i));
-        assert_eq!(result.to_db(&db).field1(&db).0, i);
+        let result = ask!(&db, function, make!(&db, Input, i));
+        assert_eq!(first_field!(&db, Interned, result), i);
     }
 
     db.assert_logs(expect![[r#"
@@ -688,7 +769,10 @@ fn test_reuse() {
 
 #[test]
 fn reuse_discards_memos_for_old_generation() {
-    trait LocalNeeds: Needs + salsa::Has<intern> + salsa::Has<read> {}
+    trait LocalNeeds:
+        Needs + salsa::Identity<Is = DiscardLoggerDatabase> + salsa::Has<intern> + salsa::Has<read>
+    {
+    }
 
     common::discard_logger_database!(
         jars(
@@ -706,33 +790,38 @@ fn reuse_discards_memos_for_old_generation() {
     impl LocalNeeds for DiscardLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn intern(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
-                    .unwrap(),
+    fn intern<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Interned<'static>, DiscardLoggerDatabase> {
+        query.detach({
+            Interned::new_in(
+                query,
+                BadHash(Input::field1_in(query.slotted(input), query)),
             )
+            .key()
         })
-        .unwrap()
     }
 
     #[salsa::tracked(returns(copy))]
-    fn read(db: &impl LocalNeeds, interned: Interned<'_>) -> usize {
-        interned.field1(db).0
+    fn read<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        interned: salsa::Branded<'db, 'b, Interned<'db>>,
+    ) -> usize {
+        Interned::field1_in(query.slotted(interned), query).0
     }
 
     let mut db = DiscardLoggerDatabase::default();
-    let input = Input::new(&db, 0);
-    let first = intern(&db, input);
+    let input = make!(&db, Input, 0);
+    let first = ask!(&db, intern, input);
     let first_id = first.id();
-    assert_eq!(read(&db, first.to_db(&db)), 0);
+    assert_eq!(ask_kept!(&db, read, Interned, first), 0);
     db.clear_logs();
 
     let mut reused = false;
     for value in 1..10 {
         input.set_field1(&mut db).to(value);
-        if intern(&db, input).id().index() == first_id.index() {
+        if ask!(&db, intern, input).id().index() == first_id.index() {
             reused = true;
             break;
         }
@@ -747,7 +836,7 @@ fn reuse_discards_memos_for_old_generation() {
 
 #[test]
 fn enumerated_entries_remain_live_during_interning() {
-    trait LocalNeeds: Needs + salsa::Has<intern> {}
+    trait LocalNeeds: Needs + salsa::Identity<Is = LoggerDatabase> + salsa::Has<intern> {}
 
     common::logger_database!(
         jars(
@@ -766,25 +855,30 @@ fn enumerated_entries_remain_live_during_interning() {
     use salsa::plumbing::ZalsaDatabase;
 
     #[salsa::tracked(returns(copy))]
-    fn intern(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
-                    .unwrap(),
+    fn intern<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Interned<'static>, LoggerDatabase> {
+        query.detach({
+            Interned::new_in(
+                query,
+                BadHash(Input::field1_in(query.slotted(input), query)),
             )
+            .key()
         })
-        .unwrap()
     }
 
     let mut db = LoggerDatabase::default();
-    let first_id = intern(&db, Input::new(&db, 0)).id();
+    let first_id = ask!(&db, intern, make!(&db, Input, 0)).id();
 
     // Age the first value without collecting it. Re-interning the same other value
     // records active revisions without needing to reuse a slot.
     for _ in 0..3 {
         db.synthetic_write(Durability::LOW);
-        Interned::new(&db, BadHash(999));
+        salsa::with_session(&db, |session| {
+            Interned::new_in(session, BadHash(999));
+        })
+        .unwrap();
     }
 
     let entry =
@@ -792,13 +886,19 @@ fn enumerated_entries_remain_live_during_interning() {
             .find(|entry| entry.key().key_index() == first_id)
             .unwrap();
 
-    let replacement = intern(&db, Input::new(&db, 1));
+    let replacement = ask!(&db, intern, make!(&db, Input, 1));
     assert_ne!(entry.key().key_index().index(), replacement.id().index());
 }
 
 #[test]
 fn test_reuse_indirect() {
-    trait LocalNeeds: Needs + salsa::Has<intern> + salsa::Has<intern_inner> {}
+    trait LocalNeeds:
+        Needs
+        + salsa::Identity<Is = EventLoggerDatabase>
+        + salsa::Has<intern>
+        + salsa::Has<intern_inner>
+    {
+    }
 
     common::event_logger_database!(
         jars(
@@ -816,59 +916,52 @@ fn test_reuse_indirect() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn intern(
-        db: &impl LocalNeeds,
-        input: Input,
+    fn intern<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
         value: usize,
-    ) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |_query| intern_inner(db, input, value)).unwrap()
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        *intern_inner::in_query(query, input, value)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn intern_inner(
-        db: &impl LocalNeeds,
-        input: Input,
+    fn intern_inner<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
         value: usize,
-    ) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({
-                        let _i = input.field1(db); // Only low durability interned values are garbage collected.
-                        Interned::new(db, BadHash(value))
-                    })
-                    .unwrap(),
-            )
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        query.detach({
+            let _i = Input::field1_in(query.slotted(input), query); // Only low durability interned values are garbage collected.
+            Interned::new_in(query, BadHash(value)).key()
         })
-        .unwrap()
     }
 
     let mut db = EventLoggerDatabase::default();
-    let input = Input::builder(0).durability(Durability::LOW).new(&db);
+    let input = make_durable!(&db, 0, Durability::LOW);
 
     // Intern `i0`.
-    let i0 = intern(&db, input, 0);
+    let i0 = ask_keyed!(&db, intern, input, 0);
     let i0_id = i0.id();
-    assert_eq!(i0.to_db(&db).field1(&db).0, 0);
+    assert_eq!(first_field!(&db, Interned, i0), 0);
 
     // Get the garbage collector to consider `i0` stale.
     for x in 1.. {
         db.synthetic_write(Durability::LOW);
 
-        let ix = intern(&db, input, x);
+        let ix = ask_keyed!(&db, intern, input, x);
         let ix_id = ix.id();
 
         // We reused the slot of `i0`.
         if ix_id.index() == i0_id.index() {
-            assert_eq!(ix.to_db(&db).field1(&db).0, x);
+            assert_eq!(first_field!(&db, Interned, ix), x);
 
             // Re-intern and read `i0` from a new slot.
             //
             // Note that the only writes have been synthetic, so none of the query dependencies
             // have changed directly. The interned value dependency should be enough to force
             // the inner query to update.
-            let i0 = intern(&db, input, 0);
-            assert_eq!(i0.to_db(&db).field1(&db).0, 0);
+            let i0 = ask_keyed!(&db, intern, input, 0);
+            assert_eq!(first_field!(&db, Interned, i0), 0);
 
             break;
         }
@@ -877,7 +970,13 @@ fn test_reuse_indirect() {
 
 #[test]
 fn test_reuse_interned_input() {
-    trait LocalNeeds: Needs + salsa::Has<create_interned> + salsa::Has<use_interned> {}
+    trait LocalNeeds:
+        Needs
+        + salsa::Identity<Is = EventLoggerDatabase>
+        + salsa::Has<create_interned>
+        + salsa::Has<use_interned>
+    {
+    }
 
     common::event_logger_database!(
         jars(
@@ -896,38 +995,40 @@ fn test_reuse_interned_input() {
 
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
-    fn create_interned(
-        db: &impl LocalNeeds,
-        input: Input,
-    ) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
-                    .unwrap(),
+    fn create_interned<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        query.detach({
+            Interned::new_in(
+                query,
+                BadHash(Input::field1_in(query.slotted(input), query)),
             )
+            .key()
         })
-        .unwrap()
     }
 
     #[salsa::tracked(returns(copy))]
-    fn use_interned<'db>(db: &'db impl LocalNeeds, interned: Interned<'db>) -> usize {
-        interned.field1(db).0
+    fn use_interned<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        interned: salsa::Branded<'db, 'b, Interned<'db>>,
+    ) -> usize {
+        Interned::field1_in(query.slotted(interned), query).0
     }
 
     let mut db = EventLoggerDatabase::default();
-    let input = Input::new(&db, 0);
+    let input = make!(&db, Input, 0);
 
     // Create and use I0 in R0.
-    let interned = create_interned(&db, input);
-    let result = use_interned(&db, interned.to_db(&db));
+    let interned = ask!(&db, create_interned, input);
+    let result = ask_kept!(&db, use_interned, Interned, interned);
     assert_eq!(result, 0);
 
     // Create and use I1 in a number of revisions, marking I0 as stale.
     input.set_field1(&mut db).to(1);
     for _ in 0..10 {
-        let interned = create_interned(&db, input);
-        let result = use_interned(&db, interned.to_db(&db));
+        let interned = ask!(&db, create_interned, input);
+        let result = ask_kept!(&db, use_interned, Interned, interned);
         assert_eq!(result, 1);
 
         // Trigger a new revision.
@@ -936,11 +1037,11 @@ fn test_reuse_interned_input() {
 
     // Create I2, reusing the stale slot of I0.
     input.set_field1(&mut db).to(2);
-    let interned = create_interned(&db, input);
+    let interned = ask!(&db, create_interned, input);
 
     // Use I2. The function should not be memoized with the value of I0, despite I2 and I0
     // sharing the same slot.
-    let result = use_interned(&db, interned.to_db(&db));
+    let result = ask_kept!(&db, use_interned, Interned, interned);
     assert_eq!(result, 2);
 }
 
@@ -984,67 +1085,65 @@ fn test_reuse_multiple_interned_input() {
 
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
-    fn create_interned(
-        db: &impl LocalNeeds,
-        input: Input,
-    ) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
-                    .unwrap(),
+    fn create_interned<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        query.detach({
+            Interned::new_in(
+                query,
+                BadHash(Input::field1_in(query.slotted(input), query)),
             )
+            .key()
         })
-        .unwrap()
     }
 
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
-    fn create_nested_interned<'db>(
-        db: &'db impl LocalNeeds,
-        interned: Interned<'db>,
-    ) -> salsa::Detached<NestedInterned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({
-                        NestedInterned::new(db, query.detach(query.adopt(interned).unwrap()))
-                    })
-                    .unwrap(),
-            )
-        })
-        .unwrap()
+    fn create_nested_interned<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        interned: salsa::Branded<'db, 'b, Interned<'db>>,
+    ) -> salsa::Detached<NestedInterned<'static>, EventLoggerDatabase> {
+        query.detach({ NestedInterned::new_in(query, query.detach(interned)).key() })
     }
 
     #[salsa::tracked(returns(copy))]
-    fn use_interned<'db>(db: &'db impl LocalNeeds, interned: Interned<'db>) -> usize {
-        interned.field1(db).0
+    fn use_interned<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        interned: salsa::Branded<'db, 'b, Interned<'db>>,
+    ) -> usize {
+        Interned::field1_in(query.slotted(interned), query).0
     }
 
     // A query that reads an interned value.
     #[salsa::tracked(returns(copy))]
-    fn use_nested_interned<'db>(
-        db: &'db impl LocalNeeds,
-        nested_interned: NestedInterned<'db>,
+    fn use_nested_interned<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        nested_interned: salsa::Branded<'db, 'b, NestedInterned<'db>>,
     ) -> usize {
-        nested_interned.interned(db).to_db(db).field1(db).0
+        let kept = NestedInterned::interned_in(query.slotted(nested_interned), query);
+        Interned::field1_in(
+            query.slotted(query.attach::<Interned<'static>>(kept).unwrap()),
+            query,
+        )
+        .0
     }
 
     let mut db = EventLoggerDatabase::default();
-    let input = Input::new(&db, 0);
+    let input = make!(&db, Input, 0);
 
     // Create and use NI0, which wraps I0, in R0.
-    let interned = create_interned(&db, input);
+    let interned = ask!(&db, create_interned, input);
     let i0_id = interned.id();
-    let nested_interned = create_nested_interned(&db, interned.to_db(&db));
-    let result = use_nested_interned(&db, nested_interned.to_db(&db));
+    let nested_interned = ask_kept!(&db, create_nested_interned, Interned, interned);
+    let result = ask_kept!(&db, use_nested_interned, NestedInterned, nested_interned);
     assert_eq!(result, 0);
 
     // Create and use I1 in a number of revisions, marking I0 as stale.
     input.set_field1(&mut db).to(1);
     for _ in 0..10 {
-        let interned = create_interned(&db, input);
-        let result = use_interned(&db, interned.to_db(&db));
+        let interned = ask!(&db, create_interned, input);
+        let result = ask_kept!(&db, use_interned, Interned, interned);
         assert_eq!(result, 1);
 
         // Trigger a new revision.
@@ -1053,23 +1152,23 @@ fn test_reuse_multiple_interned_input() {
 
     // Create I2, reusing the stale slot of I0.
     input.set_field1(&mut db).to(2);
-    let interned = create_interned(&db, input);
+    let interned = ask!(&db, create_interned, input);
 
     let i2_id = interned.id();
     assert_ne!(i0_id, i2_id);
 
     // Create NI1 wrapping I2 instead of I0.
-    let nested_interned = create_nested_interned(&db, interned.to_db(&db));
+    let nested_interned = ask_kept!(&db, create_nested_interned, Interned, interned);
 
     // Use NI1. The function should not be memoized with the value of NI0,
     // despite I2 and I0 sharing the same ID.
-    let result = use_nested_interned(&db, nested_interned.to_db(&db));
+    let result = ask_kept!(&db, use_nested_interned, NestedInterned, nested_interned);
     assert_eq!(result, 2);
 }
 
 #[test]
 fn test_durability_increase() {
-    trait LocalNeeds: Needs + salsa::Has<intern> {}
+    trait LocalNeeds: Needs + salsa::Identity<Is = EventLoggerDatabase> + salsa::Has<intern> {}
 
     common::event_logger_database!(
         jars(
@@ -1086,37 +1185,30 @@ fn test_durability_increase() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn intern(
-        db: &impl LocalNeeds,
-        input: Input,
+    fn intern<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
         value: usize,
-    ) -> salsa::Detached<Interned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({
-                        let _f = input.field1(db);
-                        Interned::new(db, BadHash(value))
-                    })
-                    .unwrap(),
-            )
+    ) -> salsa::Detached<Interned<'static>, EventLoggerDatabase> {
+        query.detach({
+            let _f = Input::field1_in(query.slotted(input), query);
+            Interned::new_in(query, BadHash(value)).key()
         })
-        .unwrap()
     }
 
     let mut db = EventLoggerDatabase::default();
 
-    let high_durability = Input::builder(0).durability(Durability::HIGH).new(&db);
-    let low_durability = Input::builder(1).durability(Durability::LOW).new(&db);
+    let high_durability = make_durable!(&db, 0, Durability::HIGH);
+    let low_durability = make_durable!(&db, 1, Durability::LOW);
 
     // Intern `i0`.
-    let _i0 = intern(&db, low_durability, 0);
+    let _i0 = ask_keyed!(&db, intern, low_durability, 0);
     // Re-intern `i0`, this time using a high-durability.
-    let _i0 = intern(&db, high_durability, 0);
+    let _i0 = ask_keyed!(&db, intern, high_durability, 0);
 
     // Get the garbage collector to consider `i0` stale.
     for _ in 0..100 {
-        let _dummy = intern(&db, low_durability, 1000).to_db(&db).field1(&db);
+        let _dummy = first_field!(&db, Interned, ask_keyed!(&db, intern, low_durability, 1000));
         db.synthetic_write(Durability::LOW);
     }
 
@@ -1124,18 +1216,18 @@ fn test_durability_increase() {
     //
     // The slot of `i0` should not be reused as it is high-durability, and there
     // were no high-durability writes.
-    let _i1 = intern(&db, low_durability, 1);
+    let _i1 = ask_keyed!(&db, intern, low_durability, 1);
 
     // Re-intern and read `i0`.
     //
     // If the slot was reused, the memo would be shallow-verified and we would
     // read `i1` incorrectly.
-    let value = intern(&db, high_durability, 0);
-    assert_eq!(value.to_db(&db).field1(&db).0, 0);
+    let value = ask_keyed!(&db, intern, high_durability, 0);
+    assert_eq!(first_field!(&db, Interned, value), 0);
 
     db.synthetic_write(Durability::LOW);
 
     // We should have the same issue even after a low-durability write.
-    let value = intern(&db, high_durability, 0);
-    assert_eq!(value.to_db(&db).field1(&db).0, 0);
+    let value = ask_keyed!(&db, intern, high_durability, 0);
+    assert_eq!(first_field!(&db, Interned, value), 0);
 }

@@ -204,130 +204,205 @@ struct InternedOverGeneric {
 }
 
 #[salsa::tracked(returns(clone))]
-fn intern_stuff(db: &impl Needs) -> String {
-    let s1 = InternedString::new(db, "Hello, ".to_string());
-    let s2 = InternedString::new(db, "World, ");
-    let kept = salsa::with_query(db, |query| {
-        (
-            query.detach(query.adopt(s1).unwrap()),
-            query.detach(query.adopt(s2).unwrap()),
-        )
-    })
-    .unwrap();
-    let s3 = InternedPair::new(db, kept);
+fn intern_stuff<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> String {
+    let s1 = InternedString::new_in(query, "Hello, ".to_string());
+    let s2 = InternedString::new_in(query, "World, ");
+    let kept = (query.detach(s1.key()), query.detach(s2.key()));
+    let s3 = InternedPair::new_in(query, kept);
 
-    format!("{s3:?}")
+    format!("{:?}", InternedPair::debug_in(s3, query))
 }
 
 #[test]
 fn execute() {
     let db = TestDb::default();
     expect![[r#"
-        "InternedPair(Id(100))"
+        "InternedPair { data: (Detached(Id(80)), Detached(Id(81))) }"
     "#]]
-    .assert_debug_eq(&intern_stuff(&db));
+    .assert_debug_eq(
+        &salsa::with_session(&db, |session| intern_stuff::in_session(session)).unwrap(),
+    );
 }
 
 #[test]
 fn interning_returns_equal_keys_for_equal_data() {
     let db = TestDb::default();
-    let s1 = InternedString::new(&db, "Hello, ".to_string());
-    let s2 = InternedString::new(&db, "World, ".to_string());
-    let s1_2 = InternedString::new(&db, "Hello, ");
-    let s2_2 = InternedString::new(&db, "World, ");
-    assert_eq!(s1, s1_2);
-    assert_eq!(s2, s2_2);
+    salsa::with_session(&db, |session| {
+        let s1 = InternedString::new_in(session, "Hello, ".to_string())
+            .key()
+            .id();
+        let s2 = InternedString::new_in(session, "World, ".to_string())
+            .key()
+            .id();
+        let s1_2 = InternedString::new_in(session, "Hello, ").key().id();
+        let s2_2 = InternedString::new_in(session, "World, ").key().id();
+        assert_eq!(s1, s1_2);
+        assert_eq!(s2, s2_2);
+    })
+    .unwrap();
 }
 #[test]
 fn interning_returns_equal_keys_for_equal_data_multi_field() {
     let db = TestDb::default();
-    let s1 = InternedTwoFields::new(&db, "Hello, ".to_string(), "World");
-    let s2 = InternedTwoFields::new(&db, "World, ", "Hello".to_string());
-    let s1_2 = InternedTwoFields::new(&db, "Hello, ", "World");
-    let s2_2 = InternedTwoFields::new(&db, "World, ", "Hello");
-    let new = InternedTwoFields::new(&db, "Hello, World", "");
+    salsa::with_session(&db, |session| {
+        let s1 = InternedTwoFields::new_in(session, "Hello, ".to_string(), "World")
+            .key()
+            .id();
+        let s2 = InternedTwoFields::new_in(session, "World, ", "Hello".to_string())
+            .key()
+            .id();
+        let s1_2 = InternedTwoFields::new_in(session, "Hello, ", "World")
+            .key()
+            .id();
+        let s2_2 = InternedTwoFields::new_in(session, "World, ", "Hello")
+            .key()
+            .id();
+        let new = InternedTwoFields::new_in(session, "Hello, World", "")
+            .key()
+            .id();
 
-    assert_eq!(s1, s1_2);
-    assert_eq!(s2, s2_2);
-    assert_ne!(s1, s2_2);
-    assert_ne!(s1, new);
+        assert_eq!(s1, s1_2);
+        assert_eq!(s2, s2_2);
+        assert_ne!(s1, s2_2);
+        assert_ne!(s1, new);
+    })
+    .unwrap();
 }
 
 #[test]
 fn interning_boxed() {
     let db = TestDb::default();
-
-    assert_eq!(
-        InternedBoxed::new(&db, "Hello"),
-        InternedBoxed::new(&db, Box::from("Hello"))
-    );
+    salsa::with_session(&db, |session| {
+        assert_eq!(
+            InternedBoxed::new_in(session, "Hello").key().id(),
+            InternedBoxed::new_in(session, Box::from("Hello"))
+                .key()
+                .id()
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn interned_structs_have_public_ingredients() {
-    use salsa::plumbing::{AsId, ZalsaDatabase};
+    use salsa::plumbing::ZalsaDatabase;
 
     let db = TestDb::default();
-    let s = InternedString::new(&db, String::from("Hello, world!"));
-    let underlying_id = s.0;
+    let underlying_id = salsa::with_session(&db, |session| {
+        InternedString::new_in(session, String::from("Hello, world!"))
+            .key()
+            .id()
+    })
+    .unwrap();
 
-    let data = InternedString::ingredient(db.zalsa()).data(db.zalsa(), underlying_id.as_id());
+    let data = InternedString::ingredient(db.zalsa()).data(db.zalsa(), underlying_id);
     assert_eq!(data.0, "Hello, world!");
 }
 
 #[test]
 fn interning_vec() {
     let db = TestDb::default();
-    let s1 = InternedVec::new(&db, ["Hello, ".to_string(), "World".to_string()].as_slice());
-    let s2 = InternedVec::new(&db, ["Hello, ", "World"].as_slice());
-    let s3 = InternedVec::new(&db, vec!["Hello, ".to_string(), "World".to_string()]);
-    let s4 = InternedVec::new(&db, ["Hello, ", "World"].as_slice());
-    let s5 = InternedVec::new(&db, ["Hello, ", "World", "Test"].as_slice());
-    let s6 = InternedVec::new(&db, ["Hello, ", "World", ""].as_slice());
-    let s7 = InternedVec::new(&db, ["Hello, "].as_slice());
-    assert_eq!(s1, s2);
-    assert_eq!(s1, s3);
-    assert_eq!(s1, s4);
-    assert_ne!(s1, s5);
-    assert_ne!(s1, s6);
-    assert_ne!(s5, s6);
-    assert_ne!(s6, s7);
+    salsa::with_session(&db, |session| {
+        let s1 = InternedVec::new_in(
+            session,
+            ["Hello, ".to_string(), "World".to_string()].as_slice(),
+        )
+        .key()
+        .id();
+        let s2 = InternedVec::new_in(session, ["Hello, ", "World"].as_slice())
+            .key()
+            .id();
+        let s3 = InternedVec::new_in(session, vec!["Hello, ".to_string(), "World".to_string()])
+            .key()
+            .id();
+        let s4 = InternedVec::new_in(session, ["Hello, ", "World"].as_slice())
+            .key()
+            .id();
+        let s5 = InternedVec::new_in(session, ["Hello, ", "World", "Test"].as_slice())
+            .key()
+            .id();
+        let s6 = InternedVec::new_in(session, ["Hello, ", "World", ""].as_slice())
+            .key()
+            .id();
+        let s7 = InternedVec::new_in(session, ["Hello, "].as_slice())
+            .key()
+            .id();
+        assert_eq!(s1, s2);
+        assert_eq!(s1, s3);
+        assert_eq!(s1, s4);
+        assert_ne!(s1, s5);
+        assert_ne!(s1, s6);
+        assert_ne!(s5, s6);
+        assert_ne!(s6, s7);
+    })
+    .unwrap();
 }
 
 #[test]
 fn interning_path_buf() {
     let db = TestDb::default();
-    let s1 = InternedPathBuf::new(&db, PathBuf::from("test_path".to_string()));
-    let s2 = InternedPathBuf::new(&db, Path::new("test_path"));
-    let s3 = InternedPathBuf::new(&db, Path::new("test_path/"));
-    let s4 = InternedPathBuf::new(&db, Path::new("test_path/a"));
-    assert_eq!(s1, s2);
-    assert_eq!(s1, s3);
-    assert_ne!(s1, s4);
+    salsa::with_session(&db, |session| {
+        let s1 = InternedPathBuf::new_in(session, PathBuf::from("test_path".to_string()))
+            .key()
+            .id();
+        let s2 = InternedPathBuf::new_in(session, Path::new("test_path"))
+            .key()
+            .id();
+        let s3 = InternedPathBuf::new_in(session, Path::new("test_path/"))
+            .key()
+            .id();
+        let s4 = InternedPathBuf::new_in(session, Path::new("test_path/a"))
+            .key()
+            .id();
+        assert_eq!(s1, s2);
+        assert_eq!(s1, s3);
+        assert_ne!(s1, s4);
+    })
+    .unwrap();
 }
 
 #[test]
 fn interning_without_lifetimes() {
     let db = TestDb::default();
-
-    let s1 = InternedStringNoLifetime::new(&db, "Hello, ".to_string());
-    let s2 = InternedStringNoLifetime::new(&db, "World, ".to_string());
-    let s1_2 = InternedStringNoLifetime::new(&db, "Hello, ");
-    let s2_2 = InternedStringNoLifetime::new(&db, "World, ");
-    assert_eq!(s1, s1_2);
-    assert_eq!(s2, s2_2);
+    salsa::with_session(&db, |session| {
+        let s1 = InternedStringNoLifetime::new_in(session, "Hello, ".to_string())
+            .key()
+            .id();
+        let s2 = InternedStringNoLifetime::new_in(session, "World, ".to_string())
+            .key()
+            .id();
+        let s1_2 = InternedStringNoLifetime::new_in(session, "Hello, ")
+            .key()
+            .id();
+        let s2_2 = InternedStringNoLifetime::new_in(session, "World, ")
+            .key()
+            .id();
+        assert_eq!(s1, s1_2);
+        assert_eq!(s2, s2_2);
+    })
+    .unwrap();
 }
 
 #[test]
 fn interning_with_custom_ids() {
     let db = TestDb::default();
-
-    let s1 = InternedStringWithCustomId::new(&db, "Hello, ".to_string());
-    let s2 = InternedStringWithCustomId::new(&db, "World, ".to_string());
-    let s1_2 = InternedStringWithCustomId::new(&db, "Hello, ");
-    let s2_2 = InternedStringWithCustomId::new(&db, "World, ");
-    assert_eq!(s1, s1_2);
-    assert_eq!(s2, s2_2);
+    salsa::with_session(&db, |session| {
+        let s1 = InternedStringWithCustomId::new_in(session, "Hello, ".to_string())
+            .key()
+            .id();
+        let s2 = InternedStringWithCustomId::new_in(session, "World, ".to_string())
+            .key()
+            .id();
+        let s1_2 = InternedStringWithCustomId::new_in(session, "Hello, ")
+            .key()
+            .id();
+        let s2_2 = InternedStringWithCustomId::new_in(session, "World, ")
+            .key()
+            .id();
+        assert_eq!(s1, s1_2);
+        assert_eq!(s2, s2_2);
+    })
+    .unwrap();
 }
 
 #[test]
@@ -340,9 +415,22 @@ fn interning_with_packed_handles() {
     assert_eq!(std::mem::offset_of!(Tagged<'_>, 1), 1);
 
     let db = TestDb::default();
-    let tagged = Tagged(0, PackedString::new(&db, "hello"));
-    assert_eq!(tagged.1, PackedString::new(&db, "hello"));
-    assert_eq!(tagged.1.data(&db), "hello");
+    let handle = |text: &'static str| {
+        salsa::with_session(&db, |session| {
+            session
+                .detach(PackedString::new_in(session, text).key())
+                .to_db(&db)
+        })
+        .unwrap()
+    };
+    let tagged = Tagged(0, handle("hello"));
+    assert_eq!(tagged.1, handle("hello"));
+    let held = tagged.1;
+    salsa::with_session(&db, |session| {
+        let slot = session.slotted(session.adopt(held).unwrap());
+        assert_eq!(PackedString::data_in(slot, session), "hello");
+    })
+    .unwrap();
 
     let next = tagged.1.as_id().next_generation().unwrap();
     assert_eq!(PackedString::from_id(next).as_id(), next);
@@ -351,127 +439,159 @@ fn interning_with_packed_handles() {
 #[test]
 fn interning_with_custom_ids_and_no_lifetime() {
     let db = TestDb::default();
-
-    let s1 = InternedStringWithCustomIdAndNoLifetime::new(&db, "Hello, ".to_string());
-    let s2 = InternedStringWithCustomIdAndNoLifetime::new(&db, "World, ".to_string());
-    let s1_2 = InternedStringWithCustomIdAndNoLifetime::new(&db, "Hello, ");
-    let s2_2 = InternedStringWithCustomIdAndNoLifetime::new(&db, "World, ");
-    assert_eq!(s1, s1_2);
-    assert_eq!(s2, s2_2);
+    salsa::with_session(&db, |session| {
+        let s1 = InternedStringWithCustomIdAndNoLifetime::new_in(session, "Hello, ".to_string())
+            .key()
+            .id();
+        let s2 = InternedStringWithCustomIdAndNoLifetime::new_in(session, "World, ".to_string())
+            .key()
+            .id();
+        let s1_2 = InternedStringWithCustomIdAndNoLifetime::new_in(session, "Hello, ")
+            .key()
+            .id();
+        let s2_2 = InternedStringWithCustomIdAndNoLifetime::new_in(session, "World, ")
+            .key()
+            .id();
+        assert_eq!(s1, s1_2);
+        assert_eq!(s2, s2_2);
+    })
+    .unwrap();
 }
 
 #[test]
 fn interning_reference() {
     let db = TestDb::default();
-
-    let s1 = InternedFoo::new(&db, Foo);
-    let s2 = InternedFoo::new(&db, &Foo);
-    assert_eq!(s1, s2);
+    salsa::with_session(&db, |session| {
+        let s1 = InternedFoo::new_in(session, Foo).key().id();
+        let s2 = InternedFoo::new_in(session, &Foo).key().id();
+        assert_eq!(s1, s2);
+    })
+    .unwrap();
 }
 
 #[test]
 fn interned_generic() {
     let db = TestDb::default();
-
-    let s1 = InternedOverGeneric::new(&db, Generic("test".to_string()));
-    let s2 = InternedOverGeneric::new(&db, Generic("test".to_string()));
-    assert_eq!(s1, s2);
+    salsa::with_session(&db, |session| {
+        let s1 = InternedOverGeneric::new_in(session, Generic("test".to_string()))
+            .key()
+            .id();
+        let s2 = InternedOverGeneric::new_in(session, Generic("test".to_string()))
+            .key()
+            .id();
+        assert_eq!(s1, s2);
+    })
+    .unwrap();
 }
 
 #[test]
 fn interning_boxed_slice_with_cow() {
     let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        // Create an interned boxed slice using a boxed slice directly.
+        let boxed: Box<[String]> = vec!["Hello".to_string(), "World".to_string()].into();
+        let s1 = InternedBoxedSlice::new_in(session, boxed).key().id();
 
-    // Create an interned boxed slice using a boxed slice directly.
-    let boxed: Box<[String]> = vec!["Hello".to_string(), "World".to_string()].into();
-    let s1 = InternedBoxedSlice::new(&db, boxed);
+        // Looking up with a Cow::Borrowed should find the same interned value.
+        let slice = ["Hello".to_string(), "World".to_string()];
+        let borrowed: Cow<'_, [String]> = Cow::Borrowed(&slice);
+        let s2 = InternedBoxedSlice::new_in(session, borrowed).key().id();
+        assert_eq!(s1, s2);
 
-    // Looking up with a Cow::Borrowed should find the same interned value.
-    let slice = ["Hello".to_string(), "World".to_string()];
-    let borrowed: Cow<'_, [String]> = Cow::Borrowed(&slice);
-    let s2 = InternedBoxedSlice::new(&db, borrowed);
-    assert_eq!(s1, s2);
+        // Looking up with a Cow::Owned should also work and reuse the owned value.
+        let owned: Cow<'_, [String]> = Cow::Owned(vec!["Hello".to_string(), "World".to_string()]);
+        let s3 = InternedBoxedSlice::new_in(session, owned).key().id();
+        assert_eq!(s1, s3);
 
-    // Looking up with a Cow::Owned should also work and reuse the owned value.
-    let owned: Cow<'_, [String]> = Cow::Owned(vec!["Hello".to_string(), "World".to_string()]);
-    let s3 = InternedBoxedSlice::new(&db, owned);
-    assert_eq!(s1, s3);
-
-    // Different values should result in different interned structs.
-    let different_slice = ["Different".to_string()];
-    let different: Cow<'_, [String]> = Cow::Borrowed(&different_slice);
-    let s4 = InternedBoxedSlice::new(&db, different);
-    assert_ne!(s1, s4);
+        // Different values should result in different interned structs.
+        let different_slice = ["Different".to_string()];
+        let different: Cow<'_, [String]> = Cow::Borrowed(&different_slice);
+        let s4 = InternedBoxedSlice::new_in(session, different).key().id();
+        assert_ne!(s1, s4);
+    })
+    .unwrap();
 }
 
 #[test]
 fn interning_string_with_cow() {
     let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        // Create an interned string using a String directly.
+        let s1 = InternedString::new_in(session, "Hello".to_string())
+            .key()
+            .id();
 
-    // Create an interned string using a String directly.
-    let s1 = InternedString::new(&db, "Hello".to_string());
+        // Looking up with a Cow::Borrowed should find the same interned value.
+        let borrowed: Cow<'_, str> = Cow::Borrowed("Hello");
+        let s2 = InternedString::new_in(session, borrowed).key().id();
+        assert_eq!(s1, s2);
 
-    // Looking up with a Cow::Borrowed should find the same interned value.
-    let borrowed: Cow<'_, str> = Cow::Borrowed("Hello");
-    let s2 = InternedString::new(&db, borrowed);
-    assert_eq!(s1, s2);
+        // Looking up with a Cow::Owned should also work.
+        let owned: Cow<'_, str> = Cow::Owned("Hello".to_string());
+        let s3 = InternedString::new_in(session, owned).key().id();
+        assert_eq!(s1, s3);
 
-    // Looking up with a Cow::Owned should also work.
-    let owned: Cow<'_, str> = Cow::Owned("Hello".to_string());
-    let s3 = InternedString::new(&db, owned);
-    assert_eq!(s1, s3);
-
-    // Different values should result in different interned structs.
-    let different: Cow<'_, str> = Cow::Borrowed("Different");
-    let s4 = InternedString::new(&db, different);
-    assert_ne!(s1, s4);
+        // Different values should result in different interned structs.
+        let different: Cow<'_, str> = Cow::Borrowed("Different");
+        let s4 = InternedString::new_in(session, different).key().id();
+        assert_ne!(s1, s4);
+    })
+    .unwrap();
 }
 
 #[test]
 fn interning_pathbuf_with_cow() {
     let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        // Create an interned path using a PathBuf directly.
+        let s1 = InternedPathBuf::new_in(session, PathBuf::from("test_path"))
+            .key()
+            .id();
 
-    // Create an interned path using a PathBuf directly.
-    let s1 = InternedPathBuf::new(&db, PathBuf::from("test_path"));
+        // Looking up with a Cow::Borrowed should find the same interned value.
+        let borrowed: Cow<'_, Path> = Cow::Borrowed(Path::new("test_path"));
+        let s2 = InternedPathBuf::new_in(session, borrowed).key().id();
+        assert_eq!(s1, s2);
 
-    // Looking up with a Cow::Borrowed should find the same interned value.
-    let borrowed: Cow<'_, Path> = Cow::Borrowed(Path::new("test_path"));
-    let s2 = InternedPathBuf::new(&db, borrowed);
-    assert_eq!(s1, s2);
+        // Looking up with a Cow::Owned should also work.
+        let owned: Cow<'_, Path> = Cow::Owned(PathBuf::from("test_path"));
+        let s3 = InternedPathBuf::new_in(session, owned).key().id();
+        assert_eq!(s1, s3);
 
-    // Looking up with a Cow::Owned should also work.
-    let owned: Cow<'_, Path> = Cow::Owned(PathBuf::from("test_path"));
-    let s3 = InternedPathBuf::new(&db, owned);
-    assert_eq!(s1, s3);
-
-    // Different values should result in different interned structs.
-    let different: Cow<'_, Path> = Cow::Borrowed(Path::new("different_path"));
-    let s4 = InternedPathBuf::new(&db, different);
-    assert_ne!(s1, s4);
+        // Different values should result in different interned structs.
+        let different: Cow<'_, Path> = Cow::Borrowed(Path::new("different_path"));
+        let s4 = InternedPathBuf::new_in(session, different).key().id();
+        assert_ne!(s1, s4);
+    })
+    .unwrap();
 }
 
 #[test]
 fn interning_vec_with_cow() {
     let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        // Create an interned vec using a Vec directly.
+        let s1 = InternedVec::new_in(session, vec!["Hello".to_string(), "World".to_string()])
+            .key()
+            .id();
 
-    // Create an interned vec using a Vec directly.
-    let s1 = InternedVec::new(&db, vec!["Hello".to_string(), "World".to_string()]);
+        // Looking up with a Cow::Borrowed should find the same interned value.
+        let slice = ["Hello".to_string(), "World".to_string()];
+        let borrowed: Cow<'_, [String]> = Cow::Borrowed(&slice);
+        let s2 = InternedVec::new_in(session, borrowed).key().id();
+        assert_eq!(s1, s2);
 
-    // Looking up with a Cow::Borrowed should find the same interned value.
-    let slice = ["Hello".to_string(), "World".to_string()];
-    let borrowed: Cow<'_, [String]> = Cow::Borrowed(&slice);
-    let s2 = InternedVec::new(&db, borrowed);
-    assert_eq!(s1, s2);
+        // Looking up with a Cow::Owned should also work.
+        let owned: Cow<'_, [String]> = Cow::Owned(vec!["Hello".to_string(), "World".to_string()]);
+        let s3 = InternedVec::new_in(session, owned).key().id();
+        assert_eq!(s1, s3);
 
-    // Looking up with a Cow::Owned should also work.
-    let owned: Cow<'_, [String]> = Cow::Owned(vec!["Hello".to_string(), "World".to_string()]);
-    let s3 = InternedVec::new(&db, owned);
-    assert_eq!(s1, s3);
-
-    // Different values should result in different interned structs.
-    let different: Cow<'_, [String]> = Cow::Owned(vec!["Different".to_string()]);
-    let s4 = InternedVec::new(&db, different);
-    assert_ne!(s1, s4);
+        // Different values should result in different interned structs.
+        let different: Cow<'_, [String]> = Cow::Owned(vec!["Different".to_string()]);
+        let s4 = InternedVec::new_in(session, different).key().id();
+        assert_ne!(s1, s4);
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "compact_str")]
@@ -484,24 +604,28 @@ struct InternedCompactString<'db> {
 #[test]
 fn interning_compact_string_with_cow() {
     let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        // Create an interned compact string using a CompactString directly.
+        let s1 = InternedCompactString::new_in(session, compact_str::CompactString::new("Hello"))
+            .key()
+            .id();
 
-    // Create an interned compact string using a CompactString directly.
-    let s1 = InternedCompactString::new(&db, compact_str::CompactString::new("Hello"));
+        // Looking up with a Cow::Borrowed should find the same interned value.
+        let borrowed: Cow<'_, str> = Cow::Borrowed("Hello");
+        let s2 = InternedCompactString::new_in(session, borrowed).key().id();
+        assert_eq!(s1, s2);
 
-    // Looking up with a Cow::Borrowed should find the same interned value.
-    let borrowed: Cow<'_, str> = Cow::Borrowed("Hello");
-    let s2 = InternedCompactString::new(&db, borrowed);
-    assert_eq!(s1, s2);
+        // Looking up with a Cow::Owned should also work.
+        let owned: Cow<'_, str> = Cow::Owned("Hello".to_string());
+        let s3 = InternedCompactString::new_in(session, owned).key().id();
+        assert_eq!(s1, s3);
 
-    // Looking up with a Cow::Owned should also work.
-    let owned: Cow<'_, str> = Cow::Owned("Hello".to_string());
-    let s3 = InternedCompactString::new(&db, owned);
-    assert_eq!(s1, s3);
-
-    // Different values should result in different interned structs.
-    let different: Cow<'_, str> = Cow::Borrowed("Different");
-    let s4 = InternedCompactString::new(&db, different);
-    assert_ne!(s1, s4);
+        // Different values should result in different interned structs.
+        let different: Cow<'_, str> = Cow::Borrowed("Different");
+        let s4 = InternedCompactString::new_in(session, different).key().id();
+        assert_ne!(s1, s4);
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "triomphe")]
@@ -514,12 +638,14 @@ struct InternedTriompheArc<'db> {
 #[test]
 fn interning_triomphe_arc_with_str() {
     let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let borrowed = InternedTriompheArc::new_in(session, "Hello");
+        let owned = InternedTriompheArc::new_in(session, triomphe::Arc::<str>::from("Hello"));
+        let different = InternedTriompheArc::new_in(session, "World");
 
-    let borrowed = InternedTriompheArc::new(&db, "Hello");
-    let owned = InternedTriompheArc::new(&db, triomphe::Arc::<str>::from("Hello"));
-    let different = InternedTriompheArc::new(&db, "World");
-
-    assert_eq!(&**borrowed.data(&db), "Hello");
-    assert_eq!(borrowed, owned);
-    assert_ne!(borrowed, different);
+        assert_eq!(&**InternedTriompheArc::data_in(borrowed, session), "Hello");
+        assert_eq!(borrowed.key().id(), owned.key().id());
+        assert_ne!(borrowed.key().id(), different.key().id());
+    })
+    .unwrap();
 }
