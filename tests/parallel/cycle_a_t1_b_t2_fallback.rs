@@ -28,23 +28,23 @@ const OFFSET_B: u32 = 0b1000;
 // Signal 2: T2 has entered `query_b`
 
 #[salsa::tracked(returns(copy), cycle_result=cycle_result_a)]
-fn query_a(db: &impl Needs) -> u32 {
-    db.signal(1);
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().signal(1);
 
     // Wait for Thread T2 to enter `query_b` before we continue.
-    db.wait_for(2);
+    query.db().wait_for(2);
 
-    query_b(db) | OFFSET_A
+    *query_b::in_query(query) | OFFSET_A
 }
 
 #[salsa::tracked(returns(copy), cycle_result=cycle_result_b)]
-fn query_b(db: &impl Needs) -> u32 {
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     // Wait for Thread T1 to enter `query_a` before we continue.
-    db.wait_for(1);
+    query.db().wait_for(1);
 
-    db.signal(2);
+    query.db().signal(2);
 
-    query_a(db) | OFFSET_B
+    *query_a::in_query(query) | OFFSET_B
 }
 
 fn cycle_result_a(_db: &impl Needs, _id: salsa::Id) -> u32 {
@@ -66,11 +66,11 @@ fn the_test() {
 
         let t1 = thread::spawn(move || {
             let _span = tracing::debug_span!("t1", thread_id = ?thread::current().id()).entered();
-            query_a(&db_t1)
+            ask!(&db_t1, query_a)
         });
         let t2 = thread::spawn(move || {
             let _span = tracing::debug_span!("t2", thread_id = ?thread::current().id()).entered();
-            query_b(&db_t2)
+            ask!(&db_t2, query_b)
         });
 
         let (r_t1, r_t2) = (t1.join(), t2.join());

@@ -17,28 +17,34 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_a(db: &impl Needs, input: Input) -> u32 {
-    db.signal(1);
-    db.wait_for(2);
-    input.value(db)
+fn query_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    query.db().signal(1);
+    query.db().wait_for(2);
+    Input::value_in(query.slotted(input), query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b(db: &impl Needs, input: Input) -> u32 {
-    db.wait_for(1);
-    db.signal(2);
-    input.value(db)
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    query.db().wait_for(1);
+    query.db().signal(2);
+    Input::value_in(query.slotted(input), query)
 }
 
 #[test_log::test]
 fn concurrent_first_insert() {
     crate::sync::check(|| {
         let db_a = Knobs::default();
-        let input = Input::new(&db_a, 42);
+        let input = make!(&db_a, Input, 42);
         let db_b = db_a.clone();
 
-        let a = thread::spawn(move || query_a(&db_a, input));
-        let b = thread::spawn(move || query_b(&db_b, input));
+        let a = thread::spawn(move || ask!(&db_a, query_a, input));
+        let b = thread::spawn(move || ask!(&db_b, query_b, input));
 
         assert_eq!(a.join().unwrap(), 42);
         assert_eq!(b.join().unwrap(), 42);

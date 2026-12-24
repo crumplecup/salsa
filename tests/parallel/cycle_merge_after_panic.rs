@@ -20,22 +20,16 @@
 
 #![cfg(not(shuttle))]
 
-use std::marker::PhantomData;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
 trait Needs:
-    salsa::Database
-    + salsa::Has<StaticClassLiteral_implicit_attribute_inner>
-    + salsa::Has<analyze_non_terminal_call_range>
+    salsa::Database + salsa::Has<implicit_attribute_inner> + salsa::Has<analyze_non_terminal_call_range>
 {
 }
 
-#[salsa::db(jars(
-    StaticClassLiteral_implicit_attribute_inner,
-    analyze_non_terminal_call_range
-))]
+#[salsa::db(jars(implicit_attribute_inner, analyze_non_terminal_call_range))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -51,32 +45,32 @@ const CHUNK_SIZE: u32 = 4;
 const FIXPOINT_LIMIT: u32 = 3;
 const NUM_WORKERS: usize = 4;
 
-struct StaticClassLiteral<'db>(PhantomData<&'db ()>);
-
-#[salsa::tracked]
-impl<'db> StaticClassLiteral<'db> {
-    #[salsa::tracked(
-        returns(copy),
-        cycle_fn = |_, _, previous: &u32, _, _, _, _| (previous + 1).min(FIXPOINT_LIMIT),
-        cycle_initial = |_, _, _, _, _, _| 0
-    )]
-    fn implicit_attribute_inner(db: &'db impl Needs, scope: u32, index: u32, infer: bool) -> u32 {
-        if infer {
-            for chunk in 0..index / CHUNK_SIZE {
-                analyze_non_terminal_call_range(db, scope, chunk);
-            }
-            let target_scope = (scope + 1 + (index + 1) % (NUM_SCOPES - 1)) % NUM_SCOPES;
-            Self::implicit_attribute_inner(db, target_scope, index % 7, false)
-        } else {
-            let first = Self::implicit_attribute_inner(db, scope, (index + 2) % 3, true);
-            if first >= FIXPOINT_LIMIT {
-                let expression = NUM_EXPRESSIONS - 1 - (3 * index) % (NUM_EXPRESSIONS / 2);
-                let other_scope = (scope + 1 + index % NUM_SCOPES) % NUM_SCOPES;
-                Self::implicit_attribute_inner(db, other_scope, expression, true);
-            }
-
-            (first + 1).min(FIXPOINT_LIMIT)
+#[salsa::tracked(
+    returns(copy),
+    cycle_fn = |_, _, previous: &u32, _, _, _, _| (previous + 1).min(FIXPOINT_LIMIT),
+    cycle_initial = |_, _, _, _, _, _| 0
+)]
+fn implicit_attribute_inner<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    scope: u32,
+    index: u32,
+    infer: bool,
+) -> u32 {
+    if infer {
+        for chunk in 0..index / CHUNK_SIZE {
+            analyze_non_terminal_call_range::in_query(query, scope, chunk);
         }
+        let target_scope = (scope + 1 + (index + 1) % (NUM_SCOPES - 1)) % NUM_SCOPES;
+        *implicit_attribute_inner::in_query(query, target_scope, index % 7, false)
+    } else {
+        let first = *implicit_attribute_inner::in_query(query, scope, (index + 2) % 3, true);
+        if first >= FIXPOINT_LIMIT {
+            let expression = NUM_EXPRESSIONS - 1 - (3 * index) % (NUM_EXPRESSIONS / 2);
+            let other_scope = (scope + 1 + index % NUM_SCOPES) % NUM_SCOPES;
+            implicit_attribute_inner::in_query(query, other_scope, expression, true);
+        }
+
+        (first + 1).min(FIXPOINT_LIMIT)
     }
 }
 
@@ -85,9 +79,13 @@ impl<'db> StaticClassLiteral<'db> {
     cycle_fn = |_, _, _, _, _, _| panic!("range cycle"),
     cycle_initial = |_, _, _, _, _| ()
 )]
-fn analyze_non_terminal_call_range(db: &impl Needs, scope: u32, chunk: u32) {
+fn analyze_non_terminal_call_range<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    scope: u32,
+    chunk: u32,
+) {
     for expression in chunk * CHUNK_SIZE..(chunk + 1) * CHUNK_SIZE {
-        StaticClassLiteral::implicit_attribute_inner(db, scope, expression, true);
+        implicit_attribute_inner::in_query(query, scope, expression, true);
     }
 }
 
@@ -104,7 +102,13 @@ fn attempt() {
 
             let scope = worker as u32 % NUM_SCOPES;
             panic::catch_unwind(AssertUnwindSafe(|| {
-                StaticClassLiteral::implicit_attribute_inner(&db, scope, worker as u32, false)
+                match salsa::with_session(&db, |session| {
+                    implicit_attribute_inner::in_session(session, scope, worker as u32, false)
+                }) {
+                    Ok(value) => value,
+                    // A thread that blocked on a query that panicked unwinds as the query does.
+                    Err(cancelled) => panic::resume_unwind(Box::new(cancelled)),
+                }
             }))
         }));
     }

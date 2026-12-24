@@ -49,38 +49,53 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a(db: &impl Needs, input: Input) -> CycleValue {
-    query_b(db, input)
+fn query_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> CycleValue {
+    *query_b::in_query(query, input)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b(db: &impl Needs, input: Input) -> CycleValue {
-    let c_value = query_c(db, input);
-    CycleValue(c_value.0 + input.value(db).max(1)).min(MAX)
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> CycleValue {
+    let c_value = *query_c::in_query(query, input);
+    CycleValue(c_value.0 + Input::value_in(query.slotted(input), query).max(1)).min(MAX)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_c(db: &impl Needs, input: Input) -> CycleValue {
-    let d_value = query_d(db, input);
+fn query_c<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> CycleValue {
+    let d_value = *query_d::in_query(query, input);
 
     if d_value > CycleValue(0) {
-        let e_value = query_e(db, input);
-        let b_value = query_b(db, input);
+        let e_value = *query_e::in_query(query, input);
+        let b_value = *query_b::in_query(query, input);
         CycleValue(d_value.0.max(e_value.0).max(b_value.0))
     } else {
-        let a_value = query_a(db, input);
+        let a_value = *query_a::in_query(query, input);
         CycleValue(d_value.0.max(a_value.0))
     }
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_d(db: &impl Needs, input: Input) -> CycleValue {
-    query_c(db, input)
+fn query_d<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> CycleValue {
+    *query_c::in_query(query, input)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_e(db: &impl Needs, input: Input) -> CycleValue {
-    query_c(db, input)
+fn query_e<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> CycleValue {
+    *query_c::in_query(query, input)
 }
 
 fn initial(
@@ -111,7 +126,7 @@ fn the_test() {
 
             let mut db = TestDb::default();
 
-            let input = Input::new(&db, 0);
+            let input = make!(&db, Input, 0);
 
             f(&db, input);
 
@@ -125,35 +140,35 @@ fn the_test() {
         let t1 = thread::spawn(move || {
             let _span = tracing::info_span!("t1", thread_id = ?thread::current().id()).entered();
             let (db, input) = get_db(|db, input| {
-                query_a(db, input);
+                ask!(db, query_a, input);
             });
 
-            query_a(&db, input)
+            ask!(&db, query_a, input)
         });
         let t2 = thread::spawn(move || {
             let _span = tracing::info_span!("t2", thread_id = ?thread::current().id()).entered();
             let (db, input) = get_db(|db, input| {
-                query_b(db, input);
+                ask!(db, query_b, input);
             });
 
-            query_b(&db, input)
+            ask!(&db, query_b, input)
         });
         let t3 = thread::spawn(move || {
             let _span = tracing::info_span!("t3", thread_id = ?thread::current().id()).entered();
             let (db, input) = get_db(|db, input| {
-                query_d(db, input);
+                ask!(db, query_d, input);
             });
 
-            query_d(&db, input)
+            ask!(&db, query_d, input)
         });
         let t4 = thread::spawn(move || {
             let _span = tracing::info_span!("t4", thread_id = ?thread::current().id()).entered();
 
             let (db, input) = get_db(|db, input| {
-                query_e(db, input);
+                ask!(db, query_e, input);
             });
 
-            query_e(&db, input)
+            ask!(&db, query_e, input)
         });
 
         let r_t1 = t1.join().unwrap();

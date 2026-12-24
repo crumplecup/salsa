@@ -57,20 +57,29 @@ struct Input {
 // Signal 3: T3 has entered `query_c`
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a(db: &impl Needs, input: Input) -> CycleValue {
-    query_b(db, input)
+fn query_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> CycleValue {
+    *query_b::in_query(query, input)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b(db: &impl Needs, input: Input) -> CycleValue {
-    let c_value = query_c(db, input);
-    CycleValue(c_value.0 + input.value(db)).min(MAX)
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> CycleValue {
+    let c_value = *query_c::in_query(query, input);
+    CycleValue(c_value.0 + Input::value_in(query.slotted(input), query)).min(MAX)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_c(db: &impl Needs, input: Input) -> CycleValue {
-    let a_value = query_a(db, input);
-    let b_value = query_b(db, input);
+fn query_c<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> CycleValue {
+    let a_value = *query_a::in_query(query, input);
+    let b_value = *query_b::in_query(query, input);
     CycleValue(a_value.0.max(b_value.0))
 }
 
@@ -98,7 +107,7 @@ fn the_test() {
 
             let mut db = TestDb::default();
 
-            let input = Input::new(&db, 1);
+            let input = make!(&db, Input, 1);
 
             f(&db, input);
 
@@ -111,22 +120,22 @@ fn the_test() {
 
         let t1 = thread::spawn(|| {
             let (db, input) = get_db(|db, input| {
-                query_a(db, input);
+                ask!(db, query_a, input);
             });
 
-            query_a(&db, input)
+            ask!(&db, query_a, input)
         });
         let t2 = thread::spawn(|| {
             let (db, input) = get_db(|db, input| {
-                query_b(db, input);
+                ask!(db, query_b, input);
             });
-            query_b(&db, input)
+            ask!(&db, query_b, input)
         });
         let t3 = thread::spawn(|| {
             let (db, input) = get_db(|db, input| {
-                query_c(db, input);
+                ask!(db, query_c, input);
             });
-            query_c(&db, input)
+            ask!(&db, query_c, input)
         });
 
         let r_t1 = t1.join().unwrap();

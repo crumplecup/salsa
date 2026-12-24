@@ -20,23 +20,23 @@ crate::setup::knobs!(jars(query_a, query_b, query_c));
 impl Needs for Knobs {}
 
 #[salsa::tracked(returns(copy))]
-fn query_a(db: &impl Needs) -> u32 {
-    query_b(db)
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    *query_b::in_query(query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b(db: &impl Needs) -> u32 {
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     // Signal that t1 has started computing query_b
-    db.signal(1);
+    query.db().signal(1);
     // Wait for t2 and t3 to block on us
-    db.wait_for(3);
+    query.db().wait_for(3);
     // Wait for cancellation to happen
-    db.wait_for(4);
-    query_c(db)
+    query.db().wait_for(4);
+    *query_c::in_query(query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(_db: &impl Needs) -> u32 {
+fn query_c<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     42
 }
 
@@ -51,21 +51,21 @@ fn multiple_threads_blocked_on_cancelled() {
     let token = db.cancellation_token();
 
     // Thread 1: Starts computing query_a -> query_b, will be cancelled
-    let t1 = std::thread::spawn(move || query_a(&db));
+    let t1 = std::thread::spawn(move || ask_cancellable!(&db, query_a));
 
     // Wait for t1 to start query_b
     db_signaler.wait_for(1);
 
     // Thread 2: Will block on query_a (which is blocked on query_b)
     db2.signal_on_will_block(2);
-    let t2 = std::thread::spawn(move || query_a(&db2));
+    let t2 = std::thread::spawn(move || ask_cancellable!(&db2, query_a));
 
     // Wait for t2 to block
     db_signaler.wait_for(2);
 
     // Thread 3: Also blocks on query_a
     db3.signal_on_will_block(3);
-    let t3 = std::thread::spawn(move || query_a(&db3));
+    let t3 = std::thread::spawn(move || ask_cancellable!(&db3, query_a));
 
     // Wait for t3 to block
     db_signaler.wait_for(3);
@@ -82,13 +82,21 @@ fn multiple_threads_blocked_on_cancelled() {
     let r3 = t3.join();
 
     // t1 should have been cancelled
-    let r1_cancelled = r1.unwrap_err().downcast::<salsa::Cancelled>().map(|c| *c);
+    let r1_cancelled = r1.unwrap();
     assert!(
-        matches!(r1_cancelled, Ok(Cancelled::Local)),
+        matches!(r1_cancelled, Err(Cancelled::Local)),
         "t1 should be locally cancelled, got: {r1_cancelled:?}"
     );
 
     // t2 and t3 should both succeed with the correct value
-    assert_eq!(r2.unwrap(), 42, "t2 should compute the correct result");
-    assert_eq!(r3.unwrap(), 42, "t3 should compute the correct result");
+    assert_eq!(
+        r2.unwrap().unwrap(),
+        42,
+        "t2 should compute the correct result"
+    );
+    assert_eq!(
+        r3.unwrap().unwrap(),
+        42,
+        "t3 should compute the correct result"
+    );
 }

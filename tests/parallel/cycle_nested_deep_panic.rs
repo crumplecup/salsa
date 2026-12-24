@@ -30,38 +30,38 @@ const MIN: CycleValue = CycleValue(0);
 const MAX: CycleValue = CycleValue(3);
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a(db: &impl Needs) -> CycleValue {
-    query_b(db)
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    *query_b::in_query(query)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b(db: &impl Needs) -> CycleValue {
-    let c_value = query_c(db);
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    let c_value = *query_c::in_query(query);
     CycleValue(c_value.0 + 1).min(MAX)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(db: &impl Needs) -> CycleValue {
-    let d_value = query_d(db);
+fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    let d_value = *query_d::in_query(query);
 
     if d_value > CycleValue(0) {
-        let e_value = query_e(db);
-        let b_value = query_b(db);
+        let e_value = *query_e::in_query(query);
+        let b_value = *query_b::in_query(query);
         CycleValue(d_value.0.max(e_value.0).max(b_value.0))
     } else {
-        let a_value = query_a(db);
+        let a_value = *query_a::in_query(query);
         CycleValue(d_value.0.max(a_value.0))
     }
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_d(db: &impl Needs) -> CycleValue {
-    query_b(db)
+fn query_d<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    *query_b::in_query(query)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_e(db: &impl Needs) -> CycleValue {
-    query_c(db)
+fn query_e<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    *query_c::in_query(query)
 }
 
 fn initial(
@@ -83,7 +83,7 @@ fn run() {
         let _span = tracing::debug_span!("t1", thread_id = ?thread::current().id()).entered();
         catch_unwind(|| {
             db_t1.wait_for(1);
-            query_a(&db_t1)
+            ask!(&db_t1, query_a)
         })
     });
     let t2 = thread::spawn(move || {
@@ -91,14 +91,14 @@ fn run() {
         catch_unwind(|| {
             db_t2.wait_for(1);
 
-            query_b(&db_t2)
+            ask!(&db_t2, query_b)
         })
     });
     let t3 = thread::spawn(move || {
         let _span = tracing::debug_span!("t3", thread_id = ?thread::current().id()).entered();
         catch_unwind(|| {
             db_t3.signal(2);
-            query_d(&db_t3)
+            ask!(&db_t3, query_d)
         })
     });
 
@@ -111,7 +111,7 @@ fn run() {
     assert_is_set_cycle_error(r_t3);
 
     // Pulling the cycle again at a later point should still result in a panic.
-    assert_is_set_cycle_error(catch_unwind(|| query_d(&db_t4)));
+    assert_is_set_cycle_error(catch_unwind(|| ask!(&db_t4, query_d)));
 }
 
 #[test_log::test]

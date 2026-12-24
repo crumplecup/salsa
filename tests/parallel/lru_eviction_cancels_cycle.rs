@@ -1,8 +1,6 @@
 // Shuttle doesn't like panics inside of its runtime.
 #![cfg(not(shuttle))]
 
-use std::panic::catch_unwind;
-
 use salsa::{Cancelled, Database};
 
 use crate::setup::KnobsDatabase;
@@ -31,18 +29,24 @@ struct Input {
 /// This uses `cycle_initial` which gives it `FallbackImmediate` cycle recovery strategy,
 /// meaning it goes through `execute_maybe_iterate` and has `PoisonProvisionalIfPanicking`.
 #[salsa::tracked(returns(copy), cycle_initial = cycle_initial)]
-fn cycle_query(db: &impl Needs, input: Input) -> u32 {
+fn cycle_query<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
     // Signal that we've started the cycle query
-    db.signal(1);
+    query.db().signal(1);
     // Wait for signal that the cancellation flag has been set
-    db.wait_for(2);
+    query.db().wait_for(2);
     // This fetch will check for cancellation and throw PendingWrite
-    inner_query(db, input)
+    *inner_query::in_query(query, input)
 }
 
 #[salsa::tracked(returns(copy))]
-fn inner_query(db: &impl Needs, input: Input) -> u32 {
-    input.value(db)
+fn inner_query<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    Input::value_in(query.slotted(input), query)
 }
 
 fn cycle_initial(
@@ -65,7 +69,7 @@ fn lru_eviction_recomputes_cycle_query() {
     let db_waiter = db.clone();
 
     // Create input before setting up signal handlers
-    let input = Input::new(&db, 42);
+    let input = make!(&db, Input, 42);
 
     // Set up: when cancellation flag is set, signal stage 2 so thread 1 can continue
     db.signal_on_did_cancel(2);
@@ -75,7 +79,7 @@ fn lru_eviction_recomputes_cycle_query() {
     drop(db);
 
     // Thread 1: Start a cycle query that will be interrupted
-    let t1 = thread::spawn(move || catch_unwind(|| cycle_query(&db_t1, input)));
+    let t1 = thread::spawn(move || ask_cancellable!(&db_t1, cycle_query, input));
 
     // Wait for thread 1 to enter the cycle query and signal stage 1
     db_waiter.wait_for(1);
@@ -98,19 +102,14 @@ fn lru_eviction_recomputes_cycle_query() {
     // Thread 1 should have been cancelled with PendingWrite
     let r1 = t1.join().unwrap();
     assert!(
-        r1.is_err(),
-        "Thread 1 should have panicked due to PendingWrite cancellation"
-    );
-    let err = r1.unwrap_err();
-    assert!(
-        err.downcast_ref::<Cancelled>().is_some(),
-        "Thread 1 should have been cancelled, got: {err:?}"
+        matches!(r1, Err(Cancelled::PendingWrite)),
+        "Thread 1 should have been cancelled by the pending write, got: {r1:?}"
     );
 
     // Thread 2 should complete successfully
     let db_after = t2.join().unwrap();
 
-    assert_eq!(cycle_query(&db_after, input), 42);
+    assert_eq!(ask!(&db_after, cycle_query, input), 42);
 }
 
 /// Test that local cancellation via CancellationToken does NOT poison
@@ -124,7 +123,7 @@ fn local_cancellation_does_not_poison_cycle_query() {
     let db_t1 = db.clone();
 
     // Create input before setting up signal handlers
-    let input = Input::new(&db, 42);
+    let input = make!(&db, Input, 42);
 
     // Get cancellation token for t1
     let token = db_t1.cancellation_token();
@@ -138,7 +137,7 @@ fn local_cancellation_does_not_poison_cycle_query() {
         let db = db_t1;
         move || {
             // This query has cycle recovery, so cancellation should be disabled
-            cycle_query(&db, input)
+            ask!(&db, cycle_query, input)
         }
     });
 
@@ -171,7 +170,7 @@ fn revision_bump_after_cancellation_recomputes_cycle_query() {
     let db_waiter = db.clone();
 
     // Create input before setting up signal handlers
-    let input = Input::new(&db, 42);
+    let input = make!(&db, Input, 42);
 
     // Set up: when cancellation flag is set, signal stage 2 so thread 1 can continue
     db.signal_on_did_cancel(2);
@@ -180,7 +179,7 @@ fn revision_bump_after_cancellation_recomputes_cycle_query() {
     drop(db);
 
     // Thread 1: Start a cycle query that will be interrupted
-    let t1 = thread::spawn(move || catch_unwind(|| cycle_query(&db_t1, input)));
+    let t1 = thread::spawn(move || ask_cancellable!(&db_t1, cycle_query, input));
 
     // Wait for thread 1 to enter the cycle query
     db_waiter.wait_for(1);
@@ -204,10 +203,10 @@ fn revision_bump_after_cancellation_recomputes_cycle_query() {
     // Thread 2 should complete
     let mut db_after = t2.join().unwrap();
 
-    assert_eq!(cycle_query(&db_after, input), 42);
+    assert_eq!(ask!(&db_after, cycle_query, input), 42);
 
     // Trigger a synthetic write to bump the revision
     db_after.synthetic_write(salsa::Durability::HIGH);
 
-    assert_eq!(cycle_query(&db_after, input), 42);
+    assert_eq!(ask!(&db_after, cycle_query, input), 42);
 }

@@ -32,49 +32,49 @@ const MAX: CycleValue = CycleValue(5);
 
 // Query A: First cycle head - will iterate multiple times
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a(db: &impl Needs) -> CycleValue {
-    let b = query_b(db);
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    let b = *query_b::in_query(query);
     CycleValue(b.0 + 1).min(MAX)
 }
 
 // Query B: Depends on C and D, creating complex dependencies
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b(db: &impl Needs) -> CycleValue {
-    let c = query_c(db);
-    let d = query_d(db);
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    let c = *query_c::in_query(query);
+    let d = *query_d::in_query(query);
     CycleValue(c.0.max(d.0) + 1).min(MAX)
 }
 
 // Query C: Creates a cycle back to A
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_c(db: &impl Needs) -> CycleValue {
-    let a = query_a(db);
+fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    let a = *query_a::in_query(query);
     // Also depends on E to create more complex cycle structure
-    let e = query_e(db);
+    let e = *query_e::in_query(query);
     CycleValue(a.0.max(e.0))
 }
 
 // Query D: Part of a separate cycle with E
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_d(db: &impl Needs) -> CycleValue {
-    let e = query_e(db);
+fn query_d<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    let e = *query_e::in_query(query);
     CycleValue(e.0 + 1).min(MAX)
 }
 
 // Query E: Depends back on D and F
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_e(db: &impl Needs) -> CycleValue {
-    let d = query_d(db);
-    let f = query_f(db);
+fn query_e<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    let d = *query_d::in_query(query);
+    let f = *query_f::in_query(query);
     CycleValue(d.0.max(f.0) + 1).min(MAX)
 }
 
 // Query F: Creates another cycle that might have different iteration count
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_f(db: &impl Needs) -> CycleValue {
+fn query_f<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
     // Create a cycle that depends on earlier queries
-    let b = query_b(db);
-    let e = query_e(db);
+    let b = *query_b::in_query(query);
+    let e = *query_e::in_query(query);
     CycleValue(b.0.max(e.0))
 }
 
@@ -98,25 +98,25 @@ fn test_iteration_mismatch() {
         // Thread 1: Starts with query_a - main cycle head
         let t1 = thread::spawn(move || {
             let _span = tracing::debug_span!("t1", thread_id = ?thread::current().id()).entered();
-            query_a(&db_t1)
+            ask!(&db_t1, query_a)
         });
 
         // Thread 2: Starts with query_d - separate cycle that will have different iteration
         let t2 = thread::spawn(move || {
             let _span = tracing::debug_span!("t2", thread_id = ?thread::current().id()).entered();
-            query_d(&db_t2)
+            ask!(&db_t2, query_d)
         });
 
         // Thread 3: Starts with query_f after others have started
         let t3 = thread::spawn(move || {
             let _span = tracing::debug_span!("t3", thread_id = ?thread::current().id()).entered();
-            query_f(&db_t3)
+            ask!(&db_t3, query_f)
         });
 
         // Thread 4: Queries b which depends on multiple cycles
         let t4 = thread::spawn(move || {
             let _span = tracing::debug_span!("t4", thread_id = ?thread::current().id()).entered();
-            query_b(&db_t4)
+            ask!(&db_t4, query_b)
         });
 
         let r_t1 = t1.join().unwrap();

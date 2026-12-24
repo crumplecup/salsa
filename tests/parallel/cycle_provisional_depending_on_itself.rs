@@ -38,25 +38,25 @@ const MIN: CycleValue = CycleValue(0);
 const MAX: CycleValue = CycleValue(1);
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_a(db: &impl Needs) -> CycleValue {
-    query_b(db)
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    *query_b::in_query(query)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_b(db: &impl Needs) -> CycleValue {
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
     // Wait for thread 2 to have entered `query_c`.
     tracing::debug!("Wait for signal 1 from thread 2");
-    db.wait_for(1);
+    query.db().wait_for(1);
 
     // Unblock query_c on thread 2
-    db.signal(2);
+    query.db().signal(2);
     tracing::debug!("Signal 2 for thread 2");
 
-    let c_value = query_c(db);
+    let c_value = *query_c::in_query(query);
 
     tracing::debug!("query_b: c = {:?}", c_value);
 
-    let a_value = query_a(db);
+    let a_value = *query_a::in_query(query);
 
     tracing::debug!("query_b: a = {:?}", a_value);
 
@@ -64,14 +64,14 @@ fn query_b(db: &impl Needs) -> CycleValue {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_c(db: &impl Needs) -> CycleValue {
+fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
     tracing::debug!("query_c: signaling thread1 to call c");
-    db.signal(1);
+    query.db().signal(1);
 
     tracing::debug!("query_c: waiting for signal");
     // Wait for thread 1 to acquire the lock on query_b
-    db.wait_for(1);
-    let b = query_b(db);
+    query.db().wait_for(1);
+    let b = *query_b::in_query(query);
     tracing::debug!("query_c: b = {:?}", b);
     b
 }
@@ -93,11 +93,11 @@ fn the_test() {
 
         let t1 = thread::spawn(move || {
             let _span = tracing::debug_span!("t1", thread_id = ?thread::current().id()).entered();
-            query_a(&db_t1)
+            ask!(&db_t1, query_a)
         });
         let t2 = thread::spawn(move || {
             let _span = tracing::debug_span!("t2", thread_id = ?thread::current().id()).entered();
-            query_c(&db_t2)
+            ask!(&db_t2, query_c)
         });
 
         let (r_t1, r_t2) = (t1.join().unwrap(), t2.join().unwrap());

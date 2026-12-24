@@ -1,3 +1,35 @@
+/// What a query gives, asked of a database that may be cancelled: the cancellation is the error. The keys are structs of the
+/// database, which the session admits.
+macro_rules! ask_cancellable {
+    ($db:expr, $query:ident $(, $key:expr)*) => {
+        salsa::with_session($db, |session| {
+            $query::in_session(session $(, session.adopt($key).unwrap())*)
+        })
+    };
+}
+
+/// What a query gives, asked of a database. A thread that is cancelled, or that blocked on a query that panicked, unwinds as the
+/// query does.
+macro_rules! ask {
+    ($db:expr, $query:ident $(, $key:expr)*) => {
+        match ask_cancellable!($db, $query $(, $key)*) {
+            Ok(value) => value,
+            Err(cancelled) => std::panic::resume_unwind(Box::new(cancelled)),
+        }
+    };
+}
+
+/// A new struct, as the database holds it.
+macro_rules! make {
+    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+        let db = &*$db;
+        salsa::with_session(db, |session| {
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
 mod setup;
 mod signal;
 

@@ -26,14 +26,14 @@ const MID: CycleValue = CycleValue(5);
 const MAX: CycleValue = CycleValue(10);
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_a(db: &impl Needs) -> CycleValue {
-    let b_value = query_b(db);
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    let b_value = *query_b::in_query(query);
 
     // When we reach the mid point, signal stage 1 (unblocking T2)
     // and then wait for T2 to signal stage 2.
     if b_value == MID {
-        db.signal(1);
-        db.wait_for(2);
+        query.db().signal(1);
+        query.db().wait_for(2);
     }
 
     b_value
@@ -48,19 +48,19 @@ fn cycle_initial(
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_b(db: &impl Needs) -> CycleValue {
-    let a_value = query_a(db);
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    let a_value = *query_a::in_query(query);
 
     CycleValue(a_value.0 + 1).min(MAX)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(db: &impl Needs) -> CycleValue {
+fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
     // Wait until T1 has reached MID then execute `query_b`.
     // This should block and (due to the configuration on our database) signal stage 2.
-    db.wait_for(1);
+    query.db().wait_for(1);
 
-    query_b(db)
+    *query_b::in_query(query)
 }
 
 #[test_log::test]
@@ -73,12 +73,12 @@ fn the_test() {
 
         let t1 = thread::spawn(move || {
             let _span = tracing::debug_span!("t1", thread_id = ?thread::current().id()).entered();
-            query_a(&db_t1)
+            ask!(&db_t1, query_a)
         });
         let t2 = thread::spawn(move || {
             let _span = tracing::debug_span!("t2", thread_id = ?thread::current().id()).entered();
 
-            query_c(&db_t2)
+            ask!(&db_t2, query_c)
         });
 
         let (r_t1, r_t2) = (t1.join().unwrap(), t2.join().unwrap());

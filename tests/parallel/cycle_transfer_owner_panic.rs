@@ -46,10 +46,13 @@ impl PartialEq for Value {
 }
 
 #[salsa::tracked(returns(clone), cycle_initial = initial_owner)]
-fn owner(db: &impl Needs, input: Input) -> Value {
+fn owner<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> Value {
     Value {
-        epoch: input.epoch(db),
-        value: participant(db, input),
+        epoch: Input::epoch_in(query.slotted(input), query),
+        value: *participant::in_query(query, input),
     }
 }
 
@@ -59,28 +62,36 @@ fn initial_owner(
     _last_provisional_value: Option<&Value>,
     input: Input,
 ) -> Value {
-    Value {
-        epoch: input.epoch(db),
-        value: 0,
-    }
+    let epoch = salsa::with_query(db, |query| {
+        Input::epoch_in(query.slotted(query.adopt(input).unwrap()), query)
+    })
+    .unwrap();
+    Value { epoch, value: 0 }
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
-fn participant(db: &impl Needs, input: Input) -> u32 {
-    if input.epoch(db) == 1 {
-        db.signal(1);
-        db.wait_for(2);
+fn participant<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let slot = query.slotted(input);
+    if Input::epoch_in(slot, query) == 1 {
+        query.db().signal(1);
+        query.db().wait_for(2);
     }
-    let mut value = owner(db, input).value;
-    if input.nested(db) {
-        value = value.max(inner(db, input));
+    let mut value = owner::in_query(query, input).value;
+    if Input::nested_in(slot, query) {
+        value = value.max(*inner::in_query(query, input));
     }
     (value + 1).min(3)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
-fn inner(db: &impl Needs, input: Input) -> u32 {
-    participant(db, input)
+fn inner<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    *participant::in_query(query, input)
 }
 
 // Regression test for panic propagation when two threads evaluate mutually
@@ -108,8 +119,8 @@ fn nested_transfer_wait_propagates_panic_after_convergence() {
 
 fn check_transfer_wait_propagates_panic(nested: bool) {
     let mut db = Knobs::default();
-    let input = Input::new(&db, 0, nested);
-    assert_eq!(owner(&db, input).value, 3);
+    let input = make!(&db, Input, 0, nested);
+    assert_eq!(ask!(&db, owner, input).value, 3);
 
     input.set_epoch(&mut db).to(1);
     let db_waiter = db.clone();
@@ -118,9 +129,9 @@ fn check_transfer_wait_propagates_panic(nested: bool) {
 
     // Start the participant first, then make the owner block on it. The
     // participant closes the cycle and transfers its claim to the owner.
-    let waiter = thread::spawn(move || participant(&db_waiter, input));
+    let waiter = thread::spawn(move || ask!(&db_waiter, participant, input));
     db.wait_for(1);
-    let owner = thread::spawn(move || owner(&db_owner, input));
+    let owner = thread::spawn(move || ask!(&db_owner, owner, input));
 
     let owner_result = owner.join();
     let waiter_result = waiter.join();

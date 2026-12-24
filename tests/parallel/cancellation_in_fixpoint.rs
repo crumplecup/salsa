@@ -33,25 +33,36 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy), cycle_fn = cycle_fn, cycle_initial = cycle_initial)]
-fn cycle_a(db: &impl Needs, input: Input) -> u32 {
-    let value = cycle_b(db, input);
+fn cycle_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let value = *cycle_b::in_query(query, input);
 
-    db.signal(1);
-    db.wait_for(2);
-    cancellation_point(db, input);
+    query.db().signal(1);
+    query.db().wait_for(2);
+    cancellation_point::in_query(query, input);
 
     value
 }
 
 #[salsa::tracked(returns(copy), cycle_fn = cycle_fn, cycle_initial = cycle_initial)]
-fn cycle_b(db: &impl Needs, input: Input) -> u32 {
-    let value = cycle_a(db, input);
-    value.saturating_add(1).min(input.value(db))
+fn cycle_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let value = *cycle_a::in_query(query, input);
+    value
+        .saturating_add(1)
+        .min(Input::value_in(query.slotted(input), query))
 }
 
 #[salsa::tracked]
-fn cancellation_point(db: &impl Needs, input: Input) {
-    input.value(db);
+fn cancellation_point<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) {
+    Input::value_in(query.slotted(input), query);
 }
 
 fn cycle_initial(
@@ -79,12 +90,12 @@ fn same_revision_cancellation_leaves_fixpoint_cycle_reusable() {
     let db_writer = db.clone();
     let db_t1 = db.clone();
     let db_waiter = db.clone();
-    let input = Input::new(&db, 3);
+    let input = make!(&db, Input, 3);
 
     db.signal_on_did_cancel(2);
     drop(db);
 
-    let t1 = thread::spawn(move || Cancelled::catch(|| cycle_a(&db_t1, input)));
+    let t1 = thread::spawn(move || ask_cancellable!(&db_t1, cycle_a, input));
 
     db_waiter.wait_for(1);
     drop(db_waiter);
@@ -101,5 +112,5 @@ fn same_revision_cancellation_leaves_fixpoint_cycle_reusable() {
 
     let db_after = t2.join().unwrap();
 
-    assert_eq!(cycle_a(&db_after, input), 3);
+    assert_eq!(ask!(&db_after, cycle_a, input), 3);
 }

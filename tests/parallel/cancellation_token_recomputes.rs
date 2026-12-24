@@ -16,19 +16,19 @@ crate::setup::knobs!(jars(query_a, query_b, query_c));
 impl Needs for Knobs {}
 
 #[salsa::tracked(returns(copy))]
-fn query_a(db: &impl Needs) -> u32 {
-    query_b(db)
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    *query_b::in_query(query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b(db: &impl Needs) -> u32 {
-    db.signal(1);
-    db.wait_for(3);
-    query_c(db)
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().signal(1);
+    query.db().wait_for(3);
+    *query_c::in_query(query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(_db: &impl Needs) -> u32 {
+fn query_c<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     1
 }
 
@@ -39,15 +39,15 @@ fn execute() {
     let db_signaler = db.clone();
     let token = db.cancellation_token();
 
-    let t1 = std::thread::spawn(move || query_a(&db));
+    let t1 = std::thread::spawn(move || ask_cancellable!(&db, query_a));
     db_signaler.wait_for(1);
     db2.signal_on_will_block(2);
-    let t2 = std::thread::spawn(move || query_a(&db2));
+    let t2 = std::thread::spawn(move || ask_cancellable!(&db2, query_a));
     db_signaler.wait_for(2);
     token.cancel();
     db_signaler.signal(3);
     let (r1, r2) = (t1.join(), t2.join());
-    let r1 = *r1.unwrap_err().downcast::<salsa::Cancelled>().unwrap();
-    assert!(matches!(r1, Cancelled::Local), "{r1:?}");
-    assert_eq!(r2.unwrap(), 1);
+    let r1 = r1.unwrap();
+    assert!(matches!(r1, Err(Cancelled::Local)), "{r1:?}");
+    assert_eq!(r2.unwrap().unwrap(), 1);
 }

@@ -11,17 +11,17 @@ crate::setup::knobs!(jars(query_a, query_b));
 impl Needs for Knobs {}
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=initial)]
-fn query_a(db: &impl Needs) -> u32 {
-    db.signal(1);
-    db.wait_for(2);
-    query_b(db)
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().signal(1);
+    query.db().wait_for(2);
+    *query_b::in_query(query)
 }
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=initial)]
-fn query_b(db: &impl Needs) -> u32 {
-    db.wait_for(1);
-    db.signal(2);
-    query_a(db) + 1
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().wait_for(1);
+    query.db().signal(2);
+    *query_a::in_query(query) + 1
 }
 
 fn cycle_fn(
@@ -42,10 +42,10 @@ fn execute() {
     let db = Knobs::default();
 
     let db_t1 = db.clone();
-    let t1 = std::thread::spawn(move || query_a(&db_t1));
+    let t1 = std::thread::spawn(move || ask!(&db_t1, query_a));
 
     let db_t2 = db.clone();
-    let t2 = std::thread::spawn(move || query_b(&db_t2));
+    let t2 = std::thread::spawn(move || ask!(&db_t2, query_b));
 
     // The main thing here is that we don't deadlock.
     let (r1, r2) = (t1.join(), t2.join());
