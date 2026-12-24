@@ -7,6 +7,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Cell>
     + salsa::Has<double>
     + salsa::Has<many_doubles>
@@ -42,107 +43,136 @@ struct Cell {
     value: u32,
 }
 
+/// A new cell, as the database holds it.
+fn cell(db: &TestDb, value: u32) -> Cell {
+    salsa::with_session(db, |session| {
+        session.detach(Cell::new_in(session, value).key()).to_db(db)
+    })
+    .unwrap()
+}
+
 #[salsa::tracked(returns(copy))]
-fn double(db: &impl Needs, cell: Cell) -> u32 {
+fn double<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
     DOUBLED.fetch_add(1, Ordering::SeqCst);
-    *cell.value(db) * 2
+    *Cell::value_in(query.slotted(cell), query) * 2
 }
 
 /// Reads `double` once, and uses what it read a thousand times.
 #[salsa::tracked(returns(copy))]
-fn many_doubles(db: &impl Needs, cell: Cell) -> u32 {
-    salsa::with_query(db, |query| {
-        let key = query.adopt(cell).unwrap();
-        let doubled = double::in_query(query, key);
-        (0..1000).map(|_| *doubled).sum()
-    })
-    .unwrap()
+fn many_doubles<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    let doubled = double::in_query(query, cell);
+    (0..1000).map(|_| *doubled).sum()
+}
+
+/// What a query that is keyed on a cell gives for it.
+macro_rules! ask {
+    ($db:expr, $query:ident, $cell:expr) => {{
+        let cell = $cell;
+        salsa::with_session($db, |session| {
+            $query::in_session(session, session.adopt(cell).unwrap())
+        })
+        .unwrap()
+    }};
 }
 
 #[test]
 fn a_value_that_a_query_read_is_used_without_being_read_again() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 4);
-    assert_eq!(many_doubles(&db, cell), 8 * 1000);
+    let cell = cell(&db, 4);
+    assert_eq!(ask!(&db, many_doubles, cell), 8 * 1000);
     assert_eq!(DOUBLED.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn a_query_depends_on_a_value_that_it_read_and_held() {
     let mut db = TestDb::default();
-    let cell = Cell::new(&db, 4);
-    assert_eq!(many_doubles(&db, cell), 8_000);
+    let cell = cell(&db, 4);
+    assert_eq!(ask!(&db, many_doubles, cell), 8_000);
 
     // The dependency was recorded, so a change runs it again: a value that it had held without reading
     // would leave this at what it was.
     cell.set_value(&mut db).to(5);
-    assert_eq!(many_doubles(&db, cell), 10_000);
+    assert_eq!(ask!(&db, many_doubles, cell), 10_000);
 }
 
-// A tracked method is defined inside its own body, where nothing outside can name it: it gives out a value that is it.
+// A tracked method is a query like any other, named by its type and the method.
 
 static TRIPLED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked]
 impl Cell {
     #[salsa::tracked(returns(copy))]
-    fn tripled(self, db: &impl Needs) -> u32 {
+    fn tripled<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, Cell>,
+    ) -> u32 {
         TRIPLED.fetch_add(1, Ordering::SeqCst);
-        *self.value(db) * 3
+        *Cell::value_in(query.slotted(this), query) * 3
     }
 
     /// An associated function of one salsa struct is keyed as a method of it is.
     #[salsa::tracked(returns(copy))]
-    fn quadrupled(db: &impl Needs, this: Cell) -> u32 {
-        *this.value(db) * 4
+    fn quadrupled<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, Cell>,
+    ) -> u32 {
+        *Cell::value_in(query.slotted(this), query) * 4
     }
 
     /// More than one input is interned, so it is called and not read by key.
     #[salsa::tracked(returns(copy))]
-    fn scaled(self, db: &impl Needs, by: u32) -> u32 {
-        *self.value(db) * by
+    fn scaled<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, Cell>,
+        by: u32,
+    ) -> u32 {
+        *Cell::value_in(query.slotted(this), query) * by
     }
 }
 
-/// Reads the method once through what it gives out, and holds what it read.
+/// Reads the methods once, and holds what it read.
 #[salsa::tracked(returns(copy))]
-fn many_triples(db: &impl Needs, cell: Cell) -> u32 {
-    use salsa::plumbing::KeyedFn;
-    salsa::with_query(db, |query| {
-        let key = query.adopt(cell).unwrap();
-        let tripled = Cell_tripled::handle().read(query, key);
-        let quadrupled = Cell_quadrupled::handle().read(query, key);
-        (0..100).map(|_| *tripled + *quadrupled).sum()
-    })
-    .unwrap()
+fn many_triples<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    let tripled = Cell_tripled::in_query(query, cell);
+    let quadrupled = Cell_quadrupled::in_query(query, cell);
+    (0..100).map(|_| *tripled + *quadrupled).sum()
 }
 
 #[test]
-fn a_tracked_method_is_read_through_what_it_gives_out_and_held() {
+fn a_tracked_method_is_read_and_held() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 2);
-    assert_eq!(many_triples(&db, cell), 100 * (6 + 8));
+    let cell = cell(&db, 2);
+    assert_eq!(ask!(&db, many_triples, cell), 100 * (6 + 8));
     assert_eq!(TRIPLED.load(Ordering::SeqCst), 1);
 }
 
 #[test]
-fn a_query_depends_on_a_method_it_read_through_what_it_gives_out() {
+fn a_query_depends_on_a_method_it_read() {
     let mut db = TestDb::default();
-    let cell = Cell::new(&db, 2);
-    assert_eq!(many_triples(&db, cell), 1400);
+    let cell = cell(&db, 2);
+    assert_eq!(ask!(&db, many_triples, cell), 1400);
 
     cell.set_value(&mut db).to(3);
-    assert_eq!(many_triples(&db, cell), 100 * (9 + 12));
+    assert_eq!(ask!(&db, many_triples, cell), 100 * (9 + 12));
 }
 
 #[test]
-fn what_a_method_gives_out_calls_it_as_the_method_is_called() {
-    use salsa::plumbing::TrackedFn;
+fn a_method_is_called_with_all_its_keys() {
     let db = TestDb::default();
-    let dyn_db = &db;
-    let cell = Cell::new(&db, 5);
-
-    assert_eq!(Cell_scaled::handle().call(dyn_db, (cell, 7)), 35);
-    assert_eq!(cell.scaled(dyn_db, 7), 35);
-    assert_eq!(Cell_tripled::handle().call(dyn_db, (cell,)), 15);
+    let cell = cell(&db, 5);
+    salsa::with_session(&db, |session| {
+        let key = session.adopt(cell).unwrap();
+        assert_eq!(Cell_scaled::in_session(session, key, 7), 35);
+        assert_eq!(Cell_tripled::in_session(session, key), 15);
+    })
+    .unwrap();
 }

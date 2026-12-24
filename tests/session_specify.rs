@@ -37,54 +37,79 @@ struct MyTracked<'db> {
 
 /// Makes the struct in a query and specifies `extra` of it, in the one way that needs no look.
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        let made = MyTracked::new_in(query, input.field(db) * 2);
-        if input.field(db) != 0 {
-            extra::specify_in(query, made, 2222);
-        }
-        query.detach(made.key())
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> Detached<MyTracked<'static>, TestDb> {
+    let field = MyInput::field_in(query.slotted(input), query);
+    let made = MyTracked::new_in(query, field * 2);
+    if field != 0 {
+        extra::specify_in(query, made, 2222);
+    }
+    query.detach(made.key())
+}
+
+#[salsa::tracked(returns(copy), specify)]
+fn extra<'db, 'b>(
+    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _input: salsa::Branded<'db, 'b, MyTracked<'db>>,
+) -> u32 {
+    0
+}
+
+/// A new input, as the database holds it.
+fn input(db: &TestDb, field: u32) -> MyInput {
+    salsa::with_session(db, |session| {
+        session
+            .detach(MyInput::new_in(session, field).key())
+            .to_db(db)
     })
     .unwrap()
 }
 
-#[salsa::tracked(returns(copy), specify)]
-fn extra<'db>(_db: &'db impl Needs, _input: MyTracked<'db>) -> u32 {
-    0
+/// What `tracked_fn` makes for the input.
+fn made(db: &TestDb, input: MyInput) -> Detached<MyTracked<'static>, TestDb> {
+    salsa::with_session(db, |session| {
+        tracked_fn::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap()
+}
+
+/// The field of what `tracked_fn` made, and what `extra` gives for it.
+fn field_and_extra(db: &TestDb, tracked: Detached<MyTracked<'static>, TestDb>) -> (u32, u32) {
+    salsa::with_session(db, |session| {
+        let key = session.attach::<MyTracked<'static>>(tracked).unwrap();
+        (
+            MyTracked::field_in(session.slotted(key), session),
+            extra::in_session(session, key),
+        )
+    })
+    .unwrap()
 }
 
 #[test]
 fn a_struct_the_query_made_is_specified_with_its_proof() {
     let db = TestDb::default();
-    let input = MyInput::new(&db, 22);
-    let tracked = tracked_fn(&db, input).to_db(&db);
-    assert_eq!(tracked.field(&db), 44);
-    assert_eq!(extra(&db, tracked), 2222);
+    let input = input(&db, 22);
+    assert_eq!(field_and_extra(&db, made(&db, input)), (44, 2222));
 }
 
 #[test]
 fn a_struct_that_is_not_specified_has_the_function_to_run() {
     let db = TestDb::default();
-    let input = MyInput::new(&db, 0);
-    let tracked = tracked_fn(&db, input).to_db(&db);
-    assert_eq!(tracked.field(&db), 0);
-    assert_eq!(extra(&db, tracked), 0);
+    let input = input(&db, 0);
+    assert_eq!(field_and_extra(&db, made(&db, input)), (0, 0));
 }
 
 #[test]
 fn a_specified_value_follows_the_input_across_revisions() {
     let mut db = TestDb::default();
-    let input = MyInput::new(&db, 5);
-    let first = tracked_fn(&db, input).to_db(&db);
-    assert_eq!(extra(&db, first), 2222);
+    let input = input(&db, 5);
+    assert_eq!(field_and_extra(&db, made(&db, input)).1, 2222);
 
     input.set_field(&mut db).to(0);
-    let second = tracked_fn(&db, input).to_db(&db);
-    assert_eq!(second.field(&db), 0);
-    assert_eq!(extra(&db, second), 0);
+    assert_eq!(field_and_extra(&db, made(&db, input)), (0, 0));
 
     input.set_field(&mut db).to(9);
-    let third = tracked_fn(&db, input).to_db(&db);
-    assert_eq!(third.field(&db), 18);
-    assert_eq!(extra(&db, third), 2222);
+    assert_eq!(field_and_extra(&db, made(&db, input)), (18, 2222));
 }
