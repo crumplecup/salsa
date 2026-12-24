@@ -23,13 +23,27 @@ struct Cell {
 }
 
 #[salsa::tracked]
-fn inner(db: &impl Needs, cell: Cell) -> u32 {
-    cell.value(db) + 1
+fn inner<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    *Cell::value_in(query.slotted(cell), query) + 1
 }
 
 #[salsa::tracked]
-fn outer(db: &impl Needs, cell: Cell) -> u32 {
-    inner(db, cell) + 1
+fn outer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    *inner::in_query(query, cell) + 1
+}
+
+/// A new cell, as the database holds it.
+fn new_cell(db: &TestDb, value: u32) -> Cell {
+    salsa::with_session(db, |session| {
+        session.detach(Cell::new_in(session, value).key()).to_db(db)
+    })
+    .unwrap()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -89,7 +103,10 @@ fn said_by_running(db: &TestDb, cell: Cell) -> Vec<Said> {
     let executions = Executions::default();
     let subscriber = tracing_subscriber::registry().with(executions.clone());
     tracing::subscriber::with_default(subscriber, || {
-        outer(db, cell);
+        salsa::with_session(db, |session| {
+            outer::in_session(session, session.adopt(cell).unwrap());
+        })
+        .unwrap();
     });
     executions.0.lock().unwrap().clone()
 }
@@ -97,7 +114,7 @@ fn said_by_running(db: &TestDb, cell: Cell) -> Vec<Said> {
 #[test]
 fn a_query_says_who_asked_for_it_and_what_it_started() {
     let mut db = TestDb::default();
-    let cell = Cell::new(&db, 1);
+    let cell = new_cell(&db, 1);
 
     let said = said_by_running(&db, cell);
     // The one that was started says it first, as it is the first to end.
@@ -145,8 +162,8 @@ fn a_query_says_who_asked_for_it_and_what_it_started() {
 fn the_totals_of_a_thread_are_its_own_after_each_query() {
     let db = TestDb::default();
     // Two separate asks that each run a query add nothing to each other.
-    let first = said_by_running(&db, Cell::new(&db, 10));
-    let second = said_by_running(&db, Cell::new(&db, 20));
+    let first = said_by_running(&db, new_cell(&db, 10));
+    let second = said_by_running(&db, new_cell(&db, 20));
     assert_eq!(first.len(), 2);
     assert_eq!(second.len(), 2);
     assert_eq!(first[1].children_run, second[1].children_run);

@@ -244,7 +244,7 @@ fn tracked_helpers_forward_the_boundary_caller_before_boxing_and_mapping() {
     let fixture = Fixture::new();
     fixture.mode(Mode::Io);
     let direct_line = line!() + 1;
-    let direct = SpillError::catch(AssertUnwindSafe(|| memo(&fixture.db))).unwrap_err();
+    let direct = SpillError::catch(AssertUnwindSafe(|| memo_of(&fixture.db))).unwrap_err();
     let helper_line = line!() + 1;
     let forwarded = helper(&fixture.db).unwrap_err();
     let (bounded, bounded_line) = untracked(&fixture.db);

@@ -10,7 +10,11 @@
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
-    salsa::Database + salsa::Has<Source> + salsa::Has<Cell<'static>> + salsa::Has<cells>
+    salsa::Database
+    + salsa::Identity<Is = Db>
+    + salsa::Has<Source>
+    + salsa::Has<Cell<'static>>
+    + salsa::Has<cells>
 {
 }
 
@@ -45,19 +49,24 @@ struct Db {
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref))]
-fn cells(db: &impl Needs) -> Vec<salsa::Detached<Cell<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            let source = Source::get(db).value(db);
-            (0..STRUCTS)
-                .map(|name| Cell::new(db, name, if name == CHANGING { source } else { 0 }))
-                .collect::<Vec<_>>()
-        }
-        .into_iter()
-        .map(|made| query.detach(query.adopt(made).unwrap()))
+fn cells<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Cell<'static>, Db>> {
+    let source = Source::value_in(Source::get_in(query).unwrap(), query);
+    (0..STRUCTS)
+        .map(|name| {
+            let size = if name == CHANGING { source } else { 0 };
+            query.detach(Cell::new_in(query, name, size).slotted().key())
+        })
         .collect()
+}
+
+/// Asks for the cells, in a session of the database.
+fn ask_cells(db: &Db) {
+    salsa::with_session(db, |session| {
+        cells::in_session(session);
     })
-    .unwrap()
+    .unwrap();
 }
 
 /// The entries of a map in the order they were written: what a chunk is cut from.
@@ -141,8 +150,11 @@ fn plan_of(entries: &Ordered) -> Vec<salsa::PlannedChunk> {
 #[test]
 fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encoded_again() {
     let db = Db::default();
-    Source::new(&db, 1);
-    cells(&db);
+    salsa::with_session(&db, |session| {
+        Source::new_in(session, 1);
+    })
+    .unwrap();
+    ask_cells(&db);
     let first = save(db);
     let (segment, text) = first
         .segments
@@ -159,8 +171,14 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
 
     // Restored, and one struct changed: the source it reads is written, and what makes the structs runs again.
     let mut restored = restore(&first);
-    Source::get(&restored).set_value(&mut restored).to(2);
-    cells(&restored);
+    let source = salsa::with_session(&restored, |session| {
+        session
+            .detach(Source::get_in(session).unwrap().key())
+            .to_db(&restored)
+    })
+    .unwrap();
+    source.set_value(&mut restored).to(2);
+    ask_cells(&restored);
     salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan.clone())]);
     let second = save(restored);
     let (_, text) = second

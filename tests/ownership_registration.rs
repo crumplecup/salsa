@@ -15,8 +15,11 @@ struct Source {
 }
 
 #[salsa::tracked]
-fn doubled(db: &impl Needs, source: Source) -> u8 {
-    source.value(db) * 2
+fn doubled<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    source: salsa::Branded<'db, 'b, Source>,
+) -> u8 {
+    *Source::value_in(query.slotted(source), query) * 2
 }
 
 #[salsa::db(jars(Source, doubled))]

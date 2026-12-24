@@ -20,14 +20,25 @@ impl Needs for MyDbImpl {}
 fn low_durability_cycle_enter_from_different_head() {
     let mut db = MyDbImpl::default();
     // Start with 0, the same as returned by cycle initial
-    let input = Input::builder(0).new(&db);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(Input::builder(0).new_in(session).key())
+            .to_db(&db)
+    })
+    .unwrap();
     db.input = Some(input);
 
-    assert_eq!(query_a(&db), 0); // Prime the Db
+    assert_eq!(
+        salsa::with_session(&db, |session| query_a::in_session(session)).unwrap(),
+        0
+    ); // Prime the Db
 
     input.set_value(&mut db).to(10);
 
-    assert_eq!(query_b(&db), 10);
+    assert_eq!(
+        salsa::with_session(&db, |session| query_b::in_session(session)).unwrap(),
+        10
+    );
 }
 
 #[salsa::input]

@@ -179,17 +179,16 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     #[salsa::tracked]
     impl<'db> ClassLiteral<'db> {
         #[salsa::tracked(returns(copy))]
-        fn context(self, db: &'db impl LocalNeeds) -> u32 {
-            salsa::with_query(db, |query| {
-                let this = query.slotted(query.adopt(self).unwrap());
-                let scope = ClassLiteral::scope_in(this, query);
-                // Access a field on `scope` that changed in the new revision.
-                Scope::field_in(
-                    query.slotted(query.attach::<Scope<'static>>(scope).unwrap()),
-                    query,
-                )
-            })
-            .unwrap()
+        fn context<'db, 'b>(
+            query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+            this: salsa::Branded<'db, 'b, Self>,
+        ) -> u32 {
+            let scope = ClassLiteral::scope_in(query.slotted(this), query);
+            // Access a field on `scope` that changed in the new revision.
+            Scope::field_in(
+                query.slotted(query.attach::<Scope<'static>>(scope).unwrap()),
+                query,
+            )
         }
     }
 
@@ -259,7 +258,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
 
         if let Some(value) = value {
             let class = query.attach::<ClassLiteral<'static>>(value).unwrap();
-            salsa::plumbing::KeyedFn::read(&ClassLiteral_context::handle(), query, class);
+            ClassLiteral_context::in_query(query, class);
             Some(value)
         } else {
             None

@@ -66,5 +66,9 @@ fn execute() {
     let tracked2 = run(&db, input2);
 
     // this should not panic
-    tracked2.to_db(&db).field(&db);
+    salsa::with_session(&db, |session| {
+        let tracked2 = session.attach::<MyTracked<'static>>(tracked2).unwrap();
+        MyTracked::field_in(session.slotted(tracked2), session);
+    })
+    .unwrap();
 }

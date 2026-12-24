@@ -88,8 +88,11 @@ fn db_field_branch_can_trip_backdate_assertion() {
     let mut db = ExtraFieldDatabase::default();
     db.set_extra(0);
 
-    let a = MyInput::new(&db, 0);
-    let b = MyInput::new(&db, 0);
+    let [a, b] = salsa::with_session(&db, |session| {
+        [0, 0].map(|field| session.detach(MyInput::new_in(session, field).key()))
+    })
+    .unwrap()
+    .map(|input| input.to_db(&db));
 
     // R1: depends on `a`, returns 0
     assert_eq!(branch(&db, a, b), 0);

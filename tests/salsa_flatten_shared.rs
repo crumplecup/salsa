@@ -33,18 +33,27 @@ impl Database for Db {}
 
 /// Not persisted: both persisted queries read the cell through it.
 #[salsa::tracked(returns(copy))]
-fn reads(db: &impl Needs, cell: Cell) -> usize {
-    cell.value(db)
+fn reads<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    Cell::value_in(query.slotted(cell), query)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn first(db: &impl Needs, cell: Cell) -> usize {
-    reads(db, cell) + 1
+fn first<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    *reads::in_query(query, cell) + 1
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn second(db: &impl Needs, cell: Cell) -> usize {
-    reads(db, cell) + 2
+fn second<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    *reads::in_query(query, cell) + 2
 }
 
 const CELLS: u64 = 50;
@@ -103,11 +112,14 @@ fn ingredients_that_read_the_same_query_walk_it_once_between_them() {
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let mut db = Db::default();
-    for value in 0..CELLS {
-        let cell = Cell::new(&db, value as usize);
-        first(&db, cell);
-        second(&db, cell);
-    }
+    salsa::with_session(&db, |session| {
+        for value in 0..CELLS {
+            let cell = Cell::new_in(session, value as usize).key();
+            first::in_session(session, cell);
+            second::in_session(session, cell);
+        }
+    })
+    .unwrap();
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).expect("serializing");
 
     let all = walks.0.lock().expect("walks");

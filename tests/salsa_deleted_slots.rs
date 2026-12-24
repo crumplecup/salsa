@@ -10,7 +10,11 @@
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
-    salsa::Database + salsa::Has<Source> + salsa::Has<Module<'static>> + salsa::Has<modules>
+    salsa::Database
+    + salsa::Identity<Is = Db>
+    + salsa::Has<Source>
+    + salsa::Has<Module<'static>>
+    + salsa::Has<modules>
 {
 }
 
@@ -38,37 +42,44 @@ impl Database for Db {}
 
 /// Not saved. Makes the modules the source says: the second of four is not made when the source is 2.
 #[salsa::tracked(returns(ref))]
-fn modules(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            let names: &[usize] = if Source::get(db).value(db) == 2 {
-                &[0, 2, 3]
-            } else {
-                &[0, 1, 2, 3]
-            };
-            names
-                .iter()
-                .map(|name| Module::new(db, *name))
-                .collect::<Vec<_>>()
-        }
-        .into_iter()
-        .map(|made| query.detach(query.adopt(made).unwrap()))
+fn modules<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Module<'static>, Db>> {
+    let names: &[usize] = if Source::value_in(Source::get_in(query).unwrap(), query) == 2 {
+        &[0, 2, 3]
+    } else {
+        &[0, 1, 2, 3]
+    };
+    names
+        .iter()
+        .map(|name| query.detach(Module::new_in(query, *name).slotted().key()))
         .collect()
+}
+
+fn ids(db: &Db) -> Vec<u64> {
+    salsa::with_session(db, |session| {
+        modules::in_session(session)
+            .iter()
+            .map(|module| module.id().as_bits())
+            .collect()
     })
     .unwrap()
 }
 
-fn ids(db: &Db) -> Vec<u64> {
-    modules(db)
-        .iter()
-        .map(|module| module.id().as_bits())
-        .collect()
+/// A new source, as the database holds it.
+fn new_source(db: &Db, value: usize) -> Source {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Source::new_in(session, value).key())
+            .to_db(db)
+    })
+    .unwrap()
 }
 
 /// The ids `modules` gives in a database whose source goes through `values`, and in one restored from it.
 fn saved_and_restored(values: &[usize]) -> (Vec<u64>, Vec<u64>) {
     let mut db = Db::default();
-    let source = Source::new(&db, values[0]);
+    let source = new_source(&db, values[0]);
     ids(&db);
     for value in &values[1..] {
         source.set_value(&mut db).to(*value);
@@ -108,7 +119,7 @@ fn a_database_saved_with_a_reused_slot_is_restored_with_the_ids_it_had() {
 fn the_live_structs_of_a_database_are_listed_with_the_ids_they_have() {
     // The module `1` is deleted and made again with the next generation: the list says that id and not the slot's.
     let mut db = Db::default();
-    let source = Source::new(&db, 1);
+    let source = new_source(&db, 1);
     ids(&db);
     for value in [2, 1] {
         source.set_value(&mut db).to(value);

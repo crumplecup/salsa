@@ -32,13 +32,19 @@ impl Database for Db {}
 
 /// Not persisted: what the persisted query reads goes through it.
 #[salsa::tracked(returns(copy))]
-fn reads(db: &impl Needs, cell: Cell) -> usize {
-    cell.value(db)
+fn reads<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    Cell::value_in(query.slotted(cell), query)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn total(db: &impl Needs, cell: Cell) -> usize {
-    reads(db, cell) + 1
+fn total<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    *reads::in_query(query, cell) + 1
 }
 
 /// Enough cells that the highest edge needs ten words of 64 bits.
@@ -108,10 +114,12 @@ fn a_save_says_what_its_flattening_holds() {
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let mut db = Db::default();
-    for value in 0..CELLS {
-        let cell = Cell::new(&db, value as usize);
-        total(&db, cell);
-    }
+    salsa::with_session(&db, |session| {
+        for value in 0..CELLS {
+            total::in_session(session, Cell::new_in(session, value as usize).key());
+        }
+    })
+    .unwrap();
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).expect("serializing");
 
     let reports = reports.0.lock().expect("reports");

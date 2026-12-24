@@ -42,16 +42,20 @@ fn query_tracked<'db, 'b>(
     query.detach(Tracked::new_in(query, format!("{value}")).slotted().key())
 }
 
-/// A query with a tracked struct among several arguments stays in the `db` form: a tracked struct can be gone when a key that names it is
-/// run again, which `Query::reopen` does not take (it is for the kinds that are never reclaimed).
+/// A query with a tracked struct among several arguments takes the struct as the handle that was kept: a tracked struct can be gone
+/// when a key that names it is run again, so it is attached where the query runs, which checks that it is there.
 #[salsa::tracked(returns(clone))]
-fn join(
-    db: &impl Needs,
+fn join<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Detached<Tracked<'static>, TestDb>,
     with: String,
 ) -> String {
-    let tracked = tracked.to_db(db);
-    format!("{}{}", tracked.value(db), with)
+    let tracked = query.attach::<Tracked<'static>>(tracked).unwrap();
+    format!(
+        "{}{}",
+        Tracked::value_in(query.slotted(tracked), query),
+        with
+    )
 }
 
 #[test]

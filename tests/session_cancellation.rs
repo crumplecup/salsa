@@ -23,14 +23,25 @@ struct Cell {
 }
 
 #[salsa::tracked(returns(copy))]
-fn double(db: &impl Needs, cell: Cell) -> u32 {
-    cell.value(db) * 2
+fn double<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    Cell::value_in(query.slotted(cell), query) * 2
+}
+
+/// A new cell, as the database holds it.
+fn new_cell(db: &TestDb, value: u32) -> Cell {
+    salsa::with_session(db, |session| {
+        session.detach(Cell::new_in(session, value).key()).to_db(db)
+    })
+    .unwrap()
 }
 
 /// A database whose handle was asked to cancel, so that the next query it runs unwinds.
 fn cancelled_db() -> (TestDb, Cell) {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 4);
+    let cell = new_cell(&db, 4);
     db.cancellation_token().cancel();
     (db, cell)
 }
@@ -38,7 +49,7 @@ fn cancelled_db() -> (TestDb, Cell) {
 #[test]
 fn a_job_that_is_not_cancelled_is_ok() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 4);
+    let cell = new_cell(&db, 4);
     let got = salsa::with_session(&db, |session| {
         double::in_session(session, session.adopt(cell).unwrap())
     });
@@ -78,7 +89,7 @@ fn a_cancellation_does_not_outlast_its_session() {
 
     // Another database on the same thread is not cancelled, and the earlier one is not held against it.
     let other = TestDb::default();
-    let cell = Cell::new(&other, 5);
+    let cell = new_cell(&other, 5);
     let second = salsa::with_session(&other, |session| {
         double::in_session(session, session.adopt(cell).unwrap())
     });

@@ -29,9 +29,9 @@ struct Cell {
 }
 
 #[salsa::tracked(returns(copy))]
-fn double(db: &impl Needs, cell: Cell) -> u32 {
+fn double<'db, 'b>(query: &Query<'db, 'b, impl Needs>, cell: Branded<'db, 'b, Cell>) -> u32 {
     DOUBLED.fetch_add(1, Ordering::SeqCst);
-    *cell.value(db) * 2
+    *Cell::value_in(query.slotted(cell), query) * 2
 }
 
 /// Reads `double` once, as the query that is running, and uses what it read a thousand times: it is never asked for the database.
@@ -45,14 +45,23 @@ fn many_doubles<'db, 'b>(query: &Query<'db, 'b, impl Needs>, cell: Branded<'db, 
 #[test]
 fn a_function_written_for_a_query_is_called_as_any_is_and_is_run_with_the_proof() {
     let mut db = TestDb::default();
-    let cell = Cell::new(&db, 4);
-    assert_eq!(many_doubles(&db, cell), 8 * 1000);
-    assert_eq!(many_doubles(&db, cell), 8 * 1000);
+    let cell = salsa::with_session(&db, |session| {
+        session.detach(Cell::new_in(session, 4).key()).to_db(&db)
+    })
+    .unwrap();
+    let many_doubles_of = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            many_doubles::in_session(session, session.adopt(cell).unwrap())
+        })
+        .unwrap()
+    };
+    assert_eq!(many_doubles_of(&db), 8 * 1000);
+    assert_eq!(many_doubles_of(&db), 8 * 1000);
     assert_eq!(RAN.load(Ordering::SeqCst), 1);
 
     // What it read is what it depends on.
     cell.set_value(&mut db).to(5);
-    assert_eq!(many_doubles(&db, cell), 10 * 1000);
+    assert_eq!(many_doubles_of(&db), 10 * 1000);
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
     assert_eq!(DOUBLED.load(Ordering::SeqCst), 2);
 }
@@ -66,5 +75,8 @@ fn answer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
 #[test]
 fn a_function_written_for_a_query_may_have_no_key() {
     let db = TestDb::default();
-    assert_eq!(answer(&db), 42);
+    assert_eq!(
+        salsa::with_session(&db, |session| answer::in_session(session)).unwrap(),
+        42
+    );
 }

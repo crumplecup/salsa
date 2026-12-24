@@ -46,11 +46,22 @@ mod deleted {
     #[test]
     fn deleted_tracked_structs_are_not_enumerated() {
         let mut db = TestDb::default();
-        let input = Input::new(&db, true);
-        assert!(maybe_entity(&db, input).is_some());
+        let input = salsa::with_session(&db, |session| {
+            session
+                .detach(Input::new_in(session, true).key())
+                .to_db(&db)
+        })
+        .unwrap();
+        let maybe_entity_of = |db: &TestDb| {
+            salsa::with_session(db, |session| {
+                maybe_entity::in_session(session, session.adopt(input).unwrap())
+            })
+            .unwrap()
+        };
+        assert!(maybe_entity_of(&db).is_some());
 
         input.set_enabled(&mut db).to(false);
-        assert!(maybe_entity(&db, input).is_none());
+        assert!(maybe_entity_of(&db).is_none());
 
         assert_eq!(
             salsa::plumbing::tracked_struct::IngredientImpl::entries(Entity::ingredient_bound(

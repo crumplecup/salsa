@@ -285,7 +285,7 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
     drop(restored);
     let again = restore_text(&stale_text);
     let executed = EXECUTED.load(Ordering::SeqCst);
-    let value = from_left(&again, keys(&again)[3].to_db(&again)).clone();
+    let value = from_key!(&again, from_left, 3);
     assert_eq!(value, "3:2", "the memo is out of date, and runs again");
     assert!(
         EXECUTED.load(Ordering::SeqCst) > executed,
