@@ -113,10 +113,7 @@ impl<'db, C: Configuration> ReadSlot<'db, C> {
         zalsa: &'db Zalsa<Db>,
         id: Id,
     ) -> Option<Self> {
-        let (ingredient_index, value) = (
-            ingredient.ingredient_index,
-            ingredient.value(zalsa.table(), id),
-        );
+        let (ingredient_index, value) = (ingredient.ingredient_index, ingredient.value(id)?);
         if !value.matches(id) {
             return None;
         }

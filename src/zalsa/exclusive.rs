@@ -177,16 +177,7 @@ impl<Db: Database> crate::table::Quiescent for MemoInspection<'_, Db> {}
 #[cfg(feature = "persistence")]
 #[derive(Clone, Copy)]
 pub struct SlotsStable<'table> {
-    table: &'table crate::table::Table,
-}
-
-#[cfg(feature = "persistence")]
-impl<'table> SlotsStable<'table> {
-    /// The table, in which no slot is reused while `self` lives.
-    #[inline]
-    pub(crate) fn table(self) -> &'table crate::table::Table {
-        self.table
-    }
+    table: std::marker::PhantomData<&'table crate::table::Table>,
 }
 
 #[cfg(feature = "persistence")]
@@ -196,7 +187,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     #[inline]
     pub(crate) fn slots_stable(&self) -> SlotsStable<'storage> {
         SlotsStable {
-            table: self.zalsa.table(),
+            table: std::marker::PhantomData,
         }
     }
 }

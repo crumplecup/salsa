@@ -120,7 +120,9 @@ where
 
     fn maybe_changed_after(&self, db: &Db, input: Id, revision: crate::Revision) -> VerifyResult {
         let zalsa = db.zalsa();
-        let metadata = self.owner(zalsa).metadata(zalsa.table(), input);
+        let Some(metadata) = self.owner(zalsa).metadata(zalsa.table(), input) else {
+            return VerifyResult::changed();
+        };
         VerifyResult::changed_if(
             !metadata.is_present(input) || metadata.revisions[self.field_index].load() > revision,
         )
@@ -156,7 +158,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn field_changed_at(&self, zalsa: &crate::zalsa::Zalsa<Db>, id: Id) -> Option<crate::Revision> {
-        let metadata = self.owner(zalsa).metadata(zalsa.table(), id);
+        let metadata = self.owner(zalsa).metadata(zalsa.table(), id)?;
         metadata
             .is_present(id)
             .then(|| metadata.revisions[self.field_index].load())
