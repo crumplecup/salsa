@@ -42,7 +42,6 @@ impl AllowedOptions for Accumulator {
     const CYCLE_RESULT: bool = false;
     const EVICTION: bool = false;
     const CONSTRUCTOR_NAME: bool = false;
-    const ID: bool = false;
     const REVISIONS: bool = false;
     const HEAP_SIZE: bool = false;
     const SELF_TY: bool = false;

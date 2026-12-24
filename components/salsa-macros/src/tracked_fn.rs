@@ -53,8 +53,6 @@ impl AllowedOptions for TrackedFn {
 
     const CONSTRUCTOR_NAME: bool = false;
 
-    const ID: bool = false;
-
     const REVISIONS: bool = false;
 
     const HEAP_SIZE: bool = true;

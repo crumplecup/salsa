@@ -5,7 +5,6 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use expect_test::expect;
-use salsa::plumbing::{AsId, FromId};
 use test_log::test;
 
 #[cfg(all(not(feature = "compact_str"), not(feature = "triomphe")))]
@@ -21,9 +20,8 @@ trait Needs:
     + salsa::Has<InternedPathBuf<'static>>
     + salsa::Has<InternedStringNoLifetime>
     + salsa::Has<InternedFoo<'static>>
-    + salsa::Has<InternedStringWithCustomId<'static>>
     + salsa::Has<PackedString<'static>>
-    + salsa::Has<InternedStringWithCustomIdAndNoLifetime>
+    + salsa::Has<InternedStringNoLifetimeForever>
     + salsa::Has<InternedOverGeneric<'static>>
     + salsa::Has<intern_stuff>
 {
@@ -42,9 +40,8 @@ trait Needs:
     + salsa::Has<InternedPathBuf<'static>>
     + salsa::Has<InternedStringNoLifetime>
     + salsa::Has<InternedFoo<'static>>
-    + salsa::Has<InternedStringWithCustomId<'static>>
     + salsa::Has<PackedString<'static>>
-    + salsa::Has<InternedStringWithCustomIdAndNoLifetime>
+    + salsa::Has<InternedStringNoLifetimeForever>
     + salsa::Has<InternedOverGeneric<'static>>
     + salsa::Has<InternedCompactString<'static>>
     + salsa::Has<intern_stuff>
@@ -64,9 +61,8 @@ trait Needs:
     + salsa::Has<InternedPathBuf<'static>>
     + salsa::Has<InternedStringNoLifetime>
     + salsa::Has<InternedFoo<'static>>
-    + salsa::Has<InternedStringWithCustomId<'static>>
     + salsa::Has<PackedString<'static>>
-    + salsa::Has<InternedStringWithCustomIdAndNoLifetime>
+    + salsa::Has<InternedStringNoLifetimeForever>
     + salsa::Has<InternedOverGeneric<'static>>
     + salsa::Has<InternedTriompheArc<'static>>
     + salsa::Has<intern_stuff>
@@ -86,9 +82,8 @@ trait Needs:
     + salsa::Has<InternedPathBuf<'static>>
     + salsa::Has<InternedStringNoLifetime>
     + salsa::Has<InternedFoo<'static>>
-    + salsa::Has<InternedStringWithCustomId<'static>>
     + salsa::Has<PackedString<'static>>
-    + salsa::Has<InternedStringWithCustomIdAndNoLifetime>
+    + salsa::Has<InternedStringNoLifetimeForever>
     + salsa::Has<InternedOverGeneric<'static>>
     + salsa::Has<InternedCompactString<'static>>
     + salsa::Has<InternedTriompheArc<'static>>
@@ -96,7 +91,7 @@ trait Needs:
 {
 }
 
-#[salsa::db(jars(InternedBoxed<'static>, InternedString<'static>, InternedPair<'static>, InternedTwoFields<'static>, InternedVec<'static>, InternedBoxedSlice<'static>, InternedPathBuf<'static>, InternedStringNoLifetime, InternedFoo<'static>, InternedStringWithCustomId<'static>, PackedString<'static>, InternedStringWithCustomIdAndNoLifetime, InternedOverGeneric<'static>, #[cfg(feature = "compact_str")] InternedCompactString<'static>, #[cfg(feature = "triomphe")] InternedTriompheArc<'static>, intern_stuff))]
+#[salsa::db(jars(InternedBoxed<'static>, InternedString<'static>, InternedPair<'static>, InternedTwoFields<'static>, InternedVec<'static>, InternedBoxedSlice<'static>, InternedPathBuf<'static>, InternedStringNoLifetime, InternedFoo<'static>, PackedString<'static>, InternedStringNoLifetimeForever, InternedOverGeneric<'static>, #[cfg(feature = "compact_str")] InternedCompactString<'static>, #[cfg(feature = "triomphe")] InternedTriompheArc<'static>, intern_stuff))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -159,26 +154,6 @@ struct InternedFoo<'db> {
     data: Foo,
 }
 
-#[derive(Clone, Copy, Hash, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct SalsaIdWrapper(salsa::Id);
-
-impl AsId for SalsaIdWrapper {
-    fn as_id(&self) -> salsa::Id {
-        self.0
-    }
-}
-
-impl FromId for SalsaIdWrapper {
-    fn from_id(id: salsa::Id) -> Self {
-        SalsaIdWrapper(id)
-    }
-}
-
-#[salsa::interned(id = SalsaIdWrapper, debug)]
-struct InternedStringWithCustomId<'db> {
-    data: String,
-}
-
 #[salsa::interned(debug)]
 #[repr(Rust, packed)]
 struct PackedString<'db> {
@@ -186,12 +161,11 @@ struct PackedString<'db> {
 }
 
 #[salsa::interned(
-    id = SalsaIdWrapper,
     unsafe(no_lifetime),
     revisions = usize::MAX,
     debug
 )]
-struct InternedStringWithCustomIdAndNoLifetime<'db> {
+struct InternedStringNoLifetimeForever<'db> {
     data: String,
 }
 
@@ -291,7 +265,7 @@ fn interned_structs_have_public_ingredients() {
     let underlying_id = salsa::with_session(&db, |session| {
         InternedString::new_in(session, String::from("Hello, world!"))
             .key()
-            .id()
+            .tag()
     })
     .unwrap();
 
@@ -384,28 +358,6 @@ fn interning_without_lifetimes() {
 }
 
 #[test]
-fn interning_with_custom_ids() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let s1 = InternedStringWithCustomId::new_in(session, "Hello, ".to_string())
-            .key()
-            .id();
-        let s2 = InternedStringWithCustomId::new_in(session, "World, ".to_string())
-            .key()
-            .id();
-        let s1_2 = InternedStringWithCustomId::new_in(session, "Hello, ")
-            .key()
-            .id();
-        let s2_2 = InternedStringWithCustomId::new_in(session, "World, ")
-            .key()
-            .id();
-        assert_eq!(s1, s1_2);
-        assert_eq!(s2, s2_2);
-    })
-    .unwrap();
-}
-
-#[test]
 fn interning_with_packed_handles() {
     // Place the handle one byte past an aligned address.
     #[repr(C, align(8))]
@@ -438,16 +390,16 @@ fn interning_with_packed_handles() {
 fn interning_with_custom_ids_and_no_lifetime() {
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
-        let s1 = InternedStringWithCustomIdAndNoLifetime::new_in(session, "Hello, ".to_string())
+        let s1 = InternedStringNoLifetimeForever::new_in(session, "Hello, ".to_string())
             .key()
             .id();
-        let s2 = InternedStringWithCustomIdAndNoLifetime::new_in(session, "World, ".to_string())
+        let s2 = InternedStringNoLifetimeForever::new_in(session, "World, ".to_string())
             .key()
             .id();
-        let s1_2 = InternedStringWithCustomIdAndNoLifetime::new_in(session, "Hello, ")
+        let s1_2 = InternedStringNoLifetimeForever::new_in(session, "Hello, ")
             .key()
             .id();
-        let s2_2 = InternedStringWithCustomIdAndNoLifetime::new_in(session, "World, ")
+        let s2_2 = InternedStringNoLifetimeForever::new_in(session, "World, ")
             .key()
             .id();
         assert_eq!(s1, s1_2);

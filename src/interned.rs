@@ -56,6 +56,7 @@ pub trait Configuration: Sized + 'static {
     /// The end user struct
     type Struct<'db>: Copy
         + crate::id::FromMinted<Kind = crate::table::column::One<Value<Self>>>
+        + crate::id::Tagged<Kind = crate::table::column::One<Value<Self>>>
         + AsId;
 
     /// Returns the size of any heap allocations in the output value, in bytes.
@@ -738,10 +739,14 @@ where
         DatabaseKeyIndex::new(self.ingredient_index, id)
     }
 
-    /// Lookup the data for an interned value based on its ID.
+    /// Lookup the data for an interned value from the tag of its slot.
     #[inline]
-    pub fn data<'db, Db: Database>(&'db self, zalsa: &'db Zalsa<Db>, id: Id) -> &'db C::Fields {
-        self.resolve_plain(zalsa, id).fields()
+    pub fn data<'db, Db: Database>(
+        &'db self,
+        zalsa: &'db Zalsa<Db>,
+        tag: Id<crate::table::column::One<Value<C>>>,
+    ) -> &'db C::Fields {
+        self.resolve(zalsa, tag).fields()
     }
 
     /// Lookup the fields from an interned struct.
@@ -753,7 +758,7 @@ where
         zalsa: &'db Zalsa<Db>,
         s: C::Struct<'db>,
     ) -> &'db C::Fields {
-        self.resolve_plain(zalsa, AsId::as_id(&s)).fields()
+        self.resolve(zalsa, crate::id::Tagged::tag(s)).fields()
     }
 
     #[inline]
@@ -818,15 +823,6 @@ where
             C::DEBUG_NAME,
         );
 
-        Resolved::retained(value)
-    }
-
-    /// [`Self::resolve`] for the plain handle of a struct, which is as good as its id: the table says what is wrong with one that this
-    /// storage did not make.
-    #[inline]
-    fn resolve_plain<'z, Db: Database>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Resolved<'z, C> {
-        let value = self.pages.get_or_foreign(zalsa.table(), id);
-        value.assert_validated(zalsa.current_revision());
         Resolved::retained(value)
     }
 
@@ -2217,10 +2213,18 @@ mod _static_assertions {
     const _: [(); mem::size_of::<Value<DummyConfiguration>>()] = [(); mem::size_of::<[usize; 5]>()];
 
     #[derive(Clone, Copy)]
-    struct DummyStruct(Id);
+    struct DummyStruct(Id<plumbing::One<Value<DummyConfiguration>>>);
 
     impl plumbing::AsId for DummyStruct {
         fn as_id(&self) -> Id {
+            self.0.erase()
+        }
+    }
+
+    impl plumbing::Tagged for DummyStruct {
+        type Kind = plumbing::One<Value<DummyConfiguration>>;
+
+        fn tag(self) -> Id<Self::Kind> {
             self.0
         }
     }
@@ -2229,7 +2233,7 @@ mod _static_assertions {
         type Kind = plumbing::One<Value<DummyConfiguration>>;
 
         fn from_minted(tag: Id<Self::Kind>, _epoch: crate::database::Epoch) -> Self {
-            Self(tag.erase())
+            Self(tag)
         }
     }
 
@@ -2266,10 +2270,18 @@ mod tests {
     use super::*;
 
     #[derive(Clone, Copy)]
-    struct TestStruct(Id);
+    struct TestStruct(Id<plumbing::One<Value<TestConfiguration>>>);
 
     impl plumbing::AsId for TestStruct {
         fn as_id(&self) -> Id {
+            self.0.erase()
+        }
+    }
+
+    impl plumbing::Tagged for TestStruct {
+        type Kind = plumbing::One<Value<TestConfiguration>>;
+
+        fn tag(self) -> Id<Self::Kind> {
             self.0
         }
     }
@@ -2278,7 +2290,7 @@ mod tests {
         type Kind = plumbing::One<Value<TestConfiguration>>;
 
         fn from_minted(tag: Id<Self::Kind>, _epoch: crate::database::Epoch) -> Self {
-            Self(tag.erase())
+            Self(tag)
         }
     }
 

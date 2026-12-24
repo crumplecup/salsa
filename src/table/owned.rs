@@ -10,10 +10,7 @@ use std::sync::OnceLock;
 
 #[cfg(feature = "persistence")]
 use super::RestoreAllocationError;
-use super::{
-    PAGE_LEN, Page, PageIndex, PageWriter, Slot, SlotIndex, Table, foreign_handle, make_id,
-    split_id,
-};
+use super::{PAGE_LEN, Page, PageIndex, PageWriter, Slot, SlotIndex, Table, make_id, split_id};
 use crate::table::column::{One, SlotGuard, StructColumns};
 use crate::{Id, IngredientIndex};
 
@@ -235,19 +232,6 @@ impl<T: Slot> OwnedPages<T> {
         match self.get(tag.erase()) {
             Some(slot) => slot,
             None => tag_names_no_slot(),
-        }
-    }
-
-    /// As [`Self::get`], for a handle that this storage made: the table says what is wrong with one that it did not.
-    #[inline]
-    pub(crate) fn get_or_foreign(&self, table: &Table, id: Id) -> &T {
-        match self.get(id) {
-            Some(slot) => slot,
-            None => foreign_handle(
-                table,
-                id,
-                Some((TypeId::of::<T>(), std::any::type_name::<T>())),
-            ),
         }
     }
 

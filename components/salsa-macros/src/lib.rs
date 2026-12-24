@@ -169,12 +169,9 @@ pub fn db(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// ## Legacy adapters
 ///
-/// These options exist to adapt older code or external representations to Salsa. New code should
-/// use the default lifetime-bearing struct and [`salsa::Id`].
+/// These options exist to adapt older code to Salsa. New code should use the default
+/// lifetime-bearing struct.
 ///
-/// - `id = PATH` uses `PATH` as a legacy ID adapter instead of [`salsa::Id`]. The custom type must
-///   implement [`Copy`] + [`Clone`] + [`PartialEq`] + [`Eq`] + [`Hash`] as well as
-///   `salsa::plumbing::AsId` and `salsa::plumbing::FromId`.
 /// - **Unsafe: `unsafe(no_lifetime)` is strongly discouraged.** It adapts code that cannot carry
 ///   the database lifetime by generating a struct without one. This bypasses the compile-time
 ///   guarantee that an interned handle cannot outlive its database. It must be combined with

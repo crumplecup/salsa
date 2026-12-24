@@ -85,12 +85,6 @@ pub(crate) struct Options<A: AllowedOptions> {
     /// If this is `Some`, the value is the `<ident>`.
     pub constructor_name: Option<syn::Ident>,
 
-    /// The `id = <path>` option is used to set a custom ID for interrned structs.
-    ///
-    /// The ID must implement `salsa::plumbing::AsId` and `salsa::plumbing::FromId`.
-    /// If this is `Some`, the value is the `<ident>`.
-    pub id: Option<syn::Path>,
-
     /// The `revisions = <usize>` option is used to set the minimum number of revisions
     /// to keep a value interned.
     ///
@@ -206,7 +200,6 @@ impl<A: AllowedOptions> Default for Options<A> {
             phantom: Default::default(),
             eviction: Default::default(),
             singleton: Default::default(),
-            id: Default::default(),
             revisions: Default::default(),
             heap_size_fn: Default::default(),
             self_ty: Default::default(),
@@ -230,7 +223,6 @@ pub(crate) trait AllowedOptions {
     const CYCLE_RESULT: bool;
     const EVICTION: bool;
     const CONSTRUCTOR_NAME: bool;
-    const ID: bool;
     const REVISIONS: bool;
     const HEAP_SIZE: bool;
     const SELF_TY: bool;
@@ -511,17 +503,6 @@ impl<A: AllowedOptions> syn::parse::Parse for Options<A> {
                         "`constructor` option not allowed here",
                     ));
                 }
-            } else if ident == "id" {
-                if A::ID {
-                    let _eq = Equals::parse(input)?;
-                    let path = syn::Path::parse(input)?;
-                    options.id = Some(path);
-                } else {
-                    return Err(syn::Error::new(
-                        ident.span(),
-                        "`id` option not allowed here",
-                    ));
-                }
             } else if ident == "revisions" {
                 if A::REVISIONS {
                     let _eq = Equals::parse(input)?;
@@ -637,7 +618,6 @@ impl<A: AllowedOptions> quote::ToTokens for Options<A> {
             data,
             eviction,
             constructor_name,
-            id,
             revisions,
             heap_size_fn,
             self_ty,
@@ -686,9 +666,6 @@ impl<A: AllowedOptions> quote::ToTokens for Options<A> {
         }
         if let Some(constructor_name) = constructor_name {
             tokens.extend(quote::quote! { constructor = #constructor_name, });
-        }
-        if let Some(id) = id {
-            tokens.extend(quote::quote! { id = #id, });
         }
         if let Some(revisions) = revisions {
             tokens.extend(quote::quote! { revisions = #revisions, });

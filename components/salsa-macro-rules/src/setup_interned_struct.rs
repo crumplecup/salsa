@@ -26,7 +26,6 @@ macro_rules! setup_interned_struct {
         db_lt_arg: $($db_lt_arg:lifetime)?,
 
         // the salsa ID
-        id: $Id:path,
 
         // The minimum number of revisions to keep the value interned.
         revisions: $($revisions:expr)?,
@@ -98,7 +97,7 @@ macro_rules! setup_interned_struct {
         $(#[$attr])*
         #[derive(Copy, Clone, PartialEq, Eq, Hash)]
         $vis struct $Struct< $($db_lt_arg)? >(
-            $Id,
+            ::salsa::Id<::salsa::plumbing::One<::salsa::plumbing::interned::Value<$StructWithStatic>>>,
             std::marker::PhantomData<fn() -> &$interior_lt ()>
         );
 
@@ -106,7 +105,7 @@ macro_rules! setup_interned_struct {
         impl< $($db_lt_arg)? > ::salsa::frozen::Immutable for $Struct< $($db_lt_arg)? > {
             fn immutable() -> ::salsa::frozen::NoInteriorMutability<Self> {
                 let _ = ::salsa::frozen::pair(
-                    ::salsa::frozen::plain::<$Id>(),
+                    ::salsa::frozen::plain::<::salsa::Id<::salsa::plumbing::One<::salsa::plumbing::interned::Value<$StructWithStatic>>>>(),
                     <std::marker::PhantomData<fn() -> &$interior_lt ()> as ::salsa::frozen::Immutable>::immutable(),
                 );
                 ::salsa::frozen::NoInteriorMutability::__of_every_field()
@@ -227,7 +226,7 @@ macro_rules! setup_interned_struct {
                 fn as_id(&self) -> ::salsa::Id {
                     // Copy the ID before borrowing it in case the handle is packed.
                     let id = self.0;
-                    id.as_id()
+                    id.erase()
                 }
             }
 
@@ -235,7 +234,16 @@ macro_rules! setup_interned_struct {
                 type Kind = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
 
                 fn from_minted(tag: $zalsa::Id<Self::Kind>, _epoch: $zalsa::Epoch) -> Self {
-                    Self(<$Id as $zalsa::FromId>::from_id(tag.erase()), ::std::marker::PhantomData)
+                    Self(tag, ::std::marker::PhantomData)
+                }
+            }
+
+            impl< $($db_lt_arg)? > $zalsa::Tagged for $Struct< $($db_lt_arg)? > {
+                type Kind = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
+
+                #[inline]
+                fn tag(self) -> $zalsa::Id<Self::Kind> {
+                    self.0
                 }
             }
 

@@ -59,8 +59,6 @@ impl AllowedOptions for InternedStruct {
 
     const CONSTRUCTOR_NAME: bool = true;
 
-    const ID: bool = true;
-
     const REVISIONS: bool = true;
 
     const HEAP_SIZE: bool = true;
@@ -112,7 +110,6 @@ impl Macro {
         let field_unused_attrs = salsa_struct.field_attrs();
         let generate_debug_impl = salsa_struct.generate_debug_impl();
         let has_lifetime = salsa_struct.generate_lifetime();
-        let id = salsa_struct.id();
         let revisions = salsa_struct.revisions();
 
         let (db_lt_arg, cfg, interior_lt) = if has_lifetime {
@@ -154,7 +151,6 @@ impl Macro {
                     StructWithStatic: #cfg,
                     db_lt: #db_lt,
                     db_lt_arg: #db_lt_arg,
-                    id: #id,
                     revisions: #(#revisions)*,
                     interior_lt: #interior_lt,
                     new_fn: #new_fn,

@@ -506,7 +506,7 @@ pub mod plumbing {
     pub use crate::durability::Durability;
     pub use crate::event::NoEvents;
     pub use crate::existence::Gone;
-    pub use crate::id::{AsId, FromId, FromMinted, FromTagIn, Id, Tagged};
+    pub use crate::id::{AsId, FromMinted, FromTagIn, Id, Tagged};
     #[cfg(feature = "persistence")]
     pub use crate::ingredient::OwnZalsa;
     #[cfg(feature = "persistence")]

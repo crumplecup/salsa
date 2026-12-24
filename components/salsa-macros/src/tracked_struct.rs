@@ -55,8 +55,6 @@ impl AllowedOptions for TrackedStruct {
 
     const CONSTRUCTOR_NAME: bool = true;
 
-    const ID: bool = false;
-
     const REVISIONS: bool = false;
 
     const HEAP_SIZE: bool = true;

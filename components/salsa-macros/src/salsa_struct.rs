@@ -142,14 +142,6 @@ where
         }
     }
 
-    /// Returns the `id` in `Options` if it is `Some`, else `salsa::Id`.
-    pub(crate) fn id(&self) -> syn::Path {
-        match &self.args.id {
-            Some(id) => id.clone(),
-            None => parse_quote!(salsa::Id),
-        }
-    }
-
     /// Returns the `revisions` in `Options` as an optional iterator.
     pub(crate) fn revisions(&self) -> impl Iterator<Item = &syn::Expr> + '_ {
         self.args.revisions.iter()

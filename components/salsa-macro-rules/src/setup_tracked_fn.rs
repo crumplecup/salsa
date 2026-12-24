@@ -180,7 +180,7 @@ macro_rules! setup_tracked_fn {
                     #[derive(Copy, Clone)]
                     #[doc(hidden)]
                     $vis struct $InternedData<$db_lt>(
-                        ::salsa::Id,
+                        ::salsa::Id<$zalsa::One<$zalsa::interned::Value<$Configuration>>>,
                         ::std::marker::PhantomData<fn() -> &$db_lt ()>,
                     );
 
@@ -198,6 +198,15 @@ macro_rules! setup_tracked_fn {
                     impl $zalsa::AsId for $InternedData<'_> {
                         #[inline]
                         fn as_id(&self) -> ::salsa::Id {
+                            self.0.erase()
+                        }
+                    }
+
+                    impl $zalsa::Tagged for $InternedData<'_> {
+                        type Kind = $zalsa::One<$zalsa::interned::Value<$Configuration>>;
+
+                        #[inline]
+                        fn tag(self) -> $zalsa::Id<Self::Kind> {
                             self.0
                         }
                     }
@@ -207,7 +216,7 @@ macro_rules! setup_tracked_fn {
 
                         #[inline]
                         fn from_minted(tag: $zalsa::Id<Self::Kind>, _epoch: $zalsa::Epoch) -> Self {
-                            Self(tag.erase(), ::core::marker::PhantomData)
+                            Self(tag, ::core::marker::PhantomData)
                         }
                     }
 

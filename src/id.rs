@@ -366,11 +366,6 @@ pub trait AsId: Sized {
     }
 }
 
-/// Internal Salsa trait for types that are just a newtype'd [`Id`][].
-pub trait FromId {
-    fn from_id(id: Id) -> Self;
-}
-
 impl AsId for Id {
     #[inline]
     fn as_id(&self) -> Id {
@@ -378,16 +373,9 @@ impl AsId for Id {
     }
 }
 
-impl FromId for Id {
-    #[inline]
-    fn from_id(id: Id) -> Self {
-        id
-    }
-}
-
 /// A handle that is made from the tag of the slot it names, and from nothing else: a tag is made only by the allocation of the slot, so
-/// a handle that was made from one names a slot that has a value, whatever else is known of it. [`FromId`] is the other way, from a
-/// number, and needs a check by whoever uses it.
+/// a handle that was made from one names a slot that has a value, whatever else is known of it. A number does not make a handle: it is
+/// told to be a slot by a door that looks at it (`Session::adopt_id`), and the tag that door gives is what makes one.
 pub trait FromMinted: Sized {
     /// The shape of the slot it names.
     type Kind;
