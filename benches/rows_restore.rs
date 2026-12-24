@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 const NODES: usize = 2_000;
 const SHAPES: usize = 12;
 
-trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<All> + salsa::Has<typed> {}
+trait Needs:
+    salsa::Database + salsa::Identity<Is = Db> + salsa::Has<Node> + salsa::Has<All> + salsa::Has<typed>
+{
+}
 
 impl Needs for Db {}
 
@@ -166,8 +169,11 @@ fn tree_of(value: u32) -> Tree {
 }
 
 #[salsa::tracked(returns(clone), persist)]
-fn typed(db: &impl Needs, node: Node) -> Tree {
-    tree_of(node.value(db))
+fn typed<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node>,
+) -> Tree {
+    tree_of(Node::value_in(query.slotted(node), query))
 }
 
 #[salsa::db(jars(Node, All, typed))]
@@ -181,12 +187,16 @@ impl Database for Db {}
 /// Reads every memo of the restored database: the function to `--toggle-collect`.
 #[inline(never)]
 fn read_all(db: &Db) -> usize {
-    let nodes = All::get(db).nodes(db);
-    let mut size = 0;
-    for &node in nodes {
-        size += matches!(typed(db, node), Tree::Pair(_)) as usize;
-    }
-    size
+    salsa::with_session(db, |session| {
+        let nodes = All::nodes_in(All::get_in(session).unwrap(), session);
+        let mut size = 0;
+        for &node in nodes {
+            let node = session.adopt(node).unwrap();
+            size += matches!(typed::in_session(session, node), Tree::Pair(_)) as usize;
+        }
+        size
+    })
+    .unwrap()
 }
 
 fn main() {
@@ -198,8 +208,13 @@ fn main() {
     let path = directory.join("db.saved");
     {
         let mut db = Db::default();
-        let nodes = (0..NODES as u32).map(|n| Node::new(&db, n)).collect();
-        All::new(&db, nodes);
+        salsa::with_session(&db, |session| {
+            let nodes = (0..NODES as u32)
+                .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
+                .collect();
+            All::new_in(session, nodes);
+        })
+        .unwrap();
         read_all(&db);
         save(&mut db, b"", None, &path).expect("the database saves");
     }

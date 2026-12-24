@@ -18,6 +18,7 @@ use salsa::Accumulator;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Cell>
     + salsa::Has<Sheet>
     + salsa::Has<Diagnostic>
@@ -137,34 +138,48 @@ struct Diagnostic(String);
 static CHECKED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn check(db: &impl Needs, cell: Cell) -> usize {
+fn check<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
     CHECKED.fetch_add(1, Ordering::Relaxed);
-    let value = cell.value(db);
+    let value = Cell::value_in(query.slotted(cell), query);
     if value.is_multiple_of(4) {
-        Diagnostic(format!("cell {value} is a multiple of four")).accumulate(db);
+        Diagnostic(format!("cell {value} is a multiple of four")).accumulate_in(query);
     }
     value
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn root(db: &impl Needs) -> usize {
-    Sheet::get(db)
-        .cells(db)
+fn root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    Sheet::cells_in(Sheet::get_in(query).unwrap(), query)
         .iter()
-        .map(|&cell| check(db, cell))
+        .map(|&cell| *check::in_query(query, query.adopt(cell).unwrap()))
         .sum()
 }
 
 fn computed(cells: usize) -> TestDb {
     let db = TestDb::default();
-    let cells = (0..cells).map(|value| Cell::new(&db, value)).collect();
-    Sheet::new(&db, cells);
-    root(&db);
+    salsa::with_session(&db, |session| {
+        let cells = (0..cells)
+            .map(|value| {
+                session
+                    .detach(Cell::new_in(session, value).key())
+                    .to_db(&db)
+            })
+            .collect();
+        Sheet::new_in(session, cells);
+        root::in_session(session);
+    })
+    .unwrap();
     db
 }
 
-fn collect(db: &impl Needs) -> usize {
-    root::accumulated::<Diagnostic>(black_box(db)).len()
+fn collect(db: &TestDb) -> usize {
+    salsa::with_session(black_box(db), |session| {
+        root::accumulated_in::<Diagnostic, _>(session).len()
+    })
+    .unwrap()
 }
 
 fn save_whole(db: &mut TestDb) -> Vec<u8> {

@@ -25,6 +25,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Cell>
     + salsa::Has<Row>
     + salsa::Has<Sheet>
@@ -114,27 +115,46 @@ struct Unrelated {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn render(db: &impl Needs, cell: Cell) -> usize {
-    cell.value(db) * 3
+fn render<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    Cell::value_in(query.slotted(cell), query) * 3
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn row_sum(db: &impl Needs, row: Row) -> usize {
-    let first = row.first(db);
-    Sheet::get(db).cells(db)[first..first + WIDTH]
+fn row_sum<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    row: salsa::Branded<'db, 'b, Row>,
+) -> usize {
+    let first = Row::first_in(query.slotted(row), query);
+    Sheet::cells_in(Sheet::get_in(query).unwrap(), query)[first..first + WIDTH]
         .iter()
-        .map(|&cell| render(db, cell))
+        .map(|&cell| *render::in_query(query, query.adopt(cell).unwrap()))
         .sum()
 }
 
 fn computed(rows: usize, shuffled: bool) -> TestDb {
     let db = TestDb::default();
-    Unrelated::new(&db, 0);
-    let cells = (0..rows * WIDTH)
-        .map(|value| Cell::new(&db, value))
-        .collect();
-    let row_inputs = (0..rows).map(|row| Row::new(&db, row * WIDTH)).collect();
-    Sheet::new(&db, cells, row_inputs);
+    salsa::with_session(&db, |session| {
+        Unrelated::new_in(session, 0);
+        let cells = (0..rows * WIDTH)
+            .map(|value| {
+                session
+                    .detach(Cell::new_in(session, value).key())
+                    .to_db(&db)
+            })
+            .collect();
+        let row_inputs = (0..rows)
+            .map(|row| {
+                session
+                    .detach(Row::new_in(session, row * WIDTH).key())
+                    .to_db(&db)
+            })
+            .collect();
+        Sheet::new_in(session, cells, row_inputs);
+    })
+    .unwrap();
     if shuffled {
         let mut order: Vec<usize> = (0..rows).collect();
         // A fixed shuffle, so every sample is the same database.
@@ -145,27 +165,43 @@ fn computed(rows: usize, shuffled: bool) -> TestDb {
             state ^= state << 17;
             order.swap(i, (state % (i as u64 + 1)) as usize);
         }
-        let sheet = Sheet::get(&db);
-        for row in order {
-            black_box(row_sum(&db, sheet.rows(&db)[row]));
-        }
+        salsa::with_session(&db, |session| {
+            let sheet = Sheet::get_in(session).unwrap();
+            for row in order {
+                let row = Sheet::rows_in(sheet, session)[row];
+                black_box(row_sum::in_session(session, session.adopt(row).unwrap()));
+            }
+        })
+        .unwrap();
     } else {
         read_rows(&db, rows);
     }
     db
 }
 
-fn read_rows(db: &impl Needs, rows: usize) -> usize {
-    let sheet = Sheet::get(db);
-    (0..rows)
-        .map(|row| row_sum(db, black_box(sheet.rows(db)[row])))
-        .sum()
+fn read_rows(db: &TestDb, rows: usize) -> usize {
+    salsa::with_session(db, |session| {
+        let sheet = Sheet::get_in(session).unwrap();
+        (0..rows)
+            .map(|row| {
+                let row = Sheet::rows_in(sheet, session)[row];
+                row_sum::in_session(session, session.adopt(black_box(row)).unwrap())
+            })
+            .sum()
+    })
+    .unwrap()
 }
 
 /// Change what nothing reads and read every row, which verifies each query by its memos.
 fn passes(db: &mut TestDb, rows: usize) {
+    let unrelated = salsa::with_session(&*db, |session| {
+        session
+            .detach(Unrelated::get_in(session).unwrap().key())
+            .to_db(session.db())
+    })
+    .unwrap();
     for version in 1..=PASSES {
-        Unrelated::get(db).set_version(db).to(version);
+        unrelated.set_version(db).to(version);
         black_box(read_rows(db, rows));
     }
 }
