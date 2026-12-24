@@ -194,6 +194,13 @@ macro_rules! try_accumulated {
     ($db:expr, $query:ident, $A:ty) => {
         salsa::with_session($db, |session| $query::try_accumulated_in::<$A, _>(session)).unwrap()
     };
+    ($db:expr, $query:ident, $A:ty, $a:expr) => {{
+        let a = $a;
+        salsa::with_session($db, |session| {
+            $query::try_accumulated_in::<$A, _>(session, session.adopt(a).unwrap())
+        })
+        .unwrap()
+    }};
 }
 
 /// The interned key of a number, as the database holds it.
@@ -1049,7 +1056,7 @@ fn typed_saves_preserve_accumulator_codec_errors_in_live_and_retained_memos() {
             singleton!(&restored, State).set_bits(&mut restored).to(1);
         }
         assert_eq!(
-            leaf::try_accumulated::<Opaque>(&restored, new_key(&restored, 0)).unwrap()[0].0,
+            try_accumulated!(&restored, leaf, Opaque, new_key(&restored, 0)).unwrap()[0].0,
             0
         );
         assert!(restored.executed.lock().unwrap().is_empty());
@@ -2596,8 +2603,10 @@ fn cutoff_variants_retain_empty_and_nonempty_native_producers() {
                     );
                     if native_own {
                         assert_eq!(
-                            native_guarded_variant::accumulated::<TransientDiagnostic>(
+                            accumulated!(
                                 &db,
+                                native_guarded_variant,
+                                TransientDiagnostic,
                                 new_key(&db, 3)
                             )
                             .iter()
