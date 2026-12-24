@@ -3,6 +3,7 @@
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Name>
     + salsa::Has<NameAndAge<'static>>
     + salsa::Has<Age>
@@ -56,59 +57,62 @@ enum EnumOfEnum<'db> {
 }
 
 #[salsa::tracked(returns(clone))]
-fn tracked_fn<'db>(db: &'db impl Needs, enum_: Enum<'db>) -> String {
-    match enum_ {
-        Enum::Name(name) => name.name(db).clone(),
-        Enum::NameAndAge(name_and_age) => name_and_age.name_and_age(db).clone(),
-        Enum::Age(age) => age.age(db).to_string(),
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    enum_: salsa::Branded<'db, 'b, Enum<'db>>,
+) -> String {
+    match Enum::split(enum_, query) {
+        EnumSplit::Name(name) => Name::name_in(query.slotted(name), query).clone(),
+        EnumSplit::NameAndAge(name_and_age) => {
+            NameAndAge::name_and_age_in(query.slotted(name_and_age), query).clone()
+        }
+        EnumSplit::Age(age) => Age::age_in(query.slotted(age), query).to_string(),
     }
 }
 
 #[salsa::tracked(returns(clone))]
-fn tracked_fn2<'db>(db: &'db impl Needs, enum_: EnumOfEnum<'db>) -> String {
-    match enum_ {
-        EnumOfEnum::Enum(enum_) => tracked_fn(db, enum_),
-        EnumOfEnum::Input(input) => input.value(db).clone(),
+fn tracked_fn2<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    enum_: salsa::Branded<'db, 'b, EnumOfEnum<'db>>,
+) -> String {
+    match EnumOfEnum::split(enum_, query) {
+        EnumOfEnumSplit::Enum(enum_) => (*tracked_fn::in_query(query, enum_)).clone(),
+        EnumOfEnumSplit::Input(input) => Input::value_in(query.slotted(input), query).clone(),
     }
 }
 
 #[test]
 fn execute() {
     let db = TestDb::default();
-    let name = Name::new(&db, "Salsa".to_string());
-    let name_and_age = NameAndAge::new(&db, "Salsa 3".to_string());
-    let age = Age::new(&db, 123);
+    salsa::with_session(&db, |session| {
+        let name = session
+            .detach(Name::new_in(session, "Salsa".to_string()).key())
+            .to_db(&db);
+        let name_and_age = session
+            .detach(NameAndAge::new_in(session, "Salsa 3".to_string()).key())
+            .to_db(&db);
+        let age = session.detach(Age::new_in(session, 123).key()).to_db(&db);
+        let input = session
+            .detach(Input::new_in(session, "Hello world!".to_string()).key())
+            .to_db(&db);
 
-    assert_eq!(tracked_fn(&db, Enum::Name(name)), "Salsa");
-    assert_eq!(tracked_fn(&db, Enum::NameAndAge(name_and_age)), "Salsa 3");
-    assert_eq!(tracked_fn(&db, Enum::Age(age)), "123");
-    assert_eq!(tracked_fn(&db, Enum::Name(name)), "Salsa");
-    assert_eq!(tracked_fn(&db, Enum::NameAndAge(name_and_age)), "Salsa 3");
-    assert_eq!(tracked_fn(&db, Enum::Age(age)), "123");
+        let ask = |key: Enum<'_>| tracked_fn::in_session(session, session.adopt(key).unwrap());
+        let ask2 =
+            |key: EnumOfEnum<'_>| tracked_fn2::in_session(session, session.adopt(key).unwrap());
+        // Asked twice, so that the second is a hit.
+        for _ in 0..2 {
+            assert_eq!(ask(Enum::Name(name)), "Salsa");
+            assert_eq!(ask(Enum::NameAndAge(name_and_age)), "Salsa 3");
+            assert_eq!(ask(Enum::Age(age)), "123");
 
-    assert_eq!(
-        tracked_fn2(&db, EnumOfEnum::Enum(Enum::Name(name))),
-        "Salsa"
-    );
-    assert_eq!(
-        tracked_fn2(&db, EnumOfEnum::Enum(Enum::NameAndAge(name_and_age))),
-        "Salsa 3"
-    );
-    assert_eq!(tracked_fn2(&db, EnumOfEnum::Enum(Enum::Age(age))), "123");
-    assert_eq!(
-        tracked_fn2(&db, EnumOfEnum::Enum(Enum::Name(name))),
-        "Salsa"
-    );
-    assert_eq!(
-        tracked_fn2(&db, EnumOfEnum::Enum(Enum::NameAndAge(name_and_age))),
-        "Salsa 3"
-    );
-    assert_eq!(tracked_fn2(&db, EnumOfEnum::Enum(Enum::Age(age))), "123");
-    assert_eq!(
-        tracked_fn2(
-            &db,
-            EnumOfEnum::Input(Input::new(&db, "Hello world!".to_string()))
-        ),
-        "Hello world!"
-    );
+            assert_eq!(ask2(EnumOfEnum::Enum(Enum::Name(name))), "Salsa");
+            assert_eq!(
+                ask2(EnumOfEnum::Enum(Enum::NameAndAge(name_and_age))),
+                "Salsa 3"
+            );
+            assert_eq!(ask2(EnumOfEnum::Enum(Enum::Age(age))), "123");
+            assert_eq!(ask2(EnumOfEnum::Input(input)), "Hello world!");
+        }
+    })
+    .unwrap();
 }

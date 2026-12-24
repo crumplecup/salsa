@@ -48,81 +48,90 @@ enum Thing<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn make(db: &impl Needs, cell: Cell) -> salsa::Detached<Node<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt(Node::new(db, *cell.value(db) + 100)).unwrap())
-    })
-    .unwrap()
+fn make<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> salsa::Detached<Node<'static>, TestDb> {
+    let weight = *Cell::value_in(query.slotted(cell), query) + 100;
+    query.detach(Node::new_in(query, weight).slotted().key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn weight_of<'db>(db: &'db impl Needs, node: Node<'db>) -> u32 {
-    *node.weight(db) * 2
+fn weight_of<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node<'db>>,
+) -> u32 {
+    *Node::weight_in(query.slotted(node), query) * 2
 }
 
 #[salsa::tracked(returns(copy))]
-fn length_of<'db>(db: &'db impl Needs, name: Name<'db>) -> usize {
-    name.text(db).len()
+fn length_of<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    name: salsa::Branded<'db, 'b, Name<'db>>,
+) -> usize {
+    Name::text_in(query.slotted(name), query).len()
 }
 
 #[salsa::tracked(returns(copy))]
-fn describe<'db>(db: &'db impl Needs, thing: Thing<'db>) -> u32 {
-    match thing {
-        Thing::Cell(cell) => *cell.value(db),
-        Thing::Name(name) => name.text(db).len() as u32,
-        Thing::Node(node) => *node.weight(db),
+fn describe<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    thing: salsa::Branded<'db, 'b, Thing<'db>>,
+) -> u32 {
+    match Thing::split(thing, query) {
+        ThingSplit::Cell(cell) => *Cell::value_in(query.slotted(cell), query),
+        ThingSplit::Name(name) => Name::text_in(query.slotted(name), query).len() as u32,
+        ThingSplit::Node(node) => *Node::weight_in(query.slotted(node), query),
+    }
+}
+
+#[salsa::tracked]
+impl<'db> Node<'db> {
+    #[salsa::tracked(returns(copy))]
+    fn tripled<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        node: salsa::Branded<'db, 'b, Self>,
+    ) -> u32 {
+        *Node::weight_in(query.slotted(node), query) * 3
     }
 }
 
 #[test]
 fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 5);
-    let node = make(&db, cell).to_db(&db);
-    let name = Name::new(&db, "hello".to_string());
-
-    // The same answers as the plain calls, which are computed first.
-    let plain = (
-        weight_of(&db, node),
-        length_of(&db, name),
-        describe(&db, Thing::Cell(cell)),
-        describe(&db, Thing::Name(name)),
-        describe(&db, Thing::Node(node)),
-    );
-
     salsa::with_session(&db, |session| {
-        let in_session = (
-            weight_of::in_session(session, session.adopt(node).unwrap()),
-            length_of::in_session(session, session.adopt(name).unwrap()),
-            describe::in_session(session, session.adopt(Thing::Cell(cell)).unwrap()),
-            describe::in_session(session, session.adopt(Thing::Name(name)).unwrap()),
-            describe::in_session(session, session.adopt(Thing::Node(node)).unwrap()),
+        let cell = Cell::new_in(session, 5);
+        let node = make::in_session(session, cell.key());
+        let name = Name::new_in(session, "hello".to_string());
+
+        // Handles that name the same things, which a supertype is made of.
+        let plain_cell = session.detach(cell.key()).to_db(&db);
+        let plain_node = node.to_db(&db);
+        let plain_name = session.detach(name.key()).to_db(&db);
+
+        let answers = (
+            weight_of::in_session(session, session.attach::<Node<'static>>(node).unwrap()),
+            length_of::in_session(session, name.key()),
+            describe::in_session(session, session.adopt(Thing::Cell(plain_cell)).unwrap()),
+            describe::in_session(session, session.adopt(Thing::Name(plain_name)).unwrap()),
+            describe::in_session(session, session.adopt(Thing::Node(plain_node)).unwrap()),
         );
-        assert_eq!(in_session, plain);
+        assert_eq!(answers, (210, 5, 5, 5, 105));
     })
     .unwrap();
-    assert_eq!(plain, (210, 5, 5, 5, 105));
-}
-
-#[salsa::tracked]
-impl<'db> Node<'db> {
-    #[salsa::tracked(returns(copy))]
-    fn tripled(self, db: &'db impl Needs) -> u32 {
-        *self.weight(db) * 3
-    }
 }
 
 #[test]
 fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 5);
-    let node = make(&db, cell).to_db(&db);
-    let name = Name::new(&db, "hello".to_string());
-
     salsa::with_session(&db, |session| {
+        let cell = Cell::new_in(session, 5);
+        let node = make::in_session(session, cell.key());
+        let made_name = Name::new_in(session, "hello".to_string());
+        let name = session.detach(made_name.key()).to_db(&db);
+
         // An interned struct that was made elsewhere is adopted, and one made in the session is not.
         let adopted = session.adopt_slot(name).unwrap();
-        assert_eq!(Name::text_in(adopted, session), name.text(&db));
+        assert_eq!(Name::text_in(adopted, session), "hello");
         let made = Name::new_in(session, "hello".to_string());
         assert_eq!(Name::text_in(made, session), "hello");
         // The same value interns to the same key, so the queries share their memos.
@@ -133,25 +142,22 @@ fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept(
         assert_ne!(other.id(), made.id());
 
         // A tracked struct's fields, tracked and not.
-        let slot = session.adopt_slot(node).unwrap();
-        assert_eq!(*Node::weight_in(slot, session), *node.weight(&db));
+        let slot = session.adopt_slot(node.to_db(&db)).unwrap();
         assert_eq!(*Node::weight_in(slot, session), 105);
         assert_eq!(weight_of::in_session(session, slot.key()), 210);
     })
     .unwrap();
 }
 
-/// A tracked method has no way in a session of its own: it is called on the session's database, which is
-/// attached, and is the same query as outside it.
+/// A tracked method is a query of a session like any other, named by its type and the method.
 #[test]
-fn a_tracked_method_is_called_on_the_database_of_a_session() {
+fn a_tracked_method_is_a_query_of_a_session() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 5);
-    let node = make(&db, cell).to_db(&db);
-    let plain = node.tripled(&db);
     salsa::with_session(&db, |session| {
-        assert_eq!(node.tripled(session.db()), plain);
-        assert_eq!(plain, 315);
+        let cell = Cell::new_in(session, 5);
+        let node = make::in_session(session, cell.key());
+        let node = session.attach::<Node<'static>>(node).unwrap();
+        assert_eq!(Node_tripled::in_session(session, node), 315);
     })
     .unwrap();
 }
