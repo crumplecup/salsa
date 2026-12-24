@@ -42,13 +42,14 @@ struct Config {
 /// Reads the first `Config::types` functions, which are cached unless they are the first to run, so
 /// that what a parent does is the fetches that a query makes while it runs.
 #[salsa::tracked(returns(copy))]
-fn parent(db: &impl Needs, cell: Cell) -> u32 {
-    let config = Config::get(db);
-    let _ = config.stamp(db);
-    let types = config.types(db);
-    queries(db)[..types]
-        .iter()
-        .fold(0_u32, |sum, query| sum.wrapping_add(query(db, cell)))
+fn parent<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    let config = Config::get_in(query).unwrap();
+    let _ = Config::stamp_in(config, query);
+    let types = Config::types_in(config, query);
+    parent_reads(query, cell, types)
 }
 
 /// Changed to start a revision in which no `Cell` changed.
@@ -62,17 +63,33 @@ macro_rules! wide {
     ($($name:ident = $n:literal,)*) => {
         $(
             #[salsa::tracked(returns(copy))]
-            fn $name(db: &impl Needs, cell: Cell) -> u32 {
-                cell.value(db).wrapping_add($n)
+            fn $name<'db, 'b>(
+                query: &salsa::Query<'db, 'b, impl Needs>,
+                cell: salsa::Branded<'db, 'b, Cell>,
+            ) -> u32 {
+                Cell::value_in(query.slotted(cell), query).wrapping_add($n)
             }
         )*
 
-        /// Every tracked function, which are all different types.
-        fn queries<Db: Needs>(_db: &Db) -> &'static [fn(&Db, Cell) -> u32] {
-            &[$($name),*]
+        /// Fetches the first `types` functions for a cell, one after the other, as a parent does.
+        fn parent_reads<'db, 'b>(
+            query: &salsa::Query<'db, 'b, impl Needs>,
+            cell: salsa::Branded<'db, 'b, Cell>,
+            types: usize,
+        ) -> u32 {
+            let mut sum = 0_u32;
+            let mut at = 0_usize;
+            $(
+                if at < types {
+                    sum = sum.wrapping_add(*$name::in_query(query, cell));
+                }
+                at += 1;
+            )*
+            let _ = at;
+            sum
         }
 
-        /// The same, as a session runs them.
+        /// Every tracked function, as a session runs them.
         const QUERIES_IN: &[for<'s, 'b> fn(
             &salsa::Session<'s, 'b, TestDb>,
             salsa::Branded<'s, 'b, Cell>,
@@ -213,19 +230,28 @@ wide! {
 
 const TYPES: &[usize] = &[8, 32, 128];
 
-/// Runs the first `types` functions for every cell.
+/// Runs the first `types` functions for every cell, in a session: each cell is adopted once, and every query is run for what was found.
 fn run_all(db: &TestDb, cells: &[Cell], types: usize) -> u32 {
-    let mut sum = 0_u32;
-    for &cell in cells {
-        for query in &queries(db)[..types] {
-            sum = sum.wrapping_add(query(db, black_box(cell)));
+    salsa::with_session(db, |session| {
+        let mut sum = 0_u32;
+        for &cell in cells {
+            let cell = session.adopt(black_box(cell)).unwrap();
+            for query in &QUERIES_IN[..types] {
+                sum = sum.wrapping_add(query(session, cell));
+            }
         }
-    }
-    sum
+        sum
+    })
+    .unwrap()
 }
 
 fn cells(db: &TestDb) -> Vec<Cell> {
-    (0..ROWS as u32).map(|value| Cell::new(db, value)).collect()
+    salsa::with_session(db, |session| {
+        (0..ROWS as u32)
+            .map(|value| session.detach(Cell::new_in(session, value).key()).to_db(db))
+            .collect()
+    })
+    .unwrap()
 }
 
 /// Fetches memos that were computed in this revision.
@@ -265,7 +291,10 @@ fn verified(bencher: divan::Bencher, types: usize) {
         .with_inputs(|| {
             let mut db = TestDb::default();
             let cells = cells(&db);
-            let other = Other::new(&db, 0);
+            let other = salsa::with_session(&db, |session| {
+                session.detach(Other::new_in(session, 0).key()).to_db(&db)
+            })
+            .unwrap();
             let expected = run_all(&db, &cells, types);
             other.set_value(&mut db).to(1);
             (db, cells, expected)
@@ -275,22 +304,7 @@ fn verified(bencher: divan::Bencher, types: usize) {
         });
 }
 
-/// [`run_all`] in a session: each cell is adopted once, and every query is run for what was found.
-fn run_all_in(db: &TestDb, cells: &[Cell], types: usize) -> u32 {
-    salsa::with_session(db, |session| {
-        let mut sum = 0_u32;
-        for &cell in cells {
-            let cell = session.adopt(black_box(cell)).unwrap();
-            for query in &QUERIES_IN[..types] {
-                sum = sum.wrapping_add(query(session, cell));
-            }
-        }
-        sum
-    })
-    .unwrap()
-}
-
-/// [`run_all_in`] for cells that were detached, which a session attaches instead of adopting.
+/// [`run_all`] for cells that were detached, which a session attaches instead of adopting.
 fn run_attached(db: &TestDb, kept: &[salsa::Detached<Cell, TestDb>], types: usize) -> u32 {
     salsa::with_session(db, |session| {
         let mut sum = 0_u32;
@@ -317,7 +331,7 @@ fn adopt_cells(bencher: divan::Bencher) {
         })
         .bench_local_refs(|(db, cells, expected)| {
             for _ in 0..PASSES {
-                assert_eq!(black_box(run_all_in(db, cells, PLAYER_TYPES)), *expected);
+                assert_eq!(black_box(run_all(db, cells, PLAYER_TYPES)), *expected);
             }
         });
 }
@@ -355,7 +369,7 @@ const PLAYER_TYPES: usize = 8;
 fn run_players_sessions(db: &TestDb, cells: &[Cell]) -> u32 {
     let mut sum = 0_u32;
     for _ in 0..PLAYERS {
-        sum = sum.wrapping_add(run_all_in(db, cells, PLAYER_TYPES));
+        sum = sum.wrapping_add(run_all(db, cells, PLAYER_TYPES));
     }
     sum
 }
@@ -421,38 +435,25 @@ fn players_movement(bencher: divan::Bencher) {
         });
 }
 
-/// [`cached`], with the queries run in a session.
-#[divan::bench(args = TYPES)]
-fn cached_in(bencher: divan::Bencher, types: usize) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            let expected = run_all(&db, &cells, types);
-            (db, cells, expected)
-        })
-        .bench_local_refs(|(db, cells, expected)| {
-            for _ in 0..PASSES {
-                assert_eq!(black_box(run_all_in(db, cells, types)), *expected);
-            }
-        });
-}
-
 macro_rules! pairs {
     ($($name:ident = $n:literal,)*) => {
         $(
             #[salsa::tracked(returns(copy))]
-            fn $name(db: &impl Needs, cell: Cell, by: u32) -> u32 {
-                cell.value(db).wrapping_add(by).wrapping_add($n)
+            fn $name<'db, 'b>(
+                query: &salsa::Query<'db, 'b, impl Needs>,
+                cell: salsa::Branded<'db, 'b, Cell>,
+                by: u32,
+            ) -> u32 {
+                Cell::value_in(query.slotted(cell), query).wrapping_add(by).wrapping_add($n)
             }
         )*
 
-        /// Every query of two arguments.
-        const PAIRS: &[fn(&TestDb, Cell, u32) -> u32] = &[$($name),*];
-
-        /// The same, as a session runs them.
-        const PAIRS_IN: &[for<'s, 'b> fn(&salsa::Session<'s, 'b, TestDb>, Cell, u32) -> u32] =
-            &[$($name::in_session),*];
+        /// Every query of two arguments, as a session runs them.
+        const PAIRS_IN: &[for<'s, 'b> fn(
+            &salsa::Session<'s, 'b, TestDb>,
+            salsa::Branded<'s, 'b, Cell>,
+            u32,
+        ) -> u32] = &[$($name::in_session),*];
     };
 }
 
@@ -464,7 +465,7 @@ pairs! {
 /// The database: the queries are made by the macros above, so the macro that follows names them all.
 macro_rules! database {
     ($($name:ident),* $(,)?) => {
-        trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Config> + salsa::Has<Other> + salsa::Has<Node<'static>> + salsa::Has<Name<'static>> + salsa::Has<parent> + salsa::Has<node_of> $(+ salsa::Has<$name>)* {}
+        trait Needs: salsa::Database + salsa::Identity<Is = TestDb> + salsa::Has<Cell> + salsa::Has<Config> + salsa::Has<Other> + salsa::Has<Node<'static>> + salsa::Has<Name<'static>> + salsa::Has<parent> + salsa::Has<node_of> $(+ salsa::Has<$name>)* {}
 
         #[salsa::db(jars(Cell, Config, Other, Node<'static>, Name<'static>, parent, node_of, $($name),*))]
         #[derive(Default, Clone)]
@@ -497,58 +498,29 @@ fn pairs_cached(bencher: divan::Bencher) {
         .with_inputs(|| {
             let db = TestDb::default();
             let cells = cells(&db);
-            let db_ref = &db;
-            let mut expected = 0_u32;
-            for &cell in &cells {
-                for query in PAIRS {
-                    expected = expected.wrapping_add(query(db_ref, cell, 7));
-                }
-            }
+            let expected = pairs_sum(&db, &cells);
             (db, cells, expected)
         })
         .bench_local_refs(|(db, cells, expected)| {
             for _ in 0..PASSES {
-                let mut sum = 0_u32;
-                for &cell in cells.iter() {
-                    for query in PAIRS {
-                        sum = sum.wrapping_add(query(db, black_box(cell), 7));
-                    }
-                }
-                assert_eq!(black_box(sum), *expected);
+                assert_eq!(black_box(pairs_sum(db, cells)), *expected);
             }
         });
 }
 
-/// [`pairs_cached`] in a session.
-#[divan::bench]
-fn pairs_cached_in(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            let db_ref = &db;
-            let mut expected = 0_u32;
-            for &cell in &cells {
-                for query in PAIRS {
-                    expected = expected.wrapping_add(query(db_ref, cell, 7));
-                }
+/// Runs every query of two arguments for every cell, in one session.
+fn pairs_sum(db: &TestDb, cells: &[Cell]) -> u32 {
+    salsa::with_session(db, |session| {
+        let mut sum = 0_u32;
+        for &cell in cells.iter() {
+            let cell = session.adopt(black_box(cell)).unwrap();
+            for query in PAIRS_IN {
+                sum = sum.wrapping_add(query(session, cell, 7));
             }
-            (db, cells, expected)
-        })
-        .bench_local_refs(|(db, cells, expected)| {
-            salsa::with_session(db, |session| {
-                for _ in 0..PASSES {
-                    let mut sum = 0_u32;
-                    for &cell in cells.iter() {
-                        for query in PAIRS_IN {
-                            sum = sum.wrapping_add(query(session, black_box(cell), 7));
-                        }
-                    }
-                    assert_eq!(black_box(sum), *expected);
-                }
-            })
-            .unwrap();
-        });
+        }
+        sum
+    })
+    .unwrap()
 }
 
 /// Field reads of an input per cell and pass: a handler reads a few fields of what it was given.
@@ -560,28 +532,6 @@ const FIELD_PASSES: usize = 4096;
 /// Reads the field of every cell, as a handler does.
 #[divan::bench]
 fn field_reads(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            (db, cells)
-        })
-        .bench_local_refs(|(db, cells)| {
-            let mut sum = 0_u32;
-            for _ in 0..FIELD_PASSES {
-                for &cell in cells.iter() {
-                    for _ in 0..READS {
-                        sum = sum.wrapping_add(black_box(cell).value(db));
-                    }
-                }
-            }
-            black_box(sum);
-        });
-}
-
-/// [`field_reads`] in a session: each cell is adopted once, and its fields are read from the slot.
-#[divan::bench]
-fn field_reads_in(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
             let db = TestDb::default();
@@ -611,11 +561,12 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn node_of(db: &impl Needs, cell: Cell) -> salsa::Detached<Node<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt(Node::new(db, cell.value(db))).unwrap())
-    })
-    .unwrap()
+fn node_of<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> salsa::Detached<Node<'static>, TestDb> {
+    let value = Cell::value_in(query.slotted(cell), query);
+    query.detach(Node::new_in(query, value).key())
 }
 
 #[salsa::interned]
@@ -624,8 +575,8 @@ struct Name<'db> {
     text: String,
 }
 
-/// Reads the field of a tracked struct, as a handler does. The structs are made in the timed part, for the
-/// session's and the plain one alike, which is a small part of what is counted.
+/// Reads the field of a tracked struct, as a handler does: each struct is adopted once per pass, and its field read from the slot. The structs
+/// are made in the timed part, which is a small part of what is counted.
 #[divan::bench]
 fn tracked_reads(bencher: divan::Bencher) {
     bencher
@@ -635,36 +586,16 @@ fn tracked_reads(bencher: divan::Bencher) {
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let nodes: Vec<Node<'_>> = cells
-                .iter()
-                .map(|&cell| node_of(db, cell).to_db(db))
-                .collect();
-            let mut sum = 0_u32;
-            for _ in 0..FIELD_PASSES {
-                for &node in &nodes {
-                    for _ in 0..READS {
-                        sum = sum.wrapping_add(*black_box(node).weight(db));
-                    }
-                }
-            }
-            black_box(sum);
-        });
-}
-
-/// [`tracked_reads`] in a session: each struct is adopted once per pass, and its field read from the slot.
-#[divan::bench]
-fn tracked_reads_in(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let cells = cells(&db);
-            (db, cells)
-        })
-        .bench_local_refs(|(db, cells)| {
-            let nodes: Vec<Node<'_>> = cells
-                .iter()
-                .map(|&cell| node_of(db, cell).to_db(db))
-                .collect();
+            let nodes: Vec<Node<'_>> = salsa::with_session(&*db, |session| {
+                cells
+                    .iter()
+                    .map(|&cell| {
+                        node_of::in_session(session, session.adopt(cell).unwrap())
+                            .to_db(session.db())
+                    })
+                    .collect()
+            })
+            .unwrap();
             let mut sum = 0_u32;
             salsa::with_session(db, |session| {
                 for _ in 0..FIELD_PASSES {
@@ -691,36 +622,17 @@ fn interned_reads(bencher: divan::Bencher) {
             (db, names)
         })
         .bench_local_refs(|(db, names)| {
-            let names: Vec<Name<'_>> = names
-                .iter()
-                .map(|n| Name::new(db, format!("name {n}")))
-                .collect();
-            let mut sum = 0_usize;
-            for _ in 0..FIELD_PASSES {
-                for &name in &names {
-                    for _ in 0..READS {
-                        sum = sum.wrapping_add(black_box(name).text(db).len());
-                    }
-                }
-            }
-            black_box(sum);
-        });
-}
-
-/// [`interned_reads`] in a session.
-#[divan::bench]
-fn interned_reads_in(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let names: Vec<u32> = (0..ROWS as u32).collect();
-            (db, names)
-        })
-        .bench_local_refs(|(db, names)| {
-            let names: Vec<Name<'_>> = names
-                .iter()
-                .map(|n| Name::new(db, format!("name {n}")))
-                .collect();
+            let names: Vec<Name<'_>> = salsa::with_session(&*db, |session| {
+                names
+                    .iter()
+                    .map(|n| {
+                        session
+                            .detach(Name::new_in(session, format!("name {n}")).key())
+                            .to_db(session.db())
+                    })
+                    .collect()
+            })
+            .unwrap();
             let mut sum = 0_usize;
             salsa::with_session(db, |session| {
                 for _ in 0..FIELD_PASSES {
@@ -750,10 +662,7 @@ fn executed(bencher: divan::Bencher, types: usize) {
             let mut db = TestDb::default();
             let cells = cells(&db);
             run_all(&db, &cells, types);
-            for &cell in &cells {
-                let value = cell.value(&db);
-                cell.set_value(&mut db).to(value + 1000);
-            }
+            change_cells(&mut db, &cells);
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
@@ -775,19 +684,13 @@ fn nested(bencher: divan::Bencher, types: usize) {
         .with_inputs(|| {
             let mut db = TestDb::default();
             let cells = cells(&db);
-            let config = Config::new(&db, types, 0);
-            let expected: u32 = cells
-                .iter()
-                .map(|&cell| parent(&db, cell))
-                .fold(0, u32::wrapping_add);
+            let config = new_config(&db, types);
+            let expected = run_parents(&db, &cells);
             config.set_stamp(&mut db).to(1);
             (db, cells, expected)
         })
         .bench_local_refs(|(db, cells, expected)| {
-            let sum = cells
-                .iter()
-                .map(|&cell| parent(db, black_box(cell)))
-                .fold(0, u32::wrapping_add);
+            let sum = run_parents(db, cells);
             assert_eq!(black_box(sum), *expected);
         });
 }
@@ -806,21 +709,48 @@ fn incremental(bencher: divan::Bencher, types: usize) {
         .with_inputs(|| {
             let mut db = TestDb::default();
             let cells = cells(&db);
-            Config::new(&db, types, 0);
-            for &cell in &cells {
-                black_box(parent(&db, cell));
-            }
-            for &cell in &cells {
-                let value = cell.value(&db);
-                cell.set_value(&mut db).to(value + 1000);
-            }
+            new_config(&db, types);
+            black_box(run_parents(&db, &cells));
+            change_cells(&mut db, &cells);
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let sum = cells
-                .iter()
-                .map(|&cell| parent(db, black_box(cell)))
-                .fold(0, u32::wrapping_add);
+            let sum = run_parents(db, cells);
             black_box(sum);
         });
+}
+
+/// The configuration that has the parents read the first `types` functions.
+fn new_config(db: &TestDb, types: usize) -> Config {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Config::new_in(session, types, 0).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+/// Runs every parent, one for each cell, in one session.
+fn run_parents(db: &TestDb, cells: &[Cell]) -> u32 {
+    salsa::with_session(db, |session| {
+        cells
+            .iter()
+            .map(|&cell| parent::in_session(session, session.adopt(black_box(cell)).unwrap()))
+            .fold(0, u32::wrapping_add)
+    })
+    .unwrap()
+}
+
+/// Changes every cell.
+fn change_cells(db: &mut TestDb, cells: &[Cell]) {
+    let values: Vec<u32> = salsa::with_session(&*db, |session| {
+        cells
+            .iter()
+            .map(|&cell| Cell::value_in(session.adopt_slot(cell).unwrap(), session))
+            .collect()
+    })
+    .unwrap();
+    for (&cell, value) in cells.iter().zip(values) {
+        cell.set_value(db).to(value + 1000);
+    }
 }
