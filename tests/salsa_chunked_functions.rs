@@ -181,6 +181,16 @@ fn markers_and_written(saved: &Saved) -> (usize, usize) {
     (markers, entries.0.len() - markers - 2)
 }
 
+/// The one `Source`, as the handle that a write takes.
+fn source_of(db: &Db) -> Source {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Source::get_in(session).unwrap().key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
 #[test]
 fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again() {
     let db = Db::default();
@@ -206,7 +216,7 @@ fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again
 
     // Restored, the source written, and every memo asked for: the one that reads the source runs again, and the rest are verified.
     let mut restored = restore(&first);
-    Source::get(&restored).set_value(&mut restored).to(2);
+    source_of(&restored).set_value(&mut restored).to(2);
     read_all(&restored);
     salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
     let second = save(restored);
@@ -276,7 +286,7 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
         let plan = plan_of(&Ordered(entries.0.into_iter().skip(2).collect()));
         let index = segment.index;
         let mut restored = restore(&first);
-        Source::get(&restored).set_value(&mut restored).to(2);
+        source_of(&restored).set_value(&mut restored).to(2);
         read_all(&restored);
         salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
         save(restored);

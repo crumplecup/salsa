@@ -67,14 +67,6 @@ macro_rules! setup_accumulator_impl {
                     } else {}
                 }
 
-                fn accumulate<Db>(self, db: &Db)
-                where
-                    Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Struct>>,
-                {
-                    let (zalsa, zalsa_local) = db.zalsas();
-                    $ingredient(zalsa).push(zalsa_local, self);
-                }
-
                 fn accumulate_in<Db>(self, query: &$zalsa::Query<'_, '_, Db>)
                 where
                     Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Struct>>,

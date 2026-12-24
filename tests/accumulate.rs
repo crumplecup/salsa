@@ -3,7 +3,7 @@
 mod common;
 use common::LogDatabase;
 use expect_test::expect;
-use salsa::{Accumulator, Branded, Database, Query, Setter};
+use salsa::{Accumulator, Branded, Query, Setter};
 use test_log::test;
 
 trait Needs:
@@ -11,21 +11,13 @@ trait Needs:
     + LogDatabase
     + salsa::Has<MyInput>
     + salsa::Has<Log>
-    + salsa::Has<CaptureBacktraceOnDrop>
     + salsa::Has<push_logs>
     + salsa::Has<push_a_logs>
     + salsa::Has<push_b_logs>
 {
 }
 
-common::logger_database!(jars(
-    MyInput,
-    Log,
-    CaptureBacktraceOnDrop,
-    push_logs,
-    push_a_logs,
-    push_b_logs
-));
+common::logger_database!(jars(MyInput, Log, push_logs, push_a_logs, push_b_logs));
 
 impl Needs for LoggerDatabase {}
 
@@ -311,22 +303,4 @@ fn get_a_logs_after_changing_b() {
         ]"#]]
     .assert_eq(&logs);
     db.assert_logs(expect!["[]"]);
-}
-
-#[test]
-#[should_panic(expected = "cannot accumulate values outside of an active tracked function")]
-fn rejected_accumulator_can_access_query_stack_on_drop() {
-    LoggerDatabase::default().attach(|db| CaptureBacktraceOnDrop.accumulate(db));
-}
-
-#[salsa::accumulator]
-struct CaptureBacktraceOnDrop;
-
-impl Drop for CaptureBacktraceOnDrop {
-    fn drop(&mut self) {
-        // A backtrace names its queries through the storage, which a value dropped here has no way to reach: what is checked is that
-        // the attachment, which the query stack is read through, is still there.
-        salsa::with_attached_local(|_| ())
-            .expect("the database should still be attached during drop");
-    }
 }

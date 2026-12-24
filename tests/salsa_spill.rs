@@ -123,6 +123,16 @@ fn read_twice(between: Between) -> (usize, usize, usize, Vec<String>, Db, Arc<Co
 }
 
 /// Spilled values come back from the store, and the queries that made them do not run again.
+/// The one `Source`, as the handle that a write takes.
+fn source_of(db: &Db) -> Source {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Source::get_in(session).unwrap().key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_spilled_value_is_read_back_and_its_query_does_not_run_again() {
     let (executed, _, gets, values, _, _) = read_twice(Between::Spill);
@@ -152,7 +162,7 @@ fn a_value_read_back_is_not_written_again_and_an_edit_still_reaches_a_spilled_me
     assert_eq!(store.puts.load(Ordering::SeqCst), KEYS, "written once each");
 
     let before = EXECUTED.load(Ordering::SeqCst);
-    Source::get(&db).set_value(&mut db).to(2);
+    source_of(&db).set_value(&mut db).to(2);
     let value = described_of(&db, 3);
     assert_eq!(value, "3:2", "the edit reached the spilled memo");
     assert_eq!(

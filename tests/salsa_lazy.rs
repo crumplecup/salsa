@@ -155,6 +155,16 @@ fn run(read_count: usize) -> Run {
 }
 
 /// Restoring decodes no value; a value is decoded when a query reads it, and no query runs again.
+/// The one `Source`, as the handle that a write takes.
+fn source(db: &Db) -> Source {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Source::get_in(session).unwrap().key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_restore_decodes_nothing_and_a_read_decodes_what_it_reads() {
     let run = run(5);
@@ -185,7 +195,7 @@ fn an_edit_reaches_a_value_that_was_never_decoded() {
     let saved = save(db);
     let mut restored = restore(&saved);
     let before = EXECUTED.load(Ordering::SeqCst);
-    Source::get(&restored).set_value(&mut restored).to(2);
+    source(&restored).set_value(&mut restored).to(2);
     assert_eq!(
         read(&restored, 3)[1],
         "1:2",
@@ -226,7 +236,7 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
     assert_eq!(ENCODED.load(Ordering::SeqCst), encoded);
     assert_eq!(again, saved);
 
-    Source::get(&restored).set_value(&mut restored).to(2);
+    source(&restored).set_value(&mut restored).to(2);
     assert_eq!(read(&restored, 3)[1], "1:2");
     assert_eq!(EXECUTED.load(Ordering::SeqCst) - executed, 3);
 }

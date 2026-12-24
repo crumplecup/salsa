@@ -355,13 +355,6 @@ macro_rules! setup_input_struct {
                         session.adopt_slot(found).ok()
                     }
 
-                    #[track_caller]
-                    pub fn get<$Db>(db: &$Db) -> Self
-                    where
-                        $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
-                    {
-                        Self::try_get(db).unwrap()
-                    }
                 }
 
                 /// Debug formatting for this struct with the values of its fields, which are read from `db`.

@@ -242,6 +242,26 @@ fn differing(
 
 /// Writing the right input and reading everything again changes what depends on it: the input, and
 /// the memos of the queries that read it. Every other entry, of every kind, is saved as it was.
+/// The one `Right`, as the handle that a write takes.
+fn right_of(db: &Db) -> Right {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Right::get_in(session).unwrap().key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+/// The one `Left`, as the handle that a write takes.
+fn left_of(db: &Db) -> Left {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Left::get_in(session).unwrap().key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
     let mut db = Db::default();
@@ -252,7 +272,7 @@ fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
 
     drop(db);
     let mut restored = restore_text(&first_text);
-    Right::get(&restored).set_value(&mut restored).to(2);
+    right_of(&restored).set_value(&mut restored).to(2);
     populate(&restored);
     let (_, second) = saved(&mut restored);
 
@@ -277,7 +297,7 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
 
     drop(db);
     let mut restored = restore_text(&first_text);
-    Left::get(&restored).set_value(&mut restored).to(2);
+    left_of(&restored).set_value(&mut restored).to(2);
     // Saved without verifying: the memos that read the left input are out of date.
     let stale_text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored))
         .expect("serializing");
@@ -307,7 +327,7 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
 
     drop(db);
     let mut restored = restore_text(&text);
-    Left::get(&restored).set_value(&mut restored).to(2);
+    left_of(&restored).set_value(&mut restored).to(2);
     let executed = EXECUTED.load(Ordering::SeqCst);
     assert_eq!(
         from_key!(&restored, from_left, 3),

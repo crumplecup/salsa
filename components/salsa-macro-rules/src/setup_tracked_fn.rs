@@ -572,29 +572,7 @@ macro_rules! setup_tracked_fn {
 
             impl $fn_name {
                 $zalsa::gate_accumulated! {
-                    /// Reads accumulated values, panicking with a typed
-                    /// `AccumulatorReadError` if saved payloads cannot be read.
-                    /// Use `try_accumulated` to handle these errors as a `Result`.
-                    #[track_caller]
-                    pub fn accumulated<$db_lt, A: ::salsa::Accumulator>(
-                        $db: &$db_lt (impl $($Db)+ + $zalsa::StoresJar<$fn_name> + $zalsa::StoresJar<$zalsa::accumulator::JarImpl<A>>),
-                        $($input_id: $interned_input_ty,)*
-                    ) -> Vec<&$db_lt A>
-                    {
-                        use ::salsa::plumbing as $zalsa;
-                        let key = $zalsa::macro_if! {
-                            if $needs_interner {{
-                                let (zalsa, zalsa_local) = $db.zalsas();
-                                $fn_name::intern_ingredient_(zalsa).intern_id(zalsa, zalsa_local, ($($input_id),*))
-                            }} else {
-                                $zalsa::AsId::as_id(&($($input_id),*))
-                            }
-                        };
-
-                        $fn_name::fn_ingredient_($db, $db.zalsa()).accumulated_by::<A>($db, key)
-                    }
-
-                    /// [`Self::accumulated`] in a session: the arguments are the ones `in_session` takes, and the key they make
+                    /// Reads accumulated values in a session, panicking with a typed `AccumulatorReadError` if saved payloads cannot be read. The arguments are the ones `in_session` takes, and the key they make
                     /// is of the session's own storage.
                     #[track_caller]
                     #[allow(clippy::needless_lifetimes)]
@@ -621,7 +599,7 @@ macro_rules! setup_tracked_fn {
                         $fn_name::fn_ingredient_(db, db.zalsa()).accumulated_by::<A>(db, key)
                     }
 
-                    /// [`Self::try_accumulated`] in a session: the arguments are the ones `in_session` takes, and the key they make
+                    /// Reads accumulated values in a session, returning errors from persisted accumulator codecs. The arguments are the ones `in_session` takes, and the key they make
                     /// is of the session's own storage.
                     #[track_caller]
                     #[allow(clippy::needless_lifetimes)]
@@ -648,51 +626,10 @@ macro_rules! setup_tracked_fn {
                         $fn_name::fn_ingredient_(db, db.zalsa()).try_accumulated_by::<A>(db, key)
                     }
 
-                    /// Reads accumulated values, returning errors from persisted
-                    /// accumulator codecs. Query panics and cancellation retain
-                    /// their normal Salsa behavior.
-                    /// Errors record this call site; `#[track_caller]` helpers
-                    /// can forward the location of their own callers.
-                    #[track_caller]
-                    pub fn try_accumulated<$db_lt, A: ::salsa::Accumulator>(
-                        $db: &$db_lt (impl $($Db)+ + $zalsa::StoresJar<$fn_name> + $zalsa::StoresJar<$zalsa::accumulator::JarImpl<A>>),
-                        $($input_id: $interned_input_ty,)*
-                    ) -> ::std::result::Result<Vec<&$db_lt A>, ::salsa::AccumulatorReadError>
-                    {
-                        use ::salsa::plumbing as $zalsa;
-                        let key = $zalsa::macro_if! {
-                            if $needs_interner {{
-                                let (zalsa, zalsa_local) = $db.zalsas();
-                                $fn_name::intern_ingredient_(zalsa).intern_id(zalsa, zalsa_local, ($($input_id),*))
-                            }} else {
-                                $zalsa::AsId::as_id(&($($input_id),*))
-                            }
-                        };
-
-                        $fn_name::fn_ingredient_($db, $db.zalsa()).try_accumulated_by::<A>($db, key)
-                    }
                 }
 
                 $zalsa::macro_if! { $is_specifiable =>
-                    pub fn specify<$db_lt, $DB>(
-                        $db: &$db_lt $DB,
-                        $($input_id: $interned_input_ty,)*
-                        value: $output_ty,
-                    )
-                    where
-                        $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
-                    {
-                        let key = $zalsa::AsId::as_id(&($($input_id),*));
-                        $fn_name::fn_ingredient_($db, $db.zalsa()).specify_and_record(
-                            $db,
-                            key,
-                            value,
-                        )
-                    }
-                }
-
-                $zalsa::macro_if! { $is_specifiable =>
-                    /// As `specify`, for a struct that the running query made: `query` is the proof that one is running, and `made`
+                    /// Specifies the result for a struct that the running query made: `query` is the proof that one is running, and `made`
                     /// that it made the struct, so neither is looked for, and a struct that it did not make is not accepted.
                     pub fn specify_in<$db_lt, '__salsa_b, $DB>(
                         query: &$zalsa::Query<$db_lt, '__salsa_b, $DB>,

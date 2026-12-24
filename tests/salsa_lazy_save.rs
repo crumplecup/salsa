@@ -123,6 +123,16 @@ fn restore(saved: &Saved) -> Db {
     db
 }
 
+/// The one `Edited`, as the handle that a write takes.
+fn edited(db: &Db) -> Edited {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Edited::get_in(session).unwrap().key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_after_and_the_others_run_nothing()
  {
@@ -138,7 +148,7 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
     // The process after writes one input and asks nothing before it saves.
     drop(db);
     let mut second = restore(&first);
-    Edited::get(&second).set_value(&mut second).to(2);
+    edited(&second).set_value(&mut second).to(2);
     let runs = RUNS.load(Ordering::Relaxed);
     let after_the_write = save(&mut second);
     assert_eq!(RUNS.load(Ordering::Relaxed), runs, "the save ran a query");
@@ -230,13 +240,13 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
     make!(&db, Untouched, 1);
     assert_eq!(ask!(&db, what_it_says), 1);
     salsa::Database::record_memo_layer(&mut db);
-    Edited::get(&db).set_value(&mut db).to(2);
+    edited(&db).set_value(&mut db).to(2);
     assert_eq!(
         ask!(&db, what_it_says),
         2,
         "not vacuous: the flip makes the struct again"
     );
-    Edited::get(&db).set_value(&mut db).to(1);
+    edited(&db).set_value(&mut db).to(1);
     let layer = salsa::Database::end_memo_layer(&mut db);
     assert!(
         format!("{layer:?}").contains("made_out_of_date: 1"),
@@ -262,13 +272,13 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
     make!(&db, Untouched, 1);
     assert_eq!(ask!(&db, what_it_says), 1);
     salsa::Database::record_memo_layer(&mut db);
-    Edited::get(&db).set_value(&mut db).to(2);
+    edited(&db).set_value(&mut db).to(2);
     assert_eq!(
         ask!(&db, what_it_says),
         2,
         "not vacuous: the flip makes the struct again"
     );
-    Edited::get(&db).set_value(&mut db).to(1);
+    edited(&db).set_value(&mut db).to(1);
     let layer = salsa::Database::end_memo_layer(&mut db);
     assert!(
         format!("{layer:?}").contains("made_out_of_date: 0"),
@@ -282,10 +292,10 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
         "the reader ran again in the process of the flip"
     );
     // The other way: the flip swapped in again holds the flip's field, and swapped out the ordinary one.
-    Edited::get(&db).set_value(&mut db).to(2);
+    edited(&db).set_value(&mut db).to(2);
     let ordinary = salsa::Database::swap_memo_layer(&mut db, layer);
     assert_eq!(says_of_made(&db), 2, "the flip's field is swapped in");
-    Edited::get(&db).set_value(&mut db).to(1);
+    edited(&db).set_value(&mut db).to(1);
     let _flip = salsa::Database::swap_memo_layer(&mut db, ordinary);
     assert_eq!(ask!(&db, what_it_says), 1, "and the ordinary one back");
     assert_eq!(

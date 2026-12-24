@@ -14,33 +14,6 @@ help: the trait `salsa::plumbing::TrackedStructInDb<Db_>` is implemented for `My
    |
 22 | #[salsa::tracked]
    | ^^^^^^^^^^^^^^^^^
-note: required by a bound in `salsa::function::specify::<impl salsa::plumbing::Bound<'db, salsa::plumbing::function::IngredientImpl<C>, <C as salsa::plumbing::function::Configuration>::DbView>>::specify_and_record`
-  --> src/function/specify.rs
-   |
-   | impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
-...
-   |     pub fn specify_and_record(self, db: &'db C::DbView, key: Id, value: C::Output)
-   |     where
-   |         C::Input<'db>: TrackedStructInDb<C::DbView>,
-   |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `salsa::function::specify::<impl Bound<'db, IngredientImpl<C>, <C as Configuration>::DbView>>::specify_and_record`
-   = note: this error originates in the macro `salsa::plumbing::setup_tracked_fn` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)
-
-error[E0277]: the trait bound `MyInput: salsa::plumbing::TrackedStructInDb<tracked_fn_DB_>` is not satisfied
-  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-input.rs:27:1
-   |
-27 | #[salsa::tracked(specify)]
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
-   |
-help: the trait `salsa::plumbing::TrackedStructInDb<tracked_fn_DB_>` is not implemented for `MyInput`
-  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-input.rs:17:1
-   |
-17 | #[salsa::input]
-   | ^^^^^^^^^^^^^^^
-help: the trait `salsa::plumbing::TrackedStructInDb<Db_>` is implemented for `MyTracked<'_>`
-  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-input.rs:22:1
-   |
-22 | #[salsa::tracked]
-   | ^^^^^^^^^^^^^^^^^
 note: required by a bound in `salsa::function::specify::<impl salsa::plumbing::Bound<'db, salsa::plumbing::function::IngredientImpl<C>, <C as salsa::plumbing::function::Configuration>::DbView>>::specify_made`
   --> src/function/specify.rs
    |
