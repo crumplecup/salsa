@@ -118,7 +118,7 @@ macro_rules! setup_tracked_struct {
         $(#[$attr])*
         #[derive(Copy, Clone, PartialEq, Eq, Hash)]
         $vis struct $Struct<$db_lt>(
-            ::salsa::Id,
+            ::salsa::Id<::salsa::plumbing::One<::salsa::plumbing::tracked_struct::Value<$Struct<'static>>>>,
             ::std::marker::PhantomData<fn() -> &$db_lt ()>
         );
 
@@ -126,7 +126,7 @@ macro_rules! setup_tracked_struct {
         impl<$db_lt> ::salsa::frozen::Immutable for $Struct<$db_lt> {
             fn immutable() -> ::salsa::frozen::NoInteriorMutability<Self> {
                 let _ = ::salsa::frozen::pair(
-                    ::salsa::frozen::plain::<::salsa::Id>(),
+                    ::salsa::frozen::plain::<::salsa::Id<::salsa::plumbing::One<::salsa::plumbing::tracked_struct::Value<$Struct<'static>>>>>(),
                     <::std::marker::PhantomData<fn() -> &$db_lt ()> as ::salsa::frozen::Immutable>::immutable(),
                 );
                 ::salsa::frozen::NoInteriorMutability::__of_every_field()
@@ -268,14 +268,23 @@ macro_rules! setup_tracked_struct {
 
                 #[inline]
                 fn from_minted(tag: $zalsa::Id<Self::Kind>) -> Self {
-                    $Struct(tag.erase(), ::std::marker::PhantomData)
+                    $Struct(tag, ::std::marker::PhantomData)
+                }
+            }
+
+            impl $zalsa::Tagged for $Struct<'_> {
+                type Kind = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
+
+                #[inline]
+                fn tag(self) -> $zalsa::Id<Self::Kind> {
+                    self.0
                 }
             }
 
             impl $zalsa::AsId for $Struct<'_> {
                 #[inline]
                 fn as_id(&self) -> $zalsa::Id {
-                    self.0
+                    self.0.erase()
                 }
             }
 
@@ -299,8 +308,8 @@ macro_rules! setup_tracked_struct {
                 $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
             {
                 #[inline]
-                fn resolve(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> Self::Resolved<'_> {
-                    $Configuration::ingredient_(zalsa).resolve(zalsa, id)
+                fn resolve(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<<Self as $zalsa::SalsaStructInDb>::Shape>) -> Self::Resolved<'_> {
+                    $Configuration::ingredient_(zalsa).resolve(zalsa, tag)
                 }
 
                 #[inline]

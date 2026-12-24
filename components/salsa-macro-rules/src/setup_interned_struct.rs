@@ -283,8 +283,8 @@ macro_rules! setup_interned_struct {
                 $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
             {
                 #[inline]
-                fn resolve(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> Self::Resolved<'_> {
-                    $Configuration::ingredient(zalsa).resolve(zalsa, id)
+                fn resolve(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<<Self as $zalsa::SalsaStructInDb>::Shape>) -> Self::Resolved<'_> {
+                    $Configuration::ingredient(zalsa).resolve(zalsa, tag)
                 }
 
                 #[inline]

@@ -43,6 +43,13 @@ fn locate(id: Id) -> (usize, usize) {
     (index >> super::PAGE_LEN_BITS, index & super::PAGE_LEN_MASK)
 }
 
+/// What no tag of these pages comes to: a tag is made as its slot is allocated, and a slot is never taken out of its page.
+#[cold]
+#[inline(never)]
+fn tag_names_no_slot() -> ! {
+    unreachable!("a tag of a page names a slot that was allocated in it")
+}
+
 const BITS: usize = 9;
 const FAN: usize = 1 << BITS;
 const MASK: usize = FAN - 1;
@@ -210,6 +217,16 @@ impl<T: Slot> OwnedPages<T> {
                 slot,
             )),
         ))
+    }
+
+    /// The slot that `tag` names: a tag is made only as its slot is allocated in these pages, so the slot is there, and is not looked for
+    /// by anything but the page that holds it.
+    #[inline(always)]
+    pub(crate) fn at(&self, tag: Id<One<T>>) -> &T {
+        match self.get(tag.erase()) {
+            Some(slot) => slot,
+            None => tag_names_no_slot(),
+        }
     }
 
     /// As [`Self::get`], for a handle that this storage made: the table says what is wrong with one that it did not.

@@ -389,6 +389,15 @@ pub trait FromMinted: Sized {
     fn from_minted(tag: Id<Self::Kind>) -> Self;
 }
 
+/// A handle that holds the tag of its slot, which is what it was made from.
+pub trait Tagged: Copy {
+    /// The shape of the slot it names.
+    type Kind;
+
+    /// The tag of the slot.
+    fn tag(self) -> Id<Self::Kind>;
+}
+
 /// [`FromMinted`] for the handles that need the database to be made: an enum of salsa structs finds which variant the slot is of.
 pub trait FromTagIn {
     /// The shape of the slot it names.

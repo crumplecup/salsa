@@ -141,7 +141,7 @@ macro_rules! setup_tracked_fn {
                 fn id_to_input<$db_lt>(zalsa: &$db_lt $zalsa::Zalsa<$DB>, key: $zalsa::Id<Self::StructShape>) -> Self::Input<$db_lt> {
                     $zalsa::macro_if! {
                         if $needs_interner {
-                            $fn_name::intern_ingredient_(zalsa).fields_by_id(zalsa, key.erase()).clone()
+                            $fn_name::intern_ingredient_(zalsa).fields_by_id(zalsa, key).clone()
                         } else {
                             $zalsa::FromTagIn::from_tag(key, zalsa)
                         }

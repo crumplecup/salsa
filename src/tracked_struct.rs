@@ -1239,8 +1239,12 @@ where
 
     /// Read-locks the slot of `id` for the revision, for a session to keep.
     #[inline]
-    pub fn resolve<'z, Db: Database>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Resolved<'z, C> {
-        Resolved(self.read_slot(zalsa, id))
+    pub fn resolve<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        tag: Id<crate::table::column::One<Value<C>>>,
+    ) -> Resolved<'z, C> {
+        Resolved(self.read_slot(zalsa, tag.erase()))
     }
 
     /// [`Self::resolve`] for an id that nothing has proved: nothing if it is no slot of this ingredient, or the struct is gone.

@@ -279,12 +279,12 @@ impl<C: Configuration> IngredientImpl<C> {
     #[inline]
     pub fn resolve<'db, Db: Database>(
         &'db self,
-        zalsa: &'db Zalsa<Db>,
-        id: Id,
+        _zalsa: &'db Zalsa<Db>,
+        tag: Id<crate::table::column::One<Value<C>>>,
     ) -> Resolved<'db, C> {
         Resolved {
             ingredient: self.ingredient_index,
-            value: self.data(zalsa, id),
+            value: self.pages.at(tag),
         }
     }
 

@@ -741,7 +741,7 @@ where
     /// Lookup the data for an interned value based on its ID.
     #[inline]
     pub fn data<'db, Db: Database>(&'db self, zalsa: &'db Zalsa<Db>, id: Id) -> &'db C::Fields {
-        self.fields_by_id(zalsa, id)
+        self.resolve_plain(zalsa, id).fields()
     }
 
     /// Lookup the fields from an interned struct.
@@ -753,12 +753,16 @@ where
         zalsa: &'db Zalsa<Db>,
         s: C::Struct<'db>,
     ) -> &'db C::Fields {
-        self.fields_by_id(zalsa, AsId::as_id(&s))
+        self.resolve_plain(zalsa, AsId::as_id(&s)).fields()
     }
 
     #[inline]
-    pub fn fields_by_id<'z, Db: Database>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> &'z C::Fields {
-        self.resolve(zalsa, id).fields()
+    pub fn fields_by_id<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        tag: Id<crate::table::column::One<Value<C>>>,
+    ) -> &'z C::Fields {
+        self.resolve(zalsa, tag).fields()
     }
 
     /// The guard of the slot of `id`, which is validated in the current revision, so that it is not reused while its memos are borrowed.
@@ -802,17 +806,30 @@ where
 
     /// Finds the slot of `id`, which is validated in the current revision, for what reads its fields.
     #[inline]
-    pub fn resolve<'z, Db: Database>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Resolved<'z, C> {
-        let value = self.pages.get_or_foreign(zalsa.table(), id);
+    pub fn resolve<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        tag: Id<crate::table::column::One<Value<C>>>,
+    ) -> Resolved<'z, C> {
+        let value = self.pages.at(tag);
         value.assert_validated(zalsa.current_revision());
 
         debug_assert_eq!(
-            id,
-            value.lru.id.load().erase(),
+            tag,
+            value.lru.id.load(),
             "Interned ID for `{}` refers to a reused slot",
             C::DEBUG_NAME,
         );
 
+        Resolved::retained(value)
+    }
+
+    /// [`Self::resolve`] for the plain handle of a struct, which is as good as its id: the table says what is wrong with one that this
+    /// storage did not make.
+    #[inline]
+    fn resolve_plain<'z, Db: Database>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Resolved<'z, C> {
+        let value = self.pages.get_or_foreign(zalsa.table(), id);
+        value.assert_validated(zalsa.current_revision());
         Resolved::retained(value)
     }
 

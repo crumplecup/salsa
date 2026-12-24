@@ -287,7 +287,10 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
     /// where a tracked struct is made. A struct that was made anywhere else is not given to it.
     #[doc(hidden)]
     #[inline]
-    pub fn made<S: SlotStruct + ResolveIn<Db>>(&self, made: S) -> Made<'s, 'b, S> {
+    pub fn made<S>(&self, made: S) -> Made<'s, 'b, S>
+    where
+        S: SlotStruct + ResolveIn<Db> + crate::id::Tagged<Kind = <S as SalsaStructInDb>::Shape>,
+    {
         Made(self.session.adopt_made_slot(made))
     }
 
@@ -953,11 +956,14 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     /// writes where the struct is made. A struct that was made anywhere else goes through [`Self::adopt_slot`].
     #[doc(hidden)]
     #[inline]
-    pub fn adopt_made_slot<S: SlotStruct + ResolveIn<Db>>(&self, made: S) -> Slotted<'s, 'b, S> {
-        let id = made.as_id();
+    pub fn adopt_made_slot<S>(&self, made: S) -> Slotted<'s, 'b, S>
+    where
+        S: SlotStruct + ResolveIn<Db> + crate::id::Tagged<Kind = <S as SalsaStructInDb>::Shape>,
+    {
+        let tag = made.tag();
         Slotted {
-            key: self.adopt_known(id),
-            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, id),
+            key: self.adopt_known(tag),
+            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, tag),
         }
     }
 
@@ -970,14 +976,16 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     ) -> Slotted<'s, 'b, C::Struct<'s>>
     where
         C: crate::interned::Configuration,
-        C::Struct<'s>: SlotStruct + ResolveIn<Db>,
+        C::Struct<'s>: SlotStruct
+            + ResolveIn<Db>
+            + SalsaStructInDb<Shape = crate::table::column::One<crate::interned::Value<C>>>,
         Key: std::hash::Hash + crate::interned::Lookup<C::Fields>,
         C::Fields: crate::interned::HashEqLike<Key>,
     {
         let id = ingredient(self.zalsa).intern_id(self.zalsa, self.zalsa_local, key);
         Slotted {
-            key: self.adopt_known(id.erase()),
-            resolved: <C::Struct<'s> as ResolveIn<Db>>::resolve(self.zalsa, id.erase()),
+            key: self.adopt_known(id),
+            resolved: <C::Struct<'s> as ResolveIn<Db>>::resolve(self.zalsa, id),
         }
     }
 
@@ -1003,7 +1011,9 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         C: input::Configuration,
         C::Struct: input::Struct<Configuration = C>
             + SlotStruct<Resolved<'s> = input::Resolved<'s, C>>
-            + crate::salsa_struct::InDb<Db>,
+            + crate::salsa_struct::InDb<Db>
+            + SalsaStructInDb<Shape = crate::table::column::One<input::Value<C>>>
+            + crate::id::Tagged<Kind = crate::table::column::One<input::Value<C>>>,
         Db: StoresJar<input::JarImpl<C>>,
     {
         let ingredient = registered.first();
@@ -1014,7 +1024,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
             revisions,
             durabilities,
         );
-        let id = key.as_id();
+        let id = crate::id::Tagged::tag(key);
         Slotted {
             key: self.adopt_known(id),
             resolved: input::Resolved::new(
@@ -1026,10 +1036,13 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
 
     /// The key of a slot that was made in this session's storage, whose table is looked for once.
     #[inline(always)]
-    fn adopt_known<S: crate::salsa_struct::InDb<Db>>(&self, id: Id) -> Branded<'s, 'b, S> {
-        let guard = self.zalsa.guard_of_live::<S>(id);
+    fn adopt_known<S: crate::salsa_struct::InDb<Db>>(
+        &self,
+        id: Id<S::Shape>,
+    ) -> Branded<'s, 'b, S> {
+        let guard = self.zalsa.guard_of_live::<S>(id.erase());
         Branded {
-            id: id.of_guard(&guard),
+            id,
             guard,
             _brand: Brand(PhantomData),
             _of: PhantomData,
@@ -1100,7 +1113,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     ) -> Slotted<'s, 'b, S> {
         Slotted {
             key,
-            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, key.id.erase()),
+            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, key.id),
         }
     }
 
