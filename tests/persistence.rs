@@ -98,41 +98,77 @@ struct MyTracked<'db> {
     field: String,
 }
 
+/// What the queries give is the id of the struct, which the two databases that use them share: a handle is of the one storage.
 #[salsa::tracked(returns(copy), persist)]
-fn unit_to_interned(db: &impl Needs) -> salsa::Detached<MyInterned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ MyInterned::new(db, "a".repeat(50)) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn unit_to_interned<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> salsa::Id {
+    query
+        .detach(MyInterned::new_in(query, "a".repeat(50)).key())
+        .id()
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn input_to_tracked(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ MyTracked::new(db, "a".repeat(input.field(db))) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn input_to_tracked<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Id {
+    let field = MyInput::field_in(query.slotted(input), query);
+    query
+        .detach(MyTracked::new_in(query, "a".repeat(field)).slotted().key())
+        .id()
 }
 
 #[salsa::tracked(returns(clone), persist)]
-fn input_pair_to_string(db: &impl Needs, input1: MyInput, input2: MyInput) -> String {
-    "a".repeat(input1.field(db) + input2.field(db))
+fn input_pair_to_string<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input1: salsa::Branded<'db, 'b, MyInput>,
+    input2: salsa::Branded<'db, 'b, MyInput>,
+) -> String {
+    "a".repeat(
+        MyInput::field_in(query.slotted(input1), query)
+            + MyInput::field_in(query.slotted(input2), query),
+    )
+}
+
+/// A new struct, as the database holds it.
+macro_rules! make {
+    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+        let db = &*$db;
+        salsa::with_session(db, |session| {
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
+/// What a query gives, asked of a database. The keys are structs of the database, which the session admits.
+macro_rules! ask {
+    ($db:expr, $query:ident $(, $key:expr)*) => {
+        salsa::with_session($db, |session| {
+            $query::in_session(session $(, session.adopt($key).unwrap())*)
+        })
+        .unwrap()
+    };
+}
+
+/// The text of an interned struct that a query gave the id of.
+macro_rules! interned_field {
+    ($db:expr, $id:expr) => {{
+        use salsa::plumbing::FromId;
+        let id = $id;
+        salsa::with_session($db, |session| {
+            let slot = session.adopt_slot(MyInterned::from_id(id)).unwrap();
+            MyInterned::field_in(slot, session).clone()
+        })
+        .unwrap()
+    }};
 }
 
 #[test]
 fn everything() {
     let mut db = LoggerDatabase::default();
 
-    let _input1 = MyInput::new(&db, 1);
-    let _input2 = MyInput::new(&db, 2);
+    let _input1 = make!(&db, MyInput, 1);
+    let _input2 = make!(&db, MyInput, 2);
 
     let serialized =
         serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
@@ -180,13 +216,13 @@ fn everything() {
 
     assert_serialized(expected, &serialized);
 
-    let input1 = MyInput::new(&db, 1);
-    let input2 = MyInput::new(&db, 2);
-    let _singleton = MySingleton::new(&db, 1);
+    let input1 = make!(&db, MyInput, 1);
+    let input2 = make!(&db, MyInput, 2);
+    let _singleton = make!(&db, MySingleton, 1);
 
-    let _out = unit_to_interned(&db);
-    let _out = input_to_tracked(&db, input1);
-    let _out = input_pair_to_string(&db, input1, input2);
+    let _out = ask!(&db, unit_to_interned);
+    let _out = ask!(&db, input_to_tracked, input1);
+    let _out = ask!(&db, input_pair_to_string, input1, input2);
 
     let serialized =
         serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
@@ -428,11 +464,18 @@ fn everything() {
     )
     .unwrap();
 
-    assert_eq!(MySingleton::get(&db).field(&db), 1);
+    assert_eq!(
+        salsa::with_session(&db, |session| MySingleton::field_in(
+            MySingleton::get_in(session).unwrap(),
+            session
+        ))
+        .unwrap(),
+        1
+    );
 
-    let _out = unit_to_interned(&db);
-    let _out = input_to_tracked(&db, input1);
-    let _out = input_pair_to_string(&db, input1, input2);
+    let _out = ask!(&db, unit_to_interned);
+    let _out = ask!(&db, input_to_tracked, input1);
+    let _out = ask!(&db, input_pair_to_string, input1, input2);
 
     // The structs are not recreated, and the queries are not re-executed.
     db.assert_logs(expect![[r#"
@@ -465,21 +508,27 @@ fn partial_query() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy), persist)]
-    fn query(db: &impl LocalNeeds, input: MyInput) -> usize {
-        inner_query(db, input) + 1
+    fn query<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, MyInput>,
+    ) -> usize {
+        *inner_query::in_query(query, input) + 1
     }
 
     // Note that the inner query is not persisted, but we should still preserve the dependency on `input.field`.
     #[salsa::tracked(returns(copy))]
-    fn inner_query(db: &impl LocalNeeds, input: MyInput) -> usize {
-        input.field(db)
+    fn inner_query<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, MyInput>,
+    ) -> usize {
+        MyInput::field_in(query.slotted(input), query)
     }
 
     let mut db = EventLoggerDatabase::default();
 
-    let input = MyInput::new(&db, 0);
+    let input = make!(&db, MyInput, 0);
 
-    let result = query(&db, input);
+    let result = ask!(&db, query, input);
     assert_eq!(result, 1);
 
     let serialized =
@@ -567,7 +616,7 @@ fn partial_query() {
         .unwrap()
         .as_struct();
 
-    let result = query(&db, input);
+    let result = ask!(&db, query, input);
     assert_eq!(result, 1);
 
     // The query was not re-executed.
@@ -579,7 +628,7 @@ fn partial_query() {
 
     input.set_field(&mut db).to(1);
 
-    let result = query(&db, input);
+    let result = ask!(&db, query, input);
     assert_eq!(result, 2);
 
     // The query was re-executed afer the input was updated.
@@ -613,43 +662,56 @@ fn partial_query_interned() {
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
-    use salsa::plumbing::{AsId, ZalsaDatabase};
+    use salsa::plumbing::ZalsaDatabase;
 
     #[salsa::tracked(returns(copy), persist)]
-    fn intern(
-        db: &impl LocalNeeds,
-        input: MyInput,
+    fn intern<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, MyInput>,
         value: usize,
-    ) -> salsa::Detached<MyInterned<'static>, _> {
-        do_intern(db, input, value)
+    ) -> salsa::Id {
+        *do_intern::in_query(query, input, value)
     }
 
     // Note that the inner query is not persisted, but we should still preserve the dependency on `MyInterned`.
     #[salsa::tracked(returns(copy))]
-    fn do_intern(
-        db: &impl LocalNeeds,
-        input: MyInput,
+    fn do_intern<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, MyInput>,
         value: usize,
-    ) -> salsa::Detached<MyInterned<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt({
-                        let _i = input.field(db); // Only low durability interned values are garbage collected.
-                        MyInterned::new(db, value.to_string())
-                    })
-                    .unwrap(),
-            )
-        })
-        .unwrap()
+    ) -> salsa::Id {
+        let _i = MyInput::field_in(query.slotted(input), query); // Only low durability interned values are garbage collected.
+        query
+            .detach(MyInterned::new_in(query, value.to_string()).key())
+            .id()
+    }
+
+    macro_rules! ask_intern {
+        ($db:expr, $input:expr, $value:expr) => {{
+            let input = $input;
+            salsa::with_session($db, |session| {
+                intern::in_session(session, session.adopt(input).unwrap(), $value)
+            })
+            .unwrap()
+        }};
     }
 
     let mut db = EventLoggerDatabase::default();
-    let input = MyInput::builder(0).durability(Durability::LOW).new(&db);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(
+                MyInput::builder(0)
+                    .durability(Durability::LOW)
+                    .new_in(session)
+                    .key(),
+            )
+            .to_db(&db)
+    })
+    .unwrap();
 
     // Intern `i0`.
-    let i0 = intern(&db, input, 0);
-    assert_eq!(i0.to_db(&db).field(&db), "0");
+    let i0 = ask_intern!(&db, input, 0);
+    assert_eq!(interned_field!(&db, i0), "0");
 
     let serialized =
         serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
@@ -773,14 +835,17 @@ fn partial_query_interned() {
     .key()
     .key_index();
     assert_eq!(
-        MyInterned::new(&db, "0".to_string()).as_id(),
+        salsa::with_session(&db, |session| MyInterned::new_in(session, "0".to_string())
+            .key()
+            .id())
+        .unwrap(),
         restored_i0_id
     );
 
     // Re-intern `i0`.
-    let i0 = intern(&db, input, 0);
-    let i0_id = i0.id();
-    assert_eq!(i0.to_db(&db).field(&db), "0");
+    let i0 = ask_intern!(&db, input, 0);
+    let i0_id = i0;
+    assert_eq!(interned_field!(&db, i0), "0");
 
     // The query was not re-executed.
     db.assert_logs(expect![[r#"
@@ -793,8 +858,8 @@ fn partial_query_interned() {
     for x in 1.. {
         db.synthetic_write(Durability::LOW);
 
-        let ix = intern(&db, input, x);
-        let ix_id = ix.id();
+        let ix = ask_intern!(&db, input, x);
+        let ix_id = ix;
 
         // We reused the slot of `i0`.
         if ix_id.index() == i0_id.index() {
@@ -803,12 +868,12 @@ fn partial_query_interned() {
     }
 
     // Re-intern `i0` after is has been garbage collected.
-    let i0 = intern(&db, input, 0);
+    let i0 = ask_intern!(&db, input, 0);
 
     // The query was re-executed due to garbage collection, even though no inputs have changed
     // and the inner query was not persisted.
-    assert_eq!(i0.to_db(&db).field(&db), "0");
-    assert_ne!(i0_id.index(), i0.id().index());
+    assert_eq!(interned_field!(&db, i0), "0");
+    assert_ne!(i0_id.index(), i0.index());
 }
 
 #[test]
@@ -833,19 +898,22 @@ fn invalid_specified_dependency() {
     impl LocalNeeds for LoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn specify(db: &impl LocalNeeds) {
-        let tracked = MyTracked::new(db, "a".to_string());
-        specified_query::specify(db, tracked, 2222);
+    fn specify<'db, 'b>(query: &salsa::Query<'db, 'b, impl LocalNeeds>) {
+        let tracked = MyTracked::new_in(query, "a".to_string());
+        specified_query::specify_in(query, tracked, 2222);
     }
 
     #[salsa::tracked(returns(copy), specify, persist)]
-    fn specified_query<'db>(_db: &'db impl LocalNeeds, _tracked: MyTracked<'db>) -> u32 {
+    fn specified_query<'db, 'b>(
+        _query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        _tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
+    ) -> u32 {
         0
     }
 
     let mut db = LoggerDatabase::default();
 
-    specify(&db);
+    ask!(&db, specify);
 
     let _serialized =
         serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();

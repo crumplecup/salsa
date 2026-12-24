@@ -5,7 +5,9 @@
 use salsa::{Database as _, Setter as _};
 
 trait Needs:
-    salsa::Database
+    LengthNeeds
+    + salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
     + salsa::Has<MyInterned<'static>>
@@ -16,7 +18,6 @@ trait Needs:
     + salsa::Has<interned_field_length>
     + salsa::Has<input_to_string>
     + salsa::Has<input_to_string_get_size>
-    + salsa::Has<input_to_length>
     + salsa::Has<cycle_input_to_length>
     + salsa::Has<input_to_tracked_tuple>
 {
@@ -49,72 +50,73 @@ struct MyInterned<'db> {
 }
 
 #[salsa::tracked(returns(clone))]
-fn input_to_interned(db: &impl Needs, input: MyInput) -> salsa::Detached<MyInterned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ MyInterned::new(db, input.field(db)) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn input_to_interned<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyInterned<'static>, TestDb> {
+    let field = MyInput::field_in(query.slotted(input), query);
+    query.detach(MyInterned::new_in(query, field).key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn input_to_tracked(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ MyTracked::new(db, input.field(db)) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn input_to_tracked<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyTracked<'static>, TestDb> {
+    let field = MyInput::field_in(query.slotted(input), query);
+    query.detach(MyTracked::new_in(query, field).slotted().key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn maybe_input_to_tracked(
-    db: &impl Needs,
-    input: MyInput,
-) -> Option<salsa::Detached<MyTracked<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            let field = input.field(db);
-            (!field.is_empty()).then(|| MyTracked::new(db, field))
-        }
-        .map(|made| query.detach(query.adopt(made).unwrap()))
-    })
-    .unwrap()
+fn maybe_input_to_tracked<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> Option<salsa::Detached<MyTracked<'static>, TestDb>> {
+    let field = MyInput::field_in(query.slotted(input), query);
+    (!field.is_empty()).then(|| query.detach(MyTracked::new_in(query, field).slotted().key()))
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_field_length(db: &impl Needs, tracked: MyTracked<'_>) -> usize {
-    tracked.field(db).len()
+fn tracked_field_length<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
+) -> usize {
+    MyTracked::field_in(query.slotted(tracked), query).len()
 }
 
 #[salsa::tracked(returns(copy))]
-fn interned_field_length(db: &impl Needs, interned: MyInterned<'_>) -> usize {
-    interned.field(db).len()
+fn interned_field_length<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    interned: salsa::Branded<'db, 'b, MyInterned<'db>>,
+) -> usize {
+    MyInterned::field_in(query.slotted(interned), query).len()
 }
 
 #[salsa::tracked(returns(clone))]
-fn input_to_string(_db: &impl Needs) -> String {
+fn input_to_string<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> String {
     "a".repeat(1000)
 }
 
 #[salsa::tracked(returns(clone), heap_size = string_size_of)]
-fn input_to_string_get_size(_db: &impl Needs) -> String {
+fn input_to_string_get_size<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> String {
     "a".repeat(1000)
 }
 
 #[salsa::tracked(returns(copy))]
-fn input_to_length(db: &impl Needs, input: MyInput) -> usize {
-    input.field(db).len()
+fn input_to_length<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl LengthNeeds>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> usize {
+    MyInput::field_in(query.slotted(input), query).len()
 }
 
 #[salsa::tracked(returns(copy), cycle_fn = cycle_recover_length, cycle_initial = cycle_initial_length)]
-fn cycle_input_to_length(db: &impl Needs, input: MyInput) -> usize {
-    cycle_input_to_length(db, input).max(input.field(db).len())
+fn cycle_input_to_length<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> usize {
+    (*cycle_input_to_length::in_query(query, input))
+        .max(MyInput::field_in(query.slotted(input), query).len())
 }
 
 fn cycle_recover_length(
@@ -145,22 +147,49 @@ fn string_tuple_size_of((x,): &(String,)) -> usize {
 }
 
 #[salsa::tracked(returns(copy))]
-fn input_to_tracked_tuple(
-    db: &impl Needs,
-    input: MyInput,
+fn input_to_tracked_tuple<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
 ) -> (
-    salsa::Detached<MyTracked<'static>, _>,
-    salsa::Detached<MyTracked<'static>, _>,
+    salsa::Detached<MyTracked<'static>, TestDb>,
+    salsa::Detached<MyTracked<'static>, TestDb>,
 ) {
-    salsa::with_query(db, |query| {
-        let first = MyTracked::new(db, input.field(db));
-        let second = MyTracked::new(db, input.field(db));
-        (
-            query.detach(query.adopt(first).unwrap()),
-            query.detach(query.adopt(second).unwrap()),
-        )
-    })
-    .unwrap()
+    let field = MyInput::field_in(query.slotted(input), query);
+    let first = MyTracked::new_in(query, field.clone());
+    let second = MyTracked::new_in(query, field);
+    (
+        query.detach(first.slotted().key()),
+        query.detach(second.slotted().key()),
+    )
+}
+
+/// The queries that the database with the event sink has: a narrower set than `Needs`, which holds the database of the other tests.
+trait LengthNeeds: salsa::Database + salsa::Has<MyInput> + salsa::Has<input_to_length> {}
+
+impl LengthNeeds for TestDb {}
+
+/// A new input, as the database holds it.
+macro_rules! make_input {
+    ($db:expr, $field:expr) => {{
+        let db = &*$db;
+        salsa::with_session(db, |session| {
+            session
+                .detach(MyInput::new_in(session, $field).key())
+                .to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
+/// What a query gives, asked of a database: a key that is a struct of the database is admitted by the session.
+macro_rules! ask {
+    ($db:expr, $query:ident, $key:expr) => {{
+        let key = $key;
+        salsa::with_session($db, |session| {
+            $query::in_session(session, session.adopt(key).unwrap())
+        })
+        .unwrap()
+    }};
 }
 
 #[rustversion::all(stable, since(1.91))]
@@ -170,21 +199,23 @@ fn test() {
 
     let mut db = TestDb::default();
 
-    let input1 = MyInput::new(&db, "a".repeat(50));
-    let input2 = MyInput::new(&db, "a".repeat(150));
-    let input3 = MyInput::new(&db, "a".repeat(250));
+    let input1 = make_input!(&db, "a".repeat(50));
+    let input2 = make_input!(&db, "a".repeat(150));
+    let input3 = make_input!(&db, "a".repeat(250));
 
-    let _tracked1 = input_to_tracked(&db, input1);
-    let _tracked2 = input_to_tracked(&db, input2);
+    let _tracked1 = ask!(&db, input_to_tracked, input1);
+    let _tracked2 = ask!(&db, input_to_tracked, input2);
 
-    let _tracked_tuple = input_to_tracked_tuple(&db, input1);
+    let _tracked_tuple = ask!(&db, input_to_tracked_tuple, input1);
 
-    let _interned1 = input_to_interned(&db, input1);
-    let _interned2 = input_to_interned(&db, input2);
-    let _interned3 = input_to_interned(&db, input3);
+    let _interned1 = ask!(&db, input_to_interned, input1);
+    let _interned2 = ask!(&db, input_to_interned, input2);
+    let _interned3 = ask!(&db, input_to_interned, input3);
 
-    let _string1 = input_to_string(&db);
-    let _string2 = input_to_string_get_size(&db);
+    let _string1 =
+        salsa::with_session(&db, |session| input_to_string::in_session(session)).unwrap();
+    let _string2 =
+        salsa::with_session(&db, |session| input_to_string_get_size::in_session(session)).unwrap();
 
     let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
 
@@ -500,7 +531,7 @@ fn test() {
             (
                 "input_to_interned",
                 IngredientInfo {
-                    debug_name: "memory_usage::MyInterned<'_>",
+                    debug_name: "salsa::session::Detached<memory_usage::MyInterned<'_>, memory_usage::TestDb>",
                     count: 3,
                     size_of_metadata: 144,
                     size_of_fields: 24,
@@ -535,9 +566,9 @@ fn test() {
             (
                 "input_to_tracked",
                 IngredientInfo {
-                    debug_name: "memory_usage::MyTracked<'_>",
+                    debug_name: "salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>",
                     count: 2,
-                    size_of_metadata: 240,
+                    size_of_metadata: 176,
                     size_of_fields: 16,
                     heap_size_of_fields: None,
                     page_info: None,
@@ -546,9 +577,9 @@ fn test() {
             (
                 "input_to_tracked_tuple",
                 IngredientInfo {
-                    debug_name: "(memory_usage::MyTracked<'_>, memory_usage::MyTracked<'_>)",
+                    debug_name: "(salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>, salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>)",
                     count: 1,
-                    size_of_metadata: 144,
+                    size_of_metadata: 112,
                     size_of_fields: 16,
                     heap_size_of_fields: None,
                     page_info: None,
@@ -562,17 +593,17 @@ fn test() {
 #[test]
 fn cancellation_does_not_allocate_extra_for_ordinary_memos() {
     let mut db = TestDb::default();
-    let input1 = MyInput::new(&db, "a".repeat(50));
-    let input2 = MyInput::new(&db, "a".repeat(150));
+    let input1 = make_input!(&db, "a".repeat(50));
+    let input2 = make_input!(&db, "a".repeat(150));
 
-    assert_eq!(input_to_length(&db, input1), 50);
+    assert_eq!(ask!(&db, input_to_length, input1), 50);
     let before = salsa::MemoryUsageExt::memory_usage(&mut db);
     let before = &before.queries["input_to_length"];
     assert_eq!(before.count(), 1);
 
     db.trigger_lru_eviction();
 
-    assert_eq!(input_to_length(&db, input2), 150);
+    assert_eq!(ask!(&db, input_to_length, input2), 150);
     let after = salsa::MemoryUsageExt::memory_usage(&mut db);
     let after = &after.queries["input_to_length"];
     assert_eq!(after.count(), 2);
@@ -583,17 +614,25 @@ fn cancellation_does_not_allocate_extra_for_ordinary_memos() {
 #[cfg(not(feature = "persistence"))]
 fn never_change_query_discards_edges() {
     let mut db = TestDb::default();
-    let never_change = MyInput::builder("a".repeat(50))
-        .durability(salsa::Durability::NEVER_CHANGE)
-        .new(&db);
-    let mutable = MyInput::new(&db, "a".repeat(150));
+    let never_change = salsa::with_session(&db, |session| {
+        session
+            .detach(
+                MyInput::builder("a".repeat(50))
+                    .durability(salsa::Durability::NEVER_CHANGE)
+                    .new_in(session)
+                    .key(),
+            )
+            .to_db(&db)
+    })
+    .unwrap();
+    let mutable = make_input!(&db, "a".repeat(150));
 
-    assert_eq!(input_to_length(&db, never_change), 50);
+    assert_eq!(ask!(&db, input_to_length, never_change), 50);
     let before = salsa::MemoryUsageExt::memory_usage(&mut db);
     let before = &before.queries["input_to_length"];
     assert_eq!(before.count(), 1);
 
-    assert_eq!(input_to_length(&db, mutable), 150);
+    assert_eq!(ask!(&db, input_to_length, mutable), 150);
     let after = salsa::MemoryUsageExt::memory_usage(&mut db);
     let after = &after.queries["input_to_length"];
     assert_eq!(after.count(), 2);
@@ -604,17 +643,25 @@ fn never_change_query_discards_edges() {
 #[cfg(not(feature = "persistence"))]
 fn never_change_cycle_query_discards_edges_after_converging() {
     let mut db = TestDb::default();
-    let never_change = MyInput::builder("a".repeat(50))
-        .durability(salsa::Durability::NEVER_CHANGE)
-        .new(&db);
-    let mutable = MyInput::new(&db, "a".repeat(150));
+    let never_change = salsa::with_session(&db, |session| {
+        session
+            .detach(
+                MyInput::builder("a".repeat(50))
+                    .durability(salsa::Durability::NEVER_CHANGE)
+                    .new_in(session)
+                    .key(),
+            )
+            .to_db(&db)
+    })
+    .unwrap();
+    let mutable = make_input!(&db, "a".repeat(150));
 
-    assert_eq!(cycle_input_to_length(&db, never_change), 50);
+    assert_eq!(ask!(&db, cycle_input_to_length, never_change), 50);
     let before = salsa::MemoryUsageExt::memory_usage(&mut db);
     let before = &before.queries["cycle_input_to_length"];
     assert_eq!(before.count(), 1);
 
-    assert_eq!(cycle_input_to_length(&db, mutable), 150);
+    assert_eq!(ask!(&db, cycle_input_to_length, mutable), 150);
     let after = salsa::MemoryUsageExt::memory_usage(&mut db);
     let after = &after.queries["cycle_input_to_length"];
     assert_eq!(after.count(), 2);
@@ -628,12 +675,26 @@ fn never_change_cycle_query_discards_edges_after_converging() {
 #[test]
 fn structs_that_hold_memos_are_measured_through_their_slots() {
     let mut db = TestDb::default();
-    let input = MyInput::new(&db, "a".repeat(10));
-    assert_eq!(input_to_length(&db, input), 10);
-    let tracked = input_to_tracked(&db, input);
-    assert_eq!(tracked_field_length(&db, tracked.to_db(&db)), 10);
-    let interned = input_to_interned(&db, input);
-    assert_eq!(interned_field_length(&db, interned.to_db(&db)), 10);
+    let input = make_input!(&db, "a".repeat(10));
+    assert_eq!(ask!(&db, input_to_length, input), 10);
+    let tracked = ask!(&db, input_to_tracked, input);
+    assert_eq!(
+        salsa::with_session(&db, |session| tracked_field_length::in_session(
+            session,
+            session.attach::<MyTracked<'static>>(tracked).unwrap()
+        ))
+        .unwrap(),
+        10
+    );
+    let interned = ask!(&db, input_to_interned, input);
+    assert_eq!(
+        salsa::with_session(&db, |session| interned_field_length::in_session(
+            session,
+            session.attach::<MyInterned<'static>>(interned).unwrap()
+        ))
+        .unwrap(),
+        10
+    );
 
     let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
     for name in ["MyInput", "MyTracked", "MyInterned"] {
@@ -650,11 +711,11 @@ fn structs_that_hold_memos_are_measured_through_their_slots() {
 #[test]
 fn page_info_tracks_allocated_slots_after_tracked_struct_deletion() {
     let mut db = TestDb::default();
-    let input = MyInput::new(&db, "value".to_owned());
+    let input = make_input!(&db, "value".to_owned());
 
-    assert!(maybe_input_to_tracked(&db, input).is_some());
+    assert!(ask!(&db, maybe_input_to_tracked, input).is_some());
     input.set_field(&mut db).to(String::new());
-    assert!(maybe_input_to_tracked(&db, input).is_none());
+    assert!(ask!(&db, maybe_input_to_tracked, input).is_none());
 
     let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
     let tracked = memory_usage
@@ -697,11 +758,13 @@ mod cancellation {
         }
     }
 
-    #[salsa::db(jars(super::MyInput, super::MyTracked<'static>, super::MyInterned<'static>, super::input_to_interned, super::input_to_tracked, super::maybe_input_to_tracked, super::tracked_field_length, super::interned_field_length, super::input_to_string, super::input_to_string_get_size, super::input_to_length, super::cycle_input_to_length, super::input_to_tracked_tuple), events(Cancelled))]
+    #[salsa::db(jars(super::MyInput, super::input_to_length), events(Cancelled))]
     #[derive(Clone)]
     struct TestDatabase {
         storage: salsa::Storage<Self>,
     }
+
+    impl super::LengthNeeds for TestDatabase {}
 
     impl salsa::Database for TestDatabase {
         fn trigger_cancellation(&mut self) {
@@ -709,16 +772,14 @@ mod cancellation {
         }
     }
 
-    impl super::Needs for TestDatabase {}
-
     #[test]
     fn memory_usage_waits_for_snapshots() {
         let (cancelled_tx, cancelled_rx) = mpsc::channel();
         let mut db = TestDatabase {
             storage: salsa::Storage::new(Cancelled(cancelled_tx)),
         };
-        let input = MyInput::new(&db, "value".to_owned());
-        assert_eq!(input_to_length(&db, input), 5);
+        let input = make_input!(&db, "value".to_owned());
+        assert_eq!(ask!(&db, input_to_length, input), 5);
 
         let snapshot = db.clone();
         let worker = thread::spawn(move || {
@@ -735,6 +796,6 @@ mod cancellation {
         cancelled.expect("memory usage should cancel other database handles");
         assert!(!finished_with_snapshot);
         assert_eq!(memory_usage.queries["input_to_length"].count(), 1);
-        assert_eq!(input_to_length(&db, input), 5);
+        assert_eq!(ask!(&db, input_to_length, input), 5);
     }
 }

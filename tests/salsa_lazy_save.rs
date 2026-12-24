@@ -11,6 +11,7 @@ use salsa::{Database, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Edited>
     + salsa::Has<Untouched>
     + salsa::Has<Made<'static>>
@@ -39,15 +40,32 @@ struct Untouched {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn of_the_edited(db: &impl Needs) -> usize {
+fn of_the_edited<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     RUNS.fetch_add(1, Ordering::Relaxed);
-    Edited::get(db).value(db) * 10
+    Edited::value_in(Edited::get_in(query).unwrap(), query) * 10
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn of_the_untouched(db: &impl Needs) -> usize {
+fn of_the_untouched<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     RUNS.fetch_add(1, Ordering::Relaxed);
-    Untouched::get(db).value(db) * 10
+    Untouched::value_in(Untouched::get_in(query).unwrap(), query) * 10
+}
+
+/// What a query that takes no key gives, asked of a database.
+macro_rules! ask {
+    ($db:expr, $query:ident) => {
+        salsa::with_session($db, |session| $query::in_session(session)).unwrap()
+    };
+}
+
+/// A new singleton input, as the database holds it.
+macro_rules! make {
+    ($db:expr, $input:ident, $value:expr) => {
+        salsa::with_session($db, |session| {
+            $input::new_in(session, $value);
+        })
+        .unwrap()
+    };
 }
 
 #[salsa::db(jars(Edited, Untouched, Made<'static>, of_the_edited, of_the_untouched, setting, make, what_it_says))]
@@ -109,9 +127,12 @@ fn restore(saved: &Saved) -> Db {
 fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_after_and_the_others_run_nothing()
  {
     let mut db = Db::default();
-    Edited::new(&db, 1);
-    Untouched::new(&db, 1);
-    assert_eq!((of_the_edited(&db), of_the_untouched(&db)), (10, 10));
+    make!(&db, Edited, 1);
+    make!(&db, Untouched, 1);
+    assert_eq!(
+        (ask!(&db, of_the_edited), ask!(&db, of_the_untouched)),
+        (10, 10)
+    );
     let first = save(&mut db);
 
     // The process after writes one input and asks nothing before it saves.
@@ -141,14 +162,14 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
     drop(third);
     let fourth = restore(&passed_on);
     let runs = RUNS.load(Ordering::Relaxed);
-    assert_eq!(of_the_untouched(&fourth), 10);
+    assert_eq!(ask!(&fourth, of_the_untouched), 10);
     assert_eq!(
         RUNS.load(Ordering::Relaxed),
         runs,
         "the memo of the input nothing wrote ran again"
     );
     assert_eq!(
-        of_the_edited(&fourth),
+        ask!(&fourth, of_the_edited),
         20,
         "the memo of the written input was called current"
     );
@@ -165,24 +186,39 @@ struct Made<'db> {
 
 /// What a maker reads the setting by, as cfgs are read: a query, which the swap that ends a flip puts back as it was.
 #[salsa::tracked(returns(copy), persist)]
-fn setting(db: &impl Needs) -> usize {
-    Edited::get(db).value(db)
+fn setting<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    Edited::value_in(Edited::get_in(query).unwrap(), query)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn make(db: &impl Needs) -> salsa::Detached<Made<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({ Made::new(db, 0, setting(db)) }).unwrap())
-    })
-    .unwrap()
+fn make<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> salsa::Detached<Made<'static>, Db> {
+    query.detach(
+        Made::new_in(query, 0, *setting::in_query(query))
+            .slotted()
+            .key(),
+    )
 }
 
 static READS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn what_it_says(db: &impl Needs) -> usize {
+fn what_it_says<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     READS.fetch_add(1, Ordering::Relaxed);
-    *make(db).to_db(db).says(db)
+    let made = query
+        .attach::<Made<'static>>(*make::in_query(query))
+        .unwrap();
+    *Made::says_in(query.slotted(made), query)
+}
+
+/// The field a flip writes, as the struct that `make` gives has it.
+fn says_of_made(db: &Db) -> usize {
+    salsa::with_session(db, |session| {
+        let made = session
+            .attach::<Made<'static>>(make::in_session(session))
+            .unwrap();
+        *Made::says_in(session.slotted(made), session)
+    })
+    .unwrap()
 }
 
 /// A flip writes a field of the struct, and the swap that ends it leaves the maker to be run again. A save that runs nothing, with nothing having asked for the maker since,
@@ -190,13 +226,13 @@ fn what_it_says(db: &impl Needs) -> usize {
 #[test]
 fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_save() {
     let mut db = Db::default();
-    Edited::new(&db, 1);
-    Untouched::new(&db, 1);
-    assert_eq!(what_it_says(&db), 1);
+    make!(&db, Edited, 1);
+    make!(&db, Untouched, 1);
+    assert_eq!(ask!(&db, what_it_says), 1);
     salsa::Database::record_memo_layer(&mut db);
     Edited::get(&db).set_value(&mut db).to(2);
     assert_eq!(
-        what_it_says(&db),
+        ask!(&db, what_it_says),
         2,
         "not vacuous: the flip makes the struct again"
     );
@@ -210,7 +246,7 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
     drop(db);
     let restored = restore(&saved);
     assert_eq!(
-        what_it_says(&restored),
+        ask!(&restored, what_it_says),
         1,
         "the process after reads the flip's field"
     );
@@ -222,13 +258,13 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
 fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
     let mut db = Db::default();
     salsa::PersistenceExt::keep_fields_over_layers::<Made<'static>, (usize, usize)>(&mut db);
-    Edited::new(&db, 1);
-    Untouched::new(&db, 1);
-    assert_eq!(what_it_says(&db), 1);
+    make!(&db, Edited, 1);
+    make!(&db, Untouched, 1);
+    assert_eq!(ask!(&db, what_it_says), 1);
     salsa::Database::record_memo_layer(&mut db);
     Edited::get(&db).set_value(&mut db).to(2);
     assert_eq!(
-        what_it_says(&db),
+        ask!(&db, what_it_says),
         2,
         "not vacuous: the flip makes the struct again"
     );
@@ -239,7 +275,7 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
         "the maker is put back with the fields: {layer:?}"
     );
     let reads = READS.load(Ordering::Relaxed);
-    assert_eq!(what_it_says(&db), 1);
+    assert_eq!(ask!(&db, what_it_says), 1);
     assert_eq!(
         READS.load(Ordering::Relaxed),
         reads,
@@ -248,14 +284,10 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
     // The other way: the flip swapped in again holds the flip's field, and swapped out the ordinary one.
     Edited::get(&db).set_value(&mut db).to(2);
     let ordinary = salsa::Database::swap_memo_layer(&mut db, layer);
-    assert_eq!(
-        *make(&db).to_db(&db).says(&db),
-        2,
-        "the flip's field is swapped in"
-    );
+    assert_eq!(says_of_made(&db), 2, "the flip's field is swapped in");
     Edited::get(&db).set_value(&mut db).to(1);
     let _flip = salsa::Database::swap_memo_layer(&mut db, ordinary);
-    assert_eq!(what_it_says(&db), 1, "and the ordinary one back");
+    assert_eq!(ask!(&db, what_it_says), 1, "and the ordinary one back");
     assert_eq!(
         READS.load(Ordering::Relaxed),
         reads,
@@ -264,7 +296,7 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
     let saved = save(&mut db);
     drop(db);
     let restored = restore(&saved);
-    assert_eq!(what_it_says(&restored), 1);
+    assert_eq!(ask!(&restored, what_it_says), 1);
     assert_eq!(
         READS.load(Ordering::Relaxed),
         reads,

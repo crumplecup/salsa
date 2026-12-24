@@ -13,6 +13,7 @@ use salsa::{Database, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Left>
     + salsa::Has<Right>
     + salsa::Has<Key<'static>>
@@ -65,38 +66,52 @@ impl Database for Db {}
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(ref), persist)]
-fn from_left<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
+fn from_left<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> String {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    format!("{}:{}", key.n(db), Left::get(db).value(db))
+    format!(
+        "{}:{}",
+        Key::n_in(query.slotted(key), query),
+        Left::value_in(Left::get_in(query).unwrap(), query)
+    )
 }
 
 #[salsa::tracked(returns(ref), persist)]
-fn from_right<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
+fn from_right<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> String {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    format!("{}:{}", key.n(db), Right::get(db).value(db))
+    format!(
+        "{}:{}",
+        Key::n_in(query.slotted(key), query),
+        Right::value_in(Right::get_in(query).unwrap(), query)
+    )
 }
 
 /// Not saved: makes the parts, reading only the left input.
 #[salsa::tracked(returns(ref))]
-fn parts(db: &impl Needs) -> Vec<salsa::Detached<Part<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            let left = Left::get(db).value(db);
-            (0..4)
-                .map(|n| Part::new(db, n, left + n))
-                .collect::<Vec<_>>()
-        }
-        .into_iter()
-        .map(|made| query.detach(query.adopt(made).unwrap()))
+fn parts<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Part<'static>, Db>> {
+    let left = Left::value_in(Left::get_in(query).unwrap(), query);
+    (0..4)
+        .map(|n| query.detach(Part::new_in(query, n, left + n).slotted().key()))
         .collect()
-    })
-    .unwrap()
 }
 
 /// Saved: reads a part's field, so it depends on the left input through a tracked struct.
 #[salsa::tracked(persist, returns(copy))]
-fn sized(db: &impl Needs) -> usize {
-    parts(db).iter().map(|part| part.to_db(db).size(db)).sum()
+fn sized<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    parts::in_query(query)
+        .iter()
+        .map(|&part| {
+            let part = query.attach::<Part<'static>>(part).unwrap();
+            Part::size_in(query.slotted(part), query)
+        })
+        .sum()
 }
 
 const KEYS: usize = 10;
@@ -105,22 +120,54 @@ const KEYS: usize = 10;
 /// A value interned outside a query is immortal, so it is not what a run's interning looks like. The
 /// query has no memo in a process that restored the state, so it runs again there and interns again.
 #[salsa::tracked(returns(ref))]
-fn keys(db: &impl Needs) -> Vec<salsa::Detached<Key<'static>, _>> {
-    salsa::with_query(db, |query| {
-        { (0..KEYS).map(|n| Key::new(db, n)).collect::<Vec<_>>() }
-            .into_iter()
-            .map(|made| query.detach(query.adopt(made).unwrap()))
-            .collect()
-    })
-    .unwrap()
+fn keys<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Key<'static>, Db>> {
+    (0..KEYS)
+        .map(|n| query.detach(Key::new_in(query, n).key()))
+        .collect()
+}
+
+/// What a query that takes no key gives, asked of a database.
+macro_rules! ask {
+    ($db:expr, $query:ident) => {
+        salsa::with_session($db, |session| $query::in_session(session)).unwrap()
+    };
+}
+
+/// A new singleton input, as the database holds it.
+macro_rules! make {
+    ($db:expr, $input:ident, $value:expr) => {
+        salsa::with_session($db, |session| {
+            $input::new_in(session, $value);
+        })
+        .unwrap()
+    };
+}
+
+/// What `from_left` (or `from_right`) gives for the key at the place `keys` has it.
+macro_rules! from_key {
+    ($db:expr, $query:ident, $at:expr) => {
+        salsa::with_session($db, |session| {
+            let key = session
+                .attach::<Key<'static>>(keys::in_session(session)[$at])
+                .unwrap();
+            $query::in_session(session, key).clone()
+        })
+        .unwrap()
+    };
 }
 
 fn populate(db: &Db) {
-    for key in keys(db) {
-        from_left(db, key.to_db(db));
-        from_right(db, key.to_db(db));
-    }
-    sized(db);
+    salsa::with_session(db, |session| {
+        for &key in keys::in_session(session) {
+            let key = session.attach::<Key<'static>>(key).unwrap();
+            from_left::in_session(session, key);
+            from_right::in_session(session, key);
+        }
+        sized::in_session(session);
+    })
+    .unwrap();
 }
 
 /// The state as text, for a restore, and as entries, for a comparison.
@@ -198,8 +245,8 @@ fn differing(
 #[test]
 fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
     let mut db = Db::default();
-    Left::new(&db, 1);
-    Right::new(&db, 1);
+    make!(&db, Left, 1);
+    make!(&db, Right, 1);
     populate(&db);
     let (first_text, first) = saved(&mut db);
 
@@ -223,8 +270,8 @@ fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
 #[test]
 fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
     let mut db = Db::default();
-    Left::new(&db, 1);
-    Right::new(&db, 1);
+    make!(&db, Left, 1);
+    make!(&db, Right, 1);
     populate(&db);
     let (first_text, _) = saved(&mut db);
 
@@ -252,10 +299,10 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
 #[test]
 fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
     let mut db = Db::default();
-    Left::new(&db, 1);
-    Right::new(&db, 1);
+    make!(&db, Left, 1);
+    make!(&db, Right, 1);
     populate(&db);
-    let expected_before = sized(&db);
+    let expected_before = ask!(&db, sized);
     let (text, _) = saved(&mut db);
 
     drop(db);
@@ -263,7 +310,7 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
     Left::get(&restored).set_value(&mut restored).to(2);
     let executed = EXECUTED.load(Ordering::SeqCst);
     assert_eq!(
-        from_left(&restored, keys(&restored)[3].to_db(&restored)).as_str(),
+        from_key!(&restored, from_left, 3),
         "3:2",
         "read through the input directly and an interned key"
     );
@@ -272,13 +319,13 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
         "the memo was found out of date and ran again"
     );
     assert_eq!(
-        from_right(&restored, keys(&restored)[3].to_db(&restored)).as_str(),
+        from_key!(&restored, from_right, 3),
         "3:1",
         "what did not read the left input is as it was"
     );
     // Through a tracked struct's field: the parts are made again from the new left input.
     assert_eq!(
-        sized(&restored),
+        ask!(&restored, sized),
         expected_before + 4,
         "read through a field of a tracked struct that the query made again"
     );
