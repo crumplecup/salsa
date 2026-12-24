@@ -37,6 +37,14 @@ impl Decoding {
     }
 }
 
+impl Decoding {
+    /// The slots of a struct ingredient are being restored: the saved state has the structs that their fields name, which it kept as
+    /// it saved them.
+    pub(crate) fn of_the_slots_of_a_saved_state() -> Self {
+        Self(DECODING.with(|it| it.replace(true)))
+    }
+}
+
 impl Drop for Decoding {
     fn drop(&mut self) {
         // The thread may be ending: then there is nothing to put back.

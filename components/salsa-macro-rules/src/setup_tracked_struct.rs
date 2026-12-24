@@ -372,6 +372,9 @@ macro_rules! setup_tracked_struct {
                         D: $zalsa::serde::Deserializer<'de>,
                     {
                         let id = $zalsa::Id::deserialize(deserializer)?;
+                        if ::salsa::Restoring::current().is_none() {
+                            return ::std::result::Result::Err(<D::Error as $zalsa::serde::de::Error>::custom("a handle is read only as part of a restored value"));
+                        }
                         Ok($zalsa::FromId::from_id(id))
                     }
                 }

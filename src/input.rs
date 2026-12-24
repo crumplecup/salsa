@@ -824,6 +824,7 @@ mod persistence {
         where
             M: de::MapAccess<'de>,
         {
+            let _decoding = crate::restoring::Decoding::of_the_slots_of_a_saved_state();
             let DeserializeIngredient {
                 mut zalsa,
                 ingredient,
