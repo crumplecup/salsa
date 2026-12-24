@@ -39,6 +39,7 @@ pub trait Configuration: Any + Sized {
 
     /// The input struct (which wraps an `Id`)
     type Struct: crate::id::FromMinted<Kind = crate::table::column::One<Value<Self>>>
+        + crate::id::Tagged<Kind = crate::table::column::One<Value<Self>>>
         + AsId
         + 'static
         + Send
@@ -348,16 +349,14 @@ impl<C: Configuration> IngredientImpl<C> {
         })
     }
 
-    /// Peek at the field values without recording any read dependency.
-    /// Used for debug printouts.
+    /// Peek at the field values without recording any read dependency, if the handle is of this storage: a handle kept from another
+    /// is told by its epoch. Used for debug printouts.
     pub fn leak_fields<'db, Db: Database>(
         &'db self,
         zalsa: &'db Zalsa<Db>,
-        id: C::Struct,
-    ) -> &'db C::Fields {
-        let id = id.as_id();
-        let value = self.data(zalsa, id);
-        &value.fields
+        s: C::Struct,
+    ) -> Option<&'db C::Fields> {
+        (s.epoch() == Some(zalsa.epoch())).then(|| &self.pages.at(crate::id::Tagged::tag(s)).fields)
     }
 }
 

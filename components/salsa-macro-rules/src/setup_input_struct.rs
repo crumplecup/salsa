@@ -399,9 +399,12 @@ macro_rules! setup_input_struct {
                     $(for<'__trivial_bounds> $field_ty: ::std::fmt::Debug),*
                 {
                     let zalsa = db.zalsa();
-                    let fields = $Configuration::ingredient_(zalsa).leak_fields(zalsa, this);
                     let mut f = f.debug_struct(stringify!($Struct));
                     let f = f.field("[salsa id]", &$zalsa::AsId::as_id(&this));
+                    let ::std::option::Option::Some(fields) = $Configuration::ingredient_(zalsa).leak_fields(zalsa, this) else {
+                        // A handle that was kept from another storage names nothing here.
+                        return f.finish_non_exhaustive();
+                    };
                     $(
                         let f = f.field(stringify!($field_id), &fields.$field_index);
                     )*
