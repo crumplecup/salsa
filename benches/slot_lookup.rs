@@ -22,8 +22,6 @@ struct TestDb {
 
 impl salsa::Database for TestDb {}
 
-impl Needs for TestDb {}
-
 #[salsa::input]
 struct Cell {
     #[returns(copy)]
