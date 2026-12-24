@@ -51,16 +51,59 @@ struct Setting {
 }
 
 #[salsa::tracked]
-fn intermediate(db: &impl Needs) -> u32 {
-    calls_of(db)
+fn intermediate<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    calls_of(query.db())
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Setting::get(db).value(db)
+    Setting::value_in(Setting::get_in(query).unwrap(), query)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn read(db: &impl Needs) -> u32 {
-    intermediate(db) + 1
+fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    *intermediate::in_query(query) + 1
+}
+
+/// What `read` gives, asked of a database.
+macro_rules! read {
+    ($db:expr) => {
+        salsa::with_session($db, |session| read::in_session(session)).unwrap()
+    };
+}
+
+/// A new struct in a database, whose handle is not wanted.
+macro_rules! make {
+    ($db:expr, $Struct:ident $(, $arg:expr)*) => {
+        salsa::with_session($db, |session| {
+            $Struct::new_in(session $(, $arg)*);
+        })
+        .unwrap()
+    };
+}
+
+/// A new input of a database, as the database holds it.
+macro_rules! make_entry {
+    ($db:expr, $value:expr) => {{
+        let db = &*$db;
+        salsa::with_session(db, |session| {
+            session
+                .detach(Entry::new_in(session, $value).key())
+                .to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
+/// What the tracked struct that `node` made for an entry holds.
+macro_rules! node_value {
+    ($db:expr, $entry:expr) => {{
+        use salsa::plumbing::FromId;
+        let entry = $entry;
+        salsa::with_session($db, |session| {
+            let id = node::in_session(session, session.adopt(entry).unwrap());
+            Node::value_in(session.adopt_slot(Node::from_id(id)).unwrap(), session)
+        })
+        .unwrap()
+    }};
 }
 
 #[salsa::db(jars(Setting, Droppable, Entry, Token<'static>, Node<'static>, intermediate, read, node, lru_value))]
@@ -151,8 +194,8 @@ impl serde::Serialize for Snapshot {
 impl Snapshot {
     fn new() -> Self {
         let mut db = SnapshotDb::default();
-        Setting::new(&db, 41);
-        assert_eq!(read(&db), 42);
+        make!(&db, Setting, 41);
+        assert_eq!(read!(&db), 42);
         let mut header = Value::Null;
         let mut segments = Vec::new();
         let mut query = None;
@@ -229,9 +272,9 @@ fn malformed_memo_keys_fail_before_publication_with_typed_details() {
         );
         assert_eq!(error.location().file(), file!());
         assert_eq!(error.location().line(), line);
-        assert_eq!(read(&db), 8, "a rejected memo must not replace live state");
+        assert_eq!(read!(&db), 8, "a rejected memo must not replace live state");
         Snapshot::new().restore(&mut db).unwrap();
-        assert_eq!(read(&db), 42);
+        assert_eq!(read!(&db), 42);
     }
 }
 
@@ -255,7 +298,7 @@ fn zero_memo_ids_return_decode_errors_without_disturbing_live_state() {
         let error = snapshot.restore(&mut db).unwrap_err();
         assert_eq!(error.kind(), RestoreErrorKind::Deserialize);
         assert!(error.source().unwrap().is::<serde_json::Error>());
-        assert_eq!(read(&db), 8);
+        assert_eq!(read!(&db), 8);
     }
 }
 
@@ -292,7 +335,7 @@ fn malformed_ranges_fail_during_restore_and_keep_typed_details() {
                 .iter()
                 .any(|(index, _, _)| *index == snapshot.query)
         );
-        assert_eq!(read(&db), 42);
+        assert_eq!(read!(&db), 42);
     }
 }
 
@@ -504,15 +547,15 @@ fn a_damaged_memo_in_a_binary_snapshot_fails_with_the_error_of_the_format() {
 
 fn populated(value: u32) -> Db {
     let db = Db::default();
-    Setting::new(&db, value);
-    assert_eq!(read(&db), value + 1);
+    make!(&db, Setting, value);
+    assert_eq!(read!(&db), value + 1);
     db
 }
 
 fn assert_unchanged(db: &Db, revision: salsa::Revision, calls: &std::sync::Arc<Calls>) {
     assert_eq!(salsa::plumbing::current_revision(db), revision);
     assert!(std::sync::Arc::ptr_eq(calls, &calls_of(db)));
-    assert_eq!(read(db), 8);
+    assert_eq!(read!(db), 8);
     assert_eq!(calls.0.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
@@ -528,13 +571,19 @@ fn full_restore_replaces_populated_state_only_after_success() {
         assert_unchanged(&db, revision, &calls);
     }
     Snapshot::new().restore(&mut db).unwrap();
-    assert_eq!(read(&db), 42);
+    assert_eq!(read!(&db), 42);
     assert!(std::sync::Arc::ptr_eq(&calls, &calls_of(&db)));
     // New writes and allocations use the replacement's storage and local page caches.
-    Setting::get(&db).set_value(&mut db).to(100);
-    assert_eq!(read(&db), 101);
+    let setting = salsa::with_session(&db, |session| {
+        session
+            .detach(Setting::get_in(session).unwrap().key())
+            .to_db(&db)
+    })
+    .unwrap();
+    setting.set_value(&mut db).to(100);
+    assert_eq!(read!(&db), 101);
     Snapshot::new().restore(&mut db).unwrap();
-    assert_eq!(read(&db), 42);
+    assert_eq!(read!(&db), 42);
 }
 
 #[test]
@@ -590,7 +639,7 @@ fn segmented_transactions_commit_or_discard_the_entire_snapshot() {
             .unwrap();
     }
     txn.commit().unwrap();
-    assert_eq!(read(&db), 42);
+    assert_eq!(read!(&db), 42);
 }
 
 #[test]
@@ -646,7 +695,7 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
     let error = txn.commit().unwrap_err();
     assert_eq!(error.kind(), RestoreErrorKind::State(State::Aborted));
     assert_eq!(error.location().line(), line);
-    assert_eq!(read(&db), 8);
+    assert_eq!(read!(&db), 8);
 
     let mut txn = salsa::PersistenceExt::begin_restore(
         &mut db,
@@ -670,7 +719,7 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
         txn.commit().unwrap_err().kind(),
         RestoreErrorKind::State(State::Aborted)
     );
-    assert_eq!(read(&db), 8);
+    assert_eq!(read!(&db), 8);
 }
 
 struct FailsAfter<'a>(&'a [u8]);
@@ -913,9 +962,9 @@ fn a_panicking_old_value_destructor_cannot_leave_old_allocation_caches() {
     let snapshot = Snapshot::new();
     let text = serde_json::to_string(&snapshot).unwrap();
     let mut db = populated(7);
-    Droppable::new(&db, DropBomb { armed: true });
-    let old = Entry::new(&db, 100);
-    assert_eq!(node(&db, old).to_db(&db).value(&db), 100);
+    make!(&db, Droppable, DropBomb { armed: true });
+    let old = make_entry!(&db, 100);
+    assert_eq!(node_value!(&db, old), 100);
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         salsa::PersistenceExt::try_deserialize(
             &mut db,
@@ -929,10 +978,10 @@ fn a_panicking_old_value_destructor_cannot_leave_old_allocation_caches() {
         Some(&"old restored value destructor")
     );
     // Publication has succeeded: the old destructor unwound during cleanup.
-    assert_eq!(read(&db), 42);
+    assert_eq!(read!(&db), 42);
     for value in 0..32 {
-        let input = Entry::new(&db, value);
-        assert_eq!(node(&db, input).to_db(&db).value(&db), value);
+        let input = make_entry!(&db, value);
+        assert_eq!(node_value!(&db, input), value);
     }
 }
 
@@ -951,52 +1000,76 @@ struct Node<'db> {
     value: u32,
 }
 #[salsa::tracked(persist, returns(copy))]
-fn node(db: &impl Needs, entry: Entry) -> salsa::Detached<Node<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({ Node::new(db, entry.value(db)) }).unwrap())
-    })
-    .unwrap()
+fn node<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    entry: salsa::Branded<'db, 'b, Entry>,
+) -> salsa::Id {
+    let value = Entry::value_in(query.slotted(entry), query);
+    query
+        .detach(Node::new_in(query, value).slotted().key())
+        .id()
 }
 #[derive(Default)]
 struct LruCalls(std::sync::atomic::AtomicUsize);
 #[salsa::tracked(lru = 8, returns(clone))]
-fn lru_value(db: &impl Needs, entry: Entry) -> String {
-    lru_calls_of(db)
+fn lru_value<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    entry: salsa::Branded<'db, 'b, Entry>,
+) -> String {
+    lru_calls_of(query.db())
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    entry.value(db).to_string()
+    Entry::value_in(query.slotted(entry), query).to_string()
+}
+
+/// What `lru_value` gives for an entry, asked of a database.
+macro_rules! lru_of {
+    ($db:expr, $entry:expr) => {{
+        let entry = $entry;
+        salsa::with_session($db, |session| {
+            lru_value::in_session(session, session.adopt(entry).unwrap())
+        })
+        .unwrap()
+    }};
 }
 
 #[test]
 fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
     let mut source = Db::default();
-    let first = Entry::new(&source, 41);
-    assert_eq!(node(&source, first).to_db(&source).value(&source), 41);
-    Token::new(&source, "incoming");
+    let first = make_entry!(&source, 41);
+    assert_eq!(node_value!(&source, first), 41);
+    make!(&source, Token, "incoming".to_owned());
     let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
     drop(source);
     let mut db = Db::default();
     // Populate both the old input and interned per-thread page caches.
-    let old = Entry::new(&db, 7);
-    assert_eq!(node(&db, old).to_db(&db).value(&db), 7);
-    Token::new(&db, "old");
+    let old = make_entry!(&db, 7);
+    assert_eq!(node_value!(&db, old), 7);
+    make!(&db, Token, "old".to_owned());
     lru_value::set_lru_capacity(&mut db, 0); // unlimited, overriding the declaration's eight
     salsa::PersistenceExt::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(&bytes[..]))
         .unwrap();
-    assert_eq!(node(&db, first).to_db(&db).value(&db), 41);
-    let token = Token::new(&db, "incoming");
-    assert_eq!(token.text(&db), "incoming");
-    let entries: Vec<_> = (0..32).map(|value| Entry::new(&db, value)).collect();
+    assert_eq!(node_value!(&db, first), 41);
+    salsa::with_session(&db, |session| {
+        let token = Token::new_in(session, "incoming".to_owned());
+        assert_eq!(Token::text_in(token, session), "incoming");
+    })
+    .unwrap();
+    let entries: Vec<_> = (0..32).map(|value| make_entry!(&db, value)).collect();
     for (value, &entry) in entries.iter().enumerate() {
-        assert_eq!(entry.value(&db), value as u32);
-        assert_eq!(node(&db, entry).to_db(&db).value(&db), value as u32);
-        assert_eq!(lru_value(&db, entry), value.to_string());
-        Token::new(&db, value.to_string());
+        salsa::with_session(&db, |session| {
+            let slot = session.adopt_slot(entry).unwrap();
+            assert_eq!(Entry::value_in(slot, session), value as u32);
+        })
+        .unwrap();
+        assert_eq!(node_value!(&db, entry), value as u32);
+        assert_eq!(lru_of!(&db, entry), value.to_string());
+        make!(&db, Token, value.to_string());
     }
     // Capacity zero must survive restore: a revision change must retain all 32 payloads.
     db.synthetic_write(salsa::Durability::HIGH);
     for (value, &entry) in entries.iter().enumerate() {
-        assert_eq!(lru_value(&db, entry), value.to_string());
+        assert_eq!(lru_of!(&db, entry), value.to_string());
     }
     assert_eq!(
         lru_calls_of(&db)
@@ -1004,7 +1077,11 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
             .load(std::sync::atomic::Ordering::Relaxed),
         32
     );
-    assert_eq!(first.value(&db), 41);
+    salsa::with_session(&db, |session| {
+        let slot = session.adopt_slot(first).unwrap();
+        assert_eq!(Entry::value_in(slot, session), 41);
+    })
+    .unwrap();
 }
 
 impl Snapshot {
@@ -1043,7 +1120,7 @@ fn refused_with(snapshot: &Snapshot, expected: State) {
     // The cause is on the chain, which is what a report prints.
     let report = format!("{:?}", eyre::Report::new(error));
     assert!(report.contains(&expected.to_string()), "{report}");
-    assert_eq!(read(&db), 8);
+    assert_eq!(read!(&db), 8);
 }
 
 #[test]

@@ -52,73 +52,95 @@ struct Node<'db> {
     label: String,
 }
 
+/// What a query gives, asked of a database: an input of the database is admitted by the session.
+macro_rules! ask {
+    ($db:expr, $query:ident, $input:expr) => {{
+        let input = $input;
+        salsa::with_session($db, |session| {
+            $query::in_session(session, session.adopt(input).unwrap()).clone()
+        })
+        .unwrap()
+    }};
+}
+
+/// A new input, as the database holds it.
+macro_rules! make_input {
+    ($db:expr, $n:expr, $text:expr) => {{
+        let db = &*$db;
+        salsa::with_session(db, |session| {
+            session
+                .detach(Input::new_in(session, $n, $text).key())
+                .to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
 /// An output that owns heap data and holds the database lifetime through a handle.
 #[salsa::tracked(returns(ref))]
-fn names<'db>(db: &'db impl Needs, input: Input) -> Vec<salsa::Detached<Name<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            (0..*input.n(db))
-                .map(|i| Name::new(db, format!("{}{i}", input.text(db)), vec![i.to_string(); i]))
-                .collect::<Vec<_>>()
-        }
-        .into_iter()
-        .map(|made| query.detach(query.adopt(made).unwrap()))
+fn names<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> Vec<salsa::Detached<Name<'static>, TestDb>> {
+    let input = query.slotted(input);
+    (0..*Input::n_in(input, query))
+        .map(|i| {
+            let text = format!("{}{i}", Input::text_in(input, query));
+            query.detach(Name::new_in(query, text, vec![i.to_string(); i]).key())
+        })
         .collect()
-    })
-    .unwrap()
 }
 
 #[salsa::tracked]
-fn node<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Node<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    let name = names(db, input).first().copied().unwrap_or_else(|| {
-                        query.detach(
-                            query
-                                .adopt(Name::new(db, String::new(), Vec::new()))
-                                .unwrap(),
-                        )
-                    });
-                    Node::new(
-                        db,
-                        name,
-                        (0..*input.n(db)).map(|i| format!("item {i}")).collect(),
-                        input.text(db).clone(),
-                    )
-                })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn node<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Node<'static>, TestDb> {
+    let slotted = query.slotted(input);
+    let name = names::in_query(query, input).first().copied();
+    let name =
+        name.unwrap_or_else(|| query.detach(Name::new_in(query, String::new(), Vec::new()).key()));
+    let items = (0..*Input::n_in(slotted, query))
+        .map(|i| format!("item {i}"))
+        .collect();
+    let label = Input::text_in(slotted, query).clone();
+    query.detach(Node::new_in(query, name, items, label).slotted().key())
 }
 
 #[salsa::tracked(returns(ref))]
-fn summary(db: &impl Needs, input: Input) -> String {
-    let node = node(db, input);
+fn summary<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> String {
+    let node = query
+        .attach::<Node<'static>>(*node::in_query(query, input))
+        .unwrap();
+    let node = query.slotted(node);
+    let name = query
+        .attach::<Name<'static>>(*Node::name_in(node, query))
+        .unwrap();
     format!(
         "{} {} {}",
-        node.to_db(db).name(db).to_db(db).text(db),
-        node.to_db(db).items(db).join(","),
-        node.to_db(db).label(db)
+        Name::text_in(query.slotted(name), query),
+        Node::items_in(node, query).join(","),
+        Node::label_in(node, query)
     )
 }
 
 #[test]
 fn erased_outputs_and_fields_survive_replacement_and_drop() {
     let mut db = TestDb::default();
-    let input = Input::new(&db, 3, "a".to_owned());
+    let input = make_input!(&db, 3, "a".to_owned());
 
-    assert_eq!(names(&db, input).len(), 3);
-    assert_eq!(summary(&db, input), "a0 item 0,item 1,item 2 a");
+    assert_eq!(ask!(&db, names, input).len(), 3);
+    assert_eq!(ask!(&db, summary, input), "a0 item 0,item 1,item 2 a");
 
     // The same tracked struct is made again with other fields (the slot's fields are replaced in place), the
     // interned names are made again, and the old memos are dropped.
     for round in 0..4 {
         input.set_n(&mut db).to(round + 1);
         input.set_text(&mut db).to(format!("b{round}"));
-        assert_eq!(names(&db, input).len(), round + 1);
+        assert_eq!(ask!(&db, names, input).len(), round + 1);
         let expected = format!(
             "b{round}0 {} b{round}",
             (0..=round)
@@ -126,12 +148,12 @@ fn erased_outputs_and_fields_survive_replacement_and_drop() {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        assert_eq!(summary(&db, input), &expected);
+        assert_eq!(ask!(&db, summary, input), expected);
     }
 
     // A revision that changes nothing the output depends on: the memos are kept (backdated).
     input.set_text(&mut db).to("b3".to_owned());
-    assert!(summary(&db, input).starts_with("b30 "));
+    assert!(ask!(&db, summary, input).starts_with("b30 "));
 }
 
 #[salsa::tracked]
@@ -140,48 +162,59 @@ struct Made<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn maker<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Made<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    let made = Made::new(db, input.text(db).clone());
-                    if *input.n(db) != 0 {
-                        specified::specify(db, made, format!("specified {}", input.text(db)));
-                    }
-                    made
-                })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn maker<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Made<'static>, TestDb> {
+    let slotted = query.slotted(input);
+    let made = Made::new_in(query, Input::text_in(slotted, query).clone());
+    if *Input::n_in(slotted, query) != 0 {
+        specified::specify_in(
+            query,
+            made,
+            format!("specified {}", Input::text_in(slotted, query)),
+        );
+    }
+    query.detach(made.slotted().key())
 }
 
 #[salsa::tracked(specify, returns(ref))]
-fn specified<'db>(_db: &'db impl Needs, made: Made<'db>) -> String {
-    format!("computed {}", made.value(_db))
+fn specified<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    made: salsa::Branded<'db, 'b, Made<'db>>,
+) -> String {
+    format!("computed {}", Made::value_in(query.slotted(made), query))
+}
+
+/// What `specified` gives for the struct that `maker` made for an input.
+macro_rules! specified_of_made {
+    ($db:expr, $input:expr) => {{
+        let input = $input;
+        salsa::with_session($db, |session| {
+            let made = maker::in_session(session, session.adopt(input).unwrap());
+            let made = session.attach::<Made<'static>>(made).unwrap();
+            specified::in_session(session, made).clone()
+        })
+        .unwrap()
+    }};
 }
 
 #[test]
 fn an_assigned_origin_is_made_replaced_and_freed() {
     let mut db = TestDb::default();
-    let input = Input::new(&db, 1, "x".to_owned());
+    let input = make_input!(&db, 1, "x".to_owned());
 
-    let made = maker(&db, input);
-    assert_eq!(specified(&db, made.to_db(&db)), "specified x");
+    assert_eq!(specified_of_made!(&db, input), "specified x");
 
     // Specified again with other data: the assigned origin is replaced.
     input.set_text(&mut db).to("y".to_owned());
-    let made = maker(&db, input);
-    assert_eq!(specified(&db, made.to_db(&db)), "specified y");
+    assert_eq!(specified_of_made!(&db, input), "specified y");
 
     // No longer specified: the memo is computed, and the origin of the earlier one is dropped.
     input.set_n(&mut db).to(0);
-    let made = maker(&db, input);
-    assert_eq!(specified(&db, made.to_db(&db)), "computed y");
+    assert_eq!(specified_of_made!(&db, input), "computed y");
 
     // And specified once more, then the database is dropped with the origin live.
     input.set_n(&mut db).to(2);
-    let made = maker(&db, input);
-    assert_eq!(specified(&db, made.to_db(&db)), "specified y");
+    assert_eq!(specified_of_made!(&db, input), "specified y");
 }

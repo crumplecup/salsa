@@ -89,29 +89,36 @@ struct Pair<'db> {
 }
 
 #[salsa::tracked(returns(ref), persist)]
-fn pair(db: &impl Needs, context: Context) -> salsa::Detached<Pair<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    let value = context.value(db);
-                    Pair::new(db, value, Payload::new(value))
-                })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn pair<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    context: salsa::Branded<'db, 'b, Context>,
+) -> salsa::Detached<Pair<'static>, Db> {
+    let value = Context::value_in(query.slotted(context), query);
+    query.detach(
+        Pair::new_in(query, value, Payload::new(value))
+            .slotted()
+            .key(),
+    )
 }
 
 /// A direct memo payload serves as the control: spilling it does release the original.
 #[salsa::tracked(returns(ref), persist)]
-fn direct(db: &impl Needs, context: Context) -> Payload {
-    Payload::new(context.value(db))
+fn direct<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    context: salsa::Branded<'db, 'b, Context>,
+) -> Payload {
+    Payload::new(Context::value_in(query.slotted(context), query))
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_map(db: &impl Needs, context: Context) -> usize {
-    pair(db, context).to_db(db).map(db).bytes.len()
+fn read_map<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    context: salsa::Branded<'db, 'b, Context>,
+) -> usize {
+    let pair = query
+        .attach::<Pair<'static>>(*pair::in_query(query, context))
+        .unwrap();
+    Pair::map_in(query.slotted(pair), query).bytes.len()
 }
 
 #[derive(Default)]
@@ -154,12 +161,10 @@ fn query_eviction_and_spilling_leave_tracked_context_payloads_owned_by_the_datab
         let mut maps = Vec::new();
         let mut memos = Vec::new();
         for value in 0..contexts {
-            let context = Context::new(&db, value);
-            maps.push(Arc::downgrade(
-                &pair(&db, context).to_db(&db).map(&db).alive,
-            ));
-            memos.push(Arc::downgrade(&direct(&db, context).alive));
-            assert_eq!(read_map(&db, context), 64 * 1024);
+            let context = new_context(&db, value);
+            maps.push(pair_marker(&db, context));
+            memos.push(direct_marker(&db, context));
+            assert_eq!(read_map_of(&db, context), 64 * 1024);
 
             assert!(db.drop_regenerable_values() > 0);
             let report = db.spill_persisted();
@@ -196,52 +201,75 @@ struct Maps {
 }
 
 #[salsa::tracked(returns(ref), persist)]
-fn maps(db: &impl Needs, inputs: MapInputs) -> Maps {
+fn maps<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    inputs: salsa::Branded<'db, 'b, MapInputs>,
+) -> Maps {
     OWNERS.fetch_add(1, Ordering::SeqCst);
+    let slotted = query.slotted(inputs);
     Maps {
-        external: Arc::new(Payload::new(inputs.external(db))),
-        local: Arc::new(Payload::new(inputs.local(db))),
-        module: salsa::with_query(db, |query| {
-            query.detach(query.adopt(Module::new(db, inputs.name(db))).unwrap())
-        })
-        .unwrap(),
+        external: Arc::new(Payload::new(MapInputs::external_in(slotted, query))),
+        local: Arc::new(Payload::new(MapInputs::local_in(slotted, query))),
+        module: query.detach(
+            Module::new_in(query, MapInputs::name_in(slotted, query))
+                .slotted()
+                .key(),
+        ),
     }
 }
 
 /// Separate query boundaries let each projection backdate independently of the other.
 #[salsa::tracked(returns(ref))]
-fn external_map(db: &impl Needs, inputs: MapInputs) -> Arc<Payload> {
-    Arc::clone(&maps(db, inputs).external)
+fn external_map<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    inputs: salsa::Branded<'db, 'b, MapInputs>,
+) -> Arc<Payload> {
+    Arc::clone(&maps::in_query(query, inputs).external)
 }
 
 #[salsa::tracked(returns(ref))]
-fn local_map(db: &impl Needs, inputs: MapInputs) -> Arc<Payload> {
-    Arc::clone(&maps(db, inputs).local)
+fn local_map<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    inputs: salsa::Branded<'db, 'b, MapInputs>,
+) -> Arc<Payload> {
+    Arc::clone(&maps::in_query(query, inputs).local)
 }
 
 #[salsa::tracked(returns(copy))]
-fn external_consumer(db: &impl Needs, inputs: MapInputs) -> u8 {
+fn external_consumer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    inputs: salsa::Branded<'db, 'b, MapInputs>,
+) -> u8 {
     EXTERNAL_READS.fetch_add(1, Ordering::SeqCst);
-    external_map(db, inputs).bytes[0]
+    external_map::in_query(query, inputs).bytes[0]
 }
 
 #[salsa::tracked(returns(copy))]
-fn local_consumer(db: &impl Needs, inputs: MapInputs) -> u8 {
+fn local_consumer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    inputs: salsa::Branded<'db, 'b, MapInputs>,
+) -> u8 {
     LOCAL_READS.fetch_add(1, Ordering::SeqCst);
-    local_map(db, inputs).bytes[0]
+    local_map::in_query(query, inputs).bytes[0]
 }
 
 /// Another persisted result can retain module identity without retaining a map.
 #[salsa::tracked(returns(copy), persist)]
-fn remembered_module(db: &impl Needs, inputs: MapInputs) -> salsa::Detached<Module<'static>, _> {
-    maps(db, inputs).module
+fn remembered_module<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    inputs: salsa::Branded<'db, 'b, MapInputs>,
+) -> salsa::Detached<Module<'static>, Db> {
+    maps::in_query(query, inputs).module
 }
 
 /// Like RA's module identity fields, `name` is immutable and reading it records no input edge.
 /// The result still occupies a separate memo for every module identity used as a key.
 #[salsa::tracked(returns(ref), persist)]
-fn module_payload(db: &impl Needs, module: Module<'_>) -> Payload {
-    Payload::new(*module.name(db))
+fn module_payload<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    module: salsa::Branded<'db, 'b, Module<'db>>,
+) -> Payload {
+    Payload::new(*Module::name_in(query.slotted(module), query))
 }
 
 #[salsa::input(persist)]
@@ -254,62 +282,184 @@ struct ModuleContext {
 
 /// Returning another query's identity does not make it an output of this query.
 #[salsa::tracked(returns(copy), persist)]
-fn referenced_module(
-    db: &impl Needs,
-    context: ModuleContext,
-) -> salsa::Detached<Module<'static>, _> {
-    maps(db, context.dependency(db)).module
+fn referenced_module<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    context: salsa::Branded<'db, 'b, ModuleContext>,
+) -> salsa::Detached<Module<'static>, Db> {
+    let dependency = ModuleContext::dependency_in(query.slotted(context), query);
+    maps::in_query(query, query.adopt(dependency).unwrap()).module
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn context_module(db: &impl Needs, context: ModuleContext) -> salsa::Detached<Module<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
-                    let shared = referenced_module(db, context);
-                    module_payload(db, shared.to_db(db));
-                    Module::new(db, context.name(db))
-                })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn context_module<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    context: salsa::Branded<'db, 'b, ModuleContext>,
+) -> salsa::Detached<Module<'static>, Db> {
+    MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
+    let shared = *referenced_module::in_query(query, context);
+    let shared = query.attach::<Module<'static>>(shared).unwrap();
+    module_payload::in_query(query, shared);
+    let name = ModuleContext::name_in(query.slotted(context), query);
+    query.detach(Module::new_in(query, name).slotted().key())
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn child_module<'db>(
-    db: &'db impl Needs,
-    module: Module<'db>,
-) -> salsa::Detached<Module<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
-                    Module::new(db, *module.name(db) + 1)
-                })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn child_module<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    module: salsa::Branded<'db, 'b, Module<'db>>,
+) -> salsa::Detached<Module<'static>, Db> {
+    MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
+    let name = *Module::name_in(query.slotted(module), query) + 1;
+    query.detach(Module::new_in(query, name).slotted().key())
 }
 
 #[salsa::tracked(returns(ref))]
-fn scratch_module_payload(db: &impl Needs, module: Module<'_>) -> Payload {
-    Payload::new(*module.name(db))
+fn scratch_module_payload<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    module: salsa::Branded<'db, 'b, Module<'db>>,
+) -> Payload {
+    Payload::new(*Module::name_in(query.slotted(module), query))
+}
+
+// What the tests ask of the database: each runs its query in a session of its own, with the plain
+// handles the test keeps admitted by it, and gives back what outlives the session.
+
+fn run<'s, R>(db: &'s Db, job: impl for<'b> FnOnce(&salsa::Session<'s, 'b, Db>) -> R) -> R {
+    salsa::with_session(db, job).unwrap()
+}
+
+fn new_context(db: &Db, value: usize) -> Context {
+    run(db, |session| {
+        session
+            .detach(Context::new_in(session, value).key())
+            .to_db(db)
+    })
+}
+
+fn new_inputs(db: &Db, name: usize, external: usize, local: usize) -> MapInputs {
+    run(db, |session| {
+        session
+            .detach(MapInputs::new_in(session, name, external, local).key())
+            .to_db(db)
+    })
+}
+
+fn new_module_context(db: &Db, name: usize, dependency: MapInputs) -> ModuleContext {
+    run(db, |session| {
+        session
+            .detach(ModuleContext::new_in(session, name, dependency).key())
+            .to_db(db)
+    })
+}
+
+fn external_of(db: &Db, inputs: MapInputs) -> usize {
+    run(db, |session| {
+        MapInputs::external_in(session.adopt_slot(inputs).unwrap(), session)
+    })
+}
+
+fn pair_marker(db: &Db, context: Context) -> Weak<()> {
+    run(db, |session| {
+        let pair = *pair::in_session(session, session.adopt(context).unwrap());
+        let pair = session.attach::<Pair<'static>>(pair).unwrap();
+        Arc::downgrade(&Pair::map_in(session.slotted(pair), session).alive)
+    })
+}
+
+fn direct_marker(db: &Db, context: Context) -> Weak<()> {
+    run(db, |session| {
+        Arc::downgrade(&direct::in_session(session, session.adopt(context).unwrap()).alive)
+    })
+}
+
+fn read_map_of(db: &Db, context: Context) -> usize {
+    run(db, |session| {
+        read_map::in_session(session, session.adopt(context).unwrap())
+    })
+}
+
+fn maps_module(db: &Db, inputs: MapInputs) -> salsa::Detached<Module<'static>, Db> {
+    run(db, |session| {
+        maps::in_session(session, session.adopt(inputs).unwrap()).module
+    })
+}
+
+fn maps_external_byte(db: &Db, inputs: MapInputs) -> u8 {
+    run(db, |session| {
+        maps::in_session(session, session.adopt(inputs).unwrap())
+            .external
+            .bytes[0]
+    })
+}
+
+fn external_byte(db: &Db, inputs: MapInputs) -> u8 {
+    run(db, |session| {
+        external_map::in_session(session, session.adopt(inputs).unwrap()).bytes[0]
+    })
+}
+
+fn local_byte(db: &Db, inputs: MapInputs) -> u8 {
+    run(db, |session| {
+        local_map::in_session(session, session.adopt(inputs).unwrap()).bytes[0]
+    })
+}
+
+fn external_consumer_of(db: &Db, inputs: MapInputs) -> u8 {
+    run(db, |session| {
+        external_consumer::in_session(session, session.adopt(inputs).unwrap())
+    })
+}
+
+fn local_consumer_of(db: &Db, inputs: MapInputs) -> u8 {
+    run(db, |session| {
+        local_consumer::in_session(session, session.adopt(inputs).unwrap())
+    })
+}
+
+fn remembered_module_of(db: &Db, inputs: MapInputs) -> salsa::Detached<Module<'static>, Db> {
+    run(db, |session| {
+        remembered_module::in_session(session, session.adopt(inputs).unwrap())
+    })
+}
+
+fn context_module_of(db: &Db, context: ModuleContext) -> salsa::Detached<Module<'static>, Db> {
+    run(db, |session| {
+        context_module::in_session(session, session.adopt(context).unwrap())
+    })
+}
+
+fn child_module_of(
+    db: &Db,
+    module: salsa::Detached<Module<'static>, Db>,
+) -> salsa::Detached<Module<'static>, Db> {
+    run(db, |session| {
+        child_module::in_session(session, session.attach::<Module<'static>>(module).unwrap())
+    })
+}
+
+fn module_payload_byte(db: &Db, module: salsa::Detached<Module<'static>, Db>) -> u8 {
+    run(db, |session| {
+        let module = session.attach::<Module<'static>>(module).unwrap();
+        module_payload::in_session(session, module).bytes[0]
+    })
+}
+
+fn module_payload_marker(db: &Db, module: salsa::Detached<Module<'static>, Db>) -> Weak<()> {
+    run(db, |session| {
+        let module = session.attach::<Module<'static>>(module).unwrap();
+        Arc::downgrade(&module_payload::in_session(session, module).alive)
+    })
 }
 
 fn module_markers(db: &Db, modules: &[salsa::Detached<Module<'static>, Db>]) -> Vec<Weak<()>> {
     modules
         .iter()
         .flat_map(|&module| {
-            let module = module.to_db(db);
-            [
-                Arc::downgrade(&module_payload(db, module).alive),
-                Arc::downgrade(&scratch_module_payload(db, module).alive),
-            ]
+            let scratch = run(db, |session| {
+                let module = session.attach::<Module<'static>>(module).unwrap();
+                Arc::downgrade(&scratch_module_payload::in_session(session, module).alive)
+            });
+            [module_payload_marker(db, module), scratch]
         })
         .collect()
 }
@@ -324,18 +474,18 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
         common::set_spill_store(Some(Arc::new(EncodedStore::default())));
         let mut db = Db::default();
         assert!(db.tracked_output_keys(&[]).is_empty());
-        let ordinary = MapInputs::new(&db, 100, 101, 102);
-        let ordinary_module = maps(&db, ordinary).module;
+        let ordinary = new_inputs(&db, 100, 101, 102);
+        let ordinary_module = maps_module(&db, ordinary);
         let ordinary_markers = module_markers(&db, &[ordinary_module]);
-        let dependency = MapInputs::new(&db, 200, 201, 202);
+        let dependency = new_inputs(&db, 200, 201, 202);
         let mut expected = Vec::new();
         let mut originals = Vec::new();
         for _ in 0..contexts {
             // Identical names still have context-specific producing keys.
-            let context = ModuleContext::new(&db, 7, dependency);
-            let root = context_module(&db, context);
-            let child = child_module(&db, root.to_db(&db));
-            let grandchild = child_module(&db, child.to_db(&db));
+            let context = new_module_context(&db, 7, dependency);
+            let root = context_module_of(&db, context);
+            let child = child_module_of(&db, root);
+            let grandchild = child_module_of(&db, child);
             let modules = [root, child, grandchild];
             let owned = module_markers(&db, &modules);
             originals.extend(owned);
@@ -345,7 +495,7 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
             let mut selected = db.tracked_output_keys(&[context.as_id(), context.as_id()]);
             selected.sort();
             assert_eq!(selected, wanted);
-            let shared = module_markers(&db, &[maps(&db, dependency).module]);
+            let shared = module_markers(&db, &[maps_module(&db, dependency)]);
             let producers = MODULE_PRODUCERS.load(Ordering::SeqCst);
             retire_inputs(&mut db, &selected);
             assert_eq!(
@@ -376,25 +526,19 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
                 }
                 assert_eq!(held_for(&mut db, &selected, "module_payload"), 0);
                 retire_inputs(&mut db, &selected);
-                let root = context_module(&db, *context);
-                let child = child_module(&db, root.to_db(&db));
-                let grandchild = child_module(&db, child.to_db(&db));
+                let root = context_module_of(&db, *context);
+                let child = child_module_of(&db, root);
+                let grandchild = child_module_of(&db, child);
                 let modules = [root, child, grandchild];
                 assert_eq!(modules.map(|module| module.id()), *identities);
                 let decoded = module_markers(&db, &modules);
                 for (module, value) in modules.into_iter().zip([7, 8, 9]) {
-                    assert_eq!(module_payload(&db, module.to_db(&db)).bytes[0], value);
+                    assert_eq!(module_payload_byte(&db, module), value);
                 }
                 retire_inputs(&mut db, &selected);
                 assert_eq!(live(&decoded), 0);
-                assert_eq!(
-                    module_payload(&db, maps(&db, ordinary).module.to_db(&db)).bytes[0],
-                    100
-                );
-                assert_eq!(
-                    module_payload(&db, maps(&db, dependency).module.to_db(&db)).bytes[0],
-                    200
-                );
+                assert_eq!(module_payload_byte(&db, maps_module(&db, ordinary)), 100);
+                assert_eq!(module_payload_byte(&db, maps_module(&db, dependency)), 200);
             }
             assert_eq!(MODULE_PRODUCERS.load(Ordering::SeqCst), producers);
             assert_eq!(OWNERS.load(Ordering::SeqCst), owners);
@@ -406,23 +550,23 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
 fn tracked_output_selection_uses_the_current_producers_after_an_edit() {
     let _fixture = FIXTURE.lock().unwrap();
     let mut db = Db::default();
-    let dependency = MapInputs::new(&db, 100, 101, 102);
-    let context = ModuleContext::new(&db, 7, dependency);
-    let original = context_module(&db, context);
-    let original_child = child_module(&db, original.to_db(&db));
+    let dependency = new_inputs(&db, 100, 101, 102);
+    let context = new_module_context(&db, 7, dependency);
+    let original = context_module_of(&db, context);
+    let original_child = child_module_of(&db, original);
     let previous = [original.id(), original_child.id()];
     assert_eq!(db.tracked_output_keys(&[context.as_id()]).len(), 3);
 
     context.set_name(&mut db).to(8);
-    let changed = context_module(&db, context);
-    let changed_child = child_module(&db, changed.to_db(&db));
-    assert_eq!(module_payload(&db, changed_child.to_db(&db)).bytes[0], 9);
+    let changed = context_module_of(&db, context);
+    let changed_child = child_module_of(&db, changed);
+    assert_eq!(module_payload_byte(&db, changed_child), 9);
     let current = [changed.id(), changed_child.id()];
     let selected = db.tracked_output_keys(&[context.as_id()]);
     assert_eq!(selected.len(), 3);
     assert!(current.iter().all(|id| selected.contains(id)));
     assert!(previous.iter().all(|id| !selected.contains(id)));
-    assert_eq!(maps(&db, dependency).external.bytes[0], 101);
+    assert_eq!(maps_external_byte(&db, dependency), 101);
 }
 
 /// Inspect only the existing saved dependency representation; this does not classify ownership.
@@ -446,20 +590,17 @@ fn context_keyed_payloads_can_have_no_input_dependencies() {
     let _fixture = FIXTURE.lock().unwrap();
     for contexts in [1, 4, 16] {
         let mut db = Db::default();
-        let ordinary = MapInputs::new(&db, 7, 2, 3);
-        let ordinary_marker =
-            Arc::downgrade(&module_payload(&db, maps(&db, ordinary).module.to_db(&db)).alive);
+        let ordinary = new_inputs(&db, 7, 2, 3);
+        let ordinary_marker = module_payload_marker(&db, maps_module(&db, ordinary));
         let mut originals = Vec::new();
         let mut identities = std::collections::HashSet::new();
         let mut inputs = Vec::new();
         for value in 0..contexts {
             // Equal names still have distinct identities because their producing query keys differ.
-            let context = MapInputs::new(&db, 7, value, value + 1);
-            let module = maps(&db, context).module;
+            let context = new_inputs(&db, 7, value, value + 1);
+            let module = maps_module(&db, context);
             assert!(identities.insert(module.id().as_bits()));
-            originals.push(Arc::downgrade(
-                &module_payload(&db, module.to_db(&db)).alive,
-            ));
+            originals.push(module_payload_marker(&db, module));
             inputs.push(context);
         }
         assert_eq!(live(&originals), contexts);
@@ -486,25 +627,31 @@ fn context_keyed_payloads_can_have_no_input_dependencies() {
         drop(db);
         let mut restored = restore(&saved);
         for context in inputs {
-            let module = maps(&restored, context).module;
+            let module = maps_module(&restored, context);
             assert!(identities.contains(&module.id().as_bits()));
-            assert_eq!(
-                module_payload(&restored, module.to_db(&restored)).bytes[0],
-                7
-            );
+            assert_eq!(module_payload_byte(&restored, module), 7);
         }
         assert_eq!(saved_query(&mut restored, "module_payload"), query);
     }
 }
 
 fn markers(db: &Db, inputs: MapInputs) -> [Weak<()>; 2] {
-    let owner = maps(db, inputs);
-    assert!(Arc::ptr_eq(&owner.external, external_map(db, inputs)));
-    assert!(Arc::ptr_eq(&owner.local, local_map(db, inputs)));
-    [
-        Arc::downgrade(&owner.external.alive),
-        Arc::downgrade(&owner.local.alive),
-    ]
+    run(db, |session| {
+        let inputs = session.adopt(inputs).unwrap();
+        let owner = maps::in_session(session, inputs);
+        assert!(Arc::ptr_eq(
+            &owner.external,
+            external_map::in_session(session, inputs)
+        ));
+        assert!(Arc::ptr_eq(
+            &owner.local,
+            local_map::in_session(session, inputs)
+        ));
+        [
+            Arc::downgrade(&owner.external.alive),
+            Arc::downgrade(&owner.local.alive),
+        ]
+    })
 }
 
 fn retire(db: &mut Db) {
@@ -533,20 +680,20 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
     for contexts in [1, 4, 16] {
         common::set_spill_store(Some(Arc::new(EncodedStore::default())));
         let mut db = Db::default();
-        let ordinary = MapInputs::new(&db, 100, 101, 102);
-        let dependency = MapInputs::new(&db, 103, 104, 105);
+        let ordinary = new_inputs(&db, 100, 101, 102);
+        let dependency = new_inputs(&db, 103, 104, 105);
         let mut shared = markers(&db, ordinary).to_vec();
-        assert_eq!(external_consumer(&db, ordinary), 101);
+        assert_eq!(external_consumer_of(&db, ordinary), 101);
         let mut originals = Vec::new();
         let mut expected = Vec::new();
         for value in 0..contexts {
-            let context = MapInputs::new(&db, value, value + 1, value + 2);
+            let context = new_inputs(&db, value, value + 1, value + 2);
             originals.extend(markers(&db, context));
-            let module = remembered_module(&db, context).id().as_bits();
+            let module = remembered_module_of(&db, context).id().as_bits();
             expected.push((context, module));
             if value == 0 {
                 shared.extend(markers(&db, dependency));
-                assert_eq!(external_consumer(&db, dependency), 104);
+                assert_eq!(external_consumer_of(&db, dependency), 104);
             }
             let selected = [context.as_id(), context.as_id()];
             assert_eq!(held_for(&mut db, &selected, "maps"), 1);
@@ -569,8 +716,8 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
                 OWNERS.load(Ordering::SeqCst),
                 EXTERNAL_READS.load(Ordering::SeqCst),
             );
-            assert_eq!(external_consumer(&db, ordinary), 101);
-            assert_eq!(external_consumer(&db, dependency), 104);
+            assert_eq!(external_consumer_of(&db, ordinary), 101);
+            assert_eq!(external_consumer_of(&db, dependency), 104);
             assert_eq!(
                 (
                     OWNERS.load(Ordering::SeqCst),
@@ -587,10 +734,10 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
             let owners = OWNERS.load(Ordering::SeqCst);
             for (context, module) in &expected {
                 let decoded = markers(&db, *context);
-                assert_eq!(maps(&db, *context).module.id().as_bits(), *module);
+                assert_eq!(maps_module(&db, *context).id().as_bits(), *module);
                 assert_eq!(
-                    external_map(&db, *context).bytes[0],
-                    (context.external(&db)) as u8
+                    external_byte(&db, *context),
+                    external_of(&db, *context) as u8
                 );
                 let report = retire_inputs(&mut db, &[context.as_id()]);
                 assert!(report.written + report.dropped_again > 0);
@@ -611,7 +758,7 @@ fn empty_selection_drops_nothing_and_without_a_store_persisted_owners_remain() {
     let _reset = ResetSpillStore;
     common::set_spill_store(Some(Arc::new(EncodedStore::default())));
     let mut db = Db::default();
-    let inputs = MapInputs::new(&db, 1, 2, 3);
+    let inputs = new_inputs(&db, 1, 2, 3);
     let original = markers(&db, inputs);
     assert_eq!(retire_inputs(&mut db, &[]), salsa::SpillReport::default());
     assert_eq!(live(&original), 2);
@@ -629,8 +776,8 @@ fn empty_selection_drops_nothing_and_without_a_store_persisted_owners_remain() {
     assert_eq!(held_for(&mut db, &[inputs.as_id()], "local_map"), 0);
     let owners = OWNERS.load(Ordering::SeqCst);
     let mut restored = restore(&save_closing(db));
-    assert_eq!(external_map(&restored, inputs).bytes[0], 2);
-    assert_eq!(local_map(&restored, inputs).bytes[0], 3);
+    assert_eq!(external_byte(&restored, inputs), 2);
+    assert_eq!(local_byte(&restored, inputs), 3);
     assert_eq!(OWNERS.load(Ordering::SeqCst), owners);
     assert_eq!(held_for(&mut restored, &[inputs.as_id()], "maps"), 1);
 }
@@ -645,12 +792,12 @@ fn query_owned_maps_release_all_payloads_and_reenter_with_the_same_modules() {
         let mut originals = Vec::new();
         let mut expected = Vec::new();
         for name in 0..contexts {
-            let inputs = MapInputs::new(&db, name, name + 1, name + 2);
+            let inputs = new_inputs(&db, name, name + 1, name + 2);
             originals.extend(markers(&db, inputs));
-            let module = remembered_module(&db, inputs).id().as_bits();
+            let module = remembered_module_of(&db, inputs).id().as_bits();
             expected.push((inputs, module));
-            assert_eq!(external_consumer(&db, inputs), (name + 1) as u8);
-            assert_eq!(local_consumer(&db, inputs), (name + 2) as u8);
+            assert_eq!(external_consumer_of(&db, inputs), (name + 1) as u8);
+            assert_eq!(local_consumer_of(&db, inputs), (name + 2) as u8);
             retire(&mut db);
             assert_eq!(live(&originals), 0, "completed maps were released");
         }
@@ -658,10 +805,10 @@ fn query_owned_maps_release_all_payloads_and_reenter_with_the_same_modules() {
         let owners = OWNERS.load(Ordering::SeqCst);
         for (name, (inputs, module)) in expected.into_iter().enumerate() {
             let decoded = markers(&db, inputs);
-            assert_eq!(remembered_module(&db, inputs).id().as_bits(), module);
-            assert_eq!(maps(&db, inputs).module.id().as_bits(), module);
-            assert_eq!(external_consumer(&db, inputs), (name + 1) as u8);
-            assert_eq!(local_consumer(&db, inputs), (name + 2) as u8);
+            assert_eq!(remembered_module_of(&db, inputs).id().as_bits(), module);
+            assert_eq!(maps_module(&db, inputs).id().as_bits(), module);
+            assert_eq!(external_consumer_of(&db, inputs), (name + 1) as u8);
+            assert_eq!(local_consumer_of(&db, inputs), (name + 2) as u8);
             retire(&mut db);
             assert_eq!(live(&decoded), 0, "decoded maps were released again");
         }
@@ -675,7 +822,7 @@ fn spilling_the_owner_leaves_projection_references_until_they_are_evicted() {
     let _reset = ResetSpillStore;
     common::set_spill_store(Some(Arc::new(EncodedStore::default())));
     let mut db = Db::default();
-    let inputs = MapInputs::new(&db, 1, 2, 3);
+    let inputs = new_inputs(&db, 1, 2, 3);
     let originals = markers(&db, inputs);
     assert!(db.spill_persisted().written > 0);
     assert_eq!(live(&originals), 2, "projections still own both maps");
@@ -705,8 +852,8 @@ fn module_identity_survives_owner_recomputation_in_cold_and_restored_databases()
     let _reset = ResetSpillStore;
     common::set_spill_store(None);
     let mut db = Db::default();
-    let inputs = MapInputs::new(&db, 1, 2, 3);
-    let module = remembered_module(&db, inputs).id().as_bits();
+    let inputs = new_inputs(&db, 1, 2, 3);
+    let module = remembered_module_of(&db, inputs).id().as_bits();
     for restored in [false, true] {
         if restored {
             db = restore(&save_closing(db));
@@ -727,15 +874,15 @@ fn module_identity_survives_owner_recomputation_in_cold_and_restored_databases()
             // input edit forces execution instead of merely decoding that value again.
             inputs.set_local(&mut db).to(4);
         }
-        assert_eq!(maps(&db, inputs).module.id().as_bits(), module);
-        assert_eq!(remembered_module(&db, inputs).id().as_bits(), module);
+        assert_eq!(maps_module(&db, inputs).id().as_bits(), module);
+        assert_eq!(remembered_module_of(&db, inputs).id().as_bits(), module);
         assert_eq!(
             OWNERS.load(Ordering::SeqCst),
             owners + 1,
             "the owner executed"
         );
-        assert_eq!(external_consumer(&db, inputs), 2);
-        assert_eq!(local_consumer(&db, inputs), if restored { 4 } else { 3 });
+        assert_eq!(external_consumer_of(&db, inputs), 2);
+        assert_eq!(local_consumer_of(&db, inputs), if restored { 4 } else { 3 });
     }
 }
 
@@ -749,24 +896,24 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
         for spilled in [false, true] {
             common::set_spill_store(Some(Arc::new(EncodedStore::default())));
             let mut db = Db::default();
-            let inputs = MapInputs::new(&db, 1, 2, 3);
-            let module = remembered_module(&db, inputs).id().as_bits();
-            assert_eq!(external_consumer(&db, inputs), 2);
-            assert_eq!(local_consumer(&db, inputs), 3);
+            let inputs = new_inputs(&db, 1, 2, 3);
+            let module = remembered_module_of(&db, inputs).id().as_bits();
+            assert_eq!(external_consumer_of(&db, inputs), 2);
+            assert_eq!(local_consumer_of(&db, inputs), 3);
             if restored {
                 let saved = save(&mut db);
                 let owners = OWNERS.load(Ordering::SeqCst);
                 drop(db);
                 db = restore(&saved);
-                assert_eq!(maps(&db, inputs).module.id().as_bits(), module);
-                assert_eq!(remembered_module(&db, inputs).id().as_bits(), module);
+                assert_eq!(maps_module(&db, inputs).id().as_bits(), module);
+                assert_eq!(remembered_module_of(&db, inputs).id().as_bits(), module);
                 assert_eq!(
                     OWNERS.load(Ordering::SeqCst),
                     owners,
                     "restored owner decoded"
                 );
-                external_consumer(&db, inputs);
-                local_consumer(&db, inputs);
+                external_consumer_of(&db, inputs);
+                local_consumer_of(&db, inputs);
             }
             if spilled {
                 assert!(db.spill_persisted().written > 0);
@@ -778,23 +925,23 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
                 LOCAL_READS.load(Ordering::SeqCst),
             );
             inputs.set_local(&mut db).to(4);
-            assert_eq!(external_consumer(&db, inputs), 2);
-            assert_eq!(local_consumer(&db, inputs), 4);
+            assert_eq!(external_consumer_of(&db, inputs), 2);
+            assert_eq!(local_consumer_of(&db, inputs), 4);
             assert_eq!(OWNERS.load(Ordering::SeqCst), before.0 + 1);
             assert_eq!(EXTERNAL_READS.load(Ordering::SeqCst), before.1);
             assert_eq!(LOCAL_READS.load(Ordering::SeqCst), before.2 + 1);
-            assert_eq!(maps(&db, inputs).module.id().as_bits(), module);
+            assert_eq!(maps_module(&db, inputs).id().as_bits(), module);
 
             let before = (
                 EXTERNAL_READS.load(Ordering::SeqCst),
                 LOCAL_READS.load(Ordering::SeqCst),
             );
             inputs.set_external(&mut db).to(5);
-            assert_eq!(external_consumer(&db, inputs), 5);
-            assert_eq!(local_consumer(&db, inputs), 4);
+            assert_eq!(external_consumer_of(&db, inputs), 5);
+            assert_eq!(local_consumer_of(&db, inputs), 4);
             assert_eq!(EXTERNAL_READS.load(Ordering::SeqCst), before.0 + 1);
             assert_eq!(LOCAL_READS.load(Ordering::SeqCst), before.1);
-            assert_eq!(remembered_module(&db, inputs).id().as_bits(), module);
+            assert_eq!(remembered_module_of(&db, inputs).id().as_bits(), module);
         }
     }
 }
