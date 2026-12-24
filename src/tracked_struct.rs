@@ -2743,12 +2743,13 @@ mod persistence {
         where
             M: de::MapAccess<'de>,
         {
-            let _decoding = crate::restoring::Decoding::of_the_slots_of_a_saved_state();
             let DeserializeIngredient {
                 mut zalsa,
                 ingredient,
                 blobs,
             } = self;
+            let _decoding =
+                crate::restoring::Decoding::of_the_slots_of_a_saved_state(zalsa.epoch());
 
             let mut restored_before = 0_u64;
             while let Some(id) = access.next_key::<String>()? {

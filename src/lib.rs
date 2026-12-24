@@ -527,7 +527,7 @@ pub mod plumbing {
     pub use crate::save::SaveContext;
     pub use crate::scratch::{HasScratch, ScratchCell};
     pub use crate::session::{
-        Branded, KeyedFn, Made, Query, Registered, Seared, Session, Slotted, TrackedFn,
+        Branded, Keyed, KeyedFn, Made, Query, Registered, Seared, Session, Slotted, TrackedFn,
     };
     pub use crate::spill::NoSpill;
     pub use crate::storage::{HasStorage, Storage};

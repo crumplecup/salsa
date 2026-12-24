@@ -1917,6 +1917,40 @@ impl<Db: Database> std::fmt::Debug for Exclusive<'_, Db> {
 /// place, and the storage that a restore stages does not take it (it becomes the storage's contents and never exists beside it).
 pub(crate) struct Lease<Db>(std::any::TypeId, std::marker::PhantomData<fn() -> Db>);
 
+/// Which storage a handle that is kept names, among the storages that a type of database has had one after the other: made once for each
+/// storage, never twice in the process. The lease says that only one storage of a type is alive; this says which one, for a handle that was
+/// kept for longer than its storage was.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Epoch(std::num::NonZeroU32);
+
+static EPOCHS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+impl Epoch {
+    /// The epoch of a storage that is made now.
+    ///
+    /// # Panics
+    ///
+    /// After four billion storages in one process, which is not a thing that is run into: a count that wrapped would name two storages
+    /// alike.
+    pub(crate) fn fresh() -> Self {
+        let mut next = EPOCHS.load(std::sync::atomic::Ordering::Relaxed);
+        loop {
+            let after = next.checked_add(1).expect("storage epochs are exhausted");
+            match EPOCHS.compare_exchange_weak(
+                next,
+                after,
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => next = actual,
+            }
+        }
+        // `EPOCHS` starts at one and only grows, so what was read is not zero.
+        Self(std::num::NonZeroU32::new(next).unwrap_or(std::num::NonZeroU32::MIN))
+    }
+}
+
 static LEASED: std::sync::Mutex<Vec<std::any::TypeId>> = std::sync::Mutex::new(Vec::new());
 
 impl<Db: 'static> Lease<Db> {

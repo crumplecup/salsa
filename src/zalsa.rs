@@ -359,6 +359,7 @@ pub struct Decoding<'z> {
     restored_dependency_sets: &'z mut Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
     owner_index: &'z std::sync::Arc<crate::ownership::OwnerIndex>,
     decoded_memos: &'z mut Vec<DecodedMemo>,
+    epoch: crate::database::Epoch,
 }
 
 /// A memo that was installed, whose input is still to be checked against the ingredient it names.
@@ -373,6 +374,11 @@ pub(crate) struct DecodedMemo {
 impl Decoding<'_> {
     pub(crate) fn table_mut(&mut self) -> &mut Table {
         self.table
+    }
+
+    /// The storage that this restores into.
+    pub(crate) fn epoch(&self) -> crate::database::Epoch {
+        self.epoch
     }
 
     pub(crate) fn restored_dependency_sets(
@@ -424,6 +430,10 @@ pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     /// The one storage of this type of database that is alive: what makes a handle of `Db` a handle of this storage. A storage that a
     /// restore stages has none, and is never alive beside this one.
     _lease: Option<crate::database::Lease<Db>>,
+
+    /// Which storage this is, for a handle that was kept (see [`crate::database::Epoch`]). A storage that a restore stages has the one of the
+    /// storage it becomes the contents of.
+    epoch: crate::database::Epoch,
 
     /// Registered accumulator types can emit values on a later execution even
     /// when every currently cached query has an empty accumulator map.
@@ -513,7 +523,7 @@ impl<Db: Database> Zalsa<Db> {
         events: <Db as crate::storage_layout::HasJars>::Events,
         spill: <Db as crate::storage_layout::HasJars>::Spill,
     ) -> Self {
-        Self::with_events(Some(events), spill, true)
+        Self::with_events(Some(events), spill, true, crate::database::Epoch::fresh())
     }
 
     /// A storage that takes no lease, for a test that needs two of one type of database beside each other (what the types otherwise
@@ -523,15 +533,16 @@ impl<Db: Database> Zalsa<Db> {
         events: <Db as crate::storage_layout::HasJars>::Events,
         spill: <Db as crate::storage_layout::HasJars>::Spill,
     ) -> Self {
-        Self::with_events(Some(events), spill, false)
+        Self::with_events(Some(events), spill, false, crate::database::Epoch::fresh())
     }
 
     fn with_events(
         events: Option<<Db as crate::storage_layout::HasJars>::Events>,
         spill: <Db as crate::storage_layout::HasJars>::Spill,
         lease: bool,
+        epoch: crate::database::Epoch,
     ) -> Self {
-        let this = Self::with_jars(events, spill, lease, <Db::Jars as Jars<Db>>::build());
+        let this = Self::with_jars(events, spill, lease, epoch, <Db::Jars as Jars<Db>>::build());
         #[cfg(feature = "statistics")]
         for at in 0..<Db::Jars as Jars<Db>>::COUNT {
             let index = IngredientIndex::at(at);
@@ -544,6 +555,7 @@ impl<Db: Database> Zalsa<Db> {
         events: Option<<Db as crate::storage_layout::HasJars>::Events>,
         spill: <Db as crate::storage_layout::HasJars>::Spill,
         lease: bool,
+        epoch: crate::database::Epoch,
         jars: Db::Jars,
     ) -> Self {
         #[cfg(not(feature = "persistence"))]
@@ -558,6 +570,7 @@ impl<Db: Database> Zalsa<Db> {
         Self {
             _exists: crate::database::Exists::new(),
             _lease: lease.then(crate::database::Lease::take),
+            epoch,
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             has_accumulators,
             store: Store {
@@ -600,7 +613,7 @@ impl<Db: Database> Zalsa<Db> {
     /// Build empty storage with the same ingredient layout and host policies.
     #[cfg(feature = "persistence")]
     pub(crate) fn stage_restore(&self) -> Self {
-        let mut staged = Self::with_events(None, self.spill.clone(), false);
+        let mut staged = Self::with_events(None, self.spill.clone(), false, self.epoch);
         self.store.ingredients_vec.zip_each_mut(
             &mut staged.store.ingredients_vec,
             &mut CopyRestoreConfiguration,
@@ -627,6 +640,11 @@ impl<Db: Database> Zalsa<Db> {
             ingredient.mark_restored();
         }
         staged
+    }
+
+    #[inline(always)]
+    pub(crate) fn epoch(&self) -> crate::database::Epoch {
+        self.epoch
     }
 
     #[cfg(feature = "persistence")]
@@ -710,6 +728,7 @@ impl<Db: Database> Zalsa<Db> {
             restored_dependency_sets: &mut store.restored_dependency_sets,
             owner_index: &store.owner_index,
             decoded_memos: &mut store.decoded_memos,
+            epoch: self.epoch,
         };
         (
             crate::storage_layout::Headed::head_mut(<Db as StoresJar<J>>::jar_in_mut(
@@ -1048,6 +1067,7 @@ impl<Db: Database> Zalsa<Db> {
             restored_dependency_sets: &mut self.store.restored_dependency_sets,
             owner_index: &self.store.owner_index,
             decoded_memos: &mut self.store.decoded_memos,
+            epoch: self.epoch,
         };
         let decode = Decode {
             decoding,
@@ -1973,6 +1993,7 @@ impl<'de, Db: Database, D: serde::Deserializer<'de>> crate::storage_layout::Disp
             restored_dependency_sets: &mut *self.decoding.restored_dependency_sets,
             owner_index: self.decoding.owner_index,
             decoded_memos: &mut *self.decoding.decoded_memos,
+            epoch: self.decoding.epoch,
         };
         crate::restore::deserialize_ingredient(ingredient, decoding, deserializer)
     }

@@ -80,7 +80,15 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
     .unwrap();
     assert_eq!(RUNS.load(Ordering::Relaxed), 1, "the memo was restored");
     assert_eq!(after.id(), before.id());
-    assert_eq!(after, before, "the handle is of the type's storage");
+    // It names the same slot, as the storage it is restored into: the handle from before is of the storage that ended.
+    assert_ne!(after, before, "the handle is of the restored storage");
+    salsa::with_session(&restored, |session| {
+        assert_eq!(
+            session.attach::<Number>(before).err(),
+            Some(salsa::AttachError::OfAnotherStorage)
+        );
+    })
+    .unwrap();
     let value = salsa::with_session(&restored, |session| {
         let slot = session.slotted(session.attach::<Number>(after).unwrap());
         *Number::value_in(slot, session)
@@ -144,7 +152,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
         "the memo was restored"
     );
     assert_eq!(after.id(), before.id());
-    assert_eq!(after, before);
+    assert_ne!(after, before, "the handle is of the restored storage");
     let value = salsa::with_session(&restored, |session| {
         let slot = session.slotted(session.attach::<Number>(after).unwrap());
         *Number::value_in(slot, session)

@@ -127,8 +127,8 @@ impl<S: Detachable> Branded<'_, '_, S> {
     /// For the code that the macros write.
     #[doc(hidden)]
     #[inline(always)]
-    pub fn keyed(self) -> Detached<S::Static, ()> {
-        Detached {
+    pub fn keyed(self) -> Keyed<S::Static> {
+        Keyed {
             id: self.id,
             _of: PhantomData,
         }
@@ -145,6 +145,7 @@ impl<S: Detachable> Branded<'_, '_, S> {
 /// database does not take it because it does not type-check; one that finds the slot gone does not take it either.
 pub struct Detached<D: SalsaStructInDb, Db> {
     id: Id<D::Shape>,
+    epoch: crate::database::Epoch,
     _of: PhantomData<fn() -> (D, Db)>,
 }
 
@@ -182,6 +183,7 @@ impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db> serde::Deserialize<'
         };
         Ok(Self {
             id: Id::of_restored(id, evidence),
+            epoch: evidence.epoch(),
             _of: PhantomData,
         })
     }
@@ -189,7 +191,7 @@ impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db> serde::Deserialize<'
 
 impl<D: SalsaStructInDb, Db> PartialEq for Detached<D, Db> {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
+        self.id == other.id && self.epoch == other.epoch
     }
 }
 
@@ -198,6 +200,7 @@ impl<D: SalsaStructInDb, Db> Eq for Detached<D, Db> {}
 impl<D: SalsaStructInDb, Db> std::hash::Hash for Detached<D, Db> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.id.hash(state);
+        self.epoch.hash(state);
     }
 }
 
@@ -221,6 +224,64 @@ impl<D: Detachable, Is> Detached<D, Is> {
     #[inline]
     pub fn to_db<'db, Db: Database + crate::Identity<Is = Is>>(self, db: &'db Db) -> D::At<'db> {
         <D::At<'db> as crate::id::FromTagIn>::from_tag(self.id, db.zalsa())
+    }
+}
+
+/// The key of a struct as the interner of a query with several arguments keeps it: the id, of the struct whose type is `D`, and nothing
+/// else. The interner is the storage's own, so its keys are of the storage that holds it and say nothing of which that is.
+pub struct Keyed<D: SalsaStructInDb> {
+    id: Id<D::Shape>,
+    _of: PhantomData<fn() -> D>,
+}
+
+impl<D: SalsaStructInDb> Clone for Keyed<D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<D: SalsaStructInDb> Copy for Keyed<D> {}
+
+impl<D: SalsaStructInDb> PartialEq for Keyed<D> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl<D: SalsaStructInDb> Eq for Keyed<D> {}
+
+impl<D: SalsaStructInDb> std::hash::Hash for Keyed<D> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+impl<D: SalsaStructInDb> std::fmt::Debug for Keyed<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Keyed").field(&self.id).finish()
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<D: serde::Serialize + SalsaStructInDb> serde::Serialize for Keyed<D> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.id.erase().serialize(serializer)
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb> serde::Deserialize<'de> for Keyed<D> {
+    fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+        let id = <Id as serde::Deserialize>::deserialize(deserializer)?;
+        let Some(evidence) = crate::Restoring::current() else {
+            return Err(<De::Error as serde::de::Error>::custom(
+                "a key is read only as part of a restored value",
+            ));
+        };
+        Ok(Self {
+            id: Id::of_restored(id, evidence),
+            _of: PhantomData,
+        })
     }
 }
 
@@ -324,7 +385,7 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
     /// query written for the proof does not take as an argument.
     #[doc(hidden)]
     #[inline]
-    pub fn reopen<S>(&self, key: Detached<S::Static, ()>) -> Branded<'s, 'b, S>
+    pub fn reopen<S>(&self, key: Keyed<S::Static>) -> Branded<'s, 'b, S>
     where
         S: Detachable
             + crate::salsa_struct::InDb<Db>
@@ -615,6 +676,8 @@ pub enum AttachError {
     Deleted,
     /// The slot of the struct was reused for another struct.
     Replaced,
+    /// The handle was kept from a storage that is not this one: an earlier storage of the same type of database, which is gone.
+    OfAnotherStorage,
 }
 
 impl std::fmt::Display for AttachError {
@@ -622,6 +685,9 @@ impl std::fmt::Display for AttachError {
         f.write_str(match self {
             Self::Deleted => "a detached handle names a struct that was deleted",
             Self::Replaced => "a detached handle names a slot that was reused for another struct",
+            Self::OfAnotherStorage => {
+                "a detached handle was kept from another storage than this one"
+            }
         })
     }
 }
@@ -667,6 +733,9 @@ fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database
     zalsa: &'s Zalsa<Db>,
     detached: Detached<S::Static, <Db as crate::Identity>::Is>,
 ) -> Result<Branded<'s, 'b, S>, AttachError> {
+    if detached.epoch != zalsa.epoch() {
+        return Err(AttachError::OfAnotherStorage);
+    }
     let guard = S::open(zalsa, detached.id.erase())?;
     Ok(Branded {
         id: detached.id,
@@ -728,6 +797,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     ) -> Detached<S::Static, <Db as crate::Identity>::Is> {
         Detached {
             id: key.id,
+            epoch: self.zalsa.epoch(),
             _of: PhantomData,
         }
     }
@@ -1070,6 +1140,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     ) -> Detached<S::Static, <Db as crate::Identity>::Is> {
         Detached {
             id: key.id,
+            epoch: self.zalsa.epoch(),
             _of: PhantomData,
         }
     }

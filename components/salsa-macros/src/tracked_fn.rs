@@ -522,7 +522,7 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
                 let mut key_ty = key_ty.clone();
                 syn::visit_mut::VisitMut::visit_type_mut(&mut StaticLifetimes, &mut key_ty);
                 *typed.ty = syn::parse_quote!(
-                    ::salsa::Detached<<#key_ty as ::salsa::plumbing::Detachable>::Static, ()>
+                    ::salsa::plumbing::Keyed<<#key_ty as ::salsa::plumbing::Detachable>::Static>
                 );
             }
         }

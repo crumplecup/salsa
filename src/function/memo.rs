@@ -895,7 +895,7 @@ fn restore<C: Configuration>(
     // The value may name rows of the table of the database that is reading it: the one `zalsa` is the state of.
     let table = crate::rows::RowsIngredient::table_of(zalsa);
     // What is decoded is the value of a memo, which the walk of the memos keeps the handles of.
-    let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps();
+    let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps(zalsa.epoch());
     match C::deserialize(
         &crate::rows::RowReader::new(&table),
         &mut rmp_serde::Deserializer::from_read_ref(bytes),
