@@ -718,6 +718,8 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
 
     type Accumulated = ();
 
+    type Key = crate::table::column::Erased;
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 
@@ -763,7 +765,12 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
         self.index
     }
 
-    fn maybe_changed_after(&self, _db: &Db, _input: Id, _revision: Revision) -> VerifyResult {
+    fn maybe_changed_after(
+        &self,
+        _db: &Db,
+        _input: Id<Self::Key>,
+        _revision: Revision,
+    ) -> VerifyResult {
         // Nothing depends on a row: a value that names one is a value, and is as current as the memo that has it.
         VerifyResult::unchanged()
     }

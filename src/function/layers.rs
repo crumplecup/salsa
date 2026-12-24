@@ -116,12 +116,7 @@ impl<Db: crate::Database> Layers<Db> {
         let Some(of_key) = held.get(&id) else {
             return Vec::new();
         };
-        let there = |made: Id| {
-            zalsa
-                .ingredient_at(zalsa.ingredient_index(made))
-                .existence(made)
-                == crate::Existence::Exists
-        };
+        let there = |made: Id| zalsa.owner_of(made).existence(made) == crate::Existence::Exists;
         of_key
             .iter()
             .copied()

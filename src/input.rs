@@ -419,6 +419,8 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
 
     type Accumulated = ();
 
+    type Key = crate::table::column::One<Value<C>>;
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 
@@ -433,12 +435,21 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
-        self.entries().map(|entry| entry.key.key_index()).collect()
+    fn inspect_ids(
+        &self,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
+    ) -> Vec<Id<Self::Key>> {
+        let result: Vec<Id> = self.entries().map(|entry| entry.key.key_index()).collect();
+        result.into_iter().map(Id::of_kind).collect()
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
+    fn inspect_slot_matches(
+        &self,
+        _slots: crate::zalsa::SlotsStable<'_>,
+        id: Id<Self::Key>,
+    ) -> bool {
+        let id = id.erase();
         self.pages.get(id).is_some() && id.generation() == 0
     }
 
@@ -450,7 +461,12 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
         self.ingredient_index
     }
 
-    fn maybe_changed_after(&self, _db: &Db, _input: Id, _revision: Revision) -> VerifyResult {
+    fn maybe_changed_after(
+        &self,
+        _db: &Db,
+        _input: Id<Self::Key>,
+        _revision: Revision,
+    ) -> VerifyResult {
         // Input ingredients are just a counter, they store no data, they are immortal.
         // Their *fields* are stored in function ingredients elsewhere.
         // Nothing makes an edge to an input struct: what is read of one is a field. If one is found, what it holds is not known, which is

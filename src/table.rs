@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 
 use crate::sync::Mutex;
 use crate::sync::atomic::{AtomicU32, Ordering};
+use crate::table::column::Shape;
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
 use crate::table::column::SlotGuard;
 use crate::table::column::{SlotGuardMut, SlotPos, StructColumns};
@@ -42,8 +43,11 @@ const MAX_PAGES: usize = Id::MAX_USIZE / PAGE_LEN;
 /// implementation is the place that says which. [`Table::exclusive_memos`] is what it is for: it needs no other
 /// argument, because the table and the list of types come from the page of the slot.
 pub(crate) trait SlotExclusion {
+    /// The shape of the slot whose memos are held.
+    type Shape: Shape;
+
     /// The slot whose memos are held.
-    fn slot(&self) -> Id;
+    fn slot(&self) -> Id<Self::Shape>;
 }
 
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
@@ -198,18 +202,35 @@ impl Default for Table {
 impl Table {
     /// Returns the [`IngredientIndex`] for an [`Id`].
     #[inline]
-    pub fn ingredient_index(&self, id: Id) -> IngredientIndex {
+    pub fn ingredient_index<K: Shape>(&self, id: Id<K>) -> IngredientIndex {
         self.page_of(id).ingredient
     }
 
     /// The page that `id` names, which a handle of this table has. A process has one storage, so an id this storage made always names a
     /// page; one that names none was made up (a number read back from outside), and the plain door says so ([`foreign_handle`]).
     #[inline]
-    fn page_of(&self, id: Id) -> &Page {
+    fn page_of<K: Shape>(&self, id: Id<K>) -> &Page {
         match self.pages.get(split_id(id).0.0) {
             Some(page) => page,
-            None => foreign_handle(self, id, None),
+            None => foreign_handle(self, id.erase(), None),
         }
+    }
+
+    /// The ingredient that owns the page `id` names, if this table has the page: an id that was not made by this storage (a number read
+    /// back from outside) may name none, and has no owner.
+    #[inline]
+    pub(crate) fn owner_index(&self, id: Id) -> Option<IngredientIndex> {
+        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
+            return None;
+        }
+        self.pages.get(split_id(id).0.0).map(|page| page.ingredient)
+    }
+
+    /// `id` as the id of a slot of one of this table's structs, if this table has the page: the door that an id that was not made by this
+    /// storage (a number read back from outside) goes through to be asked about, with no way to ask it of a page that is not there.
+    #[inline]
+    pub(crate) fn slot_of(&self, id: Id) -> Option<Id<column::Many>> {
+        self.owner_index(id).map(|_| id.of_kind())
     }
 
     /// Find an initialized slot's ingredient without trusting a serialized ID.
@@ -242,13 +263,13 @@ impl Table {
     /// The columns of the queries of the slots of the page of `id`, which a handle of this table has (see [`Self::page_of`]).
     #[cfg(feature = "persistence")]
     #[inline]
-    pub(crate) fn columns_of(&self, id: Id) -> &StructColumns {
+    pub(crate) fn columns_of<K: Shape>(&self, id: Id<K>) -> &StructColumns {
         &self.page_of(id).columns
     }
 
     /// The type of the ID struct of the page of `id`, which a handle of this table has (see [`Self::page_of`]).
     #[inline]
-    pub(crate) fn id_struct_type_id(&self, id: Id) -> TypeId {
+    pub(crate) fn id_struct_type_id<K: Shape>(&self, id: Id<K>) -> TypeId {
         self.page_of(id).id_struct_type_id()
     }
 
@@ -315,9 +336,9 @@ impl Table {
     /// The guard of the slot `id` names, without validating or locking it. The inspection keeps the slot alive, without
     /// reuse or deletion, for its storage borrow.
     #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-    pub(crate) fn inspected_guard<'storage, Db: Database>(
+    pub(crate) fn inspected_guard<'storage, Db: Database, K: Shape>(
         inspection: &crate::zalsa::MemoInspection<'storage, Db>,
-        id: Id,
+        id: Id<K>,
     ) -> SlotGuard<'storage> {
         let (_, slot) = split_id(id);
         let page = inspection.storage().table().page_of(id);
@@ -330,9 +351,9 @@ impl Table {
 
     /// The columns of the ingredient of the slot `id`, which the memos of the slot are in.
     #[cfg(feature = "salsa_unstable")]
-    pub(crate) fn inspected_columns<'storage, Db: Database>(
+    pub(crate) fn inspected_columns<'storage, Db: Database, K: Shape>(
         inspection: &crate::zalsa::MemoInspection<'storage, Db>,
-        id: Id,
+        id: Id<K>,
     ) -> &'storage StructColumns {
         &inspection.storage().table().page_of(id).columns
     }
@@ -348,9 +369,9 @@ impl Table {
     }
 
     /// Get the ingredient index and exclusive guard associated with `id`: exclusive access to the table excludes every reader.
-    pub(crate) fn ingredient_and_guard_mut(
+    pub(crate) fn ingredient_and_guard_mut<K: Shape>(
         &mut self,
-        id: Id,
+        id: Id<K>,
     ) -> (IngredientIndex, SlotGuardMut<'_>) {
         let page = self.page_of(id);
         (page.ingredient, SlotGuardMut::new(page.pos(split_id(id).1)))
@@ -446,7 +467,7 @@ fn make_id(page: PageIndex, slot: SlotIndex) -> Id {
 }
 
 #[inline]
-pub fn split_id(id: Id) -> (PageIndex, SlotIndex) {
+pub fn split_id<K>(id: Id<K>) -> (PageIndex, SlotIndex) {
     let index = id.index() as usize;
     let page = index >> PAGE_LEN_BITS;
     (PageIndex::existing(page), SlotIndex::masked(index))

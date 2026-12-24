@@ -239,6 +239,10 @@ impl IngredientIndex {
     /// This reserves one bit for an optional tag.
     pub(crate) const MAX_INDEX: u32 = MAX_INGREDIENT_INDEX;
 
+    /// The index that no ingredient has (the last one an index can be, which a database that has so many does not make): what an id
+    /// that names no page is owned by.
+    pub(crate) const ABSENT: Self = Self(MAX_INGREDIENT_INDEX, std::marker::PhantomData);
+
     /// Create an ingredient index from a `u32` that a test knows to be one.
     #[cfg(test)]
     pub(crate) const fn new(v: u32) -> Self {
@@ -408,8 +412,9 @@ impl Decoding<'_> {
         {
             return Err(invalid_key());
         }
+        let slot = self.table.slot_of(id).ok_or_else(invalid_key)?;
         memo.attach_restored_ownership(self.owner_index, DatabaseKeyIndex::new(query, id));
-        let (_, mut guard) = self.table.ingredient_and_guard_mut(id);
+        let (_, mut guard) = self.table.ingredient_and_guard_mut(slot);
         use crate::table::memo::HasColumn;
         drop(ingredient.column().replace(&mut guard, Box::new(memo)));
         self.decoded_memos.push(DecodedMemo { query, input, id });
@@ -490,6 +495,21 @@ impl<Db: Database> Zalsa<Db> {
         index: IngredientIndex,
     ) -> crate::ingredient_at::IngredientAt<'_, Db> {
         crate::ingredient_at::IngredientAt::new(self, index)
+    }
+
+    /// The ingredient that owns the page `id` names: an id that names no page (one that was not made by this storage) has no owner, and
+    /// this is the ingredient with no capability, which answers as one that has nothing to say.
+    #[inline]
+    pub(crate) fn owner_of(&self, id: Id) -> crate::ingredient_at::IngredientAt<'_, Db> {
+        self.ingredient_at(self.owner_index(id))
+    }
+
+    /// The index of the ingredient that owns the page `id` names, or the index that no ingredient has.
+    #[inline]
+    pub(crate) fn owner_index(&self, id: Id) -> IngredientIndex {
+        self.table()
+            .owner_index(id)
+            .unwrap_or(IngredientIndex::ABSENT)
     }
 
     /// The function ingredient at `index`: the indices of cycle heads and of lock owners are of function ingredients, as they are made from the
@@ -786,9 +806,7 @@ impl<Db: Database> Zalsa<Db> {
     #[inline]
     pub(crate) fn is_field_of_tracked_struct(&self, key: crate::DatabaseKeyIndex) -> bool {
         self.ingredient_at(key.ingredient_index()).keys_are_slots()
-            && self
-                .ingredient_at(self.ingredient_index(key.key_index()))
-                .is_tracked_struct()
+            && self.owner_of(key.key_index()).is_tracked_struct()
     }
 
     /// The ingredients that own pages of the table (inputs, interned and tracked structs) with the columns of the queries that have memos
@@ -967,7 +985,7 @@ impl<Db: Database> Zalsa<Db> {
 impl<Db: Database> Zalsa<Db> {
     /// **NOT SEMVER STABLE**
     #[inline]
-    pub fn lookup_page_type_id(&self, id: Id) -> TypeId {
+    pub fn lookup_page_type_id<K: crate::table::column::Shape>(&self, id: Id<K>) -> TypeId {
         self.table().id_struct_type_id(id)
     }
 
@@ -1371,7 +1389,11 @@ impl<Db: Database> Zalsa<Db> {
     pub fn forget_memos_for_inputs(&mut self, inputs: &[Id]) -> u64 {
         let mut planned = Vec::new();
         for &key in inputs {
-            for &ingredient in self.table().columns_of(key).queries() {
+            // A number that names no struct of this storage has no memos.
+            let Some(slot) = self.table().slot_of(key) else {
+                continue;
+            };
+            for &ingredient in self.table().columns_of(slot).queries() {
                 if self.ingredient_at(ingredient).is_function() {
                     planned.push(DatabaseKeyIndex::new(ingredient, key));
                 }
@@ -1608,7 +1630,7 @@ impl<Db: Database> Zalsa<Db> {
     }
 
     #[inline]
-    pub fn ingredient_index(&self, id: Id) -> IngredientIndex {
+    pub fn ingredient_index<K: crate::table::column::Shape>(&self, id: Id<K>) -> IngredientIndex {
         self.table().ingredient_index(id)
     }
 

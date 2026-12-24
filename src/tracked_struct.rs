@@ -1167,7 +1167,7 @@ where
     #[cold]
     #[inline(never)]
     fn say_if_gone<Db: Database>(zalsa: &Zalsa<Db>, id: Id) {
-        let ingredient = zalsa.ingredient_at(zalsa.table().ingredient_index(id));
+        let ingredient = zalsa.owner_of(id);
         let state = ingredient.existence(id);
         let dormant = ingredient.is_dormant(id);
         if state != crate::Existence::Exists || dormant {
@@ -1400,6 +1400,8 @@ where
 
     type Accumulated = ();
 
+    type Key = crate::table::column::One<Value<C>>;
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 
@@ -1410,14 +1412,25 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
-        Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self))
-            .map(|entry| entry.key.key_index())
-            .collect()
+    fn inspect_ids(
+        &self,
+        inspection: crate::zalsa::IngredientInspection<'_, Db>,
+    ) -> Vec<Id<Self::Key>> {
+        let result: Vec<Id> = {
+            Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self))
+                .map(|entry| entry.key.key_index())
+                .collect()
+        };
+        result.into_iter().map(Id::of_kind).collect()
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
+    fn inspect_slot_matches(
+        &self,
+        _slots: crate::zalsa::SlotsStable<'_>,
+        id: Id<Self::Key>,
+    ) -> bool {
+        let id = id.erase();
         self.value(id).is_some_and(|value| {
             value.generation.load(std::sync::atomic::Ordering::Acquire) == id.generation()
         })
@@ -1437,7 +1450,8 @@ where
 
     /// Whether the slot of `input` holds the struct the id is of: its generation, if it does and the struct is there.
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &Db, input: Id<Self::Key>) -> Option<u64> {
+        let input = input.erase();
         let zalsa = db.zalsa();
         self.metadata(zalsa.table(), input)
             .is_some_and(|metadata| metadata.is_present(input))
@@ -1445,7 +1459,8 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn set_dormant(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>, id: Id) {
+    fn set_dormant(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>, id: Id<Self::Key>) {
+        let id = id.erase();
         let zalsa = zalsa.zalsa();
         let Some(metadata) = self.metadata(zalsa.table(), id) else {
             return;
@@ -1462,7 +1477,8 @@ where
         }
     }
 
-    fn is_dormant(&self, zalsa: &Zalsa<Db>, id: Id) -> bool {
+    fn is_dormant(&self, zalsa: &Zalsa<Db>, id: Id<Self::Key>) -> bool {
+        let id = id.erase();
         self.metadata(zalsa.table(), id)
             .is_some_and(|metadata| metadata.is_dormant(id))
     }
@@ -1471,9 +1487,10 @@ where
     fn struct_fields_changed_after(
         &self,
         inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        id: Id,
+        id: Id<Self::Key>,
         revision: Revision,
     ) -> bool {
+        let id = id.erase();
         let table = inspection.storage().table();
         if table.initialized_ingredient_index(id) != Some(self.ingredient_index) {
             return true;
@@ -1492,7 +1509,12 @@ where
         (0..C::TRACKED_FIELD_INDICES.len()).any(|index| data.revisions[index].load() > revision)
     }
 
-    fn maybe_changed_after(&self, _db: &Db, _input: Id, _revision: Revision) -> VerifyResult {
+    fn maybe_changed_after(
+        &self,
+        _db: &Db,
+        _input: Id<Self::Key>,
+        _revision: Revision,
+    ) -> VerifyResult {
         // Any change to a tracked struct results in a new ID generation, so there
         // are no direct dependencies on the struct, only on its tracked fields.
         // Nothing makes an edge to a tracked struct: what is read of one is a field. If one is found, what it holds is not known, which is
@@ -1554,16 +1576,20 @@ where
         Some(memory_usage)
     }
 
-    fn existence(&self, zalsa: &Zalsa<Db>, id: Id) -> crate::Existence {
+    fn existence(&self, zalsa: &Zalsa<Db>, id: Id<Self::Key>) -> crate::Existence {
+        let id = id.erase();
         self.metadata(zalsa.table(), id)
             .map_or(crate::Existence::Deleted, |metadata| metadata.existence(id))
     }
 
     #[cfg(feature = "persistence")]
-    fn live_struct_ids(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<Id> {
-        Self::entries(crate::ingredient_cache::Bound::of_own(zalsa, self))
-            .map(|entry| entry.key().key_index())
-            .collect()
+    fn live_struct_ids(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<Id<Self::Key>> {
+        let result: Vec<Id> = {
+            Self::entries(crate::ingredient_cache::Bound::of_own(zalsa, self))
+                .map(|entry| entry.key().key_index())
+                .collect()
+        };
+        result.into_iter().map(Id::of_kind).collect()
     }
 
     #[cfg(feature = "persistence")]
@@ -2159,7 +2185,10 @@ mod slot_lifecycle_tests {
             free.reuse(replacement_value(&db, id)),
             Err(slot::ReuseSlotError::InvalidReplacement),
         );
-        assert_eq!(ingredient.existence(db.zalsa(), id), Existence::Deleted);
+        assert_eq!(
+            ingredient.existence(db.zalsa(), id.of_kind()),
+            Existence::Deleted
+        );
     }
 
     /// A memo that depends on a query of a struct is verified after the struct is gone: the key is stale, and what depended
@@ -2175,7 +2204,7 @@ mod slot_lifecycle_tests {
         source.set_present(&mut db).to(false);
         assert!(original_of(&db, source).is_none());
         assert_eq!(
-            Output::ingredient(&db).existence(db.zalsa(), id),
+            Output::ingredient(&db).existence(db.zalsa(), id.of_kind()),
             Existence::Deleted
         );
 
@@ -2222,7 +2251,7 @@ mod slot_lifecycle_tests {
         // The struct that is there now has a memo of the same query, which is not the memo of the one that was.
         assert_eq!(text_of_output(&db, again), "first");
         assert_eq!(
-            Output::ingredient(&db).existence(db.zalsa(), id),
+            Output::ingredient(&db).existence(db.zalsa(), id.of_kind()),
             Existence::Replaced
         );
 
@@ -2467,7 +2496,7 @@ mod slot_lifecycle_tests {
         #[cfg(feature = "persistence")]
         assert!(metadata.changed.load(std::sync::atomic::Ordering::Acquire));
         assert_eq!(
-            ingredient.existence(db.zalsa(), old),
+            ingredient.existence(db.zalsa(), old.of_kind()),
             crate::Existence::Replaced
         );
         assert!(

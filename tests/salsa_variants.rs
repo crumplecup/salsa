@@ -1590,13 +1590,16 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
         .unwrap(),
         7
     );
-    let id = key.id();
+    let tag = salsa::with_session(&db, |session| {
+        session.attach::<Asked<'static>>(key).unwrap().tag()
+    })
+    .unwrap();
     setting.set_value(&mut db).to(8);
 
     // A shared set can put the function before the key's own validation edge.
     // Ask for its fingerprint without interning the key in this revision.
     let query = of_the_asked::fn_ingredient_(&db, db.zalsa()).ingredient();
-    assert!(salsa::plumbing::Ingredient::fingerprint(query, &db, id).is_some());
+    assert!(salsa::plumbing::Ingredient::fingerprint(query, &db, tag).is_some());
 }
 
 /// Interns its key only under the first context's setting.

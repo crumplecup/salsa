@@ -67,6 +67,8 @@ where
 
     type Accumulated = ();
 
+    type Key = crate::table::column::One<super::Value<C>>;
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 
@@ -91,16 +93,18 @@ where
     fn flatten_cycle_head_dependencies(
         &self,
         zalsa: &Zalsa<Db>,
-        id: Id,
+        id: Id<Self::Key>,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) -> bool {
+        let id = id.erase();
         self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);
         true
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &Db, input: Id<Self::Key>) -> Option<u64> {
+        let input = input.erase();
         let zalsa = db.zalsa();
         self.owner(zalsa).fingerprint_of(zalsa, input)
     }
@@ -113,7 +117,13 @@ where
         self.index
     }
 
-    fn maybe_changed_after(&self, db: &Db, input: Id, revision: Revision) -> VerifyResult {
+    fn maybe_changed_after(
+        &self,
+        db: &Db,
+        input: Id<Self::Key>,
+        revision: Revision,
+    ) -> VerifyResult {
+        let input = input.erase();
         let zalsa = db.zalsa();
         let Some(value) = self.owner(zalsa).data(zalsa, input) else {
             // A key that names no input of this storage has changed: nothing is there to say it has not.
@@ -122,7 +132,8 @@ where
         VerifyResult::changed_if(value.revisions[self.field_index] > revision)
     }
 
-    fn fmt_index(&self, index: crate::Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt_index(&self, index: Id<Self::Key>, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let index = index.erase();
         write!(
             fmt,
             "{input}.{field}({id:?})",
@@ -151,7 +162,8 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn field_changed_at(&self, zalsa: &Zalsa<Db>, id: Id) -> Option<Revision> {
+    fn field_changed_at(&self, zalsa: &Zalsa<Db>, id: Id<Self::Key>) -> Option<Revision> {
+        let id = id.erase();
         Some(self.owner(zalsa).data(zalsa, id)?.revisions[self.field_index])
     }
 }

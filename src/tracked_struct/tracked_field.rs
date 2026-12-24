@@ -72,6 +72,8 @@ where
 
     type Accumulated = ();
 
+    type Key = crate::table::column::One<super::Value<C>>;
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 
@@ -96,16 +98,18 @@ where
     fn flatten_cycle_head_dependencies(
         &self,
         zalsa: &Zalsa<Db>,
-        id: Id,
+        id: Id<Self::Key>,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) -> bool {
+        let id = id.erase();
         self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);
         true
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &Db, input: Id<Self::Key>) -> Option<u64> {
+        let input = input.erase();
         let zalsa = db.zalsa();
         self.owner(zalsa).fingerprint_of(zalsa, input)
     }
@@ -118,7 +122,13 @@ where
         self.ingredient_index
     }
 
-    fn maybe_changed_after(&self, db: &Db, input: Id, revision: crate::Revision) -> VerifyResult {
+    fn maybe_changed_after(
+        &self,
+        db: &Db,
+        input: Id<Self::Key>,
+        revision: crate::Revision,
+    ) -> VerifyResult {
+        let input = input.erase();
         let zalsa = db.zalsa();
         let Some(metadata) = self.owner(zalsa).metadata(zalsa.table(), input) else {
             return VerifyResult::changed();
@@ -128,7 +138,12 @@ where
         )
     }
 
-    fn fmt_index(&self, index: crate::Id, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt_index(
+        &self,
+        index: Id<Self::Key>,
+        fmt: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        let index = index.erase();
         write!(
             fmt,
             "{}.{}({:?})",
@@ -157,7 +172,12 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn field_changed_at(&self, zalsa: &crate::zalsa::Zalsa<Db>, id: Id) -> Option<crate::Revision> {
+    fn field_changed_at(
+        &self,
+        zalsa: &crate::zalsa::Zalsa<Db>,
+        id: Id<Self::Key>,
+    ) -> Option<crate::Revision> {
+        let id = id.erase();
         let metadata = self.owner(zalsa).metadata(zalsa.table(), id)?;
         metadata
             .is_present(id)

@@ -142,7 +142,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.set_dormant(self._zalsa, self._id)
+                ingredient.set_dormant(self._zalsa, self._id.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -181,7 +181,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.is_dormant(self._zalsa, self._id)
+                ingredient.is_dormant(self._zalsa, self._id.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -220,7 +220,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.memo(self._zalsa, self._input)
+                ingredient.memo(self._zalsa, self._input.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -305,7 +305,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.peek_claim(self._zalsa, self._key, self._reentrant)
+                ingredient.peek_claim(self._zalsa, self._key.of_kind(), self._reentrant)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -345,7 +345,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.mark_as_transfer_target(self._zalsa, self._key)
+                ingredient.mark_as_transfer_target(self._zalsa, self._key.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -387,7 +387,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.provisional_status(self._zalsa, self._input)
+                ingredient.provisional_status(self._zalsa, self._input.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -476,7 +476,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             {
                 ingredient.flatten_cycle_head_dependencies(
                     self._zalsa,
-                    self._id,
+                    self._id.of_kind(),
                     self._flattened_input_outputs,
                     self._seen,
                 )
@@ -563,7 +563,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.live_struct_ids(self._zalsa)
+                ingredient
+                    .live_struct_ids(self._zalsa)
+                    .into_iter()
+                    .map(Id::erase)
+                    .collect()
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -601,7 +605,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.existence(self._zalsa, self._id)
+                ingredient.existence(self._zalsa, self._id.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -679,7 +683,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.field_changed_at(self._zalsa, self._id)
+                ingredient.field_changed_at(self._zalsa, self._id.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1186,7 +1190,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.inspect_ids(self._inspection)
+                ingredient
+                    .inspect_ids(self._inspection)
+                    .into_iter()
+                    .map(Id::erase)
+                    .collect()
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1229,7 +1237,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.inspect_slot_matches(self._slots, self._id)
+                ingredient.inspect_slot_matches(self._slots, self._id.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1274,7 +1282,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.maybe_changed_after(self.db, self.input, self.revision)
+                ingredient.maybe_changed_after(self.db, self.input.of_kind(), self.revision)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1315,7 +1323,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.fingerprint(self._db, self._input)
+                ingredient.fingerprint(self._db, self._input.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1433,7 +1441,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.struct_fields_changed_after(self._inspection, self._id, self._revision)
+                ingredient.struct_fields_changed_after(
+                    self._inspection,
+                    self._id.of_kind(),
+                    self._revision,
+                )
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1549,7 +1561,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.accumulated_revisions(self._db, self._key_index)
+                ingredient.accumulated_revisions(self._db, self._key_index.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1593,7 +1605,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.inspected_memo(self._inspection, self._input)
+                ingredient.inspected_memo(self._inspection, self._input.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1847,7 +1859,15 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.layer_slots(self._access, self._created, self._emptied)
+                ingredient
+                    .layer_slots(
+                        self._access,
+                        &self._created.iter().map(|id| id.of_kind()).collect(),
+                        self._emptied.into_iter().map(Id::of_kind).collect(),
+                    )
+                    .into_iter()
+                    .map(Id::erase)
+                    .collect()
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1892,7 +1912,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.empty_slots(self._access, self._ids)
+                ingredient.empty_slots(
+                    self._access,
+                    self._ids.into_iter().map(Id::of_kind).collect(),
+                )
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1930,7 +1953,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.take_created_memo_keys()
+                ingredient
+                    .take_created_memo_keys()
+                    .into_iter()
+                    .map(Id::erase)
+                    .collect()
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -2071,7 +2098,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.accumulated_in(self.db, self.key_index)
+                ingredient.accumulated_in(self.db, self.key_index.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -2128,7 +2155,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.accumulated(self.db, self.key_index)
+                ingredient.accumulated(self.db, self.key_index.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -2556,7 +2583,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.validate_interned(self._inspection, self._id)
+                ingredient.validate_interned(self._inspection, self._id.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -2822,7 +2849,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.take_pending_variants()
+                ingredient
+                    .take_pending_variants()
+                    .into_iter()
+                    .map(|(id, read)| (id.erase(), read))
+                    .collect()
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where

@@ -86,7 +86,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
     for id in keys {
         // The key first: one that is an interned value an earlier flip of this layer asked for, and nothing has since, is validated for this revision before
         // anything reads it, and one whose slot another value has is no key of anything.
-        let key_ingredient = zalsa.ingredient_at(zalsa.ingredient_index(id));
+        let key_ingredient = zalsa.owner_of(id);
         if !zalsa
             .ingredient_at(key_ingredient.ingredient_index())
             .key_is_there(id)
@@ -222,11 +222,8 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
                 // A scalar result carrying tracked handles still requires the
                 // native creators to establish live fields before publication.
                 memo.written(zalsa).is_some_and(|ids| {
-                    ids.into_iter().all(|id| {
-                        !zalsa
-                            .ingredient_at(zalsa.ingredient_index(id))
-                            .is_tracked_struct()
-                    })
+                    ids.into_iter()
+                        .all(|id| !zalsa.owner_of(id).is_tracked_struct())
                 })
             }))
         .then(|| {
@@ -278,7 +275,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
                 return Some(read);
             }
             for held in memo.written(zalsa)? {
-                let index = zalsa.ingredient_index(held);
+                let index = zalsa.owner_index(held);
                 let ingredient = zalsa.ingredient_at(index);
                 if ingredient.is_tracked_struct() {
                     read.push((

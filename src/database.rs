@@ -194,9 +194,7 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     #[doc(hidden)]
     fn existence(&self, id: crate::Id) -> crate::Existence {
         let zalsa = self.zalsa();
-        zalsa
-            .ingredient_at(zalsa.ingredient_index(id))
-            .existence(id)
+        zalsa.owner_of(id).existence(id)
     }
 
     /// Return exact input keys with a value in one of the named queries, verified

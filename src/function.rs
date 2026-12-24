@@ -780,10 +780,10 @@ impl<C: Inputs> IngredientImpl<C> {
 
     /// As [`Self::memo_of`], while `inspection` excludes writes to this ingredient's storage.
     #[cfg(feature = "persistence")]
-    pub(crate) fn inspected_memo_of<'db>(
+    pub(crate) fn inspected_memo_of<'db, K: crate::table::column::Shape>(
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
-        input: Id,
+        input: Id<K>,
     ) -> Option<&'db Memo<C>> {
         // The inspection borrows this storage's exclusive guard for `'db`, so no query can execute, and no slot or memo can
         // be replaced, reused or freed for that lifetime.
@@ -802,7 +802,9 @@ impl<C: Inputs> IngredientImpl<C> {
         inspection
             .is_memo_slot(self.database_key_index(input))
             .then_some(())?;
-        self.inspected_memo_of(inspection, input)
+        // The slot is one of the storage's, as the check above found: the page of it is there.
+        let slot = inspection.storage().table().slot_of(input)?;
+        self.inspected_memo_of(inspection, slot)
     }
 
     /// The memos that made tracked structs and were replaced while recording: those whose run since made the same structs, of kinds whose
@@ -846,6 +848,8 @@ where
 
     type Accumulated = ();
 
+    type Key = C::StructShape;
+
     #[cfg(feature = "persistence")]
     type Slots = Vec<layer_slots::MemoSlots<C>>;
 
@@ -877,16 +881,18 @@ where
     fn flatten_cycle_head_dependencies(
         &self,
         zalsa: &Zalsa<C::DbView>,
-        id: Id,
+        id: Id<Self::Key>,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) -> bool {
+        let id = id.erase();
         self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);
         true
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &C::DbView, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &C::DbView, input: Id<Self::Key>) -> Option<u64> {
+        let input = input.erase();
         let zalsa = db.zalsa();
         zalsa.memo_key_input(self.database_key_index(input))?;
         if !C::PERSIST {
@@ -895,10 +901,7 @@ where
         // Shared dependency sets are unordered: a query can be compared before
         // the interned argument edge that originally validated its memo slot.
         // Validate here so both capture and later variant matching are safe.
-        if !zalsa
-            .ingredient_at(zalsa.ingredient_index(input))
-            .key_is_there(input)
-        {
+        if !zalsa.owner_of(input).key_is_there(input) {
             return None;
         }
         // What is compared with may never have been asked for in this process, which is what sets a query up: set up here, if its view is registered, and told nothing of
@@ -936,8 +939,13 @@ where
         self.index.erase()
     }
 
-    fn maybe_changed_after(&self, db: &C::DbView, input: Id, revision: Revision) -> VerifyResult {
-        Self::maybe_changed_after(Bound::of_own(db, self), db, input, revision)
+    fn maybe_changed_after(
+        &self,
+        db: &C::DbView,
+        input: Id<Self::Key>,
+        revision: Revision,
+    ) -> VerifyResult {
+        Self::maybe_changed_after(Bound::of_own(db, self), db, input.erase(), revision)
     }
 
     fn is_function(&self) -> bool {
@@ -952,8 +960,9 @@ where
     fn memo<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        input: Id,
+        input: Id<Self::Key>,
     ) -> Option<ErasedMemo<'db, C::DbView>> {
+        let input = input.erase();
         self.memo_of(zalsa, input).map(ErasedMemo::of)
     }
 
@@ -965,8 +974,9 @@ where
     fn accumulated_revisions<'db>(
         &'db self,
         db: &'db C::DbView,
-        key_index: Id,
+        key_index: Id<Self::Key>,
     ) -> Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>> {
+        let key_index = key_index.erase();
         let view = db;
         let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
         let key_index = C::tag_if_of(crate::zalsa::ZalsaDatabase::zalsa(db), key_index)?;
@@ -997,7 +1007,7 @@ where
     fn inspected_memo<'db>(
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
-        input: Id,
+        input: Id<Self::Key>,
     ) -> Option<ErasedMemo<'db, C::DbView>> {
         self.inspected_memo_of(inspection, input)
             .map(ErasedMemo::of)
@@ -1011,9 +1021,10 @@ where
     fn peek_claim<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        key: Id,
+        key: Id<Self::Key>,
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<'db, ()>> {
+        let key = key.erase();
         Some(match self.memo_slot(zalsa, key) {
             Ok(slot) => self
                 .sync_table
@@ -1026,8 +1037,9 @@ where
     fn mark_as_transfer_target<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        key: Id,
+        key: Id<Self::Key>,
     ) -> Option<SyncOwner> {
+        let key = key.erase();
         let slot = self.memo_slot(zalsa, key).ok()?;
         self.sync_table
             .mark_as_transfer_target(key, slot.claim_cell())
@@ -1089,46 +1101,56 @@ where
     fn layer_slots(
         &self,
         access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
-        created: &crate::hash::FxHashSet<Id>,
-        emptied: Vec<Id>,
-    ) -> Vec<Id> {
-        self.layers
-            .recording
-            .store(false, std::sync::atomic::Ordering::Release);
-        let mut slots = layer_slots::MemoSlots::new(
-            self.index.erase(),
-            self.kept_inbox.clone(),
-            self.column.clone(),
-        );
-        // What the memos were before the flip, for a key that had one then: the first memo replaced for a key is the one that was there before,
-        // and the later ones are the flipped state's own steps. A key that got its memo during the flip had none.
-        let mut seen = rustc_hash::FxHashSet::default();
-        for (id, kept) in self.deleted_entries.take_recorded() {
-            let boxed = kept.reclaim(access);
-            if seen.insert(id) && !created.contains(&id) {
-                slots.put(id, Some(boxed));
+        created: &crate::hash::FxHashSet<Id<Self::Key>>,
+        emptied: Vec<Id<Self::Key>>,
+    ) -> Vec<Id<Self::Key>> {
+        let emptied: Vec<Id> = emptied.into_iter().map(Id::erase).collect();
+        let created: &crate::hash::FxHashSet<Id> = &created.iter().map(|id| id.erase()).collect();
+        let result: Vec<Id> = {
+            self.layers
+                .recording
+                .store(false, std::sync::atomic::Ordering::Release);
+            let mut slots = layer_slots::MemoSlots::new(
+                self.index.erase(),
+                self.kept_inbox.clone(),
+                self.column.clone(),
+            );
+            // What the memos were before the flip, for a key that had one then: the first memo replaced for a key is the one that was there before,
+            // and the later ones are the flipped state's own steps. A key that got its memo during the flip had none.
+            let mut seen = rustc_hash::FxHashSet::default();
+            for (id, kept) in self.deleted_entries.take_recorded() {
+                let boxed = kept.reclaim(access);
+                if seen.insert(id) && !created.contains(&id) {
+                    slots.put(id, Some(boxed));
+                }
             }
-        }
-        for id in emptied {
-            slots.put(id, None);
-        }
-        let (put_back, stale) = self.take_replaced_struct_makers(access);
-        for (id, boxed) in put_back {
-            if !created.contains(&id) {
-                slots.put(id, Some(boxed));
+            for id in emptied {
+                slots.put(id, None);
             }
-        }
-        if crate::zalsa::MemoSlotSet::len(&slots) > 0 {
-            self.staged_slots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(slots);
-        }
-        stale
+            let (put_back, stale) = self.take_replaced_struct_makers(access);
+            for (id, boxed) in put_back {
+                if !created.contains(&id) {
+                    slots.put(id, Some(boxed));
+                }
+            }
+            if crate::zalsa::MemoSlotSet::len(&slots) > 0 {
+                self.staged_slots
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(slots);
+            }
+            stale
+        };
+        result.into_iter().map(Id::of_kind).collect()
     }
 
     #[cfg(feature = "persistence")]
-    fn empty_slots(&self, _access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>, ids: Vec<Id>) {
+    fn empty_slots(
+        &self,
+        _access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
+        ids: Vec<Id<Self::Key>>,
+    ) {
+        let ids: Vec<Id> = ids.into_iter().map(Id::erase).collect();
         let mut slots = layer_slots::MemoSlots::new(
             self.index.erase(),
             self.kept_inbox.clone(),
@@ -1144,18 +1166,21 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn take_created_memo_keys(&self) -> Vec<Id> {
-        let mut ids = std::mem::take(
-            &mut *self
-                .layers
-                .cold
-                .recorded_created
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        ids.sort_unstable();
-        ids.dedup();
-        ids
+    fn take_created_memo_keys(&self) -> Vec<Id<Self::Key>> {
+        let result: Vec<Id> = {
+            let mut ids = std::mem::take(
+                &mut *self
+                    .layers
+                    .cold
+                    .recorded_created
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        };
+        result.into_iter().map(Id::of_kind).collect()
     }
 
     /// Returns `final` if the memo has the `verified_final` flag set.
@@ -1166,8 +1191,9 @@ where
     fn provisional_status<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        input: Id,
+        input: Id<Self::Key>,
     ) -> Option<ProvisionalStatus<'db>> {
+        let input = input.erase();
         let memo = self.get_memo_from_table_for(zalsa, input)?;
 
         if !memo.holds_value() && memo.header.may_be_provisional() {
@@ -1209,11 +1235,12 @@ where
     fn accumulated_in<'db>(
         &'db self,
         db: &'db C::DbView,
-        key_index: Id,
+        key_index: Id<Self::Key>,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<C::DbView>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
+        let key_index = key_index.erase();
         let view = db;
         let Some(key_index) = C::tag_if_of(crate::zalsa::ZalsaDatabase::zalsa(db), key_index)
         else {
@@ -1229,11 +1256,12 @@ where
     fn accumulated<'db>(
         &'db self,
         db: &'db C::DbView,
-        key_index: Id,
+        key_index: Id<Self::Key>,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<C::DbView>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
+        let key_index = key_index.erase();
         let Some(key_index) = C::tag_if_of(crate::zalsa::ZalsaDatabase::zalsa(db), key_index)
         else {
             return (
@@ -1440,17 +1468,23 @@ where
 
     #[cfg(feature = "persistence")]
     #[cfg(feature = "persistence")]
-    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read<C::DbView>)> {
-        let mut pending = self
-            .layers
-            .cold
-            .pending_variants
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.layers
-            .has_pending_variants
-            .store(false, std::sync::atomic::Ordering::Release);
-        std::mem::take(&mut *pending).into_iter().collect()
+    fn take_pending_variants(&self) -> Vec<(Id<Self::Key>, crate::variants::Read<C::DbView>)> {
+        let result: Vec<(Id, _)> = {
+            let mut pending = self
+                .layers
+                .cold
+                .pending_variants
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.layers
+                .has_pending_variants
+                .store(false, std::sync::atomic::Ordering::Release);
+            std::mem::take(&mut *pending).into_iter().collect()
+        };
+        result
+            .into_iter()
+            .map(|(id, v)| (id.of_kind(), v))
+            .collect()
     }
 
     #[cfg(feature = "persistence")]
@@ -1555,7 +1589,11 @@ where
         let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
         let column = &*self.column;
         self.eviction.for_each_evicted(|evict| {
-            let (_, mut guard) = table.ingredient_and_guard_mut(evict);
+            // What was used is what this ingredient recorded, so its slot is in the table; one that is not is not evicted.
+            let Some(slot) = table.slot_of(evict) else {
+                return;
+            };
+            let (_, mut guard) = table.ingredient_and_guard_mut(slot);
             nominated += 1;
             match Self::evict_value_from_memo_for(column, &mut guard) {
                 memo::Eviction::Dropped => dropped += 1,
@@ -1857,7 +1895,7 @@ fn flatten_cycle_head_dependencies<Db: Database>(
     flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
     seen: &mut FxHashSet<DatabaseKeyIndex>,
 ) {
-    let Some(memo) = ingredient.memo(zalsa, database_key_index.key_index()) else {
+    let Some(memo) = ingredient.memo(zalsa, database_key_index.key_index().of_kind()) else {
         return;
     };
 

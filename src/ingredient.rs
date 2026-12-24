@@ -96,6 +96,13 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     type Accumulated: crate::accumulated_cells::AccumulatedCells;
 
+    /// The kind of the ids that name what this ingredient is asked about (the slot of a struct, the key of a query, an entry): the
+    /// operations that take an id take an `Id<Self::Key>`, so what they do with it needs no look at what it names. The one place that
+    /// an id that came from an edge or a saved state is let in as this kind is [`crate::ingredient_at::IngredientAt`], which found
+    /// the ingredient by the index that the id was made with.
+    #[doc(hidden)]
+    type Key: 'static;
+
     fn debug_name(&self) -> &'static str;
     fn location(&self) -> &'static Location;
     fn jar_kind(&self) -> JarKind;
@@ -104,14 +111,21 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// The capability guarantees that slot identities cannot change during the scan.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
+    fn inspect_ids(
+        &self,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
+    ) -> Vec<Id<Self::Key>> {
         Vec::new()
     }
 
     /// Whether `id` still names this slot's generation, without validating or reviving its key.
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, _id: Id) -> bool {
+    fn inspect_slot_matches(
+        &self,
+        _slots: crate::zalsa::SlotsStable<'_>,
+        _id: Id<Self::Key>,
+    ) -> bool {
         false
     }
 
@@ -127,13 +141,18 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// `at` is the database with its storage, given to this ingredient by the lookup that found it in that storage and to no
     /// other ingredient, so the ingredient is of that storage, and sees the database as the view it was registered with by the
     /// cast it keeps from it.
-    fn maybe_changed_after(&self, db: &Db, input: Id, revision: Revision) -> VerifyResult;
+    fn maybe_changed_after(
+        &self,
+        db: &Db,
+        input: Id<Self::Key>,
+        revision: Revision,
+    ) -> VerifyResult;
 
     /// A number standing for what a dependency on `input` holds now, brought up to date first: the same for the same value in any process of one saved state, in which
     /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, _db: &Db, _input: Id) -> Option<u64> {
+    fn fingerprint(&self, _db: &Db, _input: Id<Self::Key>) -> Option<u64> {
         None
     }
 
@@ -159,11 +178,11 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "persistence")]
     /// Mark the struct of `id` as not made by the current run of its maker (see the tracked struct's `dormant`).
     #[doc(hidden)]
-    fn set_dormant(&self, _zalsa: OwnZalsa<'_, Db>, _id: Id) {}
+    fn set_dormant(&self, _zalsa: OwnZalsa<'_, Db>, _id: Id<Self::Key>) {}
 
     /// Whether the struct of `id` is marked so.
     #[doc(hidden)]
-    fn is_dormant(&self, _zalsa: &Zalsa<Db>, _id: Id) -> bool {
+    fn is_dormant(&self, _zalsa: &Zalsa<Db>, _id: Id<Self::Key>) -> bool {
         false
     }
 
@@ -174,7 +193,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn struct_fields_changed_after(
         &self,
         _inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        _id: Id,
+        _id: Id<Self::Key>,
         _revision: Revision,
     ) -> bool {
         false
@@ -195,7 +214,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn memo<'db>(
         &'db self,
         _zalsa: &'db Zalsa<Db>,
-        _input: Id,
+        _input: Id<Self::Key>,
     ) -> Option<crate::function::ErasedMemo<'db, Db>> {
         None
     }
@@ -216,7 +235,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn accumulated_revisions<'db>(
         &'db self,
         _db: &'db Db,
-        _key_index: Id,
+        _key_index: Id<Self::Key>,
     ) -> Option<&'db crate::zalsa_local::QueryRevisions<Db>> {
         None
     }
@@ -227,7 +246,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn inspected_memo<'db>(
         &'db self,
         _inspection: crate::zalsa::IngredientInspection<'db, Db>,
-        _input: Id,
+        _input: Id<Self::Key>,
     ) -> Option<crate::function::ErasedMemo<'db, Db>> {
         None
     }
@@ -243,7 +262,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn peek_claim<'db>(
         &'db self,
         _zalsa: &'db Zalsa<Db>,
-        _key: Id,
+        _key: Id<Self::Key>,
         _reentrant: crate::function::Reentrancy,
     ) -> Option<crate::function::ClaimResult<'db, ()>> {
         None
@@ -254,7 +273,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn mark_as_transfer_target<'db>(
         &'db self,
         _zalsa: &'db Zalsa<Db>,
-        _key: Id,
+        _key: Id<Self::Key>,
     ) -> Option<crate::function::SyncOwner> {
         None
     }
@@ -303,9 +322,9 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn layer_slots(
         &self,
         _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
-        _created: &crate::hash::FxHashSet<Id>,
-        _emptied: Vec<Id>,
-    ) -> Vec<Id> {
+        _created: &crate::hash::FxHashSet<Id<Self::Key>>,
+        _emptied: Vec<Id<Self::Key>>,
+    ) -> Vec<Id<Self::Key>> {
         Vec::new()
     }
 
@@ -313,12 +332,17 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// in the set.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn empty_slots(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _ids: Vec<Id>) {}
+    fn empty_slots(
+        &self,
+        _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
+        _ids: Vec<Id<Self::Key>>,
+    ) {
+    }
 
     /// The keys that got a memo for the first time while recording.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn take_created_memo_keys(&self) -> Vec<Id> {
+    fn take_created_memo_keys(&self) -> Vec<Id<Self::Key>> {
         Vec::new()
     }
 
@@ -328,7 +352,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn provisional_status<'db>(
         &'db self,
         _zalsa: &'db Zalsa<Db>,
-        _input: Id,
+        _input: Id<Self::Key>,
     ) -> Option<crate::cycle::ProvisionalStatus<'db>> {
         None
     }
@@ -375,7 +399,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn flatten_cycle_head_dependencies(
         &self,
         _zalsa: &Zalsa<Db>,
-        _id: Id,
+        _id: Id<Self::Key>,
         _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) -> bool {
@@ -412,7 +436,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         false
     }
 
-    fn fmt_index(&self, index: Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt_index(&self, index: Id<Self::Key>, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_index(self.debug_name(), index, fmt)
     }
     /// Refresh and borrow accumulated values through their owning database ([`Linked::accumulated_in`]).
@@ -421,7 +445,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn accumulated_in<'db>(
         &'db self,
         db: &'db Db,
-        key_index: Id,
+        key_index: Id<Self::Key>,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
@@ -439,7 +463,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn accumulated<'db>(
         &'db self,
         db: &'db Db,
-        key_index: Id,
+        key_index: Id<Self::Key>,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
@@ -479,12 +503,12 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// The ids of the structs of this ingredient that exist, or none for what is not a tracked struct. Read from the table:
     /// nothing is read of a struct or marked as read.
     #[cfg(feature = "persistence")]
-    fn live_struct_ids(&self, _zalsa: OwnZalsa<'_, Db>) -> Vec<Id> {
+    fn live_struct_ids(&self, _zalsa: OwnZalsa<'_, Db>) -> Vec<Id<Self::Key>> {
         Vec::new()
     }
 
     /// What became of `id`, an id of this ingredient. Only a tracked struct is ever deleted.
-    fn existence(&self, _zalsa: &Zalsa<Db>, _id: Id) -> crate::Existence {
+    fn existence(&self, _zalsa: &Zalsa<Db>, _id: Id<Self::Key>) -> crate::Existence {
         crate::Existence::Exists
     }
 
@@ -597,7 +621,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn validate_interned(
         &self,
         _inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        _id: Id,
+        _id: Id<Self::Key>,
     ) -> bool {
         false
     }
@@ -608,7 +632,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     }
     /// The revision the field `id` of this ingredient last changed in, for an input's or a tracked struct's field,
     /// and `None` for what is not one. Read from the field's record: nothing runs and nothing is read as a query.
-    fn field_changed_at(&self, _zalsa: &Zalsa<Db>, _id: Id) -> Option<Revision> {
+    fn field_changed_at(&self, _zalsa: &Zalsa<Db>, _id: Id<Self::Key>) -> Option<Revision> {
         None
     }
 
@@ -659,7 +683,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "persistence")]
     /// The keys of the memos that said what they read in a flip and are still in their slots, which stop being pending.
     #[doc(hidden)]
-    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read<Db>)> {
+    fn take_pending_variants(&self) -> Vec<(Id<Self::Key>, crate::variants::Read<Db>)> {
         Vec::new()
     }
 
@@ -862,6 +886,10 @@ pub trait PersistIngredient<Db: Database> {
 }
 
 /// A helper function to show human readable fmt.
-pub(crate) fn fmt_index(debug_name: &str, id: Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+pub(crate) fn fmt_index<K>(
+    debug_name: &str,
+    id: Id<K>,
+    fmt: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
     write!(fmt, "{debug_name}({id:?})")
 }

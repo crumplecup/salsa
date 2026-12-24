@@ -169,8 +169,10 @@ pub(super) struct WriteSlot<'db, C: Configuration, Db: Database> {
 /// The guard holds the write lock of the slot, which it took after checking the generation (`WriteSlot::new`): no
 /// reference to a memo of the slot is live, and none can be made, until it is published or retired.
 impl<C: Configuration, Db: Database> crate::table::SlotExclusion for WriteSlot<'_, C, Db> {
-    fn slot(&self) -> Id {
-        self.id.erase()
+    type Shape = crate::table::column::One<super::Value<C>>;
+
+    fn slot(&self) -> Id<Self::Shape> {
+        self.id
     }
 }
 

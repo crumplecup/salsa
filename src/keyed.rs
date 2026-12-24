@@ -322,6 +322,8 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
 
     type Accumulated = ();
 
+    type Key = crate::table::column::Erased;
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 
@@ -372,7 +374,12 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
         self.index
     }
 
-    fn maybe_changed_after(&self, _db: &Db, input: Id, revision: Revision) -> VerifyResult {
+    fn maybe_changed_after(
+        &self,
+        _db: &Db,
+        input: Id<Self::Key>,
+        revision: Revision,
+    ) -> VerifyResult {
         VerifyResult::changed_if(self.changed_at(input) > revision)
     }
 

@@ -730,7 +730,7 @@ where
     ) {
         let id = exclusion.slot();
         let mut guard = zalsa.table().exclusive_guard(exclusion);
-        self.columns.discard_slot(zalsa, &mut guard, id);
+        self.columns.discard_slot(zalsa, &mut guard, id.erase());
     }
 
     /// Returns the database key index for an interned value with the given id.
@@ -971,8 +971,10 @@ struct Stale<'g, 'db, C: Configuration> {
 /// A stale value is held as its type says: no one is using its fields or memos, and no one can until the lock of its
 /// shard is released (it was not interned in this revision, which `Locked::oldest_stale` has checked before it makes one).
 impl<C: Configuration> crate::table::SlotExclusion for Stale<'_, '_, C> {
-    fn slot(&self) -> Id {
-        self.old_id.erase()
+    type Shape = crate::table::column::One<Value<C>>;
+
+    fn slot(&self) -> Id<Self::Shape> {
+        self.old_id
     }
 }
 
@@ -1265,6 +1267,8 @@ where
 
     type Accumulated = ();
 
+    type Key = crate::table::column::One<Value<C>>;
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 
@@ -1295,23 +1299,35 @@ where
     fn flatten_cycle_head_dependencies(
         &self,
         zalsa: &Zalsa<Db>,
-        id: Id,
+        id: Id<Self::Key>,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) -> bool {
+        let id = id.erase();
         self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);
         true
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
-        Value::<C>::inspected(&self.pages, &inspection)
-            .map(|(id, _)| id)
-            .collect()
+    fn inspect_ids(
+        &self,
+        inspection: crate::zalsa::IngredientInspection<'_, Db>,
+    ) -> Vec<Id<Self::Key>> {
+        let result: Vec<Id> = {
+            Value::<C>::inspected(&self.pages, &inspection)
+                .map(|(id, _)| id)
+                .collect()
+        };
+        result.into_iter().map(Id::of_kind).collect()
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
+    fn inspect_slot_matches(
+        &self,
+        _slots: crate::zalsa::SlotsStable<'_>,
+        id: Id<Self::Key>,
+    ) -> bool {
+        let id = id.erase();
         let Some(value) = self.pages.get(id) else {
             return false;
         };
@@ -1321,7 +1337,8 @@ where
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
     /// it was read for (the arguments of a query among them).
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &Db, input: Id<Self::Key>) -> Option<u64> {
+        let input = input.erase();
         if !C::PERSIST {
             return None;
         }
@@ -1340,8 +1357,16 @@ where
         self.ingredient_index
     }
 
-    fn maybe_changed_after(&self, db: &Db, input: Id, _revision: Revision) -> VerifyResult {
-        Self::validate_interned_key(crate::ingredient_cache::Bound::of_own(db, self), input)
+    fn maybe_changed_after(
+        &self,
+        db: &Db,
+        input: Id<Self::Key>,
+        _revision: Revision,
+    ) -> VerifyResult {
+        Self::validate_interned_key(
+            crate::ingredient_cache::Bound::of_own(db, self),
+            input.erase(),
+        )
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1428,8 +1453,9 @@ where
     fn validate_interned(
         &self,
         inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        id: Id,
+        id: Id<Self::Key>,
     ) -> bool {
+        let id = id.erase();
         Self::validate_interned_key(crate::ingredient_cache::Bound::of_own(inspection, self), id)
             .is_unchanged()
     }

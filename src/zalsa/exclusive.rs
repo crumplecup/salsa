@@ -547,6 +547,9 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     /// The memory usage of each memo of the slot `slot`. The columns are this storage's own, those of the page of the slot.
     #[cfg(feature = "salsa_unstable")]
     pub(crate) fn memo_memory_usage(&self, slot: Id) -> Vec<crate::database::MemoInfo> {
+        let Some(slot) = self.zalsa.table().slot_of(slot) else {
+            return Vec::new();
+        };
         // The inspection keeps the storage exclusively borrowed, so no memo can be replaced or freed while it is measured.
         crate::table::Table::inspected_columns(self, slot).memory_usage_of_slot(
             self.zalsa,
@@ -568,10 +571,13 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
         if !_function.is_function() {
             return false;
         }
-        let input = self.zalsa.ingredient_index(key.key_index());
+        let Some(slot) = self.zalsa.table().slot_of(key.key_index()) else {
+            return false;
+        };
+        let input = self.zalsa.table().ingredient_index(slot);
         self.zalsa
             .table()
-            .columns_of(key.key_index())
+            .columns_of(slot)
             .has_query(key.ingredient_index())
             && self.ingredient(input).inspect_slot_matches(key.key_index())
     }
@@ -1017,9 +1023,8 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         } = &mut *self.zalsa;
         let ingredient =
             crate::ingredient_at::Placed::new(&*ingredients_vec, key.ingredient_index());
-        let (_, guard) = runtime
-            .table_mut()
-            .ingredient_and_guard_mut(key.key_index());
+        let slot = runtime.table().slot_of(key.key_index())?;
+        let (_, guard) = runtime.table_mut().ingredient_and_guard_mut(slot);
         Some(MemoMutation {
             guard,
             ingredient,
@@ -1098,7 +1103,12 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
 
     #[cfg(feature = "persistence")]
     pub(super) fn functions_for_input(&self, key: Id) -> Vec<IngredientIndex> {
-        self.zalsa.table().columns_of(key).queries().to_vec()
+        // A number that names no struct of this storage has no queries.
+        self.zalsa
+            .table()
+            .slot_of(key)
+            .map(|slot| self.zalsa.table().columns_of(slot).queries().to_vec())
+            .unwrap_or_default()
     }
 
     #[cfg(feature = "persistence")]
@@ -1396,7 +1406,7 @@ mod field_inspection_tests {
         let mut db = TestDb::default();
         let setting = new_setting(&db, 10);
         let id = made(&db, setting).id();
-        let index = db.zalsa().ingredient_index(id);
+        let index = db.zalsa().owner_index(id);
         let before = db.zalsa().current_revision();
         {
             let memos = db.zalsa_mut_for_inspection().exclusive_memos();
