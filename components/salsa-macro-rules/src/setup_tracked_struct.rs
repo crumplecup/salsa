@@ -375,17 +375,6 @@ macro_rules! setup_tracked_struct {
             }
 
             impl<$db_lt> $Struct<$db_lt> {
-                pub fn $new_fn<$Db>(db: &$db_lt $Db, $($field_id: $field_ty),*) -> Self
-                where
-                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
-                {
-                    let (zalsa, zalsa_local) = db.zalsas();
-                    $Configuration::ingredient_bound(zalsa).new_struct(
-                        zalsa_local,
-                        ($($field_id,)*)
-                    )
-                }
-
                 /// Makes the struct in the running query that `query` is the proof of, and gives back the proof that the
                 /// query made it ([`salsa::Made`]), which is also its key and its slot, and is of that query and cannot leave it.
                 #[allow(non_snake_case)]
@@ -448,37 +437,6 @@ macro_rules! setup_tracked_struct {
                     }
                 )*
 
-                $(
-                    $(#[$tracked_field_attr])*
-                    $tracked_getter_vis fn $tracked_getter_id<$Db>(self, db: &$db_lt $Db) -> $crate::return_mode_ty!($tracked_option, $db_lt, $tracked_ty)
-                    where
-                        $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
-                    {
-                        let (zalsa, zalsa_local) = db.zalsas();
-                        let fields = $Configuration::ingredient_(zalsa).tracked_field(zalsa, zalsa_local, self, $relative_tracked_index);
-                        $crate::return_mode_expression!(
-                            $tracked_option,
-                            $tracked_ty,
-                            &fields.$absolute_tracked_index,
-                        )
-                    }
-                )*
-
-                $(
-                    $(#[$untracked_field_attr])*
-                    $untracked_getter_vis fn $untracked_getter_id<$Db>(self, db: &$db_lt $Db) -> $crate::return_mode_ty!($untracked_option, $db_lt, $untracked_ty)
-                    where
-                        $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
-                    {
-                        let zalsa = db.zalsa();
-                        let fields = $Configuration::ingredient_(zalsa).untracked_field(zalsa, self);
-                        $crate::return_mode_expression!(
-                            $untracked_option,
-                            $untracked_ty,
-                            &fields.$absolute_untracked_index,
-                        )
-                    }
-                )*
             }
 
             #[allow(unused_lifetimes)]

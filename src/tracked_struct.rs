@@ -1205,23 +1205,7 @@ where
         self.untracked_field(zalsa, s)
     }
 
-    /// Access to this tracked field.
-    ///
-    /// Note that this function returns the entire tuple of value fields.
-    /// The caller is responsible for selecting the appropriate element.
-    pub fn tracked_field<'db, Db: Database>(
-        &'db self,
-        zalsa: &'db Zalsa<Db>,
-        zalsa_local: &'db ZalsaLocal,
-        s: C::Struct<'db>,
-        relative_tracked_index: usize,
-    ) -> &'db C::Fields {
-        let id = AsId::as_id(&s);
-        let slot = self.read_slot(zalsa, id);
-        Self::read_tracked_field(zalsa_local, id, slot, relative_tracked_index)
-    }
-
-    /// [`Self::tracked_field`] for a session that read-locked the slot of `id`.
+    /// Reads a tracked field for a session that read-locked the slot of `id`.
     #[inline(always)]
     pub fn tracked_field_in<'db>(
         zalsa_local: &ZalsaLocal,

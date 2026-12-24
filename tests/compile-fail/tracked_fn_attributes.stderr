@@ -1,8 +1,8 @@
-error: use of deprecated function `query`: old query
-  --> tests/compile-fail/tracked_fn_attributes.rs:48:5
+error: use of deprecated associated function `_::<impl query>::in_session`: old query
+  --> tests/compile-fail/tracked_fn_attributes.rs:38:16
    |
-48 |     query(&db);
-   |     ^^^^^
+38 |         query::in_session(session);
+   |                ^^^^^^^^^^
    |
 note: the lint level is defined here
   --> tests/compile-fail/tracked_fn_attributes.rs:1:9
@@ -10,23 +10,17 @@ note: the lint level is defined here
  1 | #![deny(deprecated, unused_must_use)]
    |         ^^^^^^^^^^
 
-error: use of deprecated method `Input::method`: old method
-  --> tests/compile-fail/tracked_fn_attributes.rs:49:11
+error: use of deprecated associated function `_::<impl Input_method>::in_session`: old method
+  --> tests/compile-fail/tracked_fn_attributes.rs:39:23
    |
-49 |     input.method(&db);
-   |           ^^^^^^
+39 |         Input_method::in_session(session);
+   |                       ^^^^^^^^^^
 
-error: use of deprecated associated function `Input::associated`: old associated function
-  --> tests/compile-fail/tracked_fn_attributes.rs:50:12
+error: unused return value of `_::<impl query>::in_session` that must be used
+  --> tests/compile-fail/tracked_fn_attributes.rs:38:9
    |
-50 |     Input::associated(&db);
-   |            ^^^^^^^^^^
-
-error: unused return value of `query` that must be used
-  --> tests/compile-fail/tracked_fn_attributes.rs:48:5
-   |
-48 |     query(&db);
-   |     ^^^^^^^^^^
+38 |         query::in_session(session);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: use the query result
 note: the lint level is defined here
@@ -36,29 +30,17 @@ note: the lint level is defined here
    |                     ^^^^^^^^^^^^^^^
 help: use `let _ = ...` to ignore the resulting value
    |
-48 |     let _ = query(&db);
-   |     +++++++
+38 |         let _ = query::in_session(session);
+   |         +++++++
 
-error: unused return value of `Input::method` that must be used
-  --> tests/compile-fail/tracked_fn_attributes.rs:49:5
+error: unused return value of `_::<impl Input_method>::in_session` that must be used
+  --> tests/compile-fail/tracked_fn_attributes.rs:39:9
    |
-49 |     input.method(&db);
-   |     ^^^^^^^^^^^^^^^^^
+39 |         Input_method::in_session(session);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: use the method result
 help: use `let _ = ...` to ignore the resulting value
    |
-49 |     let _ = input.method(&db);
-   |     +++++++
-
-error: unused return value of `Input::associated` that must be used
-  --> tests/compile-fail/tracked_fn_attributes.rs:50:5
-   |
-50 |     Input::associated(&db);
-   |     ^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: use the associated function result
-help: use `let _ = ...` to ignore the resulting value
-   |
-50 |     let _ = Input::associated(&db);
-   |     +++++++
+39 |         let _ = Input_method::in_session(session);
+   |         +++++++

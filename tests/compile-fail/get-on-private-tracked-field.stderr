@@ -1,8 +1,8 @@
-error[E0624]: method `field` is private
- --> tests/compile-fail/get-on-private-tracked-field.rs:9:13
-  |
-2 |     #[salsa::tracked]
-  |     ----------------- private method defined here
+error[E0624]: associated function `field_in` is private
+  --> tests/compile-fail/get-on-private-tracked-field.rs:14:19
+   |
+ 4 |     #[salsa::tracked]
+   |     ----------------- private associated function defined here
 ...
-9 |     tracked.field(db);
-  |             ^^^^^ private method
+14 |     a::MyTracked::field_in(tracked, session);
+   |                   ^^^^^^^^ private associated function

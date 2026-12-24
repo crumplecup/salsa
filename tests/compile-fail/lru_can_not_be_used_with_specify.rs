@@ -7,8 +7,11 @@ struct MyInput {
 }
 
 #[salsa::tracked(lru = 3, specify)]
-fn lru_can_not_be_used_with_specify(db: &impl Needs, input: MyInput) -> u32 {
-    input.field(db)
+fn lru_can_not_be_used_with_specify<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    MyInput::field_in(query.slotted(input), query)
 }
 
 fn main() {}

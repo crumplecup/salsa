@@ -1,3 +1,5 @@
+trait Needs: salsa::Database + salsa::Has<a::MyInterned<'static>> {}
+
 mod a {
     #[salsa::interned]
     pub struct MyInterned<'db> {
@@ -5,8 +7,11 @@ mod a {
     }
 }
 
-fn test<'db>(db: &'db impl salsa::Database, interned: a::MyInterned<'db>) {
-    interned.field(db);
+fn test<'db, 'b>(
+    session: &salsa::Session<'db, 'b, impl Needs>,
+    interned: salsa::Slotted<'db, 'b, a::MyInterned<'db>>,
+) {
+    a::MyInterned::field_in(interned, session);
 }
 
 fn main() {}

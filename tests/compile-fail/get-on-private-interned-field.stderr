@@ -1,8 +1,8 @@
-error[E0624]: method `field` is private
- --> tests/compile-fail/get-on-private-interned-field.rs:9:14
-  |
-2 |     #[salsa::interned]
-  |     ------------------ private method defined here
+error[E0624]: associated function `field_in` is private
+  --> tests/compile-fail/get-on-private-interned-field.rs:14:20
+   |
+ 4 |     #[salsa::interned]
+   |     ------------------ private associated function defined here
 ...
-9 |     interned.field(db);
-  |              ^^^^^ private method
+14 |     a::MyInterned::field_in(interned, session);
+   |                    ^^^^^^^^ private associated function

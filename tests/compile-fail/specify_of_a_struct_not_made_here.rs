@@ -1,4 +1,14 @@
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<extra> + salsa::Has<made_elsewhere> + salsa::Has<specifies> {}
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<extra> + salsa::Has<made_elsewhere> + salsa::Identity<Is = TestDb> {}
+
+#[salsa::db(jars(Cell, Node<'static>, extra, made_elsewhere))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct Cell {
@@ -11,21 +21,27 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(specify)]
-fn extra<'db>(_db: &'db impl Needs, _node: Node<'db>) -> u32 {
+fn extra<'db, 'b>(
+    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _node: salsa::Branded<'db, 'b, Node<'db>>,
+) -> u32 {
     0
 }
 
 #[salsa::tracked(returns(copy))]
-fn made_elsewhere(db: &impl Needs, cell: Cell) -> salsa::Detached<Node<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt(Node::new(db, *cell.value(db))).unwrap())
-    })
-    .unwrap()
+fn made_elsewhere<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> salsa::Detached<Node<'static>, TestDb> {
+    let weight = *Cell::value_in(query.slotted(cell), query);
+    query.detach(Node::new_in(query, weight).key())
 }
 
-#[salsa::tracked]
-fn specifies(db: &impl Needs, cell: Cell) {
-    let node = made_elsewhere(db, cell).to_db(db);
+fn specifies(db: &TestDb, cell: Cell) {
+    let node = salsa::with_session(db, |session| {
+        made_elsewhere::in_session(session, session.adopt(cell).unwrap()).to_db(db)
+    })
+    .unwrap();
     salsa::with_query(db, |query| {
         // The struct was made by another query: the query can adopt it (it is there to be read), and that is not the proof
         // that this query made it, which `specify` needs.

@@ -1,6 +1,5 @@
 trait Needs: salsa::Database + salsa::Has<MyInput> {}
 
-
 #[salsa::input]
 struct MyInput {
     #[returns(clone)]
@@ -8,8 +7,11 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(not_a_return_mode))]
-fn tracked_fn_invalid_return_mode(db: &impl Needs, input: MyInput) -> String {
-    input.text(db)
+fn tracked_fn_invalid_return_mode<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> String {
+    MyInput::text_in(query.slotted(input), query)
 }
 
 #[salsa::input]
@@ -18,4 +20,4 @@ struct MyInvalidInput {
     text: String,
 }
 
-fn main() { }
+fn main() {}

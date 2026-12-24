@@ -417,7 +417,10 @@ fn persisted_reuse_is_independent_of_accumulator_instrumentation() {
                 // Plain forwarding, unsaved tracked outputs, specified results,
                 // and persisted outputs observed by a persisted descendant.
                 let mut db = Db::default();
-                let _ = State::builder(3).durability(durability).new(&db);
+                salsa::with_session(&db, |session| {
+                    State::builder(3).durability(durability).new_in(session);
+                })
+                .unwrap();
                 make!(&db, Order, false);
                 read(&db, outputs, &[0, 1]);
                 let mut expected = vec!["root", "forwarding"];
@@ -610,7 +613,10 @@ fn native_payloads_reuse_without_persisting_return_values() {
     for format in 0..6 {
         for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
             let mut db = Db::default();
-            let _ = State::builder(1).durability(durability).new(&db);
+            salsa::with_session(&db, |session| {
+                State::builder(1).durability(durability).new_in(session);
+            })
+            .unwrap();
             make!(&db, Order, false);
             read_native(&db, &[20, 30]);
             assert_executed(
@@ -792,7 +798,12 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
         for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
             for initially in [0, 1] {
                 let mut db = Db::default();
-                let _ = State::builder(initially).durability(durability).new(&db);
+                salsa::with_session(&db, |session| {
+                    State::builder(initially)
+                        .durability(durability)
+                        .new_in(session);
+                })
+                .unwrap();
                 assert!(salsa::PersistenceExt::register_cutoff(
                     &db,
                     "native_producer",
@@ -880,7 +891,10 @@ fn native_persisted_output_owners_preserve_snapshot_reuse() {
     for format in 0..6 {
         for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
             let mut db = Db::default();
-            let _ = State::builder(1).durability(durability).new(&db);
+            salsa::with_session(&db, |session| {
+                State::builder(1).durability(durability).new_in(session);
+            })
+            .unwrap();
             read_native_output(&db, 1);
             for _ in 0..2 {
                 db = native_roundtrip(db, format);
@@ -949,7 +963,10 @@ fn native_tracked_arguments_preserve_snapshot_reuse() {
     for format in 0..6 {
         for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
             let mut db = Db::default();
-            let _ = State::builder(1).durability(durability).new(&db);
+            salsa::with_session(&db, |session| {
+                State::builder(1).durability(durability).new_in(session);
+            })
+            .unwrap();
             read_persisted_output(&db, 1);
             for _ in 0..2 {
                 db = native_roundtrip(db, format);

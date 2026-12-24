@@ -41,18 +41,18 @@ struct InvalidInput3 {
 }
 
 #[salsa::tracked(persist)]
-fn tracked_fn(db: &impl Needs, input: Input) -> String {
-    input.text(db).clone()
+fn tracked_fn<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) -> String {
+    Input::text_in(query.slotted(input), query).clone()
 }
 
 #[salsa::tracked(persist())]
-fn tracked_fn2(db: &impl Needs, input: Input) -> String {
-    input.text(db).clone()
+fn tracked_fn2<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) -> String {
+    Input::text_in(query.slotted(input), query).clone()
 }
 
 #[salsa::tracked(persist(serialize = serde::Serialize::serialize, deserialize = serde::Deserialize::deserialize))]
-fn invalid_tracked_fn(db: &impl Needs, input: Input) -> String {
-    input.text(db).clone()
+fn invalid_tracked_fn<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) -> String {
+    Input::text_in(query.slotted(input), query).clone()
 }
 
 fn main() {}

@@ -1,12 +1,12 @@
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/seared_of_another_query.rs:36:13
+  --> tests/compile-fail/seared_of_another_query.rs:38:13
    |
-33 |         let read = double::in_query(first, first.adopt(cell).unwrap());
+35 |         let read = double::in_query(first, first.adopt(cell).unwrap());
    |             ---- `read` declared here, outside of the closure body
-34 |         salsa::with_query(db, |second| {
+36 |         salsa::with_query(db, |second| {
    |                                ------ `second` is only valid in the closure body
-35 |             // It was read by the first query, which is not this one.
-36 |             uses(second, read);
+37 |             // It was read by the first query, which is not this one.
+38 |             uses(second, read);
    |             ^^^^^^^^^^^^^^^^^^ `second` escapes the closure body here
    |
    = note: requirement occurs because of the type `Seared<'_, '_, u32>`, which makes the generic argument `'_` invariant
@@ -14,15 +14,15 @@ error[E0521]: borrowed data escapes outside of closure
    = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
 
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/seared_of_another_query.rs:36:13
+  --> tests/compile-fail/seared_of_another_query.rs:38:13
    |
-32 |     salsa::with_query(db, |first| {
+34 |     salsa::with_query(db, |first| {
    |                            -----
    |                            |
    |                            `first` is only valid in the closure body
    |                            has type `&Query<'_, '1, impl Needs>`
 ...
-36 |             uses(second, read);
+38 |             uses(second, read);
    |             ^^^^^^^^^^^^^^^^^^
    |             |
    |             `first` escapes the closure body here

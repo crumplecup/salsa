@@ -1,9 +1,9 @@
 #![deny(deprecated, unused_must_use)]
 
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<query> + salsa::Has<Input_method> + salsa::Has<Input_associated> {}
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<query> + salsa::Has<Input_method> {}
 
-#[salsa::db(jars(Input, query, Input_method, Input_associated))]
+#[salsa::db(jars(Input, query, Input_method))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -18,7 +18,7 @@ struct Input {}
 #[must_use = "use the query result"]
 #[deprecated(note = "old query")]
 #[salsa::tracked(returns(copy))]
-fn query(_db: &impl Needs) -> u32 {
+fn query<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     1
 }
 
@@ -27,25 +27,16 @@ impl Input {
     #[salsa::tracked(returns(copy))]
     #[must_use = "use the method result"]
     #[deprecated(note = "old method")]
-    fn method(self, _db: &impl Needs) -> u32 {
+    fn method<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
         2
-    }
-
-    #[salsa::tracked(returns(copy))]
-    #[cfg_attr(
-        all(),
-        must_use = "use the associated function result",
-        deprecated(note = "old associated function")
-    )]
-    fn associated(_db: &impl Needs) -> u32 {
-        3
     }
 }
 
 fn main() {
     let db = TestDb::default();
-    let input = Input::new(&db);
-    query(&db);
-    input.method(&db);
-    Input::associated(&db);
+    salsa::with_session(&db, |session| {
+        query::in_session(session);
+        Input_method::in_session(session);
+    })
+    .unwrap();
 }

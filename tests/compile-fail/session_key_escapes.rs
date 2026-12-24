@@ -1,4 +1,4 @@
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> {}
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Identity<Is = TestDb> {}
 
 #[salsa::db(jars(Cell, double))]
 #[derive(Default, Clone)]
@@ -16,13 +16,19 @@ struct Cell {
 }
 
 #[salsa::tracked(returns(copy))]
-fn double(db: &impl Needs, cell: Cell) -> u32 {
-    cell.value(db) * 2
+fn double<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    *Cell::value_in(query.slotted(cell), query) * 2
 }
 
 fn main() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 1);
+    let cell = salsa::with_session(&db, |session| {
+        session.detach(Cell::new_in(session, 1).key()).to_db(&db)
+    })
+    .unwrap();
     // A key adopted in a session cannot be kept after it.
     let kept = salsa::with_session(&db, |session| session.adopt(cell).unwrap()).unwrap();
     let _ = kept;

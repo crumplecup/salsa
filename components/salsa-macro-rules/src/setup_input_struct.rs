@@ -281,15 +281,7 @@ macro_rules! setup_input_struct {
                 }
             }
             impl $Struct {
-                #[inline]
-                pub fn $new_fn<$Db>(db: &$Db, $($required_field_id: $required_field_ty),*) -> Self
-                where
-                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
-                {
-                    Self::builder($($required_field_id,)*).new(db)
-                }
-
-                /// [`Self::new`] in a session: what is made is of the session's storage, which its type
+                /// Makes the input in a session: what is made is of the session's storage, which its type
                 /// says, so it is not adopted before it is read.
                 #[inline]
                 #[allow(non_snake_case)]
@@ -304,27 +296,6 @@ macro_rules! setup_input_struct {
                 {
                     builder::new_builder($($zalsa::maybe_default!($field_option, $field_ty, $field_id,)),*)
                 }
-
-                $(
-                    $(#[$field_attr])*
-                    $field_getter_vis fn $field_getter_id<'db, $Db>(self, db: &'db $Db) -> $zalsa::return_mode_ty!($field_option, 'db, $field_ty)
-                    where
-                        $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
-                    {
-                        let (zalsa, zalsa_local) = db.zalsas();
-                        let fields = $Configuration::ingredient_(zalsa).field(
-                            zalsa,
-                            zalsa_local,
-                            self,
-                            $field_index,
-                        );
-                        $zalsa::return_mode_expression!(
-                            $field_option,
-                            $field_ty,
-                            &fields.$field_index,
-                        )
-                    }
-                )*
 
                 $(
                     $(#[$field_attr])*
@@ -440,20 +411,7 @@ macro_rules! setup_input_struct {
             // Implement `new` here instead of inside the builder module
             // because $Configuration can't be named in `builder`.
             impl builder::$Builder {
-                /// Creates the new input with the set values.
-                #[must_use]
-                pub fn new<$Db>(self, db: &$Db) -> $Struct
-                where
-                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
-                {
-                    let (zalsa, zalsa_local) = db.zalsas();
-                    let current_revision = zalsa.current_revision();
-                    let ingredient = $Configuration::ingredient_(zalsa);
-                    let (fields, revision, durabilities) = builder::builder_into_inner(self, current_revision);
-                    ingredient.new_input(zalsa, zalsa_local, fields, revision, durabilities)
-                }
-
-                /// [`Self::new`] in a session: what is made is of the session's storage, which its type
+                /// Makes the input in a session: what is made is of the session's storage, which its type
                 /// says, so it is not adopted before it is read.
                 pub fn new_in<'s, 'b, $Db>(self, session: &$zalsa::Session<'s, 'b, $Db>) -> $zalsa::Slotted<'s, 'b, $Struct>
                 where

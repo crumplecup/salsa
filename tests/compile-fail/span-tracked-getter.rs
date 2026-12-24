@@ -1,4 +1,3 @@
-
 trait Needs: salsa::Database + salsa::Has<MyTracked<'static>> + salsa::Has<my_fn> {}
 
 #[salsa::db(jars(MyTracked<'static>, my_fn))]
@@ -16,12 +15,9 @@ pub struct MyTracked<'db> {
 }
 
 #[salsa::tracked]
-fn my_fn(db: &impl Needs) {
-    let x = MyTracked::new(db, 22);
-    x.field(22);
+fn my_fn<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) {
+    let x = MyTracked::new_in(query, 22);
+    MyTracked::field_in(x.slotted(), query, 22);
 }
 
-fn main() {
-    let mut db = TestDb::default();
-    my_fn(&db);
-}
+fn main() {}

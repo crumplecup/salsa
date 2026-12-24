@@ -1,7 +1,7 @@
 error: lifetime may not live long enough
-  --> tests/compile-fail/session_key_escapes.rs:27:51
+  --> tests/compile-fail/session_key_escapes.rs:33:51
    |
-27 |     let kept = salsa::with_session(&db, |session| session.adopt(cell).unwrap()).unwrap();
+33 |     let kept = salsa::with_session(&db, |session| session.adopt(cell).unwrap()).unwrap();
    |                                          -------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                          |      |
    |                                          |      return type of closure is Branded<'_, '2, Cell, salsa::plumbing::One<salsa::plumbing::input::Value<Cell>>>

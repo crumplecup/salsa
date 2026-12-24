@@ -19,7 +19,6 @@ pub trait Needs:
     + salsa::Has<after>
     + salsa::Has<Input_before>
     + salsa::Has<Input_after>
-    + salsa::Has<Input_associated>
 {
 }
 
@@ -28,7 +27,7 @@ pub trait Needs:
 #[deprecated(note = "old query")]
 #[salsa::tracked(returns(copy))]
 #[allow(unused_variables)]
-pub fn before(_db: &impl Needs) -> u32 {
+pub fn before<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     let unused = 0;
     1
 }
@@ -37,7 +36,7 @@ pub fn before(_db: &impl Needs) -> u32 {
 #[salsa::tracked(returns(copy))]
 #[must_use = "use the query result"]
 #[deprecated(note = "old query")]
-pub fn after(_db: &impl Needs) -> u32 {
+pub fn after<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     2
 }
 
@@ -47,7 +46,7 @@ impl Input {
     #[must_use = "use the method result"]
     #[deprecated(note = "old method")]
     #[salsa::tracked(returns(copy))]
-    pub fn before(self, _db: &impl Needs) -> u32 {
+    pub fn before<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
         3
     }
 
@@ -55,26 +54,13 @@ impl Input {
     #[salsa::tracked(returns(copy))]
     #[must_use = "use the method result"]
     #[deprecated(note = "old method")]
-    pub fn after(self, _db: &impl Needs) -> u32 {
+    pub fn after<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
         4
-    }
-
-    #[salsa::tracked(returns(copy))]
-    #[cfg_attr(
-        all(),
-        doc = "Attributes in cfg_attr stay on the public associated function.",
-        must_use = "use the associated function result",
-        cfg_attr(all(), deprecated(note = "old associated function")),
-        allow(unused_variables)
-    )]
-    pub fn associated(_db: &impl Needs) -> u32 {
-        let unused = 0;
-        5
     }
 }
 
 /// The database of the test.
-#[salsa::db(jars(Input, before, after, Input_before, Input_after, Input_associated))]
+#[salsa::db(jars(Input, before, after, Input_before, Input_after))]
 #[derive(Default)]
 pub struct Db {
     storage: salsa::Storage<Self>,
@@ -87,10 +73,11 @@ impl Needs for Db {}
 #[allow(deprecated)]
 fn main() {
     let db = Db::default();
-    let input = Input::new(&db);
-    assert_eq!(before(&db), 1);
-    assert_eq!(after(&db), 2);
-    assert_eq!(input.before(&db), 3);
-    assert_eq!(input.after(&db), 4);
-    assert_eq!(Input::associated(&db), 5);
+    salsa::with_session(&db, |session| {
+        assert_eq!(before::in_session(session), 1);
+        assert_eq!(after::in_session(session), 2);
+        assert_eq!(Input_before::in_session(session), 3);
+        assert_eq!(Input_after::in_session(session), 4);
+    })
+    .unwrap();
 }

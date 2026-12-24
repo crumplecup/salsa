@@ -28,8 +28,12 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked]
-fn tracked_fn(db: &impl Needs, input: MyInput, _field: StaticField) -> StaticQueryResult {
-    _ = input.field(db);
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+    _field: StaticField,
+) -> StaticQueryResult {
+    _ = MyInput::field_in(query.slotted(input), query);
     StaticQueryResult
 }
 

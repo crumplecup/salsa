@@ -2,8 +2,17 @@
 //! compilation fails
 #![allow(warnings)]
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> {}
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Identity<Is = TestDb> {}
 
+#[salsa::db(jars(MyInput, MyTracked<'static>))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -16,11 +25,12 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(specify)]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt(MyTracked::new(db, input.field(db) * 2)).unwrap())
-    })
-    .unwrap()
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyTracked<'static>, TestDb> {
+    let doubled = *MyInput::field_in(query.slotted(input), query) * 2;
+    query.detach(MyTracked::new_in(query, doubled).key())
 }
 
 fn main() {}

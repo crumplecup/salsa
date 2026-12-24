@@ -1,18 +1,18 @@
 error[E0277]: the trait bound `MyInterned<'_>: salsa::plumbing::TrackedStructInDb<tracked_fn_DB_>` is not satisfied
-  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:18:1
+  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:27:1
    |
-18 | #[salsa::tracked(specify)]
+27 | #[salsa::tracked(specify)]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `salsa::plumbing::TrackedStructInDb<tracked_fn_DB_>` is not implemented for `MyInterned<'_>`
-  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:8:1
+  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:17:1
    |
- 8 | #[salsa::interned]
+17 | #[salsa::interned]
    | ^^^^^^^^^^^^^^^^^^
 help: the trait `salsa::plumbing::TrackedStructInDb<Db_>` is implemented for `MyTracked<'_>`
-  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:13:1
+  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:22:1
    |
-13 | #[salsa::tracked]
+22 | #[salsa::tracked]
    | ^^^^^^^^^^^^^^^^^
 note: required by a bound in `salsa::function::specify::<impl salsa::plumbing::Bound<'db, salsa::plumbing::function::IngredientImpl<C>, <C as salsa::plumbing::function::Configuration>::DbView>>::specify_and_record`
   --> src/function/specify.rs
@@ -26,20 +26,20 @@ note: required by a bound in `salsa::function::specify::<impl salsa::plumbing::B
    = note: this error originates in the macro `salsa::plumbing::setup_tracked_fn` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `MyInterned<'_>: salsa::plumbing::TrackedStructInDb<tracked_fn_DB_>` is not satisfied
-  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:18:1
+  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:27:1
    |
-18 | #[salsa::tracked(specify)]
+27 | #[salsa::tracked(specify)]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `salsa::plumbing::TrackedStructInDb<tracked_fn_DB_>` is not implemented for `MyInterned<'_>`
-  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:8:1
+  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:17:1
    |
- 8 | #[salsa::interned]
+17 | #[salsa::interned]
    | ^^^^^^^^^^^^^^^^^^
 help: the trait `salsa::plumbing::TrackedStructInDb<Db_>` is implemented for `MyTracked<'_>`
-  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:13:1
+  --> tests/compile-fail/specify-does-not-work-if-the-key-is-a-salsa-interned.rs:22:1
    |
-13 | #[salsa::tracked]
+22 | #[salsa::tracked]
    | ^^^^^^^^^^^^^^^^^
 note: required by a bound in `salsa::function::specify::<impl salsa::plumbing::Bound<'db, salsa::plumbing::function::IngredientImpl<C>, <C as salsa::plumbing::function::Configuration>::DbView>>::specify_made`
   --> src/function/specify.rs

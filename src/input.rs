@@ -173,19 +173,7 @@ impl<C: Configuration> IngredientImpl<C> {
         DatabaseKeyIndex::new(self.ingredient_index, id)
     }
 
-    pub fn new_input<Db: Database>(
-        &self,
-        zalsa: &Zalsa<Db>,
-        zalsa_local: &ZalsaLocal,
-        fields: C::Fields,
-        revisions: C::Revisions,
-        durabilities: C::Durabilities,
-    ) -> C::Struct {
-        self.new_input_slot(zalsa, zalsa_local, fields, revisions, durabilities)
-            .0
-    }
-
-    /// [`Self::new_input`], and the slot it made.
+    /// Makes an input, and gives back the slot it made.
     #[inline(always)]
     pub(crate) fn new_input_slot<'db, Db: Database>(
         &'db self,
@@ -282,21 +270,6 @@ impl<C: Configuration> IngredientImpl<C> {
             .map(|id| FromIdWithDb::from_id(id, zalsa))
     }
 
-    /// Access field of an input.
-    /// Note that this function returns the entire tuple of value fields.
-    /// The caller is responsible for selecting the appropriate element.
-    pub fn field<'db, Db: Database>(
-        &'db self,
-        zalsa: &'db Zalsa<Db>,
-        zalsa_local: &'db ZalsaLocal,
-        id: C::Struct,
-        field_index: usize,
-    ) -> &'db C::Fields {
-        let id = id.as_id();
-        let value = self.data(zalsa, id);
-        Self::read_field(zalsa_local, self.ingredient_index, id, value, field_index)
-    }
-
     /// Finds the slot of `id` and the ingredient it belongs to, for a session to keep.
     #[inline]
     pub fn resolve<'db, Db: Database>(
@@ -310,7 +283,7 @@ impl<C: Configuration> IngredientImpl<C> {
         }
     }
 
-    /// [`Self::field`] for a session that found the slot of `id`.
+    /// Reads a field for a session that found the slot of `id`.
     #[inline(always)]
     pub fn field_in<'db>(
         zalsa_local: &ZalsaLocal,

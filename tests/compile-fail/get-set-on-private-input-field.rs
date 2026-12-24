@@ -15,8 +15,12 @@ impl salsa::Database for TestDb {}
 
 fn main() {
     let mut db = TestDb::default();
-    let input = a::MyInput::new(&mut db, 22);
+    let input = salsa::with_session(&db, |session| {
+        let input = a::MyInput::new_in(session, 22);
+        a::MyInput::field_in(input, session);
+        session.detach(input.key()).to_db(&db)
+    })
+    .unwrap();
 
-    input.field(&db);
     input.set_field(&mut db).to(23);
 }

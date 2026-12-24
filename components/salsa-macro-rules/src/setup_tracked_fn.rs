@@ -99,40 +99,6 @@ macro_rules! setup_tracked_fn {
             $inner:ident,
         ]
     ) => {
-        // Suppress this clippy lint because we sometimes require `'db` where the ordinary Rust rules would not.
-        #[allow(clippy::needless_lifetimes)]
-        $(#[$attr])*
-        $vis fn $fn_name<$db_lt, $DB>(
-            $db: &$db_lt $DB,
-            $($input_id: $input_ty,)*
-        ) -> ::salsa::plumbing::return_mode_ty!(($return_mode, __), $db_lt, $output_ty)
-        where
-            $DB: $($Db)+ + ::salsa::plumbing::StoresJar<$fn_name>,
-        {
-            use ::salsa::plumbing as $zalsa;
-
-            $zalsa::macro_if! { $track_sites =>
-                $zalsa::note_site(::core::panic::Location::caller());
-            }
-
-            $zalsa::attach_query($db, |zalsa, zalsa_local| {
-                let result = $zalsa::macro_if! {
-                    if $needs_interner {
-                        {
-                            let key = $fn_name::intern_ingredient_(zalsa).intern_id(zalsa, zalsa_local, ($($input_id),*));
-                            $fn_name::fn_ingredient_($db, zalsa).fetch($db, zalsa_local, key)
-                        }
-                    } else {
-                        {
-                            $fn_name::fn_ingredient_($db, zalsa).fetch($db, zalsa_local, $zalsa::AsId::as_id(&($($input_id),*)))
-                        }
-                    }
-                };
-
-                $zalsa::return_mode_expression!(($return_mode, __), $output_ty, result,)
-            })
-        }
-
         // The module needs be last in the macro expansion in order to make the tracked
         // function's ident be identified as a function, not a struct, during semantic highlighting.
         // for more details, see https://github.com/salsa-rs/salsa/pull/612.

@@ -452,23 +452,6 @@ where
     /// Intern data to a unique reference.
     ///
     /// If `key` is already interned, returns the existing [`Id`] for the interned data.
-    pub fn intern<'db, Key, Db: Database>(
-        &'db self,
-        zalsa: &'db Zalsa<Db>,
-        zalsa_local: &'db ZalsaLocal,
-        key: Key,
-    ) -> C::Struct<'db>
-    where
-        Key: Hash,
-        C::Fields: HashEqLike<Key>,
-        Key: Lookup<C::Fields>,
-    {
-        FromId::from_id(self.intern_id(zalsa, zalsa_local, key))
-    }
-
-    /// Intern data to a unique reference.
-    ///
-    /// If `key` is already interned, returns the existing [`Id`] for the interned data.
     pub fn intern_id<'db, Key, Db: Database>(
         &'db self,
         zalsa: &'db Zalsa<Db>,

@@ -1,4 +1,3 @@
-
 trait Needs: salsa::Database + salsa::Has<MyInput> {}
 
 #[salsa::db(jars(MyInput))]
@@ -17,7 +16,11 @@ pub struct MyInput {
 
 fn main() {
     let mut db = TestDb::default();
-    let input = MyInput::new(&mut db, 22);
-    input.field(&db);
+    let input = salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, 22);
+        MyInput::field_in(input, session);
+        session.detach(input.key()).to_db(&db)
+    })
+    .unwrap();
     input.set_field(22);
 }

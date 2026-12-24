@@ -22,8 +22,11 @@ struct MyInterned<'db> {
 }
 
 #[salsa::tracked(singleton)]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> u32 {
-    input.field(db)
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    MyInput::field_in(query.slotted(input), query)
 }
 
 #[salsa::accumulator(singleton)]

@@ -1,4 +1,4 @@
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<leak> {}
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> {}
 
 #[salsa::input]
 struct Cell {
@@ -6,11 +6,13 @@ struct Cell {
 }
 
 #[salsa::tracked(returns(copy))]
-fn double(db: &impl Needs, cell: Cell) -> u32 {
-    *cell.value(db) * 2
+fn double<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    *Cell::value_in(query.slotted(cell), query) * 2
 }
 
-#[salsa::tracked]
 fn leak(db: &impl Needs, cell: Cell) {
     // What the query read is held for the length of the query, and is not given back with it: the
     // reading is of this query, and what is kept out of it would be used by one that did not read it.

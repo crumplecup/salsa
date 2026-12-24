@@ -1,0 +1,48 @@
+error: #[salsa::tracked] must also be applied to the impl block for tracked methods
+  --> tests/compile-fail/tracked_method_not_query_form.rs:12:22
+   |
+12 |     fn with_receiver(self, db: &impl salsa::Database) {}
+   |                      ^^^^
+
+error: struct is not supported in `trait`s or `impl`s
+  --> tests/compile-fail/tracked_method_not_query_form.rs:14:5
+   |
+14 |     #[salsa::tracked]
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = help: consider moving the struct out to a nearby module scope
+   = note: this error originates in the macro `salsa::plumbing::setup_tracked_fn` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: tracked functions must have at least a database argument
+  --> tests/compile-fail/tracked_method_not_query_form.rs:18:8
+   |
+18 |     fn no_args() {}
+   |        ^^^^^^^
+
+error: a tracked method takes the `Query` that proves the running query as its first argument: `fn name(query: &Query<..>, ..)`
+  --> tests/compile-fail/tracked_method_not_query_form.rs:12:5
+   |
+12 |     fn with_receiver(self, db: &impl salsa::Database) {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `const` items in this context need a name
+  --> tests/compile-fail/tracked_method_not_query_form.rs:14:5
+   |
+14 |     #[salsa::tracked]
+   |     ^^^^^^^^^^^^^^^^^ `_` is not a valid name for this `const` item
+   |
+   = note: this error originates in the macro `salsa::plumbing::setup_tracked_fn` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: unused variable: `db`
+  --> tests/compile-fail/tracked_method_not_query_form.rs:12:28
+   |
+12 |     fn with_receiver(self, db: &impl salsa::Database) {}
+   |                            ^^ help: if this is intentional, prefix it with an underscore: `_db`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `db`
+  --> tests/compile-fail/tracked_method_not_query_form.rs:15:22
+   |
+15 |     fn with_database(db: &impl salsa::Database) {}
+   |                      ^^ help: if this is intentional, prefix it with an underscore: `_db`

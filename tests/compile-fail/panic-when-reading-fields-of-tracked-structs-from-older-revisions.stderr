@@ -1,9 +1,13 @@
 error[E0502]: cannot borrow `db` as mutable because it is also borrowed as immutable
-  --> tests/compile-fail/panic-when-reading-fields-of-tracked-structs-from-older-revisions.rs:37:21
+  --> tests/compile-fail/panic-when-reading-fields-of-tracked-structs-from-older-revisions.rs:44:21
    |
-36 |     let tracked = tracked_fn(&db, input).to_db(&db);
-   |                                                --- immutable borrow occurs here
-37 |     input.set_field(&mut db).to(24);
+40 |     let tracked = salsa::with_session(&db, |session| {
+   |                                            --------- immutable borrow occurs here
+41 |         tracked_fn::in_session(session, session.adopt(input).unwrap()).to_db(&db)
+   |                                                                               -- first borrow occurs due to use of `db` in closure
+...
+44 |     input.set_field(&mut db).to(24);
    |                     ^^^^^^^ mutable borrow occurs here
-38 |     tracked.field(&db); // tracked comes from prior revision
-   |     ------- immutable borrow later used here
+...
+47 |         MyTracked::field_in(session.slotted(session.adopt(tracked).unwrap()), session)
+   |                                                           ------- immutable borrow later captured here by closure

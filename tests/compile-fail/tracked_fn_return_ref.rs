@@ -13,27 +13,20 @@ struct ContainsRef<'db> {
 }
 
 #[salsa::tracked]
-fn tracked_fn_return_ref<'db>(db: &'db impl Needs, input: MyInput) -> &'db str {
-    input.text(db)
+fn tracked_fn_return_ref<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> &'db str {
+    MyInput::text_in(query.slotted(input), query)
 }
 
 #[salsa::tracked]
-fn tracked_fn_return_struct_containing_ref<'db>(
-    db: &'db impl Needs,
-    input: MyInput,
+fn tracked_fn_return_struct_containing_ref<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
 ) -> ContainsRef<'db> {
     ContainsRef {
-        text: input.text(db),
-    }
-}
-
-#[salsa::tracked]
-fn tracked_fn_return_struct_containing_ref_elided_explicit<'db>(
-    db: &'db impl Needs,
-    input: MyInput,
-) -> ContainsRef<'_> {
-    ContainsRef {
-        text: input.text(db),
+        text: MyInput::text_in(query.slotted(input), query),
     }
 }
 

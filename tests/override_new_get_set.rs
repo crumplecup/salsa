@@ -13,10 +13,12 @@ trait Needs:
     + salsa::Has<MyInput>
     + salsa::Has<MyInterned<'static>>
     + salsa::Has<MyTracked<'static>>
+    + salsa::Has<tracked_text>
+    + salsa::Identity<Is = TestDb>
 {
 }
 
-#[salsa::db(jars(MyInput, MyInterned<'static>, MyTracked<'static>))]
+#[salsa::db(jars(MyInput, MyInterned<'static>, MyTracked<'static>, tracked_text))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -37,35 +39,11 @@ struct MyInput {
     field: String,
 }
 
-impl MyInput {
-    pub fn new(db: &mut impl Needs, s: impl Display) -> MyInput {
-        MyInput::from_string(db, s.to_string())
-    }
-
-    pub fn field(self, db: &impl Needs) -> String {
-        self.text(db).clone()
-    }
-
-    pub fn set_field(self, db: &mut impl Needs, id: String) {
-        self.set_text(db).to(id);
-    }
-}
-
 #[salsa::interned(constructor = from_string)]
 struct MyInterned<'db> {
     #[get(text)]
     #[returns(ref)]
     field: String,
-}
-
-impl<'db> MyInterned<'db> {
-    pub fn new(db: &'db impl Needs, s: impl Display) -> MyInterned<'db> {
-        MyInterned::from_string(db, s.to_string())
-    }
-
-    pub fn field(self, db: &'db impl Needs) -> &str {
-        &self.text(db)
-    }
 }
 
 #[salsa::tracked(constructor = from_string)]
@@ -74,17 +52,38 @@ struct MyTracked<'db> {
     field: String,
 }
 
-impl<'db> MyTracked<'db> {
-    pub fn new(db: &'db impl Needs, s: impl Display) -> MyTracked<'db> {
-        MyTracked::from_string(db, s.to_string())
-    }
-
-    pub fn field(self, db: &'db impl Needs) -> String {
-        self.text(db).clone()
-    }
+#[salsa::tracked(returns(copy))]
+fn tracked_text<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    _input: salsa::Branded<'db, 'b, MyInput>,
+) -> usize {
+    let made = MyTracked::from_string_in(query, "tracked".to_string());
+    MyTracked::text_in(made.slotted(), query).len()
 }
 
+/// The names that the attributes give are the names of the session forms, which are named after them.
 #[test]
 fn execute() {
-    TestDb::default();
+    let mut db = TestDb::default();
+    let input = salsa::with_session(&db, |session| {
+        let input = MyInput::from_string_in(session, "input".to_string());
+        assert_eq!(MyInput::text_in(input, session), "input");
+
+        let interned = MyInterned::from_string_in(session, "interned".to_string());
+        assert_eq!(MyInterned::text_in(interned, session), "interned");
+
+        assert_eq!(
+            tracked_text::in_session(session, input.key()),
+            "tracked".len()
+        );
+
+        session.detach(input.key()).to_db(&db)
+    })
+    .unwrap();
+    input.set_text(&mut db).to("changed".to_string());
+    salsa::with_session(&db, |session| {
+        let input = session.slotted(session.adopt(input).unwrap());
+        assert_eq!(MyInput::text_in(input, session), "changed");
+    })
+    .unwrap();
 }

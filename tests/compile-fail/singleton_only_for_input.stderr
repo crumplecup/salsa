@@ -17,7 +17,7 @@ error: `singleton` option not allowed here
    |                  ^^^^^^^^^
 
 error: `singleton` option not allowed here
-  --> tests/compile-fail/singleton_only_for_input.rs:29:22
+  --> tests/compile-fail/singleton_only_for_input.rs:32:22
    |
-29 | #[salsa::accumulator(singleton)]
+32 | #[salsa::accumulator(singleton)]
    |                      ^^^^^^^^^

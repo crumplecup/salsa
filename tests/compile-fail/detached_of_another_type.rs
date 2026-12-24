@@ -22,9 +22,8 @@ struct Other {
 
 fn main() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 1);
     let kept = salsa::with_session(&db, |session| {
-        session.detach(session.adopt(cell).unwrap())
+        session.detach(Cell::new_in(session, 1).key())
     })
     .unwrap();
     salsa::with_session(&db, |session| {

@@ -1,29 +1,29 @@
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/movement_cross_movement.rs:31:13
+  --> tests/compile-fail/movement_cross_movement.rs:37:13
    |
-27 |       salsa::with_movement(&a, |movement_a| {
+33 |       salsa::with_movement(&a, |movement_a| {
    |                                 ----------
    |                                 |
    |                                 `movement_a` is only valid in the closure body
    |                                 has type `&Movement<'_, '1, TestDb>`
 ...
-31 | /             movement_b
-32 | |                 .player(&b, |session| {
-33 | |                     double::in_session(session, cell);
-34 | |                 })
+37 | /             movement_b
+38 | |                 .player(&b, |session| {
+39 | |                     double::in_session(session, cell);
+40 | |                 })
    | |                  ^
    | |                  |
    | |__________________`movement_a` escapes the closure body here
    |                    argument requires that `'1` must outlive `'static`
 
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/movement_cross_movement.rs:33:21
+  --> tests/compile-fail/movement_cross_movement.rs:39:21
    |
-28 |         let cell = movement_a.adopt(cell).unwrap();
+34 |         let cell = movement_a.adopt(cell).unwrap();
    |             ---- `cell` declared here, outside of the closure body
-29 |         // A key that one movement admitted is not accepted by the players of another.
-30 |         salsa::with_movement(&b, |movement_b| {
+35 |         // A key that one movement admitted is not accepted by the players of another.
+36 |         salsa::with_movement(&b, |movement_b| {
    |                                   ---------- `movement_b` is only valid in the closure body
 ...
-33 |                     double::in_session(session, cell);
+39 |                     double::in_session(session, cell);
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `movement_b` escapes the closure body here

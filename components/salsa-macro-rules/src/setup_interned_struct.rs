@@ -333,19 +333,7 @@ macro_rules! setup_interned_struct {
 
 
             impl<$db_lt> $Struct< $($db_lt_arg)? >  {
-                pub fn $new_fn<$Db, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(db: &$db_lt $Db,  $($field_id: $indexed_ty),*) -> Self
-                where
-                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
-                    $(
-                        $field_ty: $zalsa::HashEqLike<$indexed_ty>,
-                    )*
-                {
-                    let (zalsa, zalsa_local) = db.zalsas();
-                    $Configuration::ingredient(zalsa).intern(zalsa, zalsa_local,
-                        StructKey::<$db_lt>($($field_id,)* ::std::marker::PhantomData::default()))
-                }
-
-                /// [`Self::new`] in a session: what is interned is of the session's storage, which its type
+                /// Interns the value in a session: what is interned is of the session's storage, which its type
                 /// says, so it is not adopted before it is read.
                 #[allow(non_snake_case)]
                 pub fn $new_fn_in<'b, $Db, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
@@ -376,22 +364,6 @@ macro_rules! setup_interned_struct {
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     {
                         let fields = slot.resolved().fields();
-                        $zalsa::return_mode_expression!(
-                            $field_option,
-                            $field_ty,
-                            &fields.$field_index,
-                        )
-                    }
-                )*
-
-                $(
-                    $(#[$field_attr])*
-                    $field_getter_vis fn $field_getter_id<$Db>(self, db: &'db $Db) -> $zalsa::return_mode_ty!($field_option, 'db, $field_ty)
-                    where
-                        $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
-                    {
-                        let zalsa = db.zalsa();
-                        let fields = $Configuration::ingredient(zalsa).fields(zalsa, self);
                         $zalsa::return_mode_expression!(
                             $field_option,
                             $field_ty,

@@ -99,43 +99,6 @@ impl syn::visit_mut::VisitMut for ChangeLt {
     }
 }
 
-/// Returns `true` if `ty` mentions an elided lifetime (`'_`) that would be
-/// rewritten by [`ChangeLt::elided_to`], i.e. one that is not bound by a
-/// higher-ranked `for<..>` binder.
-pub(crate) fn uses_elided_lifetime(ty: &syn::Type) -> bool {
-    finds_lifetime(ty, "_")
-}
-
-fn finds_lifetime(ty: &syn::Type, lifetime: &str) -> bool {
-    let mut finder = LifetimeFinder {
-        lifetime,
-        found: false,
-    };
-    finder.visit_type(ty);
-    finder.found
-}
-
-struct LifetimeFinder<'a> {
-    lifetime: &'a str,
-    found: bool,
-}
-
-impl<'ast> syn::visit::Visit<'ast> for LifetimeFinder<'_> {
-    fn visit_lifetime(&mut self, i: &'ast syn::Lifetime) {
-        if i.ident == self.lifetime {
-            self.found = true;
-        }
-    }
-
-    fn visit_type_fn_ptr(&mut self, _: &'ast syn::TypeFnPtr) {}
-
-    fn visit_trait_bound(&mut self, i: &'ast syn::TraitBound) {
-        if i.lifetimes.is_none() {
-            syn::visit::visit_trait_bound(self, i);
-        }
-    }
-}
-
 pub(crate) struct ChangeSelfPath<'a> {
     self_ty: &'a syn::Type,
     trait_: Option<(&'a syn::Path, &'a HashSet<syn::Ident>)>,
