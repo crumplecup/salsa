@@ -503,7 +503,7 @@ where
         ) else {
             return;
         };
-        if this.get_memo_from_table_for(zalsa, id.erase()).is_none() {
+        if slot.get().is_none() {
             Self::matching_variant::<true>(bound, db, &claim, None, &slot);
         }
     }
@@ -909,14 +909,12 @@ where
                 // This is our first time around the loop; a provisional value must have been
                 // inserted into the memo table when the cycle was hit, so let's pull our
                 // initial provisional value from there.
-                let memo = this
-                    .get_memo_from_table_for(zalsa, id.erase())
-                    .unwrap_or_else(|| {
-                        unreachable!(
-                            "{database_key_index:#?} is a cycle head, \
+                let memo = this.get_memo_from_table_for(zalsa, tag).unwrap_or_else(|| {
+                    unreachable!(
+                        "{database_key_index:#?} is a cycle head, \
                                         but no provisional memo found"
-                        )
-                    });
+                    )
+                });
 
                 debug_assert!(memo.header.may_be_provisional());
                 memo

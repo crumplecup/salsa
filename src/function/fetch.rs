@@ -425,14 +425,11 @@ where
         // check if there's a provisional value for this query
         // Note we don't `validate_may_be_provisional` the memo here as we want to reuse an
         // existing provisional memo if it exists
-        let last_provisional_memo =
-            this.get_memo_from_table_for(zalsa, id.erase())
-                .filter(|memo| {
-                    memo.header.verified_at.load() == zalsa.current_revision()
-                        && memo.header.may_be_provisional()
-                        && memo.header.revisions.iteration().cancellation_count()
-                            == cancellation_count
-                });
+        let last_provisional_memo = this.get_memo_from_table_for(zalsa, id).filter(|memo| {
+            memo.header.verified_at.load() == zalsa.current_revision()
+                && memo.header.may_be_provisional()
+                && memo.header.revisions.iteration().cancellation_count() == cancellation_count
+        });
         if let Some(memo) = last_provisional_memo {
             let revisions = &memo.header.revisions;
             // Don't replace a poisoned memo from this execution with a new initial value.

@@ -793,8 +793,8 @@ where
     }
 
     /// Returns the database key index for a tracked struct with the given id.
-    pub fn database_key_index(&self, id: Id) -> DatabaseKeyIndex {
-        DatabaseKeyIndex::new(self.ingredient_index, id)
+    pub fn database_key_index<K>(&self, id: Id<K>) -> DatabaseKeyIndex {
+        DatabaseKeyIndex::new(self.ingredient_index, id.erase())
     }
 
     /// Makes the struct. `zalsa` is the storage of `self`, which `Bound` says, so nothing is checked: [`WriteSlot`] and

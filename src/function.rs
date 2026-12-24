@@ -783,9 +783,19 @@ impl<C: Inputs> IngredientImpl<C> {
     pub(crate) fn memo_of<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
+        tag: Id<C::StructShape>,
+    ) -> Option<&'db Memo<C>> {
+        self.get_memo_from_table_for(zalsa, tag)
+    }
+
+    /// [`Self::memo_of`] for a key read back as a number.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn memo_of_erased<'db>(
+        &'db self,
+        zalsa: &'db Zalsa<C::DbView>,
         input: Id,
     ) -> Option<&'db Memo<C>> {
-        self.memo_slot(zalsa, input).ok()?.get()
+        self.get_memo_for_erased(zalsa, input)
     }
 
     /// As [`Self::memo_of`], while `inspection` excludes writes to this ingredient's storage.
@@ -895,7 +905,6 @@ where
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) -> bool {
-        let id = id.erase();
         self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);
         true
     }
@@ -928,7 +937,7 @@ where
         // Up to date first: verified, or run. Not fetched as a reader would fetch it: the one comparing holds its claim, and a fetch that runs a query which reads it
         // back is a cycle. A slot that is still empty has nothing to run from and is taken as changed.
         Self::maybe_changed_after(bound, view, input, zalsa.current_revision());
-        let memo = self.get_memo_from_table_for(zalsa, input)?;
+        let memo = self.get_memo_from_table_for(zalsa, typed)?;
         // What could not be brought up to date (a capture runs nothing) holds no value to tell of.
         if !memo.header.is_verified_at(zalsa.current_revision()) {
             return None;
@@ -976,7 +985,6 @@ where
         zalsa: &'db Zalsa<C::DbView>,
         input: Id<Self::Key>,
     ) -> Option<ErasedMemo<'db, C::DbView>> {
-        let input = input.erase();
         self.memo_of(zalsa, input).map(ErasedMemo::of)
     }
 
@@ -990,10 +998,8 @@ where
         db: &'db C::DbView,
         key_index: Id<Self::Key>,
     ) -> Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>> {
-        let key_index = key_index.erase();
         let view = db;
         let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
-        let key_index = C::tag_if_of(crate::zalsa::ZalsaDatabase::zalsa(db), key_index)?;
         Some(
             &Self::refresh_accumulated_memo(Bound::of_own(db, self), view, zalsa_local, key_index)
                 .header
@@ -1205,7 +1211,6 @@ where
         zalsa: &'db Zalsa<C::DbView>,
         input: Id<Self::Key>,
     ) -> Option<ProvisionalStatus<'db>> {
-        let input = input.erase();
         let memo = self.get_memo_from_table_for(zalsa, input)?;
 
         if !memo.holds_value() && memo.header.may_be_provisional() {
@@ -1252,15 +1257,7 @@ where
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<C::DbView>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        let key_index = key_index.erase();
         let view = db;
-        let Some(key_index) = C::tag_if_of(crate::zalsa::ZalsaDatabase::zalsa(db), key_index)
-        else {
-            return (
-                None,
-                crate::accumulator::accumulated_map::InputAccumulatedValues::Empty,
-            );
-        };
         Bound::of_own(db, self).accumulated_map(view, key_index)
     }
 
@@ -1273,14 +1270,6 @@ where
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<C::DbView>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        let key_index = key_index.erase();
-        let Some(key_index) = C::tag_if_of(crate::zalsa::ZalsaDatabase::zalsa(db), key_index)
-        else {
-            return (
-                None,
-                crate::accumulator::accumulated_map::InputAccumulatedValues::Empty,
-            );
-        };
         Bound::of_own(db, self).accumulated_map(db, key_index)
     }
 
@@ -1397,7 +1386,7 @@ where
                     return true;
                 }
                 return self.struct_entries(zalsa).any(|entry| {
-                    self.get_memo_from_table_for(zalsa, entry.key_index())
+                    self.get_memo_for_erased(zalsa, entry.key_index())
                         .is_some_and(|memo| {
                             self.should_serialize_contributions(zalsa, entry.key_index(), memo)
                         })
@@ -1420,7 +1409,7 @@ where
 
         // We only serialize the query if there are any memos associated with it.
         for entry in self.struct_entries(zalsa) {
-            let memo = self.get_memo_from_table_for(zalsa, entry.key_index());
+            let memo = self.get_memo_for_erased(zalsa, entry.key_index());
 
             if memo.is_some_and(|memo| memo.should_serialize()) {
                 return true;
@@ -1574,7 +1563,7 @@ where
     fn flatten_cycle_head(
         &self,
         zalsa: &Zalsa<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) {
@@ -1641,7 +1630,7 @@ where
         if C::PERSIST {
             return None;
         }
-        let memo = self.get_memo_from_table_for(zalsa, input)?;
+        let memo = self.get_memo_for_erased(zalsa, input)?;
         match memo.header.origin() {
             crate::zalsa_local::QueryOriginRef::Derived(edges) => Some(edges.iter().collect()),
             _ => None,
@@ -1752,7 +1741,7 @@ where
         let started = std::time::Instant::now();
         let (mut memos, mut current, mut unchanged, mut changed) = (0u64, 0u64, 0u64, 0u64);
         for entry in self.struct_entries(zalsa) {
-            let Some(memo) = self.get_memo_from_table_for(zalsa, entry.key_index()) else {
+            let Some(memo) = self.get_memo_for_erased(zalsa, entry.key_index()) else {
                 continue;
             };
             let verified_at = memo.header.verified_at.load();
@@ -1813,7 +1802,7 @@ where
         let current = zalsa.current_revision();
         for entry in self.struct_entries(zalsa) {
             if self
-                .get_memo_from_table_for(zalsa, entry.key_index())
+                .get_memo_for_erased(zalsa, entry.key_index())
                 .is_some_and(|memo| memo.should_serialize() && !memo.header.is_verified_at(current))
             {
                 into.push(self.database_key_index(entry.key_index()));
@@ -1831,7 +1820,7 @@ where
         {
             return;
         }
-        let Some(memo) = self.get_memo_from_table_for(zalsa, input) else {
+        let Some(memo) = self.get_memo_for_erased(zalsa, input) else {
             return;
         };
         let verified_at = memo.header.verified_at.load();
@@ -1848,7 +1837,7 @@ where
         }
         let current = zalsa.current_revision();
         for entry in self.struct_entries(zalsa) {
-            let memo = self.get_memo_from_table_for(zalsa, entry.key_index());
+            let memo = self.get_memo_for_erased(zalsa, entry.key_index());
             if let Some(memo) = memo
                 && memo.should_serialize()
                 && !memo.header.is_verified_at(current)
@@ -2116,7 +2105,7 @@ mod persistence {
             // The memos that are saved, as the key each is saved under.
             let memo_of = |entry: &crate::key::DatabaseKeyIndex| {
                 ingredient
-                    .get_memo_from_table_for(zalsa, entry.key_index())
+                    .get_memo_for_erased(zalsa, entry.key_index())
                     .filter(|memo| {
                         if C::PERSIST {
                             memo.should_serialize()

@@ -116,7 +116,7 @@ where
 
         // Re-read the memo after claiming the query so that no concurrent execution or
         // specification can replace it while we decide whether to keep or overwrite it.
-        let old_memo = ingredient.get_memo_from_table_for(zalsa, key.erase());
+        let old_memo = ingredient.get_memo_from_table_for(zalsa, key);
 
         if let Some(old_memo) = old_memo
             && old_memo.header.verified_at.load() == revision

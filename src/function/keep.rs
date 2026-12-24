@@ -406,7 +406,7 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
     }
 
     fn memo<'z>(&'z self, zalsa: &'z Zalsa<C::DbView>, id: Id) -> Option<&'z Self::Memo> {
-        let memo = self.get_memo_from_table_for(zalsa, id)?;
+        let memo = self.get_memo_for_erased(zalsa, id)?;
         Some(memo)
     }
 }

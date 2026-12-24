@@ -176,8 +176,8 @@ impl<C: Configuration> IngredientImpl<C> {
         self.pages.get(id)
     }
 
-    pub fn database_key_index(&self, id: Id) -> DatabaseKeyIndex {
-        DatabaseKeyIndex::new(self.ingredient_index, id)
+    pub fn database_key_index<K>(&self, id: Id<K>) -> DatabaseKeyIndex {
+        DatabaseKeyIndex::new(self.ingredient_index, id.erase())
     }
 
     /// Makes an input, and gives back the slot it made.

@@ -492,7 +492,7 @@ impl<'db, Db: Database> MemoReader<'db, Db> {
                 if !zalsa.ingredient_at(input).prepare_memo_key(id) {
                     return None;
                 }
-                ingredient.memo_of(zalsa, id)
+                ingredient.memo_of_erased(zalsa, id)
             }
         }
     }

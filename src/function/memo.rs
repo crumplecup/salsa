@@ -70,6 +70,16 @@ impl<C: super::Inputs> IngredientImpl<C> {
     pub(super) fn get_memo_from_table_for<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
+        tag: Id<C::StructShape>,
+    ) -> Option<&'db Memo<C>> {
+        self.memo_slot_at(zalsa, tag).ok()?.get()
+    }
+
+    /// [`Self::get_memo_from_table_for`] for a key that was read back as a number (a dependency, an output, an entry of a map),
+    /// whose struct is told here to be one this query is of.
+    pub(super) fn get_memo_for_erased<'db>(
+        &'db self,
+        zalsa: &'db Zalsa<C::DbView>,
         id: Id,
     ) -> Option<&'db Memo<C>> {
         self.memo_slot(zalsa, id).ok()?.get()

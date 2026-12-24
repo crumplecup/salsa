@@ -735,8 +735,8 @@ where
 
     /// Returns the database key index for an interned value with the given id.
     #[inline]
-    pub fn database_key_index(&self, id: Id) -> DatabaseKeyIndex {
-        DatabaseKeyIndex::new(self.ingredient_index, id)
+    pub fn database_key_index<K>(&self, id: Id<K>) -> DatabaseKeyIndex {
+        DatabaseKeyIndex::new(self.ingredient_index, id.erase())
     }
 
     /// Lookup the data for an interned value from the tag of its slot.
@@ -1303,7 +1303,6 @@ where
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) -> bool {
-        let id = id.erase();
         self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);
         true
     }
@@ -1491,7 +1490,7 @@ where
     fn flatten_cycle_head<Db: Database>(
         &self,
         _zalsa: &Zalsa<Db>,
-        id: Id,
+        id: Id<crate::table::column::One<Value<C>>>,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) {

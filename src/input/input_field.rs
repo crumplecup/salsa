@@ -52,8 +52,8 @@ where
         >>::jar(zalsa))
     }
 
-    fn database_key_index(&self, id: Id) -> DatabaseKeyIndex {
-        DatabaseKeyIndex::new(self.index, id)
+    fn database_key_index<K>(&self, id: Id<K>) -> DatabaseKeyIndex {
+        DatabaseKeyIndex::new(self.index, id.erase())
     }
 }
 
@@ -101,7 +101,6 @@ where
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) -> bool {
-        let id = id.erase();
         self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);
         true
     }
@@ -209,7 +208,7 @@ where
     fn flatten_cycle_head<Db: Database>(
         &self,
         _zalsa: &Zalsa<Db>,
-        id: Id,
+        id: Id<crate::table::column::One<super::Value<C>>>,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<crate::DatabaseKeyIndex>,
     ) {
