@@ -85,6 +85,10 @@ pub trait SlotStruct: SalsaStructInDb + crate::id::AsId {
 pub trait ResolveIn<Db: Database>: SlotStruct + InDb<Db> {
     /// Finds the slot of `id`, which panics as a read of the struct would if it is not one.
     fn resolve(zalsa: &Zalsa<Db>, id: Id) -> Self::Resolved<'_>;
+
+    /// Finds the slot of `id`, or nothing if `id` names no slot of this kind in the storage (it is of another database) or the slot is
+    /// not there to be read: the way to a slot for an id that nothing has proved.
+    fn resolve_if_of(zalsa: &Zalsa<Db>, id: Id) -> Option<Self::Resolved<'_>>;
 }
 
 /// A salsa struct of a database that has everything the struct is: for a struct, its jar, and for a supertype, the jars of all of its

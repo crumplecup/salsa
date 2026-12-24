@@ -677,7 +677,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
         let id = key.as_id();
         Ok(Slotted {
             key: self.adopt(key)?,
-            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, id),
+            resolved: <S as ResolveIn<Db>>::resolve_if_of(self.zalsa, id).ok_or(UnknownStruct)?,
         })
     }
 
@@ -992,7 +992,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         let id = key.as_id();
         Ok(Slotted {
             key: self.adopt(key)?,
-            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, id),
+            resolved: <S as ResolveIn<Db>>::resolve_if_of(self.zalsa, id).ok_or(UnknownStruct)?,
         })
     }
 

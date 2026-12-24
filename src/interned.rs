@@ -784,6 +784,18 @@ where
         Some(guard)
     }
 
+    /// [`Self::resolve`] for an id that nothing has proved: nothing if it is no slot of this ingredient.
+    #[inline]
+    pub fn resolve_if_of<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        id: Id,
+    ) -> Option<Resolved<'z, C>> {
+        let value = self.pages.get(id)?;
+        value.assert_validated(zalsa.current_revision());
+        Some(Resolved::retained(value))
+    }
+
     /// Finds the slot of `id`, which is validated in the current revision, for what reads its fields.
     #[inline]
     pub fn resolve<'z, Db: Database>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Resolved<'z, C> {

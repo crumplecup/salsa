@@ -283,6 +283,20 @@ impl<C: Configuration> IngredientImpl<C> {
         }
     }
 
+    /// [`Self::resolve`] for an id that nothing has proved: nothing if it is no slot of this ingredient.
+    #[inline]
+    pub fn resolve_if_of<'db, Db: Database>(
+        &'db self,
+        zalsa: &'db Zalsa<Db>,
+        id: Id,
+    ) -> Option<Resolved<'db, C>> {
+        let _ = zalsa;
+        Some(Resolved {
+            ingredient: self.ingredient_index,
+            value: self.pages.get(id)?,
+        })
+    }
+
     /// Reads a field for a session that found the slot of `id`.
     #[inline(always)]
     pub fn field_in<'db>(

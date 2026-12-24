@@ -300,6 +300,11 @@ macro_rules! setup_tracked_struct {
                 fn resolve(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> Self::Resolved<'_> {
                     $Configuration::ingredient_(zalsa).resolve(zalsa, id)
                 }
+
+                #[inline]
+                fn resolve_if_of(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Option<Self::Resolved<'_>> {
+                    $Configuration::ingredient_(zalsa).resolve_if_of(zalsa, id)
+                }
             }
 
             impl<$Db> $zalsa::InDb<$Db> for $Struct<'_>

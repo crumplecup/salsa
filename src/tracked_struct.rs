@@ -1240,6 +1240,18 @@ where
         Resolved(self.read_slot(zalsa, id))
     }
 
+    /// [`Self::resolve`] for an id that nothing has proved: nothing if it is no slot of this ingredient, or the struct is gone.
+    #[inline]
+    pub fn resolve_if_of<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        id: Id,
+    ) -> Option<Resolved<'z, C>> {
+        self.pages.get(id)?;
+        let slot = ReadSlot::<C>::new(self, zalsa, id)?;
+        (!slot.is_dormant()).then_some(Resolved(slot))
+    }
+
     /// [`Self::untracked_field`] for a session that read-locked the slot.
     #[inline(always)]
     pub fn untracked_field_in<'db>(resolved: Resolved<'db, C>) -> &'db C::Fields {
