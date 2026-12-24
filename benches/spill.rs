@@ -15,7 +15,10 @@ use std::sync::{Arc, Mutex};
 
 use salsa::{Database, SpillKey, SpillStore};
 
-trait Needs: salsa::Database + salsa::Has<Item> + salsa::Has<described> {}
+trait Needs:
+    salsa::Database + salsa::Identity<Is = TestDb> + salsa::Has<Item> + salsa::Has<described>
+{
+}
 
 #[salsa::db(jars(Item, described), spill(Arc<MemoryStore>))]
 #[derive(Default, Clone)]
@@ -126,9 +129,12 @@ static DESCRIBED: AtomicUsize = AtomicUsize::new(0);
 /// A value large enough that encoding and decoding it is a measurable part of
 /// spilling and reading back.
 #[salsa::tracked(returns(ref), persist)]
-fn described(db: &impl Needs, item: Item) -> String {
+fn described<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    item: salsa::Branded<'db, 'b, Item>,
+) -> String {
     DESCRIBED.fetch_add(1, Ordering::Relaxed);
-    format!("{:>32}", item.value(db))
+    format!("{:>32}", Item::value_in(query.slotted(item), query))
 }
 
 /// Keeps spilled values in memory, so benchmarks measure Salsa rather than I/O.
@@ -149,14 +155,28 @@ impl SpillStore for MemoryStore {
 
 fn computed(keys: usize) -> (TestDb, Vec<Item>) {
     let db = TestDb::default();
-    let items: Vec<_> = (0..keys).map(|value| Item::new(&db, value)).collect();
+    let items: Vec<_> = salsa::with_session(&db, |session| {
+        (0..keys)
+            .map(|value| {
+                session
+                    .detach(Item::new_in(session, value).key())
+                    .to_db(&db)
+            })
+            .collect()
+    })
+    .unwrap();
     read_all(&db, &items);
     (db, items)
 }
 
-fn read_all(db: &impl Needs, items: &[Item]) -> usize {
-    items
-        .iter()
-        .map(|&item| described(db, black_box(item)).len())
-        .sum()
+fn read_all(db: &TestDb, items: &[Item]) -> usize {
+    salsa::with_session(db, |session| {
+        items
+            .iter()
+            .map(|&item| {
+                described::in_session(session, session.adopt(black_box(item)).unwrap()).len()
+            })
+            .sum()
+    })
+    .unwrap()
 }

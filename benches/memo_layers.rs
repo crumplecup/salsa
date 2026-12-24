@@ -20,7 +20,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use salsa::{MemoLayer, Setter};
 
 trait Needs:
-    salsa::Database + salsa::Has<Setting> + salsa::Has<Item> + salsa::Has<scaled> + salsa::Has<report>
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Setting>
+    + salsa::Has<Item>
+    + salsa::Has<scaled>
+    + salsa::Has<report>
 {
 }
 
@@ -125,8 +130,12 @@ struct Item {
 }
 
 #[salsa::tracked(returns(copy))]
-fn scaled(db: &impl Needs, item: Item) -> usize {
-    item.value(db) * Setting::get(db).value(db)
+fn scaled<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    item: salsa::Branded<'db, 'b, Item>,
+) -> usize {
+    Item::value_in(query.slotted(item), query)
+        * Setting::value_in(Setting::get_in(query).unwrap(), query)
 }
 
 /// How many times `report` ran, so benchmarks can assert what they reuse.
@@ -134,9 +143,12 @@ static REPORTED: AtomicUsize = AtomicUsize::new(0);
 
 /// The expensive work downstream of the setting, which a layer spares.
 #[salsa::tracked(returns(ref))]
-fn report(db: &impl Needs, item: Item) -> String {
+fn report<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    item: salsa::Branded<'db, 'b, Item>,
+) -> String {
     REPORTED.fetch_add(1, Ordering::Relaxed);
-    render(scaled(db, item))
+    render(*scaled::in_query(query, item))
 }
 
 fn render(scaled: usize) -> String {
@@ -145,18 +157,33 @@ fn render(scaled: usize) -> String {
 
 fn computed(keys: usize) -> (TestDb, Setting, Vec<Item>) {
     let db = TestDb::default();
-    let setting = Setting::new(&db, BASE);
-    // Start at one: an item scaled to zero by either setting would be reused anyway.
-    let items: Vec<_> = (1..=keys).map(|value| Item::new(&db, value)).collect();
+    let (setting, items) = salsa::with_session(&db, |session| {
+        let setting = session
+            .detach(Setting::new_in(session, BASE).key())
+            .to_db(&db);
+        // Start at one: an item scaled to zero by either setting would be reused anyway.
+        let items: Vec<_> = (1..=keys)
+            .map(|value| {
+                session
+                    .detach(Item::new_in(session, value).key())
+                    .to_db(&db)
+            })
+            .collect();
+        (setting, items)
+    })
+    .unwrap();
     assert_eq!(read_all(&db, &items), expected(keys, BASE));
     (db, setting, items)
 }
 
-fn read_all(db: &impl Needs, items: &[Item]) -> usize {
-    items
-        .iter()
-        .map(|&item| report(db, black_box(item)).len())
-        .sum()
+fn read_all(db: &TestDb, items: &[Item]) -> usize {
+    salsa::with_session(db, |session| {
+        items
+            .iter()
+            .map(|&item| report::in_session(session, session.adopt(black_box(item)).unwrap()).len())
+            .sum()
+    })
+    .unwrap()
 }
 
 fn expected(keys: usize, setting: usize) -> usize {
