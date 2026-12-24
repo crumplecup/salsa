@@ -21,8 +21,7 @@
 //!
 //! The snapshot is bytes in memory: reading a file is not measured.
 //!
-//! It uses only what upstream salsa has too (`as_serialize` and `deserialize`), so the same file runs
-//! against it: copy it there to compare what the fork does with what it forked from.
+//! It uses the session forms, which upstream salsa does not have, so it measures this fork only.
 //!
 //! A query costs `work` steps of arithmetic, each about a nanosecond. The number of times queries ran is
 //! asserted, so that what a benchmark reuses is checked, not assumed.
@@ -38,6 +37,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Cell>
     + salsa::Has<Row>
     + salsa::Has<Sheet>
@@ -273,21 +273,27 @@ struct Settings {
 static RENDERED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn render(db: &impl Needs, cell: Cell) -> usize {
+fn render<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
     RENDERED.fetch_add(1, Ordering::Relaxed);
-    let mut hash = cell.value(db) as u64;
-    for step in 0..Settings::get(db).work(db) as u64 {
+    let mut hash = Cell::value_in(query.slotted(cell), query) as u64;
+    for step in 0..Settings::work_in(Settings::get_in(query).unwrap(), query) as u64 {
         hash = black_box(hash.rotate_left(5) ^ step.wrapping_mul(0x9e37_79b9_7f4a_7c15));
     }
     hash as usize >> 8
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn row_sum(db: &impl Needs, row: Row) -> usize {
-    let first = row.first(db);
-    Sheet::get(db).cells(db)[first..first + WIDTH]
+fn row_sum<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    row: salsa::Branded<'db, 'b, Row>,
+) -> usize {
+    let first = Row::first_in(query.slotted(row), query);
+    Sheet::cells_in(Sheet::get_in(query).unwrap(), query)[first..first + WIDTH]
         .iter()
-        .map(|&cell| render(db, cell))
+        .map(|&cell| *render::in_query(query, query.adopt(cell).unwrap()))
         .fold(0, usize::wrapping_add)
 }
 
@@ -298,29 +304,57 @@ fn build_and_read(db: &mut TestDb, work: usize, rows: usize) -> usize {
 
 /// A sheet of `total` rows, and the answers of the first `read` of them.
 fn build_and_read_rows(db: &mut TestDb, work: usize, total: usize, read: usize) -> usize {
-    Settings::new(db, work);
-    let cells = (0..total * WIDTH)
-        .map(|value| Cell::new(db, value))
-        .collect();
-    let row_inputs = (0..total).map(|row| Row::new(db, row * WIDTH)).collect();
-    Sheet::new(db, cells, row_inputs);
+    salsa::with_session(&*db, |session| {
+        Settings::new_in(session, work);
+        let cells = (0..total * WIDTH)
+            .map(|value| {
+                session
+                    .detach(Cell::new_in(session, value).key())
+                    .to_db(session.db())
+            })
+            .collect();
+        let row_inputs = (0..total)
+            .map(|row| {
+                session
+                    .detach(Row::new_in(session, row * WIDTH).key())
+                    .to_db(session.db())
+            })
+            .collect();
+        Sheet::new_in(session, cells, row_inputs);
+    })
+    .unwrap();
     read_rows(db, read)
 }
 
-fn read_rows(db: &impl Needs, rows: usize) -> usize {
-    let sheet = Sheet::get(db);
-    (0..rows)
-        .map(|row| row_sum(db, black_box(sheet.rows(db)[row])))
-        .fold(0, usize::wrapping_add)
+fn read_rows(db: &TestDb, rows: usize) -> usize {
+    salsa::with_session(db, |session| {
+        let sheet = Sheet::get_in(session).unwrap();
+        (0..rows)
+            .map(|row| {
+                let row = Sheet::rows_in(sheet, session)[row];
+                row_sum::in_session(session, session.adopt(black_box(row)).unwrap())
+            })
+            .fold(0, usize::wrapping_add)
+    })
+    .unwrap()
 }
 
 /// Changes `changed` of every thousand cells, spread evenly, and says how many.
 fn edit(db: &mut TestDb, changed: usize) -> usize {
-    let cells = Sheet::get(db).cells(db).clone();
     let stride = 1000 / changed;
+    let cells: Vec<(Cell, usize)> = salsa::with_session(&*db, |session| {
+        Sheet::cells_in(Sheet::get_in(session).unwrap(), session)
+            .iter()
+            .step_by(stride)
+            .map(|&cell| {
+                let value = Cell::value_in(session.slotted(session.adopt(cell).unwrap()), session);
+                (cell, value)
+            })
+            .collect()
+    })
+    .unwrap();
     let mut edited = 0;
-    for &cell in cells.iter().step_by(stride) {
-        let value = cell.value(db);
+    for (cell, value) in cells {
         cell.set_value(db).to(value + 1_000_000);
         edited += 1;
     }
@@ -360,7 +394,11 @@ fn timed_restored_edit(db: &mut TestDb, snapshot: &[u8], changed: usize) -> (usi
     // below the ones it reads: it panics on "calling `init`". Every build calls each of the two
     // functions once first, which is a tenth of a percent of what is read.
     black_box(read_rows(db, 1));
-    black_box(render(db, Sheet::get(db).cells(db)[0]));
+    black_box(salsa::with_session(&*db, |session| {
+        let cell = Sheet::cells_in(Sheet::get_in(session).unwrap(), session)[0];
+        render::in_session(session, session.adopt(cell).unwrap())
+    }))
+    .unwrap();
     let edited = edit(db, changed);
     (read_rows(db, ROWS), edited)
 }
