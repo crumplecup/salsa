@@ -10,6 +10,7 @@ use salsa::{Database as Db, Setter};
 trait Needs:
     salsa::Database
     + Db
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Use>
     + salsa::Has<Definition>
     + salsa::Has<infer_use>
@@ -76,24 +77,67 @@ impl Type {
 }
 
 #[salsa::tracked(returns(clone), cycle_fn=use_cycle_recover, cycle_initial=use_cycle_initial)]
-fn infer_use(db: &impl Needs, u: Use) -> Type {
-    let defs = u.reaching_definitions(db);
+fn infer_use<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    u: salsa::Branded<'db, 'b, Use>,
+) -> Type {
+    let defs = Use::reaching_definitions_in(query.slotted(u), query);
+    let infer =
+        |def: Definition| (*infer_definition::in_query(query, query.adopt(def).unwrap())).clone();
     match defs[..] {
         [] => Type::Bottom,
-        [def] => infer_definition(db, def),
-        _ => Type::join(defs.iter().map(|&def| infer_definition(db, def))),
+        [def] => infer(def),
+        _ => Type::join(defs.iter().map(|&def| infer(def))),
     }
 }
 
 #[salsa::tracked(returns(clone), cycle_fn=def_cycle_recover, cycle_initial=def_cycle_initial)]
-fn infer_definition(db: &impl Needs, def: Definition) -> Type {
-    let increment_ty = Type::Values(Box::from([def.increment(db)]));
-    if let Some(base) = def.base(db) {
-        let base_ty = infer_use(db, base);
+fn infer_definition<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    def: salsa::Branded<'db, 'b, Definition>,
+) -> Type {
+    let def = query.slotted(def);
+    let increment_ty = Type::Values(Box::from([Definition::increment_in(def, query)]));
+    if let Some(base) = Definition::base_in(def, query) {
+        let base_ty = (*infer_use::in_query(query, query.adopt(base).unwrap())).clone();
         add(&base_ty, &increment_ty)
     } else {
         increment_ty
     }
+}
+
+/// A definition `base + increment`, as the plain handle that the cases keep.
+fn new_definition(db: &TestDb, base: Option<Use>, increment: usize) -> Definition {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Definition::new_in(session, base, increment).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+/// A use reached by `definitions`, as the plain handle that the cases keep.
+fn new_use(db: &TestDb, definitions: Vec<Definition>) -> Use {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Use::new_in(session, definitions).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+fn type_of_use(db: &TestDb, u: Use) -> Type {
+    salsa::with_session(db, |session| {
+        infer_use::in_session(session, session.adopt(u).unwrap())
+    })
+    .unwrap()
+}
+
+fn type_of_definition(db: &TestDb, def: Definition) -> Type {
+    salsa::with_session(db, |session| {
+        infer_definition::in_session(session, session.adopt(def).unwrap())
+    })
+    .unwrap()
 }
 
 fn def_cycle_initial(
@@ -170,18 +214,18 @@ fn converge_diverge(bencher: divan::Bencher) {
         .with_inputs(|| {
             let mut db = TestDb::default();
 
-            let defx0 = Definition::new(&db, None, 0);
-            let defy0 = Definition::new(&db, None, 0);
-            let defx1 = Definition::new(&db, None, 0);
-            let defy1 = Definition::new(&db, None, 0);
-            let use_x = Use::new(&db, vec![defx0, defx1]);
-            let use_y = Use::new(&db, vec![defy0, defy1]);
+            let defx0 = new_definition(&db, None, 0);
+            let defy0 = new_definition(&db, None, 0);
+            let defx1 = new_definition(&db, None, 0);
+            let defy1 = new_definition(&db, None, 0);
+            let use_x = new_use(&db, vec![defx0, defx1]);
+            let use_y = new_use(&db, vec![defy0, defy1]);
             defx1.set_base(&mut db).to(Some(use_y));
             defy1.set_base(&mut db).to(Some(use_x));
 
             // prewarm cache
-            let _ = infer_use(&db, use_x);
-            let _ = infer_use(&db, use_y);
+            let _ = type_of_use(&db, use_x);
+            let _ = type_of_use(&db, use_y);
 
             (db, defx1, use_x, use_y)
         })
@@ -190,15 +234,15 @@ fn converge_diverge(bencher: divan::Bencher) {
             defx1.set_increment(db).to(0);
 
             // Both symbols converge on 0.
-            assert_eq!(infer_use(db, *use_x), Type::Values(Box::from([0])));
-            assert_eq!(infer_use(db, *use_y), Type::Values(Box::from([0])));
+            assert_eq!(type_of_use(db, *use_x), Type::Values(Box::from([0])));
+            assert_eq!(type_of_use(db, *use_y), Type::Values(Box::from([0])));
 
             // Set the increment on x to 1.
             defx1.set_increment(db).to(1);
 
             // Now the loop diverges and we fall back to Top.
-            assert_eq!(infer_use(db, *use_x), Type::Top);
-            assert_eq!(infer_use(db, *use_y), Type::Top);
+            assert_eq!(type_of_use(db, *use_x), Type::Top);
+            assert_eq!(type_of_use(db, *use_y), Type::Top);
         });
 }
 
@@ -216,16 +260,16 @@ fn converge_diverge_nested(bencher: divan::Bencher) {
         .with_inputs(|| {
             let mut db = TestDb::default();
 
-            let def_x0 = Definition::new(&db, None, 0);
-            let def_x1 = Definition::new(&db, None, 0);
-            let def_x2 = Definition::new(&db, None, 0);
-            let def_x3 = Definition::new(&db, None, 0);
-            let def_x4 = Definition::new(&db, None, 0);
+            let def_x0 = new_definition(&db, None, 0);
+            let def_x1 = new_definition(&db, None, 0);
+            let def_x2 = new_definition(&db, None, 0);
+            let def_x3 = new_definition(&db, None, 0);
+            let def_x4 = new_definition(&db, None, 0);
 
-            let use_x0 = Use::new(&db, vec![def_x1, def_x2, def_x3, def_x4]);
-            let use_x1 = Use::new(&db, vec![def_x0, def_x2, def_x3, def_x4]);
-            let use_x2 = Use::new(&db, vec![def_x0, def_x1, def_x3, def_x4]);
-            let use_x3 = Use::new(&db, vec![def_x0, def_x1, def_x3, def_x4]);
+            let use_x0 = new_use(&db, vec![def_x1, def_x2, def_x3, def_x4]);
+            let use_x1 = new_use(&db, vec![def_x0, def_x2, def_x3, def_x4]);
+            let use_x2 = new_use(&db, vec![def_x0, def_x1, def_x3, def_x4]);
+            let use_x3 = new_use(&db, vec![def_x0, def_x1, def_x3, def_x4]);
 
             def_x0.set_base(&mut db).to(Some(use_x0));
             def_x1.set_base(&mut db).to(Some(use_x1));
@@ -236,7 +280,10 @@ fn converge_diverge_nested(bencher: divan::Bencher) {
         })
         .bench_local_refs(|(db, def_x0)| {
             // All symbols converge on 0.
-            assert_eq!(infer_definition(db, *def_x0), Type::Values(Box::from([0])));
+            assert_eq!(
+                type_of_definition(db, *def_x0),
+                Type::Values(Box::from([0]))
+            );
         });
 }
 
@@ -249,16 +296,16 @@ fn acyclic_fixpoint_chain(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
             let db = TestDb::default();
-            let initial = Definition::new(&db, None, 0);
-            let mut last = Use::new(&db, vec![initial]);
+            let initial = new_definition(&db, None, 0);
+            let mut last = new_use(&db, vec![initial]);
             for _ in 0..STEPS {
-                let next = Definition::new(&db, Some(last), 1);
-                last = Use::new(&db, vec![next]);
+                let next = new_definition(&db, Some(last), 1);
+                last = new_use(&db, vec![next]);
             }
             (db, last)
         })
         .bench_local_refs(|(db, last)| {
-            assert_eq!(infer_use(db, *last), Type::Values(Box::from([STEPS])));
+            assert_eq!(type_of_use(db, *last), Type::Values(Box::from([STEPS])));
         });
 }
 
@@ -267,9 +314,9 @@ fn acyclic_fixpoint_chain(bencher: divan::Bencher) {
 /// regardless of the number of assignments.
 fn loop_assignments() -> (TestDb, Use) {
     let mut db = TestDb::default();
-    let x = Use::new(&db, Vec::new());
-    let mut defs = vec![Definition::new(&db, None, 0)];
-    defs.extend((0..512).map(|_| Definition::new(&db, Some(x), 0)));
+    let x = new_use(&db, Vec::new());
+    let mut defs = vec![new_definition(&db, None, 0)];
+    defs.extend((0..512).map(|_| new_definition(&db, Some(x), 0)));
     x.set_reaching_definitions(&mut db).to(defs);
     (db, x)
 }
@@ -281,7 +328,7 @@ fn infer_cycle(bencher: divan::Bencher) {
     bencher
         .with_inputs(loop_assignments)
         .bench_local_refs(|(db, x)| {
-            assert_eq!(infer_use(db, *x), Type::Values(Box::from([0])));
+            assert_eq!(type_of_use(db, *x), Type::Values(Box::from([0])));
         });
 }
 
@@ -292,17 +339,20 @@ fn verify_cycle(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
             let (mut db, x) = loop_assignments();
-            let defs = x.reaching_definitions(&db);
-            assert_eq!(infer_use(&db, x), Type::Values(Box::from([0])));
+            let defs = salsa::with_session(&db, |session| {
+                Use::reaching_definitions_in(session.slotted(session.adopt(x).unwrap()), session)
+            })
+            .unwrap();
+            assert_eq!(type_of_use(&db, x), Type::Values(Box::from([0])));
             for &def in &defs {
-                assert_eq!(infer_definition(&db, def), Type::Values(Box::from([0])));
+                assert_eq!(type_of_definition(&db, def), Type::Values(Box::from([0])));
             }
             db.synthetic_write(salsa::Durability::LOW);
             (db, defs)
         })
         .bench_local_refs(|(db, defs)| {
             for &def in defs.iter() {
-                divan::black_box(infer_definition(db, def));
+                divan::black_box(type_of_definition(db, def));
             }
         });
 }
