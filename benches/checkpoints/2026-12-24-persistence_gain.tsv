@@ -1,0 +1,17 @@
+562ffb6d	scratch::0	37083754
+562ffb6d	restore_unchanged::0	81151300
+562ffb6d	save_all::0	143623031
+562ffb6d	scratch::1000	149147678
+562ffb6d	restore_unchanged::1000	81119878
+562ffb6d	save_all::1000	143752570
+562ffb6d	scratch::20000	2277147754
+562ffb6d	restore_unchanged::20000	81119878
+562ffb6d	save_all::20000	143752570
+562ffb6d	restore_then_edit::work 0 changed 1%	97106450
+562ffb6d	live_incremental::work 0 changed 1%	16014174
+562ffb6d	restore_then_edit::work 1000 changed 1%	98219988
+562ffb6d	live_incremental::work 1000 changed 1%	17134814
+562ffb6d	restore_then_edit::work 1000 changed 10%	118597019
+562ffb6d	live_incremental::work 1000 changed 10%	34797247
+562ffb6d	restore_then_edit::work 1000 changed 100%	243084305
+562ffb6d	live_incremental::work 1000 changed 100%	158554443
