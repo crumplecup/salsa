@@ -9,7 +9,14 @@ use std::hint::black_box;
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Round> + salsa::Has<Cell> + salsa::Has<root> {}
+trait Needs:
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Round>
+    + salsa::Has<Cell>
+    + salsa::Has<root>
+{
+}
 
 #[salsa::db(jars(Round, Cell, root))]
 #[derive(Default, Clone)]
@@ -37,8 +44,12 @@ struct Cell {
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn root(db: &impl Needs, round: Round, input: Cell) -> usize {
-    round.value(db) + input.value(db)
+fn root<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    round: salsa::Branded<'db, 'b, Round>,
+    input: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    Round::value_in(query.slotted(round), query) + Cell::value_in(query.slotted(input), query)
 }
 
 #[inline(never)]
@@ -46,9 +57,15 @@ fn rerun(db: &mut TestDb, round: Round, cells: &[Cell], rounds: usize) -> usize 
     let mut sum = 0;
     for r in 0..rounds {
         round.set_value(db).to(r + 1);
-        for &cell in cells {
-            sum += root(black_box(&*db), round, black_box(cell));
-        }
+        sum += salsa::with_session(&*db, |session| {
+            let round = session.adopt(round).unwrap();
+            let mut sum = 0;
+            for &cell in cells {
+                sum += root::in_session(session, round, session.adopt(black_box(cell)).unwrap());
+            }
+            sum
+        })
+        .unwrap();
     }
     sum
 }
@@ -59,10 +76,20 @@ fn main() {
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
     let mut db = TestDb::default();
-    let round = Round::new(&db, 0);
-    let cells: Vec<Cell> = (0..ROOTS).map(|i| Cell::new(&db, i)).collect();
-    for &cell in &cells {
-        root(&db, round, cell);
-    }
+    let (round, cells) = salsa::with_session(&db, |session| {
+        let round = session.detach(Round::new_in(session, 0).key()).to_db(&db);
+        let cells: Vec<Cell> = (0..ROOTS)
+            .map(|i| session.detach(Cell::new_in(session, i).key()).to_db(&db))
+            .collect();
+        (round, cells)
+    })
+    .unwrap();
+    salsa::with_session(&db, |session| {
+        let round = session.adopt(round).unwrap();
+        for &cell in &cells {
+            root::in_session(session, round, session.adopt(cell).unwrap());
+        }
+    })
+    .unwrap();
     black_box(rerun(&mut db, round, &cells, rounds));
 }

@@ -14,6 +14,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Cell>
     + salsa::Has<Round>
     + salsa::Has<Cells>
@@ -47,36 +48,65 @@ struct Round {
 /// Runs again each round: its cached fetches of `root` are nested, as a query's are.
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn nested(db: &impl Needs, round: Round, cells: Cells) -> usize {
-    let _ = round.value(db);
-    cells.list(db).iter().map(|&cell| root(db, cell)).sum()
+fn nested<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    round: salsa::Branded<'db, 'b, Round>,
+    cells: salsa::Branded<'db, 'b, Cells>,
+) -> usize {
+    let _ = Round::value_in(query.slotted(round), query);
+    Cells::list_in(query.slotted(cells), query)
+        .iter()
+        .map(|&cell| *root::in_query(query, query.attach(cell).unwrap()))
+        .sum()
 }
 
 #[salsa::input]
 struct Cells {
     #[returns(ref)]
-    list: Vec<Cell>,
+    list: Vec<salsa::Detached<Cell, TestDb>>,
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn root(db: &impl Needs, input: Cell) -> usize {
-    input.value(db) + 1
+fn root<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    Cell::value_in(query.slotted(input), query) + 1
+}
+
+/// The cell that holds `value`, as the plain handle that the benchmark keeps.
+fn new_cell(db: &TestDb, value: usize) -> Cell {
+    salsa::with_session(db, |session| {
+        session.detach(Cell::new_in(session, value).key()).to_db(db)
+    })
+    .unwrap()
 }
 
 /// Makes the memos; kept out of `fetch_cached`, which is what is counted.
 #[inline(never)]
 fn warm(db: &TestDb, cells: &[Cell]) -> usize {
-    cells.iter().map(|&cell| root(db, cell)).sum()
+    salsa::with_session(db, |session| {
+        cells
+            .iter()
+            .map(|&cell| root::in_session(session, session.adopt(cell).unwrap()))
+            .sum()
+    })
+    .unwrap()
 }
 
 #[inline(never)]
 fn fetch_cached(db: &TestDb, cells: &[Cell], rounds: usize) -> usize {
     let mut sum = 0;
     for _ in 0..rounds {
-        for &cell in cells {
-            sum += root(black_box(db), black_box(cell));
-        }
+        sum += salsa::with_session(black_box(db), |session| {
+            let mut sum = 0;
+            for &cell in cells {
+                sum += root::in_session(session, session.adopt(black_box(cell)).unwrap());
+            }
+            sum
+        })
+        .unwrap();
     }
     sum
 }
@@ -87,7 +117,14 @@ fn fetch_nested(db: &mut TestDb, round: Round, cells: Cells, rounds: usize) -> u
     let mut sum = 0;
     for r in 0..rounds {
         round.set_value(db).to(r + 1);
-        sum += nested(db, round, cells);
+        sum += salsa::with_session(&*db, |session| {
+            nested::in_session(
+                session,
+                session.adopt(round).unwrap(),
+                session.adopt(cells).unwrap(),
+            )
+        })
+        .unwrap();
     }
     sum
 }
@@ -98,7 +135,7 @@ fn main() {
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
     let mut db = TestDb::default();
-    let cells: Vec<Cell> = (0..ROOTS).map(|value| Cell::new(&db, value)).collect();
+    let cells: Vec<Cell> = (0..ROOTS).map(|value| new_cell(&db, value)).collect();
     let expected: usize = (0..ROOTS).map(|value| value + 1).sum();
     // Made once, so that every fetch that is counted is of a memo.
     assert_eq!(warm(&db, &cells), expected);
@@ -107,18 +144,21 @@ fn main() {
         .ok()
         .and_then(|it| it.parse::<usize>().ok())
     {
-        let list: Vec<Cell> = (0..count).map(|value| Cell::new(&db, value)).collect();
+        let list: Vec<Cell> = (0..count).map(|value| new_cell(&db, value)).collect();
         warm(&db, &list);
-        let round = Round::new(&db, 0);
-        let cells = Cells::new(&db, list);
+        let (round, cells) = salsa::with_session(&db, |session| {
+            let round = session.detach(Round::new_in(session, 0).key()).to_db(&db);
+            let list = list
+                .iter()
+                .map(|&cell| session.detach(session.adopt(cell).unwrap()))
+                .collect();
+            let cells = session
+                .detach(Cells::new_in(session, list).key())
+                .to_db(&db);
+            (round, cells)
+        })
+        .unwrap();
         black_box(fetch_nested(&mut db, round, cells, rounds));
-        return;
-    }
-    // `ATTACHED=1` makes the fetches from inside one attachment of the database, as the code of a
-    // caller that attached once at its entry makes them.
-    if std::env::var("ATTACHED").is_ok() {
-        let sum = salsa::attach(&db, || fetch_cached(&db, &cells, rounds));
-        assert_eq!(black_box(sum), expected * rounds);
         return;
     }
     assert_eq!(

@@ -6,7 +6,11 @@
 use std::hint::black_box;
 
 trait Needs:
-    salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<node_of>
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Cell>
+    + salsa::Has<Node<'static>>
+    + salsa::Has<node_of>
 {
 }
 
@@ -34,11 +38,12 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn node_of(db: &impl Needs, cell: Cell) -> salsa::Detached<Node<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt(Node::new(db, cell.value(db))).unwrap())
-    })
-    .unwrap()
+fn node_of<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> salsa::Detached<Node<'static>, TestDb> {
+    let value = Cell::value_in(query.slotted(cell), query);
+    query.detach(Node::new_in(query, value).key())
 }
 
 #[inline(never)]
@@ -66,10 +71,18 @@ fn main() {
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
     let db = TestDb::default();
-    let cells: Vec<Cell> = (0..CELLS).map(|i| Cell::new(&db, i)).collect();
-    let nodes: Vec<Node<'_>> = cells
-        .iter()
-        .map(|&cell| node_of(&db, cell).to_db(&db))
-        .collect();
+    let cells: Vec<Cell> = salsa::with_session(&db, |session| {
+        (0..CELLS)
+            .map(|i| session.detach(Cell::new_in(session, i).key()).to_db(&db))
+            .collect()
+    })
+    .unwrap();
+    let nodes: Vec<Node<'_>> = salsa::with_session(&db, |session| {
+        cells
+            .iter()
+            .map(|&cell| node_of::in_session(session, session.adopt(cell).unwrap()).to_db(&db))
+            .collect()
+    })
+    .unwrap();
     black_box(adopt_all(&db, &cells, &nodes, rounds));
 }

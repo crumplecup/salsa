@@ -9,7 +9,14 @@ use salsa::{Accumulator, Setter};
 
 const COUNT: usize = 256;
 
-trait Needs: salsa::Database + salsa::Has<Seed> + salsa::Has<Note> + salsa::Has<noting> {}
+trait Needs:
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Seed>
+    + salsa::Has<Note>
+    + salsa::Has<noting>
+{
+}
 
 #[salsa::db(jars(Seed, Note, noting))]
 #[derive(Default, Clone)]
@@ -33,10 +40,14 @@ struct Note(#[allow(dead_code)] usize);
 /// Pushes two values, so that each run of it makes the cells a memo holds.
 #[salsa::tracked]
 #[inline(never)]
-fn noting(db: &impl Needs, seed: Seed, index: usize) -> usize {
-    let value = seed.value(db) + index;
-    Note(value).accumulate(db);
-    Note(value + 1).accumulate(db);
+fn noting<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    seed: salsa::Branded<'db, 'b, Seed>,
+    index: usize,
+) -> usize {
+    let value = Seed::value_in(query.slotted(seed), query) + index;
+    Note(value).accumulate_in(query);
+    Note(value + 1).accumulate_in(query);
     value
 }
 
@@ -46,9 +57,15 @@ fn accumulate_rerun(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
         seed.set_value(db).to(round + 1);
-        for index in 0..COUNT {
-            sum += noting(&*db, seed, index);
-        }
+        sum += salsa::with_session(&*db, |session| {
+            let seed = session.adopt(seed).unwrap();
+            let mut sum = 0;
+            for index in 0..COUNT {
+                sum += *noting::in_session(session, seed, index);
+            }
+            sum
+        })
+        .unwrap();
     }
     sum
 }
@@ -59,11 +76,18 @@ fn main() {
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
     let mut db = TestDb::default();
-    let seed = Seed::new(&db, 0);
+    let seed = salsa::with_session(&db, |session| {
+        session.detach(Seed::new_in(session, 0).key()).to_db(&db)
+    })
+    .unwrap();
     // Every `noting` is run once first, so that the rounds that are counted run again a memo that holds values.
-    for index in 0..COUNT {
-        black_box(noting(&db, seed, index));
-    }
+    salsa::with_session(&db, |session| {
+        let seed = session.adopt(seed).unwrap();
+        for index in 0..COUNT {
+            black_box(noting::in_session(session, seed, index));
+        }
+    })
+    .unwrap();
     let sum = accumulate_rerun(&mut db, seed, rounds);
     // `noting` is `seed + index`, and the seed is `round + 1` after the write.
     let expected: usize = (1..=rounds)

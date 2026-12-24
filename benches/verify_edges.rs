@@ -13,6 +13,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Cell>
     + salsa::Has<Tick>
     + salsa::Has<Cells>
@@ -48,19 +49,28 @@ struct Tick {
 #[salsa::input]
 struct Cells {
     #[returns(ref)]
-    list: Vec<Cell>,
+    list: Vec<salsa::Detached<Cell, TestDb>>,
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn middle(db: &impl Needs, cell: Cell) -> usize {
-    cell.value(db) + 1
+fn middle<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    Cell::value_in(query.slotted(cell), query) + 1
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn top(db: &impl Needs, cells: Cells) -> usize {
-    cells.list(db).iter().map(|&cell| middle(db, cell)).sum()
+fn top<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cells: salsa::Branded<'db, 'b, Cells>,
+) -> usize {
+    Cells::list_in(query.slotted(cells), query)
+        .iter()
+        .map(|&cell| *middle::in_query(query, query.attach(cell).unwrap()))
+        .sum()
 }
 
 #[inline(never)]
@@ -68,7 +78,10 @@ fn verify_rounds(db: &mut TestDb, tick: Tick, cells: Cells, rounds: usize) -> us
     let mut sum = 0;
     for round in 0..rounds {
         tick.set_value(db).to(round + 1);
-        sum += top(black_box(&*db), black_box(cells));
+        sum += salsa::with_session(black_box(&*db), |session| {
+            top::in_session(session, session.adopt(black_box(cells)).unwrap())
+        })
+        .unwrap();
     }
     sum
 }
@@ -79,12 +92,27 @@ fn main() {
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
     let mut db = TestDb::default();
-    let list: Vec<Cell> = (0..MIDDLE).map(|value| Cell::new(&db, value)).collect();
-    let cells = Cells::new(&db, list);
-    let tick = Tick::new(&db, 0);
+    let (cells, tick) = salsa::with_session(&db, |session| {
+        let list = (0..MIDDLE)
+            .map(|value| session.detach(Cell::new_in(session, value).key()))
+            .collect();
+        let cells = session
+            .detach(Cells::new_in(session, list).key())
+            .to_db(&db);
+        let tick = session.detach(Tick::new_in(session, 0).key()).to_db(&db);
+        (cells, tick)
+    })
+    .unwrap();
     let expected: usize = (0..MIDDLE).map(|value| value + 1).sum();
     // Made once, so that every fetch that is counted verifies a memo and runs nothing.
-    assert_eq!(top(&db, cells), expected);
+    assert_eq!(
+        salsa::with_session(&db, |session| top::in_session(
+            session,
+            session.adopt(cells).unwrap()
+        ))
+        .unwrap(),
+        expected
+    );
     assert_eq!(
         black_box(verify_rounds(&mut db, tick, cells, rounds)),
         expected * rounds

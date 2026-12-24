@@ -124,10 +124,6 @@ name = "door"
 harness = false
 
 [[bench]]
-name = "specify"
-harness = false
-
-[[bench]]
 name = "verify_edges"
 harness = false
 
@@ -262,7 +258,3 @@ shuttle = "0.9.1"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(shuttle)'] }
-
-[[bench]]
-name = "multi_key"
-harness = false

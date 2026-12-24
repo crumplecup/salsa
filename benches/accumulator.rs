@@ -4,6 +4,7 @@ use salsa::Accumulator;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Input>
     + salsa::Has<Diagnostic>
     + salsa::Has<Expression<'static>>
@@ -46,24 +47,30 @@ struct Expression<'db> {
 
 #[salsa::tracked(returns(deref))]
 #[inline(never)]
-fn root(db: &impl Needs, input: Input) -> Vec<usize> {
-    (0..input.expressions(db))
-        .map(|i| infer_expression(db, Expression::new(db, i)))
+fn root<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> Vec<usize> {
+    (0..Input::expressions_in(query.slotted(input), query))
+        .map(|i| *infer_expression::in_query(query, Expression::new_in(query, i).key()))
         .collect()
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn infer_expression<'db>(db: &'db impl Needs, expression: Expression<'db>) -> usize {
-    let number = expression.number(db);
+fn infer_expression<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    expression: salsa::Branded<'db, 'b, Expression<'db>>,
+) -> usize {
+    let number = Expression::number_in(query.slotted(expression), query);
 
     if number.is_multiple_of(10) {
-        Diagnostic(format!("Number is {number}")).accumulate(db);
+        Diagnostic(format!("Number is {number}")).accumulate_in(query);
     }
 
     if number != 0 && number.is_multiple_of(2) {
-        let sub_expression = Expression::new(db, number / 2);
-        let _ = infer_expression(db, sub_expression);
+        let sub_expression = Expression::new_in(query, number / 2).key();
+        let _ = infer_expression::in_query(query, sub_expression);
     }
 
     number
@@ -77,14 +84,25 @@ fn accumulator(bencher: divan::Bencher) {
             let db = TestDb::default();
             let expressions = 1_000;
             let expected_diagnostics = expressions / 10;
-            let inputs = (0..INPUTS)
-                .map(|_| Input::new(black_box(&db), black_box(expressions)))
-                .collect::<Vec<_>>();
+            let inputs = salsa::with_session(&db, |session| {
+                (0..INPUTS)
+                    .map(|_| {
+                        session
+                            .detach(Input::new_in(session, black_box(expressions)).key())
+                            .to_db(&db)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
 
             // Pre-warm
             for input in inputs.iter().copied() {
-                let result = root(black_box(&db), black_box(input));
-                assert!(!black_box(result).is_empty());
+                salsa::with_session(black_box(&db), |session| {
+                    let result =
+                        root::in_session(session, session.adopt(black_box(input)).unwrap());
+                    assert!(!black_box(result).is_empty());
+                })
+                .unwrap();
             }
 
             (db, inputs, expected_diagnostics)
@@ -93,8 +111,12 @@ fn accumulator(bencher: divan::Bencher) {
             // Measure the cost of collecting accumulators ignoring the cost of running the
             // query itself.
             for input in inputs.iter().copied() {
-                let diagnostics = root::accumulated::<Diagnostic>(black_box(db), black_box(input));
-                assert_eq!(black_box(diagnostics).len(), *expected_diagnostics);
+                salsa::with_session(black_box(&*db), |session| {
+                    let input = session.adopt(black_box(input)).unwrap();
+                    let diagnostics = root::accumulated_in::<Diagnostic, _>(session, input);
+                    assert_eq!(black_box(diagnostics).len(), *expected_diagnostics);
+                })
+                .unwrap();
             }
         });
 }
