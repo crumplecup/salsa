@@ -9,6 +9,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = LoggerDatabase>
     + LogDatabase
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
@@ -28,9 +29,18 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn final_result(db: &impl Needs, input: MyInput) -> u32 {
-    db.push_log(format!("final_result({input:?})"));
-    intermediate_result(db, input).to_db(db).field(db) * 2
+fn final_result<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    query.db().push_log(format!(
+        "final_result({:?})",
+        MyInput::debug_in(query.slotted(input), query)
+    ));
+    let tracked = query
+        .attach::<MyTracked<'static>>(*intermediate_result::in_query(query, input))
+        .unwrap();
+    MyTracked::field_in(query.slotted(tracked), query) * 2
 }
 
 #[salsa::tracked]
@@ -40,18 +50,34 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intermediate_result(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    db.push_log(format!("intermediate_result({input:?})"));
-                    let tracked = MyTracked::new(db, input.field(db) / 2);
-                    let _ = tracked.field(db); // read the field of an entity we created
-                    tracked
-                })
-                .unwrap(),
-        )
+fn intermediate_result<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyTracked<'static>, LoggerDatabase> {
+    let input = query.slotted(input);
+    query.db().push_log(format!(
+        "intermediate_result({:?})",
+        MyInput::debug_in(input, query)
+    ));
+    let tracked = MyTracked::new_in(query, MyInput::field_in(input, query) / 2);
+    let _ = MyTracked::field_in(tracked.slotted(), query); // read the field of an entity we created
+    query.detach(tracked.key())
+}
+
+/// A new input, as the database holds it.
+fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
+    salsa::with_session(db, |session| {
+        session
+            .detach(MyInput::new_in(session, field).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+/// What `final_result` gives for the input.
+fn result(db: &LoggerDatabase, input: MyInput) -> u32 {
+    salsa::with_session(db, |session| {
+        final_result::in_session(session, session.adopt(input).unwrap())
     })
     .unwrap()
 }
@@ -60,29 +86,29 @@ fn intermediate_result(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTra
 fn one_entity() {
     let mut db = LoggerDatabase::default();
 
-    let input = MyInput::new(&db, 22);
-    assert_eq!(final_result(&db, input), 22);
+    let input = new_input(&db, 22);
+    assert_eq!(result(&db, input), 22);
     db.assert_logs(expect![[r#"
         [
-            "final_result(MyInput { [salsa id]: Id(0) })",
-            "intermediate_result(MyInput { [salsa id]: Id(0) })",
+            "final_result(MyInput { [salsa id]: Id(0), field: 22 })",
+            "intermediate_result(MyInput { [salsa id]: Id(0), field: 22 })",
         ]"#]]);
 
     // Intermediate result is the same, so final result does
     // not need to be recomputed:
     input.set_field(&mut db).to(23);
-    assert_eq!(final_result(&db, input), 22);
+    assert_eq!(result(&db, input), 22);
     db.assert_logs(expect![[r#"
         [
-            "intermediate_result(MyInput { [salsa id]: Id(0) })",
+            "intermediate_result(MyInput { [salsa id]: Id(0), field: 23 })",
         ]"#]]);
 
     input.set_field(&mut db).to(24);
-    assert_eq!(final_result(&db, input), 24);
+    assert_eq!(result(&db, input), 24);
     db.assert_logs(expect![[r#"
         [
-            "intermediate_result(MyInput { [salsa id]: Id(0) })",
-            "final_result(MyInput { [salsa id]: Id(0) })",
+            "intermediate_result(MyInput { [salsa id]: Id(0), field: 24 })",
+            "final_result(MyInput { [salsa id]: Id(0), field: 24 })",
         ]"#]]);
 }
 
@@ -91,22 +117,22 @@ fn one_entity() {
 fn red_herring() {
     let mut db = LoggerDatabase::default();
 
-    let input = MyInput::new(&db, 22);
-    assert_eq!(final_result(&db, input), 22);
+    let input = new_input(&db, 22);
+    assert_eq!(result(&db, input), 22);
     db.assert_logs(expect![[r#"
         [
-            "final_result(MyInput { [salsa id]: Id(0) })",
-            "intermediate_result(MyInput { [salsa id]: Id(0) })",
+            "final_result(MyInput { [salsa id]: Id(0), field: 22 })",
+            "intermediate_result(MyInput { [salsa id]: Id(0), field: 22 })",
         ]"#]]);
 
     // Create a distinct input and mutate it.
     // This will trigger a new revision in the database
     // but shouldn't actually invalidate our existing ones.
-    let input2 = MyInput::new(&db, 44);
+    let input2 = new_input(&db, 44);
     input2.set_field(&mut db).to(66);
 
     // Re-run the query on the original input. Nothing re-executes!
-    assert_eq!(final_result(&db, input), 22);
+    assert_eq!(result(&db, input), 22);
     db.assert_logs(expect![[r#"
         []"#]]);
 }

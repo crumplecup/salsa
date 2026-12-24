@@ -305,6 +305,7 @@ macro_rules! setup_tracked_fn {
                     impl $fn_name {
                         /// The query for arguments that a session interns: they are interned in the
                         /// session's own storage, so the key they make is of it, which its type says.
+                        $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         pub fn in_session<$db_lt, '__salsa_b, $DB>(
                             session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
@@ -313,6 +314,9 @@ macro_rules! setup_tracked_fn {
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
+                            $zalsa::macro_if! { $track_sites =>
+                                $zalsa::note_site(::core::panic::Location::caller());
+                            }
                             let key = session.intern::<$Configuration, _>(
                                 $fn_name::intern_ingredient_::<$DB>,
                                 ($($($key_expr)*),*),
@@ -323,6 +327,7 @@ macro_rules! setup_tracked_fn {
 
                         /// The same, read by the query that is running, and held: see [`Seared`]. The arguments are
                         /// interned in the query's own storage, so the key they make is of it.
+                        $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         pub fn in_query<$db_lt, '__salsa_b, $DB>(
                             query: &$zalsa::Query<$db_lt, '__salsa_b, $DB>,
@@ -331,6 +336,9 @@ macro_rules! setup_tracked_fn {
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
+                            $zalsa::macro_if! { $track_sites =>
+                                $zalsa::note_site(::core::panic::Location::caller());
+                            }
                             let key = query.intern::<$Configuration, _>(
                                 $fn_name::intern_ingredient_::<$DB>,
                                 ($($($key_expr)*),*),
@@ -342,6 +350,7 @@ macro_rules! setup_tracked_fn {
                     impl $fn_name {
                         /// The query for a key that a session has adopted: it is of the session's
                         /// database, which its type says, so the database is not asked.
+                        $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         pub fn in_session<$db_lt, '__salsa_b, $DB>(
                             session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
@@ -350,6 +359,9 @@ macro_rules! setup_tracked_fn {
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
+                            $zalsa::macro_if! { $track_sites =>
+                                $zalsa::note_site(::core::panic::Location::caller());
+                            }
                             let result = session.fetch::<$FnConfiguration<$DB>>(
                                 $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
@@ -358,6 +370,7 @@ macro_rules! setup_tracked_fn {
                         }
 
                         /// The same, read by the query that is running, and held: see [`Seared`].
+                        $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         pub fn in_query<$db_lt, '__salsa_b, $DB>(
                             query: &$zalsa::Query<$db_lt, '__salsa_b, $DB>,
@@ -366,6 +379,9 @@ macro_rules! setup_tracked_fn {
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
+                            $zalsa::macro_if! { $track_sites =>
+                                $zalsa::note_site(::core::panic::Location::caller());
+                            }
                             query.read::<$FnConfiguration<$DB>>(
                                 $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*

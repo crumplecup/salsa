@@ -4,6 +4,7 @@
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Cell>
     + salsa::Has<double>
     + salsa::Has<read_each_time>
@@ -27,30 +28,39 @@ struct Cell {
     value: u32,
 }
 
+/// A new cell, as the database holds it.
+fn cell(db: &TestDb, value: u32) -> Cell {
+    salsa::with_session(db, |session| {
+        session.detach(Cell::new_in(session, value).key()).to_db(db)
+    })
+    .unwrap()
+}
+
 #[salsa::tracked(returns(copy))]
-fn double(db: &impl Needs, cell: Cell) -> u32 {
-    *cell.value(db) * 2
+fn double<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    *Cell::value_in(query.slotted(cell), query) * 2
 }
 
 /// Reads it again every time.
 #[salsa::tracked(returns(copy))]
-fn read_each_time(db: &impl Needs, cell: Cell) -> u32 {
-    salsa::with_query(db, |query| {
-        let key = query.adopt(cell).unwrap();
-        (0..100).map(|_| double::in_session(query, key)).sum()
-    })
-    .unwrap()
+fn read_each_time<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    (0..100).map(|_| double::in_session(query, cell)).sum()
 }
 
 /// Reads it once.
 #[salsa::tracked(returns(copy))]
-fn read_once(db: &impl Needs, cell: Cell) -> u32 {
-    salsa::with_query(db, |query| {
-        let key = query.adopt(cell).unwrap();
-        let doubled = double::in_query(query, key);
-        (0..100).map(|_| *doubled).sum()
-    })
-    .unwrap()
+fn read_once<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> u32 {
+    let doubled = double::in_query(query, cell);
+    (0..100).map(|_| *doubled).sum()
 }
 
 fn reads_of_double() -> (u64, u64) {
@@ -63,26 +73,37 @@ fn reads_of_double() -> (u64, u64) {
 #[test]
 fn reading_each_time_repeats_the_read_and_holding_does_not() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 1);
+    let cell = cell(&db, 1);
 
-    assert_eq!(read_each_time(&db, cell), 200);
+    let read = salsa::with_session(&db, |session| {
+        read_each_time::in_session(session, session.adopt(cell).unwrap())
+    })
+    .unwrap();
+    assert_eq!(read, 200);
     assert_eq!(reads_of_double(), (1, 99));
 }
 
 #[test]
 fn holding_the_value_is_one_read() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 1);
+    let cell = cell(&db, 1);
 
-    assert_eq!(read_once(&db, cell), 200);
+    let read = salsa::with_session(&db, |session| {
+        read_once::in_session(session, session.adopt(cell).unwrap())
+    })
+    .unwrap();
+    assert_eq!(read, 200);
     assert_eq!(reads_of_double(), (1, 0));
 }
 
 #[salsa::tracked]
 impl Cell {
     #[salsa::tracked(returns(copy))]
-    fn tripled(self, db: &impl Needs) -> u32 {
-        *self.value(db) * 3
+    fn tripled<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, Cell>,
+    ) -> u32 {
+        *Cell::value_in(query.slotted(this), query) * 3
     }
 }
 
@@ -102,14 +123,18 @@ fn hits_of(name: &str) -> Vec<u64> {
 #[test]
 fn hits_are_counted_for_the_line_that_made_them() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 1);
+    let cell = cell(&db, 1);
 
-    // The first call runs the query, and the rest are hits: three from one line and one from the other.
-    double(&db, cell);
-    for _ in 0..3 {
-        double(&db, cell);
-    }
-    double(&db, cell);
+    salsa::with_session(&db, |session| {
+        let key = session.adopt(cell).unwrap();
+        // The first call runs the query, and the rest are hits: three from one line and one from the other.
+        double::in_session(session, key);
+        for _ in 0..3 {
+            double::in_session(session, key);
+        }
+        double::in_session(session, key);
+    })
+    .unwrap();
 
     assert_eq!(hits_of("double"), vec![3, 1]);
 }
@@ -117,14 +142,18 @@ fn hits_are_counted_for_the_line_that_made_them() {
 #[test]
 fn hits_of_a_method_are_counted_for_the_line_that_called_the_method() {
     let db = TestDb::default();
-    let cell = Cell::new(&db, 1);
+    let cell = cell(&db, 1);
 
-    cell.tripled(&db);
-    for _ in 0..5 {
-        cell.tripled(&db);
-    }
-    cell.tripled(&db);
-    cell.tripled(&db);
+    salsa::with_session(&db, |session| {
+        let key = session.adopt(cell).unwrap();
+        Cell_tripled::in_session(session, key);
+        for _ in 0..5 {
+            Cell_tripled::in_session(session, key);
+        }
+        Cell_tripled::in_session(session, key);
+        Cell_tripled::in_session(session, key);
+    })
+    .unwrap();
 
     assert_eq!(hits_of("tripled"), vec![5, 1, 1]);
 }
