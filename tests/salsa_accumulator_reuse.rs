@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(feature = "accumulator")]
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + TestDb
     + salsa::Has<State>
     + salsa::Has<Order>
@@ -65,6 +66,7 @@ trait Needs:
 #[cfg(not(feature = "accumulator"))]
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + TestDb
     + salsa::Has<State>
     + salsa::Has<Order>
@@ -148,22 +150,13 @@ impl std::hash::Hash for SameShard {
 }
 
 #[salsa::tracked(returns(copy))]
-fn transient_key(
-    db: &impl Needs,
-    state: State,
+fn transient_key<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    state: salsa::Branded<'db, 'b, State>,
     n: u32,
-) -> salsa::Detached<TransientKey<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    let _ = state.bits(db);
-                    TransientKey::new(db, SameShard(n))
-                })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+) -> salsa::Detached<TransientKey<'static>, Db> {
+    let _ = State::bits_in(query.slotted(state), query);
+    query.detach(TransientKey::new_in(query, SameShard(n)).key())
 }
 
 #[cfg(feature = "accumulator")]
@@ -188,20 +181,101 @@ struct Db {
 
 impl Database for Db {}
 
+/// The handle of a singleton input.
+macro_rules! singleton {
+    ($db:expr, $Struct:ident) => {{
+        let db = &*$db;
+        salsa::with_session(db, |session| {
+            session
+                .detach($Struct::get_in(session).unwrap().key())
+                .to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
+/// A new struct, whose handle is not wanted.
+macro_rules! make {
+    ($db:expr, $Struct:ident $(, $arg:expr)*) => {
+        salsa::with_session($db, |session| {
+            $Struct::new_in(session $(, $arg)*);
+        })
+        .unwrap()
+    };
+}
+
+/// What a query gives, asked of a database: the plain keys are admitted by the session.
+macro_rules! ask {
+    ($db:expr, $query:ident) => {
+        salsa::with_session($db, |session| $query::in_session(session)).unwrap()
+    };
+    ($db:expr, $query:ident, $a:expr) => {{
+        let a = $a;
+        salsa::with_session($db, |session| {
+            $query::in_session(session, session.adopt(a).unwrap())
+        })
+        .unwrap()
+    }};
+}
+
+/// What a query accumulated, read in a session of the database.
+#[cfg(feature = "accumulator")]
+macro_rules! accumulated {
+    ($db:expr, $query:ident, $A:ty) => {
+        salsa::with_session($db, |session| $query::accumulated_in::<$A, _>(session)).unwrap()
+    };
+    ($db:expr, $query:ident, $A:ty, $a:expr) => {{
+        let a = $a;
+        salsa::with_session($db, |session| {
+            $query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap())
+        })
+        .unwrap()
+    }};
+}
+
+/// What the state input holds.
+fn bits_of(db: &Db) -> u32 {
+    salsa::with_session(db, |session| {
+        *State::bits_in(State::get_in(session).unwrap(), session)
+    })
+    .unwrap()
+}
+
+/// The interned key of a number, as the database holds it.
+fn new_key(db: &Db, n: u32) -> Key<'_> {
+    let db_ref = db;
+    salsa::with_session(db, |session| {
+        session.detach(Key::new_in(session, n).key()).to_db(db_ref)
+    })
+    .unwrap()
+}
+
 impl TestDb for Db {
     fn record(&self, name: &'static str) {
         self.executed.lock().unwrap().push(name);
     }
 }
 
+/// The key that `transient_key` made for the state input and a number, asked of a database.
+fn transient_key_of(db: &Db, n: u32) -> salsa::Detached<TransientKey<'static>, Db> {
+    salsa::with_session(db, |session| {
+        let state = session.adopt(singleton!(db, State)).unwrap();
+        transient_key::in_session(session, state, n)
+    })
+    .unwrap()
+}
+
 #[salsa::tracked(persist, returns(copy))]
-fn leaf<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
-    let n = key.n(db);
-    db.record(if n == 0 { "leaf_0" } else { "leaf_1" });
-    let bits = *State::get(db).bits(db);
+fn leaf<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> u32 {
+    let n = Key::n_in(query.slotted(key), query);
+    query.db().record(if n == 0 { "leaf_0" } else { "leaf_1" });
+    let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     if bits & (1 << n) != 0 {
         #[cfg(feature = "accumulator")]
-        Diagnostic(n).accumulate(db);
+        Diagnostic(n).accumulate_in(query);
     }
     0
 }
@@ -218,49 +292,61 @@ struct SavedScratch<'db> {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn output_leaf<'db>(db: &'db impl Needs, scratch: SavedScratch<'db>) -> u32 {
-    db.record("output_leaf");
-    let n = *scratch.n(db);
+fn output_leaf<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    scratch: salsa::Branded<'db, 'b, SavedScratch<'db>>,
+) -> u32 {
+    query.db().record("output_leaf");
+    let n = *SavedScratch::n_in(query.slotted(scratch), query);
     #[cfg(feature = "accumulator")]
-    Diagnostic(n + 10).accumulate(db);
+    Diagnostic(n + 10).accumulate_in(query);
     #[cfg(not(feature = "accumulator"))]
     let _ = n;
     0
 }
 
 #[salsa::tracked(specify, returns(copy))]
-fn specified<'db>(_db: &'db impl Needs, _scratch: Scratch<'db>) -> u32 {
+fn specified<'db, 'b>(
+    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _scratch: salsa::Branded<'db, 'b, Scratch<'db>>,
+) -> u32 {
     unreachable!("the forwarding query supplies this result")
 }
 
 #[salsa::tracked(returns(copy))]
-fn forwarding<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
-    db.record("forwarding");
-    let outputs = key.n(db);
+fn forwarding<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> u32 {
+    query.db().record("forwarding");
+    let outputs = Key::n_in(query.slotted(key), query);
     if outputs == 3 {
-        let scratch = SavedScratch::new(db, outputs);
-        output_leaf(db, scratch);
+        let scratch = SavedScratch::new_in(query, outputs);
+        output_leaf::in_query(query, scratch.slotted().key());
     } else if outputs != 0 {
-        let scratch = Scratch::new(db, outputs);
+        let scratch = Scratch::new_in(query, outputs);
         if outputs == 2 {
-            specified::specify(db, scratch, outputs);
+            specified::specify_in(query, scratch, outputs);
         }
     }
     // Call order decides contribution order.
-    let (first, second) = if *Order::get(db).reversed(db) {
+    let (first, second) = if *Order::reversed_in(Order::get_in(query).unwrap(), query) {
         (1, 0)
     } else {
         (0, 1)
     };
-    let first = leaf(db, Key::new(db, first));
-    first + leaf(db, Key::new(db, second))
+    let first = *leaf::in_query(query, Key::new_in(query, first).key());
+    first + *leaf::in_query(query, Key::new_in(query, second).key())
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn root<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
-    db.record("root");
+fn root<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> u32 {
+    query.db().record("root");
     // The repeated leaf also checks DAG deduplication in the observed build.
-    forwarding(db, key) + leaf(db, Key::new(db, 1))
+    *forwarding::in_query(query, key) + *leaf::in_query(query, Key::new_in(query, 1).key())
 }
 
 /// Saves a database and ends it, then restores what was saved into a new one: a storage is the only one of its type alive.
@@ -291,8 +377,8 @@ fn roundtrip(mut db: Db, binary: bool) -> Db {
 }
 
 fn read(db: &Db, outputs: u32, expected: &[u32]) {
-    let key = Key::new(db, outputs);
-    assert_eq!(root(db, key), 0);
+    let key = new_key(db, outputs);
+    assert_eq!(ask!(db, root, key), 0);
     #[cfg(feature = "accumulator")]
     {
         let expected: Vec<u32> = (outputs == 3)
@@ -301,7 +387,7 @@ fn read(db: &Db, outputs: u32, expected: &[u32]) {
             .chain(expected.iter().copied())
             .collect();
         assert_eq!(
-            root::accumulated::<Diagnostic>(db, key)
+            accumulated!(db, root, Diagnostic, key)
                 .iter()
                 .map(|value| value.0)
                 .collect::<Vec<_>>(),
@@ -332,7 +418,7 @@ fn persisted_reuse_is_independent_of_accumulator_instrumentation() {
                 // and persisted outputs observed by a persisted descendant.
                 let mut db = Db::default();
                 let _ = State::builder(3).durability(durability).new(&db);
-                Order::new(&db, false);
+                make!(&db, Order, false);
                 read(&db, outputs, &[0, 1]);
                 let mut expected = vec!["root", "forwarding"];
                 if outputs == 3 {
@@ -354,17 +440,17 @@ fn persisted_reuse_is_independent_of_accumulator_instrumentation() {
                 // The production read refreshes the changed children. Their
                 // scalar results backdate; observing new diagnostics must not
                 // execute their cached caller or the forwarding query.
-                State::get(&db).set_bits(&mut db).to(1);
+                singleton!(&db, State).set_bits(&mut db).to(1);
                 db.executed.lock().unwrap().clear();
                 read(&db, outputs, &[0]);
                 assert_executed(&db, &["leaf_0", "leaf_1"]);
 
-                Order::get(&db).set_reversed(&mut db).to(true);
+                singleton!(&db, Order).set_reversed(&mut db).to(true);
                 db.executed.lock().unwrap().clear();
                 read(&db, outputs, &[0]);
                 assert_executed(&db, &["root", "forwarding"]);
                 for (bits, expected) in [(0, vec![]), (2, vec![1]), (3, vec![1, 0])] {
-                    State::get(&db).set_bits(&mut db).to(bits);
+                    singleton!(&db, State).set_bits(&mut db).to(bits);
                     db.executed.lock().unwrap().clear();
                     read(&db, outputs, &expected);
                     assert_executed(&db, &["leaf_0", "leaf_1"]);
@@ -382,59 +468,63 @@ fn persisted_reuse_is_independent_of_accumulator_instrumentation() {
 struct NativeValue(u32);
 
 #[salsa::tracked(returns(clone))]
-fn native_producer<'db>(db: &'db impl Needs, key: Key<'db>) -> NativeValue {
-    db.record("native_producer");
-    let bits = *State::get(db).bits(db);
+fn native_producer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> NativeValue {
+    query.db().record("native_producer");
+    let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     if bits != 0 {
         #[cfg(feature = "accumulator")]
-        Diagnostic(key.n(db) + 20).accumulate(db);
+        Diagnostic(Key::n_in(query.slotted(key), query) + 20).accumulate_in(query);
     }
     #[cfg(not(feature = "accumulator"))]
-    let _ = key.n(db);
+    let _ = Key::n_in(query.slotted(key), query);
     NativeValue(0)
 }
 
 #[salsa::tracked(returns(clone))]
-fn native_constant(db: &impl Needs) -> NativeValue {
-    db.record("native_constant");
-    let bits = *State::get(db).bits(db);
+fn native_constant<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> NativeValue {
+    query.db().record("native_constant");
+    let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     if bits != 0 {
         #[cfg(feature = "accumulator")]
-        Diagnostic(30).accumulate(db);
+        Diagnostic(30).accumulate_in(query);
     }
     NativeValue(0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_left(db: &impl Needs) -> u32 {
-    db.record("native_left");
-    native_producer(db, Key::new(db, 0)).0 + native_constant(db).0
+fn native_left<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("native_left");
+    (*native_producer::in_query(query, Key::new_in(query, 0).key())).0
+        + (*native_constant::in_query(query)).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_right(db: &impl Needs) -> u32 {
-    db.record("native_right");
-    native_producer(db, Key::new(db, 0)).0
+fn native_right<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("native_right");
+    (*native_producer::in_query(query, Key::new_in(query, 0).key())).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_root(db: &impl Needs) -> u32 {
-    db.record("native_root");
+fn native_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("native_root");
     // Call order decides contribution order.
-    if *Order::get(db).reversed(db) {
-        let right = native_right(db);
-        right + native_left(db)
+    if *Order::reversed_in(Order::get_in(query).unwrap(), query) {
+        let right = *native_right::in_query(query);
+        right + *native_left::in_query(query)
     } else {
-        let left = native_left(db);
-        left + native_right(db)
+        let left = *native_left::in_query(query);
+        left + *native_right::in_query(query)
     }
 }
 
 fn read_native(db: &Db, expected: &[u32]) {
-    assert_eq!(native_root(db), 0);
+    assert_eq!(ask!(db, native_root), 0);
     #[cfg(feature = "accumulator")]
     assert_eq!(
-        native_root::accumulated::<Diagnostic>(db)
+        accumulated!(db, native_root, Diagnostic)
             .iter()
             .map(|d| d.0)
             .collect::<Vec<_>>(),
@@ -521,7 +611,7 @@ fn native_payloads_reuse_without_persisting_return_values() {
         for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
             let mut db = Db::default();
             let _ = State::builder(1).durability(durability).new(&db);
-            Order::new(&db, false);
+            make!(&db, Order, false);
             read_native(&db, &[20, 30]);
             assert_executed(
                 &db,
@@ -541,7 +631,7 @@ fn native_payloads_reuse_without_persisting_return_values() {
             // The two saved parents share one native producer. Keep its own
             // contributions in its original slot, so the DAG emits it once.
             for bits in [0, 1, 0, 1] {
-                State::get(&db).set_bits(&mut db).to(bits);
+                singleton!(&db, State).set_bits(&mut db).to(bits);
                 db.executed.lock().unwrap().clear();
                 read_native(&db, if bits == 0 { &[] } else { &[20, 30] });
                 assert_executed(
@@ -557,7 +647,7 @@ fn native_payloads_reuse_without_persisting_return_values() {
                 read_native(&db, if bits == 0 { &[] } else { &[20, 30] });
                 assert_executed(&db, &[]);
             }
-            Order::get(&db).set_reversed(&mut db).to(true);
+            singleton!(&db, Order).set_reversed(&mut db).to(true);
             db.executed.lock().unwrap().clear();
             read_native(&db, &[20, 30]);
             assert_executed(&db, &["native_root"]);
@@ -570,22 +660,22 @@ fn retained_native_contributors_reuse_across_restarts() {
     for format in 0..6 {
         for bits in [0, 1] {
             let mut db = Db::default();
-            State::new(&db, bits);
-            Order::new(&db, false);
+            make!(&db, State, bits);
+            make!(&db, Order, false);
             let expected: &[u32] = if bits == 0 { &[] } else { &[20, 30] };
             read_native(&db, expected);
             salsa::Database::record_memo_layer(&mut db);
-            Order::get(&db).set_reversed(&mut db).to(true);
+            singleton!(&db, Order).set_reversed(&mut db).to(true);
             read_native(&db, expected);
             salsa::PersistenceExt::keep_variants(&db);
-            Order::get(&db).set_reversed(&mut db).to(false);
+            singleton!(&db, Order).set_reversed(&mut db).to(false);
             let _layer = salsa::Database::end_memo_layer(&mut db);
             // Resave the retained variant unread as well as after publication.
             for _ in 0..2 {
                 db = native_roundtrip(db, format);
                 assert_executed(&db, &[]);
             }
-            Order::get(&db).set_reversed(&mut db).to(true);
+            singleton!(&db, Order).set_reversed(&mut db).to(true);
             read_native(&db, expected);
             assert_executed(&db, &[]);
             db = native_roundtrip(db, format);
@@ -593,7 +683,7 @@ fn retained_native_contributors_reuse_across_restarts() {
             assert_executed(&db, &[]);
             // A real value read reconstructs only that value, while keeping the
             // producer in the same memo slot and preserving DAG deduplication.
-            assert_eq!(native_producer(&db, Key::new(&db, 0)).0, 0);
+            assert_eq!(ask!(&db, native_producer, new_key(&db, 0)).0, 0);
             assert_executed(&db, &["native_producer"]);
             db.executed.lock().unwrap().clear();
             read_native(&db, expected);
@@ -603,16 +693,18 @@ fn retained_native_contributors_reuse_across_restarts() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_changing_root(db: &impl Needs) -> u32 {
-    db.record("native_changing_root");
-    *State::get(db).bits(db) + native_producer(db, Key::new(db, 0)).0 + native_constant(db).0
+fn native_changing_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("native_changing_root");
+    *State::bits_in(State::get_in(query).unwrap(), query)
+        + (*native_producer::in_query(query, Key::new_in(query, 0).key())).0
+        + (*native_constant::in_query(query)).0
 }
 
 fn read_native_changing(db: &Db, bits: u32, expected: &[u32]) {
-    assert_eq!(native_changing_root(db), bits);
+    assert_eq!(ask!(db, native_changing_root), bits);
     #[cfg(feature = "accumulator")]
     assert_eq!(
-        native_changing_root::accumulated::<Diagnostic>(db)
+        accumulated!(db, native_changing_root, Diagnostic)
             .iter()
             .map(|d| d.0)
             .collect::<Vec<_>>(),
@@ -627,26 +719,26 @@ fn retained_native_payloads_reuse_after_input_changes() {
     for format in 0..6 {
         for restart in [false, true] {
             let mut db = Db::default();
-            State::new(&db, 0);
-            Order::new(&db, false);
+            make!(&db, State, 0);
+            make!(&db, Order, false);
             read_native_changing(&db, 0, &[]);
             salsa::Database::record_memo_layer(&mut db);
-            State::get(&db).set_bits(&mut db).to(1);
+            singleton!(&db, State).set_bits(&mut db).to(1);
             read_native_changing(&db, 1, &[20, 30]);
             salsa::PersistenceExt::keep_variants(&db);
-            State::get(&db).set_bits(&mut db).to(0);
+            singleton!(&db, State).set_bits(&mut db).to(0);
             let _layer = salsa::Database::end_memo_layer(&mut db);
             read_native_changing(&db, 0, &[]);
             if restart {
                 db = native_roundtrip(db, format);
                 db = native_roundtrip(db, format);
             }
-            State::get(&db).set_bits(&mut db).to(1);
+            singleton!(&db, State).set_bits(&mut db).to(1);
             db.executed.lock().unwrap().clear();
             read_native_changing(&db, 1, &[20, 30]);
             assert_executed(&db, &[]);
             // Live header reuse must discard the old native return value too.
-            assert_eq!(native_producer(&db, Key::new(&db, 0)).0, 0);
+            assert_eq!(ask!(&db, native_producer, new_key(&db, 0)).0, 0);
             assert_executed(&db, &["native_producer"]);
             db.executed.lock().unwrap().clear();
             read_native_changing(&db, 1, &[20, 30]);
@@ -656,7 +748,7 @@ fn retained_native_payloads_reuse_after_input_changes() {
             assert_executed(&db, &[]);
             // Reusing a native header never publishes an unguarded old return
             // value. A real value read still reconstructs that value once.
-            assert_eq!(native_producer(&db, Key::new(&db, 0)).0, 0);
+            assert_eq!(ask!(&db, native_producer, new_key(&db, 0)).0, 0);
             assert_executed(&db, &["native_producer"]);
             db.executed.lock().unwrap().clear();
             read_native_changing(&db, 1, &[20, 30]);
@@ -666,15 +758,21 @@ fn retained_native_payloads_reuse_after_input_changes() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_fingerprint<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
-    db.record("native_fingerprint");
-    native_producer(db, key).0
+fn native_fingerprint<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> u32 {
+    query.db().record("native_fingerprint");
+    (*native_producer::in_query(query, key)).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_cutoff_root<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
-    db.record("native_cutoff_root");
-    native_producer(db, key).0
+fn native_cutoff_root<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> u32 {
+    query.db().record("native_cutoff_root");
+    (*native_producer::in_query(query, key)).0
 }
 
 fn cutoff_roundtrip(db: Db, format: usize) -> Db {
@@ -700,25 +798,25 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
                     "native_producer",
                     "native_fingerprint"
                 ));
-                assert_eq!(native_cutoff_root(&db, Key::new(&db, 0)), 0);
-                native_fingerprint(&db, Key::new(&db, 0));
+                assert_eq!(ask!(&db, native_cutoff_root, new_key(&db, 0)), 0);
+                ask!(&db, native_fingerprint, new_key(&db, 0));
                 db = cutoff_roundtrip(db, format);
                 for bits in [initially, 1 - initially, initially] {
-                    if *State::get(&db).bits(&db) != bits {
-                        State::get(&db).set_bits(&mut db).to(bits);
+                    if bits_of(&db) != bits {
+                        singleton!(&db, State).set_bits(&mut db).to(bits);
                         // Save without bringing scalar values or diagnostics
                         // current; restore must still see the changed input.
                         db = cutoff_roundtrip(db, format);
-                        assert_eq!(native_cutoff_root(&db, Key::new(&db, 0)), 0);
+                        assert_eq!(ask!(&db, native_cutoff_root, new_key(&db, 0)), 0);
                         assert_executed(&db, &["native_fingerprint", "native_producer"]);
                     } else {
-                        assert_eq!(native_cutoff_root(&db, Key::new(&db, 0)), 0);
+                        assert_eq!(ask!(&db, native_cutoff_root, new_key(&db, 0)), 0);
                         assert_executed(&db, &[]);
                     }
                     db.executed.lock().unwrap().clear();
                     #[cfg(feature = "accumulator")]
                     assert_eq!(
-                        native_cutoff_root::accumulated::<Diagnostic>(&db, Key::new(&db, 0))
+                        accumulated!(&db, native_cutoff_root, Diagnostic, new_key(&db, 0))
                             .iter()
                             .map(|d| d.0)
                             .collect::<Vec<_>>(),
@@ -733,35 +831,41 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn native_output<'db>(db: &'db impl Needs, key: Key<'db>) -> NativeValue {
-    db.record("native_output");
-    let bits = *State::get(db).bits(db);
-    let output = SavedScratch::new(db, bits);
-    assert_eq!(*output.n(db), bits);
-    let own_payload = key.n(db) == 0;
+fn native_output<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> NativeValue {
+    query.db().record("native_output");
+    let bits = *State::bits_in(State::get_in(query).unwrap(), query);
+    let output = SavedScratch::new_in(query, bits);
+    assert_eq!(*SavedScratch::n_in(output.slotted(), query), bits);
+    let own_payload = Key::n_in(query.slotted(key), query) == 0;
     #[cfg(feature = "accumulator")]
     if own_payload {
-        Diagnostic(40).accumulate(db);
+        Diagnostic(40).accumulate_in(query);
     }
     #[cfg(not(feature = "accumulator"))]
     let _ = own_payload;
-    output_leaf(db, output);
-    native_output_consumer(db, output);
+    output_leaf::in_query(query, output.slotted().key());
+    native_output_consumer::in_query(query, output.slotted().key());
     NativeValue(0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_output_root<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
-    db.record("native_output_root");
-    native_output(db, key).0
+fn native_output_root<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> u32 {
+    query.db().record("native_output_root");
+    (*native_output::in_query(query, key)).0
 }
 
 fn read_native_output(db: &Db, bits: u32) {
-    let key = Key::new(db, 0);
-    assert_eq!(native_output_root(db, key), 0);
+    let key = new_key(db, 0);
+    assert_eq!(ask!(db, native_output_root, key), 0);
     #[cfg(feature = "accumulator")]
     assert_eq!(
-        native_output_root::accumulated::<Diagnostic>(db, key)
+        accumulated!(db, native_output_root, Diagnostic, key)
             .iter()
             .map(|d| d.0)
             .collect::<Vec<_>>(),
@@ -784,7 +888,7 @@ fn native_persisted_output_owners_preserve_snapshot_reuse() {
                 assert_executed(&db, &[]);
             }
             for bits in [0, 2, 1] {
-                State::get(&db).set_bits(&mut db).to(bits);
+                singleton!(&db, State).set_bits(&mut db).to(bits);
                 db = native_roundtrip(db, format);
                 read_native_output(&db, bits);
                 assert_executed(
@@ -805,29 +909,32 @@ fn native_persisted_output_owners_preserve_snapshot_reuse() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn native_output_consumer<'db>(db: &'db impl Needs, output: SavedScratch<'db>) -> NativeValue {
-    db.record("native_output_consumer");
-    let bits = *output.n(db);
+fn native_output_consumer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    output: salsa::Branded<'db, 'b, SavedScratch<'db>>,
+) -> NativeValue {
+    query.db().record("native_output_consumer");
+    let bits = *SavedScratch::n_in(query.slotted(output), query);
     #[cfg(feature = "accumulator")]
-    Diagnostic(50 + bits).accumulate(db);
+    Diagnostic(50 + bits).accumulate_in(query);
     #[cfg(not(feature = "accumulator"))]
     let _ = bits;
     NativeValue(0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn persisted_output_root(db: &impl Needs) -> u32 {
-    db.record("persisted_output_root");
-    let bits = *State::get(db).bits(db);
-    let output = SavedScratch::new(db, bits);
-    native_output_consumer(db, output).0
+fn persisted_output_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("persisted_output_root");
+    let bits = *State::bits_in(State::get_in(query).unwrap(), query);
+    let output = SavedScratch::new_in(query, bits);
+    (*native_output_consumer::in_query(query, output.slotted().key())).0
 }
 
 fn read_persisted_output(db: &Db, bits: u32) {
-    assert_eq!(persisted_output_root(db), 0);
+    assert_eq!(ask!(db, persisted_output_root), 0);
     #[cfg(feature = "accumulator")]
     assert_eq!(
-        persisted_output_root::accumulated::<Diagnostic>(db)
+        accumulated!(db, persisted_output_root, Diagnostic)
             .iter()
             .map(|d| d.0)
             .collect::<Vec<_>>(),
@@ -850,7 +957,7 @@ fn native_tracked_arguments_preserve_snapshot_reuse() {
                 assert_executed(&db, &[]);
             }
             for bits in [0, 2, 1] {
-                State::get(&db).set_bits(&mut db).to(bits);
+                singleton!(&db, State).set_bits(&mut db).to(bits);
                 db = native_roundtrip(db, format);
                 read_persisted_output(&db, bits);
                 assert_executed(&db, &["persisted_output_root", "native_output_consumer"]);
@@ -863,18 +970,21 @@ fn native_tracked_arguments_preserve_snapshot_reuse() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_output_variant_root<'db>(db: &'db impl Needs, key: Key<'db>) -> bool {
-    db.record("native_output_variant_root");
-    native_output(db, key);
-    *Order::get(db).reversed(db)
+fn native_output_variant_root<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> bool {
+    query.db().record("native_output_variant_root");
+    native_output::in_query(query, key);
+    *Order::reversed_in(Order::get_in(query).unwrap(), query)
 }
 
 fn read_native_output_variant(db: &Db, mode: u32, reversed: bool, bits: u32) {
-    let key = Key::new(db, mode);
-    assert_eq!(native_output_variant_root(db, key), reversed);
+    let key = new_key(db, mode);
+    assert_eq!(ask!(db, native_output_variant_root, key), reversed);
     #[cfg(feature = "accumulator")]
     assert_eq!(
-        native_output_variant_root::accumulated::<Diagnostic>(db, key)
+        accumulated!(db, native_output_variant_root, Diagnostic, key)
             .iter()
             .map(|d| d.0)
             .collect::<Vec<_>>(),
@@ -893,19 +1003,19 @@ fn retained_native_output_contributors_preserve_snapshot_reuse() {
     for format in 0..6 {
         for mode in [0, 1] {
             let mut db = Db::default();
-            State::new(&db, 0);
-            Order::new(&db, false);
+            make!(&db, State, 0);
+            make!(&db, Order, false);
             read_native_output_variant(&db, mode, false, 0);
             salsa::Database::record_memo_layer(&mut db);
-            Order::get(&db).set_reversed(&mut db).to(true);
+            singleton!(&db, Order).set_reversed(&mut db).to(true);
             read_native_output_variant(&db, mode, true, 0);
             salsa::PersistenceExt::keep_variants(&db);
-            Order::get(&db).set_reversed(&mut db).to(false);
+            singleton!(&db, Order).set_reversed(&mut db).to(false);
             let _layer = salsa::Database::end_memo_layer(&mut db);
             read_native_output_variant(&db, mode, false, 0);
             db = native_roundtrip(db, format);
             db = native_roundtrip(db, format);
-            Order::get(&db).set_reversed(&mut db).to(true);
+            singleton!(&db, Order).set_reversed(&mut db).to(true);
             db.executed.lock().unwrap().clear();
             read_native_output_variant(&db, mode, true, 0);
             assert_executed(&db, &[]);
@@ -913,34 +1023,34 @@ fn retained_native_output_contributors_preserve_snapshot_reuse() {
             read_native_output_variant(&db, mode, true, 0);
             assert_executed(&db, &[]);
             // The reused graph still observes changed fields in later revisions.
-            State::get(&db).set_bits(&mut db).to(2);
+            singleton!(&db, State).set_bits(&mut db).to(2);
             read_native_output_variant(&db, mode, true, 2);
         }
     }
 }
 
 #[salsa::tracked(returns(clone))]
-fn transient_producer(db: &impl Needs) -> NativeValue {
-    db.record("transient_producer");
-    let bits = *State::get(db).bits(db);
+fn transient_producer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> NativeValue {
+    query.db().record("transient_producer");
+    let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     #[cfg(feature = "accumulator")]
-    TransientDiagnostic(bits).accumulate(db);
+    TransientDiagnostic(bits).accumulate_in(query);
     #[cfg(not(feature = "accumulator"))]
     let _ = bits;
     NativeValue(0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn transient_root(db: &impl Needs) -> u32 {
-    db.record("transient_root");
-    *State::get(db).bits(db) + transient_producer(db).0
+fn transient_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("transient_root");
+    *State::bits_in(State::get_in(query).unwrap(), query) + (*transient_producer::in_query(query)).0
 }
 
 fn read_transient(db: &Db, bits: u32) {
-    assert_eq!(transient_root(db), bits);
+    assert_eq!(ask!(db, transient_root), bits);
     #[cfg(feature = "accumulator")]
     assert_eq!(
-        transient_root::accumulated::<TransientDiagnostic>(db)
+        accumulated!(db, transient_root, TransientDiagnostic)
             .iter()
             .map(|d| d.0)
             .collect::<Vec<_>>(),
@@ -951,64 +1061,71 @@ fn read_transient(db: &Db, bits: u32) {
 #[test]
 fn live_native_payload_variants_do_not_require_a_disk_codec() {
     let mut db = Db::default();
-    State::new(&db, 0);
+    make!(&db, State, 0);
     read_transient(&db, 0);
     for _ in 0..2 {
         salsa::Database::record_memo_layer(&mut db);
-        State::get(&db).set_bits(&mut db).to(1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
         read_transient(&db, 1);
         salsa::PersistenceExt::keep_variants(&db);
-        State::get(&db).set_bits(&mut db).to(0);
+        singleton!(&db, State).set_bits(&mut db).to(0);
         let _layer = salsa::Database::end_memo_layer(&mut db);
         read_transient(&db, 0);
-        State::get(&db).set_bits(&mut db).to(1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
         db.executed.lock().unwrap().clear();
         read_transient(&db, 1);
         assert_executed(&db, &[]);
         // Header reuse never publishes an arbitrary native return value.
-        transient_producer(&db);
+        ask!(&db, transient_producer);
         assert_executed(&db, &["transient_producer"]);
-        State::get(&db).set_bits(&mut db).to(0);
+        singleton!(&db, State).set_bits(&mut db).to(0);
         read_transient(&db, 0);
     }
 }
 
 #[salsa::tracked(returns(clone))]
-fn transient_key_producer<'db>(db: &'db impl Needs, key: TransientKey<'db>) -> NativeValue {
-    db.record("transient_key_producer");
-    let value = *State::get(db).bits(db) + key.n(db).0;
+fn transient_key_producer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, TransientKey<'db>>,
+) -> NativeValue {
+    query.db().record("transient_key_producer");
+    let value = *State::bits_in(State::get_in(query).unwrap(), query)
+        + TransientKey::n_in(query.slotted(key), query).0;
     #[cfg(feature = "accumulator")]
-    Diagnostic(value).accumulate(db);
+    Diagnostic(value).accumulate_in(query);
     #[cfg(not(feature = "accumulator"))]
     let _ = value;
     NativeValue(0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn transient_key_root(db: &impl Needs) -> u32 {
-    db.record("transient_key_root");
-    *State::get(db).bits(db)
-        + transient_key_producer(db, transient_key(db, State::get(db), 7).to_db(db)).0
+fn transient_key_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("transient_key_root");
+    let state = State::get_in(query).unwrap().key();
+    let bits = *State::bits_in(State::get_in(query).unwrap(), query);
+    let key = *transient_key::in_query(query, state, 7);
+    let key = query.attach::<TransientKey<'static>>(key).unwrap();
+    bits + (*transient_key_producer::in_query(query, key)).0
 }
 
 #[test]
 fn live_native_payload_variants_do_not_require_an_argument_codec() {
     let mut db = Db::default();
-    State::new(&db, 0);
-    assert_eq!(transient_key_root(&db), 0);
+    make!(&db, State, 0);
+    assert_eq!(ask!(&db, transient_key_root), 0);
     salsa::Database::record_memo_layer(&mut db);
-    State::get(&db).set_bits(&mut db).to(1);
-    assert_eq!(transient_key_root(&db), 1);
+    singleton!(&db, State).set_bits(&mut db).to(1);
+    assert_eq!(ask!(&db, transient_key_root), 1);
     salsa::PersistenceExt::keep_variants(&db);
-    State::get(&db).set_bits(&mut db).to(0);
+    singleton!(&db, State).set_bits(&mut db).to(0);
     let _layer = salsa::Database::end_memo_layer(&mut db);
-    assert_eq!(transient_key_root(&db), 0);
-    State::get(&db).set_bits(&mut db).to(1);
+    assert_eq!(ask!(&db, transient_key_root), 0);
+    singleton!(&db, State).set_bits(&mut db).to(1);
     db.executed.lock().unwrap().clear();
-    assert_eq!(transient_key_root(&db), 1);
+    assert_eq!(ask!(&db, transient_key_root), 1);
     #[cfg(feature = "accumulator")]
     assert_eq!(
-        transient_key_root::accumulated::<Diagnostic>(&db)
+        accumulated!(&db, transient_key_root, Diagnostic)
             .iter()
             .map(|d| d.0)
             .collect::<Vec<_>>(),
@@ -1021,32 +1138,32 @@ fn live_native_payload_variants_do_not_require_an_argument_codec() {
 fn native_argument_variants_reject_reused_slots_and_restart() {
     for restart in [false, true] {
         let mut db = Db::default();
-        State::new(&db, 0);
-        let original = transient_key(&db, State::get(&db), 7).id();
-        assert_eq!(transient_key_root(&db), 0);
+        make!(&db, State, 0);
+        let original = transient_key_of(&db, 7).id();
+        assert_eq!(ask!(&db, transient_key_root), 0);
         salsa::Database::record_memo_layer(&mut db);
-        State::get(&db).set_bits(&mut db).to(1);
-        assert_eq!(transient_key_root(&db), 1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
+        assert_eq!(ask!(&db, transient_key_root), 1);
         salsa::PersistenceExt::keep_variants(&db);
-        State::get(&db).set_bits(&mut db).to(0);
+        singleton!(&db, State).set_bits(&mut db).to(0);
         let _layer = salsa::Database::end_memo_layer(&mut db);
-        assert_eq!(transient_key_root(&db), 0);
+        assert_eq!(ask!(&db, transient_key_root), 0);
         if restart {
             // Native identity guards must never be written into disk variants.
             db = native_roundtrip(db, 1);
         } else {
             for n in 10..30 {
-                State::get(&db).set_bits(&mut db).to(n);
-                transient_key(&db, State::get(&db), n);
+                singleton!(&db, State).set_bits(&mut db).to(n);
+                transient_key_of(&db, n);
             }
-            assert_ne!(transient_key(&db, State::get(&db), 7).id(), original);
+            assert_ne!(transient_key_of(&db, 7).id(), original);
         }
-        State::get(&db).set_bits(&mut db).to(1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
         db.executed.lock().unwrap().clear();
-        assert_eq!(transient_key_root(&db), 1);
+        assert_eq!(ask!(&db, transient_key_root), 1);
         #[cfg(feature = "accumulator")]
         assert_eq!(
-            transient_key_root::accumulated::<Diagnostic>(&db)
+            accumulated!(&db, transient_key_root, Diagnostic)
                 .iter()
                 .map(|d| d.0)
                 .collect::<Vec<_>>(),
@@ -1057,26 +1174,26 @@ fn native_argument_variants_reject_reused_slots_and_restart() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn native_output_only(db: &impl Needs) -> NativeValue {
-    db.record("native_output_only");
-    let bits = *State::get(db).bits(db);
-    SavedScratch::new(db, bits % 2);
+fn native_output_only<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> NativeValue {
+    query.db().record("native_output_only");
+    let bits = *State::bits_in(State::get_in(query).unwrap(), query);
+    SavedScratch::new_in(query, bits % 2);
     #[cfg(feature = "accumulator")]
-    Diagnostic(60 + bits).accumulate(db);
+    Diagnostic(60 + bits).accumulate_in(query);
     NativeValue(0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_output_only_root(db: &impl Needs) -> u32 {
-    db.record("native_output_only_root");
-    *State::get(db).bits(db) + native_output_only(db).0
+fn native_output_only_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("native_output_only_root");
+    *State::bits_in(State::get_in(query).unwrap(), query) + (*native_output_only::in_query(query)).0
 }
 
 fn read_output_only(db: &Db, bits: u32) {
-    assert_eq!(native_output_only_root(db), bits);
+    assert_eq!(ask!(db, native_output_only_root), bits);
     #[cfg(feature = "accumulator")]
     assert_eq!(
-        native_output_only_root::accumulated::<Diagnostic>(db)
+        accumulated!(db, native_output_only_root, Diagnostic)
             .iter()
             .map(|d| d.0)
             .collect::<Vec<_>>(),
@@ -1088,22 +1205,22 @@ fn read_output_only(db: &Db, bits: u32) {
 fn retained_diagnostics_reuse_despite_changed_unobserved_fields() {
     for format in 0..7 {
         let mut db = Db::default();
-        State::new(&db, 0);
+        make!(&db, State, 0);
         salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
         read_output_only(&db, 0);
         salsa::Database::record_memo_layer(&mut db);
-        State::get(&db).set_bits(&mut db).to(1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
         read_output_only(&db, 1);
         salsa::PersistenceExt::keep_variants(&db);
-        State::get(&db).set_bits(&mut db).to(0);
+        singleton!(&db, State).set_bits(&mut db).to(0);
         let _layer = salsa::Database::end_memo_layer(&mut db);
         read_output_only(&db, 0);
-        State::get(&db).set_bits(&mut db).to(2);
+        singleton!(&db, State).set_bits(&mut db).to(2);
         read_output_only(&db, 2);
         if format < 6 {
             db = native_roundtrip(db, format);
         }
-        State::get(&db).set_bits(&mut db).to(1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
         db.executed.lock().unwrap().clear();
         read_output_only(&db, 1);
         assert_executed(&db, &[]);
@@ -1113,21 +1230,21 @@ fn retained_diagnostics_reuse_despite_changed_unobserved_fields() {
 #[test]
 fn native_output_variants_reuse_equal_fields_with_new_revision_stamps() {
     let mut db = Db::default();
-    State::new(&db, 0);
+    make!(&db, State, 0);
     salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
     read_output_only(&db, 0);
     salsa::Database::record_memo_layer(&mut db);
-    State::get(&db).set_bits(&mut db).to(1);
+    singleton!(&db, State).set_bits(&mut db).to(1);
     read_output_only(&db, 1);
     salsa::PersistenceExt::keep_variants(&db);
-    State::get(&db).set_bits(&mut db).to(0);
+    singleton!(&db, State).set_bits(&mut db).to(0);
     let _layer = salsa::Database::end_memo_layer(&mut db);
     read_output_only(&db, 0);
     for bits in [2, 3] {
-        State::get(&db).set_bits(&mut db).to(bits);
+        singleton!(&db, State).set_bits(&mut db).to(bits);
         read_output_only(&db, bits);
     }
-    State::get(&db).set_bits(&mut db).to(1);
+    singleton!(&db, State).set_bits(&mut db).to(1);
     db.executed.lock().unwrap().clear();
     read_output_only(&db, 1);
     assert_executed(&db, &[]);
@@ -1137,25 +1254,25 @@ fn native_output_variants_reuse_equal_fields_with_new_revision_stamps() {
 fn native_output_variants_reuse_equal_fields_after_restart() {
     for format in 0..6 {
         let mut db = Db::default();
-        State::new(&db, 0);
+        make!(&db, State, 0);
         salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
         read_output_only(&db, 0);
         salsa::Database::record_memo_layer(&mut db);
-        State::get(&db).set_bits(&mut db).to(1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
         read_output_only(&db, 1);
         salsa::PersistenceExt::keep_variants(&db);
-        State::get(&db).set_bits(&mut db).to(0);
+        singleton!(&db, State).set_bits(&mut db).to(0);
         let _layer = salsa::Database::end_memo_layer(&mut db);
         read_output_only(&db, 0);
         for bits in [2, 3] {
-            State::get(&db).set_bits(&mut db).to(bits);
+            singleton!(&db, State).set_bits(&mut db).to(bits);
             read_output_only(&db, bits);
         }
         // Re-saving an unread variant must retain the guards as well.
         for _ in 0..2 {
             db = native_roundtrip(db, format);
         }
-        State::get(&db).set_bits(&mut db).to(1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
         read_output_only(&db, 1);
         assert_executed(&db, &[]);
         db = native_roundtrip(db, format);
@@ -1194,17 +1311,17 @@ fn damaged_creator_guards_preserve_independent_diagnostics() {
 
     for damage in 0..5 {
         let mut db = Db::default();
-        State::new(&db, 0);
+        make!(&db, State, 0);
         salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
         read_output_only(&db, 0);
         salsa::Database::record_memo_layer(&mut db);
-        State::get(&db).set_bits(&mut db).to(1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
         read_output_only(&db, 1);
         salsa::PersistenceExt::keep_variants(&db);
-        State::get(&db).set_bits(&mut db).to(0);
+        singleton!(&db, State).set_bits(&mut db).to(0);
         let _layer = salsa::Database::end_memo_layer(&mut db);
         read_output_only(&db, 0);
-        State::get(&db).set_bits(&mut db).to(3);
+        singleton!(&db, State).set_bits(&mut db).to(3);
         read_output_only(&db, 3);
 
         let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
@@ -1241,30 +1358,31 @@ fn damaged_creator_guards_preserve_independent_diagnostics() {
             &mut serde_json::Deserializer::from_str(&text),
         )
         .unwrap();
-        State::get(&restored).set_bits(&mut restored).to(1);
+        singleton!(&restored, State).set_bits(&mut restored).to(1);
         read_output_only(&restored, 1);
         assert_executed(&restored, &[]);
         // The historical diagnostics did not validate the creator's scalar memo.
-        assert_eq!(native_output_only(&restored).0, 0);
+        assert_eq!(ask!(&restored, native_output_only).0, 0);
         assert_executed(&restored, &["native_output_only"]);
     }
 }
 
 #[salsa::tracked(returns(clone))]
-fn native_output_with_reader(db: &impl Needs) -> NativeValue {
-    db.record("native_output_with_reader");
-    let bits = *State::get(db).bits(db);
-    let scratch = SavedScratch::new(db, bits % 2);
-    output_leaf(db, scratch);
+fn native_output_with_reader<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> NativeValue {
+    query.db().record("native_output_with_reader");
+    let bits = *State::bits_in(State::get_in(query).unwrap(), query);
+    let scratch = SavedScratch::new_in(query, bits % 2);
+    output_leaf::in_query(query, scratch.slotted().key());
     #[cfg(feature = "accumulator")]
-    Diagnostic(80 + bits).accumulate(db);
+    Diagnostic(80 + bits).accumulate_in(query);
     NativeValue(0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_output_with_reader_root(db: &impl Needs) -> u32 {
-    db.record("native_output_with_reader_root");
-    *State::get(db).bits(db) + native_output_with_reader(db).0
+fn native_output_with_reader_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("native_output_with_reader_root");
+    *State::bits_in(State::get_in(query).unwrap(), query)
+        + (*native_output_with_reader::in_query(query)).0
 }
 
 #[cfg(feature = "accumulator")]
@@ -1272,24 +1390,24 @@ fn native_output_with_reader_root(db: &impl Needs) -> u32 {
 fn tracing_rejected_output_variants_does_not_refresh_stale_fields() {
     fn run() -> Vec<&'static str> {
         let mut db = Db::default();
-        State::new(&db, 0);
+        make!(&db, State, 0);
         salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
-        assert_eq!(native_output_with_reader_root(&db), 0);
+        assert_eq!(ask!(&db, native_output_with_reader_root), 0);
         salsa::Database::record_memo_layer(&mut db);
-        State::get(&db).set_bits(&mut db).to(1);
-        assert_eq!(native_output_with_reader_root(&db), 1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
+        assert_eq!(ask!(&db, native_output_with_reader_root), 1);
         salsa::PersistenceExt::keep_variants(&db);
-        State::get(&db).set_bits(&mut db).to(0);
+        singleton!(&db, State).set_bits(&mut db).to(0);
         let _layer = salsa::Database::end_memo_layer(&mut db);
-        assert_eq!(native_output_with_reader_root(&db), 0);
-        State::get(&db).set_bits(&mut db).to(2);
-        assert_eq!(native_output_with_reader_root(&db), 2);
-        State::get(&db).set_bits(&mut db).to(1);
+        assert_eq!(ask!(&db, native_output_with_reader_root), 0);
+        singleton!(&db, State).set_bits(&mut db).to(2);
+        assert_eq!(ask!(&db, native_output_with_reader_root), 2);
+        singleton!(&db, State).set_bits(&mut db).to(1);
         db.executed.lock().unwrap().clear();
-        assert_eq!(native_output_with_reader_root(&db), 1);
+        assert_eq!(ask!(&db, native_output_with_reader_root), 1);
         #[cfg(feature = "accumulator")]
         assert_eq!(
-            native_output_with_reader_root::accumulated::<Diagnostic>(&db)
+            accumulated!(&db, native_output_with_reader_root, Diagnostic)
                 .iter()
                 .map(|d| d.0)
                 .collect::<Vec<_>>(),
@@ -1311,24 +1429,24 @@ fn tracing_rejected_output_variants_does_not_refresh_stale_fields() {
 fn retained_descendant_diagnostics_do_not_require_live_fields() {
     for format in 0..6 {
         let mut db = Db::default();
-        State::new(&db, 0);
+        make!(&db, State, 0);
         salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
-        assert_eq!(native_output_with_reader_root(&db), 0);
+        assert_eq!(ask!(&db, native_output_with_reader_root), 0);
         salsa::Database::record_memo_layer(&mut db);
-        State::get(&db).set_bits(&mut db).to(1);
-        assert_eq!(native_output_with_reader_root(&db), 1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
+        assert_eq!(ask!(&db, native_output_with_reader_root), 1);
         salsa::PersistenceExt::keep_variants(&db);
-        State::get(&db).set_bits(&mut db).to(0);
+        singleton!(&db, State).set_bits(&mut db).to(0);
         let _layer = salsa::Database::end_memo_layer(&mut db);
-        assert_eq!(native_output_with_reader_root(&db), 0);
-        State::get(&db).set_bits(&mut db).to(2);
-        assert_eq!(native_output_with_reader_root(&db), 2);
+        assert_eq!(ask!(&db, native_output_with_reader_root), 0);
+        singleton!(&db, State).set_bits(&mut db).to(2);
+        assert_eq!(ask!(&db, native_output_with_reader_root), 2);
         db = native_roundtrip(db, format);
-        State::get(&db).set_bits(&mut db).to(1);
-        assert_eq!(native_output_with_reader_root(&db), 1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
+        assert_eq!(ask!(&db, native_output_with_reader_root), 1);
         #[cfg(feature = "accumulator")]
         assert_eq!(
-            native_output_with_reader_root::accumulated::<Diagnostic>(&db)
+            accumulated!(&db, native_output_with_reader_root, Diagnostic)
                 .iter()
                 .map(|d| d.0)
                 .collect::<Vec<_>>(),
@@ -1337,11 +1455,11 @@ fn retained_descendant_diagnostics_do_not_require_live_fields() {
         assert_executed(&db, &[]);
         // A scalar fetch must still reconstruct the native creator. This also
         // checks that diagnostic validation never read-locked its stale fields.
-        assert_eq!(native_output_with_reader(&db).0, 0);
+        assert_eq!(ask!(&db, native_output_with_reader).0, 0);
         assert_executed(&db, &["native_output_with_reader"]);
         #[cfg(feature = "accumulator")]
         assert_eq!(
-            native_output_with_reader::accumulated::<Diagnostic>(&db)
+            accumulated!(&db, native_output_with_reader, Diagnostic)
                 .iter()
                 .map(|d| d.0)
                 .collect::<Vec<_>>(),
@@ -1359,76 +1477,85 @@ struct HistoricalOutput<'db> {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_shared<'db>(db: &'db impl Needs, output: HistoricalOutput<'db>) -> u32 {
-    db.record("historical_shared");
-    let value = output.value(db);
+fn historical_shared<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    output: salsa::Branded<'db, 'b, HistoricalOutput<'db>>,
+) -> u32 {
+    query.db().record("historical_shared");
+    let value = HistoricalOutput::value_in(query.slotted(output), query);
     #[cfg(feature = "accumulator")]
-    Diagnostic(400 + value).accumulate(db);
+    Diagnostic(400 + value).accumulate_in(query);
     value
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_left<'db>(db: &'db impl Needs, output: HistoricalOutput<'db>) -> u32 {
-    db.record("historical_left");
-    let value = output.value(db);
+fn historical_left<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    output: salsa::Branded<'db, 'b, HistoricalOutput<'db>>,
+) -> u32 {
+    query.db().record("historical_left");
+    let value = HistoricalOutput::value_in(query.slotted(output), query);
     #[cfg(feature = "accumulator")]
-    Diagnostic(200 + value).accumulate(db);
+    Diagnostic(200 + value).accumulate_in(query);
     #[cfg(not(feature = "accumulator"))]
     let _ = value;
-    historical_shared(db, output)
+    *historical_shared::in_query(query, output)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_right<'db>(db: &'db impl Needs, output: HistoricalOutput<'db>) -> u32 {
-    db.record("historical_right");
-    let value = output.value(db);
+fn historical_right<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    output: salsa::Branded<'db, 'b, HistoricalOutput<'db>>,
+) -> u32 {
+    query.db().record("historical_right");
+    let value = HistoricalOutput::value_in(query.slotted(output), query);
     #[cfg(feature = "accumulator")]
-    Diagnostic(300 + value).accumulate(db);
+    Diagnostic(300 + value).accumulate_in(query);
     #[cfg(not(feature = "accumulator"))]
     let _ = value;
-    historical_shared(db, output)
+    *historical_shared::in_query(query, output)
 }
 
 #[salsa::tracked(returns(clone))]
-fn historical_creator(db: &impl Needs) -> NativeValue {
-    db.record("historical_creator");
-    let bits = *State::get(db).bits(db);
-    let output = HistoricalOutput::new(db, bits % 3, bits);
+fn historical_creator<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> NativeValue {
+    query.db().record("historical_creator");
+    let bits = *State::bits_in(State::get_in(query).unwrap(), query);
+    let output = HistoricalOutput::new_in(query, bits % 3, bits);
     #[cfg(feature = "accumulator")]
-    Diagnostic(100 + bits).accumulate(db);
+    Diagnostic(100 + bits).accumulate_in(query);
     if bits % 2 == 1 {
-        historical_left(db, output);
-        historical_right(db, output);
+        historical_left::in_query(query, output.slotted().key());
+        historical_right::in_query(query, output.slotted().key());
     } else {
-        historical_right(db, output);
-        historical_left(db, output);
+        historical_right::in_query(query, output.slotted().key());
+        historical_left::in_query(query, output.slotted().key());
     }
     NativeValue(0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_root(db: &impl Needs) -> u32 {
-    db.record("historical_root");
-    *State::get(db).bits(db) + historical_creator(db).0
+fn historical_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("historical_root");
+    *State::bits_in(State::get_in(query).unwrap(), query) + (*historical_creator::in_query(query)).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_wrapper(db: &impl Needs) -> u32 {
-    db.record("historical_wrapper");
-    historical_root(db)
+fn historical_wrapper<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("historical_wrapper");
+    *historical_root::in_query(query)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_value_child(db: &impl Needs) -> u32 {
-    db.record("historical_value_child");
-    historical_creator(db).0
+fn historical_value_child<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("historical_value_child");
+    (*historical_creator::in_query(query)).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_value_parent(db: &impl Needs) -> bool {
-    db.record("historical_value_parent");
-    historical_value_child(db);
-    *Order::get(db).reversed(db)
+fn historical_value_parent<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> bool {
+    query.db().record("historical_value_parent");
+    historical_value_child::in_query(query);
+    *Order::reversed_in(Order::get_in(query).unwrap(), query)
 }
 
 #[test_log::test]
@@ -1436,33 +1563,33 @@ fn changed_historical_diagnostics_preserve_scalar_parent_reuse() {
     for adopt_first in [false, true] {
         for format in 0..7 {
             let mut db = Db::default();
-            State::new(&db, 0);
-            Order::new(&db, false);
-            assert!(!historical_value_parent(&db));
+            make!(&db, State, 0);
+            make!(&db, Order, false);
+            assert!(!ask!(&db, historical_value_parent));
             salsa::Database::record_memo_layer(&mut db);
-            State::get(&db).set_bits(&mut db).to(1);
-            Order::get(&db).set_reversed(&mut db).to(true);
-            assert!(historical_value_parent(&db));
+            singleton!(&db, State).set_bits(&mut db).to(1);
+            singleton!(&db, Order).set_reversed(&mut db).to(true);
+            assert!(ask!(&db, historical_value_parent));
             salsa::PersistenceExt::keep_variants(&db);
-            State::get(&db).set_bits(&mut db).to(0);
-            Order::get(&db).set_reversed(&mut db).to(false);
+            singleton!(&db, State).set_bits(&mut db).to(0);
+            singleton!(&db, Order).set_reversed(&mut db).to(false);
             let _layer = salsa::Database::end_memo_layer(&mut db);
-            assert!(!historical_value_parent(&db));
-            State::get(&db).set_bits(&mut db).to(2);
-            assert!(!historical_value_parent(&db));
+            assert!(!ask!(&db, historical_value_parent));
+            singleton!(&db, State).set_bits(&mut db).to(2);
+            assert!(!ask!(&db, historical_value_parent));
             if format < 6 {
                 db = native_roundtrip(db, format);
             }
             // First adopt the exact historical graph. Its scalar dependency on the
             // equal-valued child must survive adoption and another restart.
             if adopt_first {
-                State::get(&db).set_bits(&mut db).to(1);
-                Order::get(&db).set_reversed(&mut db).to(true);
+                singleton!(&db, State).set_bits(&mut db).to(1);
+                singleton!(&db, Order).set_reversed(&mut db).to(true);
                 db.executed.lock().unwrap().clear();
-                assert!(historical_value_parent(&db));
+                assert!(ask!(&db, historical_value_parent));
                 #[cfg(feature = "accumulator")]
                 assert_eq!(
-                    historical_value_parent::accumulated::<Diagnostic>(&db)
+                    accumulated!(&db, historical_value_parent, Diagnostic)
                         .iter()
                         .map(|d| d.0)
                         .collect::<Vec<_>>(),
@@ -1478,15 +1605,15 @@ fn changed_historical_diagnostics_preserve_scalar_parent_reuse() {
                     db = native_roundtrip(db, format);
                 }
             }
-            State::get(&db).set_bits(&mut db).to(3);
+            singleton!(&db, State).set_bits(&mut db).to(3);
             if !adopt_first {
-                Order::get(&db).set_reversed(&mut db).to(true);
+                singleton!(&db, Order).set_reversed(&mut db).to(true);
             }
             db.executed.lock().unwrap().clear();
-            assert!(historical_value_parent(&db));
+            assert!(ask!(&db, historical_value_parent));
             #[cfg(feature = "accumulator")]
             assert_eq!(
-                historical_value_parent::accumulated::<Diagnostic>(&db)
+                accumulated!(&db, historical_value_parent, Diagnostic)
                     .iter()
                     .map(|d| d.0)
                     .collect::<Vec<_>>(),
@@ -1526,45 +1653,45 @@ fn changed_historical_diagnostics_preserve_scalar_parent_reuse() {
 fn historical_diagnostics_survive_replaced_outputs_and_shared_descendants() {
     for format in 0..7 {
         let mut db = Db::default();
-        State::new(&db, 0);
-        assert_eq!(historical_root(&db), 0);
+        make!(&db, State, 0);
+        assert_eq!(ask!(&db, historical_root), 0);
         salsa::Database::record_memo_layer(&mut db);
-        State::get(&db).set_bits(&mut db).to(1);
-        assert_eq!(historical_root(&db), 1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
+        assert_eq!(ask!(&db, historical_root), 1);
         salsa::PersistenceExt::keep_variants(&db);
-        State::get(&db).set_bits(&mut db).to(0);
+        singleton!(&db, State).set_bits(&mut db).to(0);
         let _layer = salsa::Database::end_memo_layer(&mut db);
-        assert_eq!(historical_root(&db), 0);
-        State::get(&db).set_bits(&mut db).to(2);
-        assert_eq!(historical_root(&db), 2);
+        assert_eq!(ask!(&db, historical_root), 0);
+        singleton!(&db, State).set_bits(&mut db).to(2);
+        assert_eq!(ask!(&db, historical_root), 2);
         if format < 6 {
             // Preserve unread snapshots without looking up deleted node keys.
             for _ in 0..2 {
                 db = native_roundtrip(db, format);
             }
         }
-        State::get(&db).set_bits(&mut db).to(1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
         db.executed.lock().unwrap().clear();
         #[cfg(feature = "accumulator")]
         {
             // Contributions alone do not need to resurrect their tracked keys.
-            let retained = historical_creator::accumulated::<Diagnostic>(&db);
+            let retained = accumulated!(&db, historical_creator, Diagnostic);
             assert_eq!(
                 retained.iter().map(|d| d.0).collect::<Vec<_>>(),
                 [101, 201, 401, 301]
             );
             assert_executed(&db, &[]);
-            assert_eq!(historical_root(&db), 1);
+            assert_eq!(ask!(&db, historical_root), 1);
             assert_executed(&db, &[]);
             assert_eq!(
-                historical_root::accumulated::<Diagnostic>(&db)
+                accumulated!(&db, historical_root, Diagnostic)
                     .iter()
                     .map(|d| d.0)
                     .collect::<Vec<_>>(),
                 [101, 201, 401, 301]
             );
             // Replacing a creator memo must not invalidate borrowed diagnostics.
-            historical_creator(&db);
+            ask!(&db, historical_creator);
             assert_eq!(
                 retained.iter().map(|d| d.0).collect::<Vec<_>>(),
                 [101, 201, 401, 301]
@@ -1572,17 +1699,17 @@ fn historical_diagnostics_survive_replaced_outputs_and_shared_descendants() {
         }
         #[cfg(not(feature = "accumulator"))]
         {
-            assert_eq!(historical_root(&db), 1);
+            assert_eq!(ask!(&db, historical_root), 1);
             // Without historical contributions, the native creator must
             // rebuild its replaced outputs before scalar reuse is possible.
             assert_executed(&db, &["historical_creator", "historical_root"]);
         }
         // Invalidating external reads must invalidate the historical graph too.
-        State::get(&db).set_bits(&mut db).to(4);
-        assert_eq!(historical_root(&db), 4);
+        singleton!(&db, State).set_bits(&mut db).to(4);
+        assert_eq!(ask!(&db, historical_root), 4);
         #[cfg(feature = "accumulator")]
         assert_eq!(
-            historical_root::accumulated::<Diagnostic>(&db)
+            accumulated!(&db, historical_root, Diagnostic)
                 .iter()
                 .map(|d| d.0)
                 .collect::<Vec<_>>(),
@@ -1594,30 +1721,30 @@ fn historical_diagnostics_survive_replaced_outputs_and_shared_descendants() {
 #[test]
 fn retained_snapshots_can_be_captured_by_new_callers() {
     let mut db = Db::default();
-    State::new(&db, 0);
-    historical_root(&db);
+    make!(&db, State, 0);
+    ask!(&db, historical_root);
     salsa::Database::record_memo_layer(&mut db);
-    State::get(&db).set_bits(&mut db).to(1);
-    historical_root(&db);
+    singleton!(&db, State).set_bits(&mut db).to(1);
+    ask!(&db, historical_root);
     salsa::PersistenceExt::keep_variants(&db);
-    State::get(&db).set_bits(&mut db).to(0);
+    singleton!(&db, State).set_bits(&mut db).to(0);
     let _layer = salsa::Database::end_memo_layer(&mut db);
-    historical_root(&db);
-    State::get(&db).set_bits(&mut db).to(2);
-    historical_root(&db);
+    ask!(&db, historical_root);
+    singleton!(&db, State).set_bits(&mut db).to(2);
+    ask!(&db, historical_root);
     salsa::Database::record_memo_layer(&mut db);
-    State::get(&db).set_bits(&mut db).to(1);
-    assert_eq!(historical_wrapper(&db), 1);
+    singleton!(&db, State).set_bits(&mut db).to(1);
+    assert_eq!(ask!(&db, historical_wrapper), 1);
     salsa::PersistenceExt::keep_variants(&db);
-    State::get(&db).set_bits(&mut db).to(2);
+    singleton!(&db, State).set_bits(&mut db).to(2);
     let _layer = salsa::Database::end_memo_layer(&mut db);
-    historical_root(&db);
+    ask!(&db, historical_root);
     db = native_roundtrip(db, 1);
-    State::get(&db).set_bits(&mut db).to(1);
-    assert_eq!(historical_wrapper(&db), 1);
+    singleton!(&db, State).set_bits(&mut db).to(1);
+    assert_eq!(ask!(&db, historical_wrapper), 1);
     #[cfg(feature = "accumulator")]
     assert_eq!(
-        historical_wrapper::accumulated::<Diagnostic>(&db)
+        accumulated!(&db, historical_wrapper, Diagnostic)
             .iter()
             .map(|d| d.0)
             .collect::<Vec<_>>(),
@@ -1630,54 +1757,55 @@ fn retained_snapshots_can_be_captured_by_new_callers() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn historical_transient(db: &impl Needs) -> NativeValue {
-    db.record("historical_transient");
-    let bits = *State::get(db).bits(db);
+fn historical_transient<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> NativeValue {
+    query.db().record("historical_transient");
+    let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     #[cfg(feature = "accumulator")]
-    TransientDiagnostic(600 + bits).accumulate(db);
+    TransientDiagnostic(600 + bits).accumulate_in(query);
     #[cfg(not(feature = "accumulator"))]
     let _ = bits;
-    historical_creator(db)
+    (*historical_creator::in_query(query)).clone()
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_transient_root(db: &impl Needs) -> u32 {
-    db.record("historical_transient_root");
-    *State::get(db).bits(db) + historical_transient(db).0
+fn historical_transient_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("historical_transient_root");
+    *State::bits_in(State::get_in(query).unwrap(), query)
+        + (*historical_transient::in_query(query)).0
 }
 
 #[test]
 fn historical_diagnostics_without_codecs_reuse_live_and_replay_after_restart() {
     for restart in [false, true] {
         let mut db = Db::default();
-        State::new(&db, 0);
-        historical_transient_root(&db);
+        make!(&db, State, 0);
+        ask!(&db, historical_transient_root);
         salsa::Database::record_memo_layer(&mut db);
-        State::get(&db).set_bits(&mut db).to(1);
-        historical_transient_root(&db);
+        singleton!(&db, State).set_bits(&mut db).to(1);
+        ask!(&db, historical_transient_root);
         salsa::PersistenceExt::keep_variants(&db);
-        State::get(&db).set_bits(&mut db).to(0);
+        singleton!(&db, State).set_bits(&mut db).to(0);
         let _layer = salsa::Database::end_memo_layer(&mut db);
-        historical_transient_root(&db);
-        State::get(&db).set_bits(&mut db).to(2);
-        historical_transient_root(&db);
+        ask!(&db, historical_transient_root);
+        singleton!(&db, State).set_bits(&mut db).to(2);
+        ask!(&db, historical_transient_root);
         if restart {
             db = native_roundtrip(db, 1);
         }
-        State::get(&db).set_bits(&mut db).to(1);
+        singleton!(&db, State).set_bits(&mut db).to(1);
         db.executed.lock().unwrap().clear();
-        assert_eq!(historical_transient_root(&db), 1);
+        assert_eq!(ask!(&db, historical_transient_root), 1);
         #[cfg(feature = "accumulator")]
         {
             assert_eq!(
-                historical_transient_root::accumulated::<TransientDiagnostic>(&db)
+                accumulated!(&db, historical_transient_root, TransientDiagnostic)
                     .iter()
                     .map(|d| d.0)
                     .collect::<Vec<_>>(),
                 [601]
             );
             assert_eq!(
-                historical_transient_root::accumulated::<Diagnostic>(&db)
+                accumulated!(&db, historical_transient_root, Diagnostic)
                     .iter()
                     .map(|d| d.0)
                     .collect::<Vec<_>>(),
