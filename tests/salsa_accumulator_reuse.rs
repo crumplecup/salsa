@@ -497,14 +497,14 @@ fn native_constant<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Native
 #[salsa::tracked(persist, returns(copy))]
 fn native_left<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     query.db().record("native_left");
-    (*native_producer::in_query(query, Key::new_in(query, 0).key())).0
-        + (*native_constant::in_query(query)).0
+    native_producer::in_query(query, Key::new_in(query, 0).key()).0
+        + native_constant::in_query(query).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
 fn native_right<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     query.db().record("native_right");
-    (*native_producer::in_query(query, Key::new_in(query, 0).key())).0
+    native_producer::in_query(query, Key::new_in(query, 0).key()).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -696,8 +696,8 @@ fn retained_native_contributors_reuse_across_restarts() {
 fn native_changing_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     query.db().record("native_changing_root");
     *State::bits_in(State::get_in(query).unwrap(), query)
-        + (*native_producer::in_query(query, Key::new_in(query, 0).key())).0
-        + (*native_constant::in_query(query)).0
+        + native_producer::in_query(query, Key::new_in(query, 0).key()).0
+        + native_constant::in_query(query).0
 }
 
 fn read_native_changing(db: &Db, bits: u32, expected: &[u32]) {
@@ -763,7 +763,7 @@ fn native_fingerprint<'db, 'b>(
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> u32 {
     query.db().record("native_fingerprint");
-    (*native_producer::in_query(query, key)).0
+    native_producer::in_query(query, key).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -772,7 +772,7 @@ fn native_cutoff_root<'db, 'b>(
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> u32 {
     query.db().record("native_cutoff_root");
-    (*native_producer::in_query(query, key)).0
+    native_producer::in_query(query, key).0
 }
 
 fn cutoff_roundtrip(db: Db, format: usize) -> Db {
@@ -857,7 +857,7 @@ fn native_output_root<'db, 'b>(
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> u32 {
     query.db().record("native_output_root");
-    (*native_output::in_query(query, key)).0
+    native_output::in_query(query, key).0
 }
 
 fn read_native_output(db: &Db, bits: u32) {
@@ -927,7 +927,7 @@ fn persisted_output_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> 
     query.db().record("persisted_output_root");
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     let output = SavedScratch::new_in(query, bits);
-    (*native_output_consumer::in_query(query, output.slotted().key())).0
+    native_output_consumer::in_query(query, output.slotted().key()).0
 }
 
 fn read_persisted_output(db: &Db, bits: u32) {
@@ -1043,7 +1043,7 @@ fn transient_producer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Nat
 #[salsa::tracked(persist, returns(copy))]
 fn transient_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     query.db().record("transient_root");
-    *State::bits_in(State::get_in(query).unwrap(), query) + (*transient_producer::in_query(query)).0
+    *State::bits_in(State::get_in(query).unwrap(), query) + transient_producer::in_query(query).0
 }
 
 fn read_transient(db: &Db, bits: u32) {
@@ -1105,7 +1105,7 @@ fn transient_key_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     let key = *transient_key::in_query(query, state, 7);
     let key = query.attach::<TransientKey<'static>>(key).unwrap();
-    bits + (*transient_key_producer::in_query(query, key)).0
+    bits + transient_key_producer::in_query(query, key).0
 }
 
 #[test]
@@ -1186,7 +1186,7 @@ fn native_output_only<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Nat
 #[salsa::tracked(persist, returns(copy))]
 fn native_output_only_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     query.db().record("native_output_only_root");
-    *State::bits_in(State::get_in(query).unwrap(), query) + (*native_output_only::in_query(query)).0
+    *State::bits_in(State::get_in(query).unwrap(), query) + native_output_only::in_query(query).0
 }
 
 fn read_output_only(db: &Db, bits: u32) {
@@ -1382,7 +1382,7 @@ fn native_output_with_reader<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>)
 fn native_output_with_reader_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     query.db().record("native_output_with_reader_root");
     *State::bits_in(State::get_in(query).unwrap(), query)
-        + (*native_output_with_reader::in_query(query)).0
+        + native_output_with_reader::in_query(query).0
 }
 
 #[cfg(feature = "accumulator")]
@@ -1536,7 +1536,7 @@ fn historical_creator<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Nat
 #[salsa::tracked(persist, returns(copy))]
 fn historical_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     query.db().record("historical_root");
-    *State::bits_in(State::get_in(query).unwrap(), query) + (*historical_creator::in_query(query)).0
+    *State::bits_in(State::get_in(query).unwrap(), query) + historical_creator::in_query(query).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -1548,7 +1548,7 @@ fn historical_wrapper<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32
 #[salsa::tracked(persist, returns(copy))]
 fn historical_value_child<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     query.db().record("historical_value_child");
-    (*historical_creator::in_query(query)).0
+    historical_creator::in_query(query).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -1770,8 +1770,7 @@ fn historical_transient<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> N
 #[salsa::tracked(persist, returns(copy))]
 fn historical_transient_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     query.db().record("historical_transient_root");
-    *State::bits_in(State::get_in(query).unwrap(), query)
-        + (*historical_transient::in_query(query)).0
+    *State::bits_in(State::get_in(query).unwrap(), query) + historical_transient::in_query(query).0
 }
 
 #[test]
