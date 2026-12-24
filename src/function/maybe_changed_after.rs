@@ -137,6 +137,8 @@ where
         let Ok((tag, memo_slot)) = this.memo_slot_tagged(zalsa, id) else {
             return VerifyResult::changed();
         };
+        // From here the key is the tag, which is the same number told to be a slot of the struct.
+        let id = tag.erase();
         loop {
             crate::tracing::debug!(
                 "{database_key_index:?}: maybe_changed_after(revision = {revision:?})",
@@ -164,14 +166,9 @@ where
                 };
             }
 
-            if let Some(result) = Self::maybe_changed_after_cold(
-                bound,
-                zalsa_local,
-                db,
-                this.function_key(tag),
-                revision,
-                &memo_slot,
-            ) {
+            if let Some(result) =
+                Self::maybe_changed_after_cold(bound, zalsa_local, db, tag, revision, &memo_slot)
+            {
                 return result;
             }
         }
@@ -181,11 +178,12 @@ where
         bound: Bound<'db, Self, C::DbView>,
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
-        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+        tag: Id<C::StructShape>,
         revision: Revision,
         memo_slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<VerifyResult> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
+        let database_key_index = this.function_key(tag);
         enum ColdResult<'db, Db: Database> {
             Verified(VerifyResult),
             Reexecute { claim_guard: ClaimGuard<'db, Db> },
