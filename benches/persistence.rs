@@ -22,6 +22,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Cell>
     + salsa::Has<Sheet>
     + salsa::Has<Style>
@@ -264,41 +265,58 @@ static RENDERED: AtomicUsize = AtomicUsize::new(0);
 /// A value large enough that encoding and decoding it is a measurable part of
 /// saving and reading.
 #[salsa::tracked(returns(ref), persist)]
-fn render(db: &impl Needs, cell: Cell) -> String {
+fn render<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> String {
     RENDERED.fetch_add(1, Ordering::Relaxed);
-    let width = Style::get(db).width(db);
-    format!("{:>width$}", cell.value(db))
+    let width = Style::width_in(Style::get_in(query).unwrap(), query);
+    format!("{:>width$}", Cell::value_in(query.slotted(cell), query))
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn summary(db: &impl Needs) -> usize {
-    Sheet::get(db)
-        .cells(db)
+fn summary<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    Sheet::cells_in(Sheet::get_in(query).unwrap(), query)
         .iter()
-        .map(|&cell| render(db, cell).len())
+        .map(|&cell| render::in_query(query, query.adopt(cell).unwrap()).len())
         .sum()
 }
 
 fn computed(cells: usize) -> TestDb {
     let db = TestDb::default();
-    Style::new(&db, 32);
-    let cells = (0..cells).map(|value| Cell::new(&db, value)).collect();
-    Sheet::new(&db, cells);
-    assert_eq!(summary(&db), read_all(&db));
+    salsa::with_session(&db, |session| {
+        Style::new_in(session, 32);
+        let cells = (0..cells)
+            .map(|value| {
+                session
+                    .detach(Cell::new_in(session, value).key())
+                    .to_db(&db)
+            })
+            .collect();
+        Sheet::new_in(session, cells);
+    })
+    .unwrap();
+    let summary = salsa::with_session(&db, |session| summary::in_session(session)).unwrap();
+    assert_eq!(summary, read_all(&db));
     db
 }
 
-fn read_all(db: &impl Needs) -> usize {
-    Sheet::get(db)
-        .cells(db)
-        .iter()
-        .map(|&cell| render(db, black_box(cell)).len())
-        .sum()
+fn read_all(db: &TestDb) -> usize {
+    salsa::with_session(db, |session| {
+        Sheet::cells_in(Sheet::get_in(session).unwrap(), session)
+            .iter()
+            .map(|&cell| render::in_session(session, session.adopt(black_box(cell)).unwrap()).len())
+            .sum()
+    })
+    .unwrap()
 }
 
 fn restored_with_edit(saved: &[u8]) -> TestDb {
     let mut db = restore_whole(saved);
-    let cell = Sheet::get(&db).cells(&db)[0];
+    let cell = salsa::with_session(&db, |session| {
+        Sheet::cells_in(Sheet::get_in(session).unwrap(), session)[0]
+    })
+    .unwrap();
     cell.set_value(&mut db).to(usize::MAX);
     db
 }

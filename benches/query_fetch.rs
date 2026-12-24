@@ -4,6 +4,7 @@ use salsa::{Database, Durability, Setter};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<WarmupInput>
     + salsa::Has<QueryInput>
     + salsa::Has<OtherQueryInput>
@@ -77,11 +78,22 @@ fn cached_same_revision_supertype(bencher: divan::Bencher) {
             warm_db(&db);
             let inputs: Vec<_> = (0..ROOTS)
                 .map(|value| {
-                    if value % 2 == 0 {
-                        SupertypeInput::A(QueryInput::new(&db, value))
-                    } else {
-                        SupertypeInput::B(OtherQueryInput::new(&db, value))
-                    }
+                    salsa::with_session(&db, |session| {
+                        if value % 2 == 0 {
+                            SupertypeInput::A(
+                                session
+                                    .detach(QueryInput::new_in(session, value).key())
+                                    .to_db(&db),
+                            )
+                        } else {
+                            SupertypeInput::B(
+                                session
+                                    .detach(OtherQueryInput::new_in(session, value).key())
+                                    .to_db(&db),
+                            )
+                        }
+                    })
+                    .unwrap()
                 })
                 .collect();
             // Populate the memo for every key of both variants before timing.
@@ -175,29 +187,47 @@ fn validate_high_durability(bencher: divan::Bencher) {
 }
 
 fn inputs(db: &TestDb, durability: Durability) -> Vec<QueryInput> {
-    (0..ROOTS)
-        .map(|value| QueryInput::builder(value).durability(durability).new(db))
-        .collect()
+    salsa::with_session(db, |session| {
+        (0..ROOTS)
+            .map(|value| {
+                session
+                    .detach(
+                        QueryInput::builder(value)
+                            .durability(durability)
+                            .new_in(session)
+                            .key(),
+                    )
+                    .to_db(db)
+            })
+            .collect()
+    })
+    .unwrap()
 }
 
 fn compute_roots(db: &TestDb, inputs: &[QueryInput]) -> usize {
-    let mut sum = 0;
+    salsa::with_session(black_box(db), |session| {
+        let mut sum = 0;
 
-    for input in inputs.iter().copied() {
-        sum += root(black_box(db), black_box(input));
-    }
+        for input in inputs.iter().copied() {
+            sum += root::in_session(session, session.adopt(black_box(input)).unwrap());
+        }
 
-    sum
+        sum
+    })
+    .unwrap()
 }
 
 fn compute_supertype_roots(db: &TestDb, inputs: &[SupertypeInput]) -> usize {
-    let mut sum = 0;
+    salsa::with_session(black_box(db), |session| {
+        let mut sum = 0;
 
-    for input in inputs.iter().copied() {
-        sum += supertype_root(black_box(db), black_box(input));
-    }
+        for input in inputs.iter().copied() {
+            sum += supertype_root::in_session(session, session.adopt(black_box(input)).unwrap());
+        }
 
-    sum
+        sum
+    })
+    .unwrap()
 }
 
 fn expected_sum() -> usize {
@@ -213,8 +243,11 @@ fn expected_root(value: usize) -> usize {
 }
 
 fn warm_db(db: &TestDb) {
-    let input = WarmupInput::new(black_box(db), black_box(13));
-    let value = warmup_query(black_box(db), black_box(input));
+    let value = salsa::with_session(black_box(db), |session| {
+        let input = WarmupInput::new_in(session, black_box(13)).key();
+        warmup_query::in_session(session, input)
+    })
+    .unwrap();
     assert_eq!(black_box(value), 13);
 }
 
@@ -226,8 +259,11 @@ struct WarmupInput {
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn warmup_query(db: &impl Needs, input: WarmupInput) -> usize {
-    input.value(db)
+fn warmup_query<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, WarmupInput>,
+) -> usize {
+    WarmupInput::value_in(query.slotted(input), query)
 }
 
 #[salsa::input]
@@ -251,10 +287,13 @@ enum SupertypeInput {
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn supertype_root(db: &impl Needs, input: SupertypeInput) -> usize {
-    match input {
-        SupertypeInput::A(input) => input.value(db),
-        SupertypeInput::B(input) => input.value(db),
+fn supertype_root<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, SupertypeInput>,
+) -> usize {
+    match SupertypeInput::split(input, query) {
+        SupertypeInputSplit::A(input) => QueryInput::value_in(query.slotted(input), query),
+        SupertypeInputSplit::B(input) => OtherQueryInput::value_in(query.slotted(input), query),
     }
 }
 
@@ -262,42 +301,63 @@ fn supertype_root(db: &impl Needs, input: SupertypeInput) -> usize {
 /// root -> 2 branches -> 4 leaves -> 4 input field reads.
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn root(db: &impl Needs, input: QueryInput) -> usize {
-    branch_a(db, input) + branch_b(db, input)
+fn root<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, QueryInput>,
+) -> usize {
+    *branch_a::in_query(query, input) + *branch_b::in_query(query, input)
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn branch_a(db: &impl Needs, input: QueryInput) -> usize {
-    leaf_a1(db, input) + leaf_a2(db, input)
+fn branch_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, QueryInput>,
+) -> usize {
+    *leaf_a1::in_query(query, input) + *leaf_a2::in_query(query, input)
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn branch_b(db: &impl Needs, input: QueryInput) -> usize {
-    leaf_b1(db, input) + leaf_b2(db, input)
+fn branch_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, QueryInput>,
+) -> usize {
+    *leaf_b1::in_query(query, input) + *leaf_b2::in_query(query, input)
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn leaf_a1(db: &impl Needs, input: QueryInput) -> usize {
-    input.value(db) + 1
+fn leaf_a1<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, QueryInput>,
+) -> usize {
+    QueryInput::value_in(query.slotted(input), query) + 1
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn leaf_a2(db: &impl Needs, input: QueryInput) -> usize {
-    input.value(db) + 2
+fn leaf_a2<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, QueryInput>,
+) -> usize {
+    QueryInput::value_in(query.slotted(input), query) + 2
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn leaf_b1(db: &impl Needs, input: QueryInput) -> usize {
-    input.value(db) + 3
+fn leaf_b1<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, QueryInput>,
+) -> usize {
+    QueryInput::value_in(query.slotted(input), query) + 3
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn leaf_b2(db: &impl Needs, input: QueryInput) -> usize {
-    input.value(db) + 4
+fn leaf_b2<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, QueryInput>,
+) -> usize {
+    QueryInput::value_in(query.slotted(input), query) + 4
 }
