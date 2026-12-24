@@ -5,35 +5,32 @@
 //! computing the same answers again, and it asks it as a function of what a query costs to run,
 //! which is what decides it: a query that is cheaper than restoring its memo is not worth saving.
 //!
-//! Every benchmark starts from an empty database, as a new process does, and ends with the answer of
-//! every row (or of a tenth of them) read, so each is the time to the same result:
+//! A plain `main` and one case to a process (a storage is one to a process): the mode is the first argument, and
+//! the functions to `--toggle-collect` are `timed_*` and `save`. Every case starts from an empty database, as a new
+//! process does, and ends with the answer of every row (or of a tenth of them) read, so each is the cost to the same result:
 //!
-//! * `scratch`: build the inputs and compute everything, which is what a program without
-//!   persistence does, and what upstream salsa does;
-//! * `restore_unchanged`: restore the snapshot and read everything;
-//! * `restore_then_edit`: restore, change some of the cells, and read everything: only what
+//! * `scratch WORK`: build the inputs and compute everything, which is what a program without persistence
+//!   does, and what upstream salsa does;
+//! * `snapshot WORK FILE`: compute everything and write the state to FILE (not counted: the cases below read it);
+//! * `restore_unchanged WORK FILE`: restore the snapshot and read everything;
+//! * `restore_then_edit WORK CHANGED FILE`: restore, change some of the cells, and read everything: only what
 //!   read a changed cell runs again. At every cell changed, nothing is reused and this is the cost
 //!   of having restored for nothing;
-//! * `restore_partial` and `scratch_partial`: read a tenth of the rows only, so that what is not
+//! * `restore_partial WORK FILE` and `scratch_partial WORK`: read a tenth of the rows only, so that what is not
 //!   read is not decoded, and not computed;
-//! * `live_incremental`: the same edit on a database that never left memory, which is what a
-//!   restored one can come at best to.
+//! * `live_incremental WORK CHANGED`: the same edit on a database that never left memory, which is what a
+//!   restored one can come at best to;
+//! * `save_all WORK`: what saving costs, the bytes of a database that computed everything;
+//! * `scale_scratch ROWS`, `scale_snapshot ROWS FILE` and `scale_restore ROWS FILE`: starting over, and restoring, with
+//!   free queries as the database grows: what the machinery costs.
 //!
-//! The snapshot is bytes in memory: reading a file is not measured.
-//!
-//! It uses the session forms, which upstream salsa does not have, so it measures this fork only.
-//!
-//! A query costs `work` steps of arithmetic, each about a nanosecond. The number of times queries ran is
-//! asserted, so that what a benchmark reuses is checked, not assumed.
-//!
-//! Database-owning benchmarks use single-iteration samples to avoid batching multiple databases.
+//! `CHANGED` is of every thousand cells. It uses the session forms, which upstream salsa does not have, so it measures
+//! this fork only.
 
 use salsa::PersistenceExt;
-use std::fmt;
+use salsa::Setter;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-use salsa::Setter;
 
 trait Needs:
     salsa::Database
@@ -60,185 +57,77 @@ impl Needs for TestDb {}
 const ROWS: usize = 2_000;
 const WIDTH: usize = 8;
 const CELLS: usize = ROWS * WIDTH;
-/// Steps of arithmetic a `render` costs: free, about a microsecond, and about twenty.
-const WORKS: &[usize] = &[0, 1_000, 20_000];
-const SAMPLES: u32 = 10;
 
 fn main() {
-    for &work in WORKS {
-        let snapshot = snapshot(work);
-        eprintln!(
-            "work {work:>6}: snapshot {} bytes for {CELLS} cells and {ROWS} rows",
-            snapshot.len()
-        );
-    }
-    divan::main();
-}
-
-/// A cost of a query, and how much of the cells change.
-#[derive(Clone, Copy)]
-struct Case {
-    work: usize,
-    /// Of every thousand cells, how many are changed.
-    changed: usize,
-}
-
-impl fmt::Debug for Case {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "work {} changed {}%", self.work, self.changed / 10)
-    }
-}
-
-const CASES: &[Case] = &[
-    Case {
-        work: 0,
-        changed: 10,
-    },
-    Case {
-        work: 0,
-        changed: 100,
-    },
-    Case {
-        work: 0,
-        changed: 1000,
-    },
-    Case {
-        work: 1_000,
-        changed: 10,
-    },
-    Case {
-        work: 1_000,
-        changed: 100,
-    },
-    Case {
-        work: 1_000,
-        changed: 1000,
-    },
-    Case {
-        work: 20_000,
-        changed: 10,
-    },
-    Case {
-        work: 20_000,
-        changed: 100,
-    },
-    Case {
-        work: 20_000,
-        changed: 1000,
-    },
-];
-
-/// Everything computed from nothing: the baseline.
-#[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
-fn scratch(bencher: divan::Bencher, work: usize) {
-    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
-        let ran = RENDERED.load(Ordering::Relaxed);
-        let sum = timed_scratch(db, work, ROWS);
-        assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, CELLS);
-        black_box(sum);
-    });
-}
-
-/// A tenth of the rows computed from nothing.
-#[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
-fn scratch_partial(bencher: divan::Bencher, work: usize) {
-    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
-        let ran = RENDERED.load(Ordering::Relaxed);
-        let sum = timed_scratch(db, work, ROWS / 10);
-        assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, CELLS / 10);
-        black_box(sum);
-    });
-}
-
-/// Restored, and nothing changed.
-#[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
-fn restore_unchanged(bencher: divan::Bencher, work: usize) {
-    let snapshot = snapshot(work);
-    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
-        let ran = RENDERED.load(Ordering::Relaxed);
-        let sum = timed_restored(db, &snapshot, ROWS);
-        assert_eq!(RENDERED.load(Ordering::Relaxed), ran);
-        black_box(sum);
-    });
-}
-
-/// Restored, and a tenth of the rows read: the rest are not decoded.
-#[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
-fn restore_partial(bencher: divan::Bencher, work: usize) {
-    let snapshot = snapshot(work);
-    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
-        let ran = RENDERED.load(Ordering::Relaxed);
-        let sum = timed_restored(db, &snapshot, ROWS / 10);
-        assert_eq!(RENDERED.load(Ordering::Relaxed), ran);
-        black_box(sum);
-    });
-}
-
-/// Restored, some cells changed, and everything read.
-#[divan::bench(args = CASES, sample_count = SAMPLES, sample_size = 1)]
-fn restore_then_edit(bencher: divan::Bencher, case: &Case) {
-    let snapshot = snapshot(case.work);
-    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
-        let ran = RENDERED.load(Ordering::Relaxed);
-        let (sum, edited) = timed_restored_edit(db, &snapshot, case.changed);
-        assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, edited);
-        black_box(sum);
-    });
-}
-
-/// The same edit on a database that never left memory.
-#[divan::bench(args = CASES, sample_count = SAMPLES, sample_size = 1)]
-fn live_incremental(bencher: divan::Bencher, case: &Case) {
-    bencher
-        .with_inputs(|| {
-            let mut db = TestDb::default();
-            build_and_read(&mut db, case.work, ROWS);
-            db
-        })
-        .bench_local_refs(|db| {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let number = |at: usize| -> usize {
+        args.get(at)
+            .unwrap_or_else(|| panic!("argument {at} is missing"))
+            .parse()
+            .unwrap_or_else(|_| panic!("argument {at} is not a number"))
+    };
+    let file = |at: usize| args.get(at).unwrap_or_else(|| panic!("a file is missing"));
+    let mut db = TestDb::default();
+    let ran = RENDERED.load(Ordering::Relaxed);
+    let rendered = || RENDERED.load(Ordering::Relaxed) - ran;
+    match args.first().map(String::as_str).expect("a mode") {
+        "scratch" => {
+            black_box(timed_scratch(&mut db, number(1), ROWS));
+            assert_eq!(rendered(), CELLS);
+        }
+        "scratch_partial" => {
+            black_box(timed_scratch(&mut db, number(1), ROWS / 10));
+            assert_eq!(rendered(), CELLS / 10);
+        }
+        "snapshot" => {
+            build_and_read(&mut db, number(1), ROWS);
+            std::fs::write(file(2), save(&mut db)).expect("the state is written");
+        }
+        "scale_snapshot" => {
+            let rows = number(1);
+            build_and_read_rows(&mut db, 0, rows, rows);
+            std::fs::write(file(2), save(&mut db)).expect("the state is written");
+        }
+        "restore_unchanged" => {
+            let snapshot = std::fs::read(file(2)).expect("the state is read");
+            black_box(timed_restored(&mut db, &snapshot, ROWS));
+            assert_eq!(rendered(), 0);
+        }
+        "restore_partial" => {
+            let snapshot = std::fs::read(file(2)).expect("the state is read");
+            black_box(timed_restored(&mut db, &snapshot, ROWS / 10));
+            assert_eq!(rendered(), 0);
+        }
+        "restore_then_edit" => {
+            let snapshot = std::fs::read(file(3)).expect("the state is read");
             let ran = RENDERED.load(Ordering::Relaxed);
-            let (sum, edited) = timed_edit(db, case.changed);
+            let (sum, edited) = timed_restored_edit(&mut db, &snapshot, number(2));
             assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, edited);
             black_box(sum);
-        });
-}
-
-/// What saving costs: the bytes of a database that computed everything.
-#[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
-fn save_all(bencher: divan::Bencher, work: usize) {
-    bencher
-        .with_inputs(|| {
-            let mut db = TestDb::default();
-            build_and_read(&mut db, work, ROWS);
-            db
-        })
-        .bench_local_refs(|db| {
-            black_box(save(db));
-        });
-}
-
-/// The sizes the next two run over, in rows of `WIDTH` cells.
-const SCALES: &[usize] = &[2_000, 10_000, 40_000];
-
-/// Starting over, with free queries, as the database grows: what the machinery of computing costs.
-#[divan::bench(args = SCALES, sample_count = 5, sample_size = 1)]
-fn scale_scratch(bencher: divan::Bencher, rows: usize) {
-    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
-        black_box(build_and_read_rows(db, 0, rows, rows));
-    });
-}
-
-/// Restoring, as the database grows, with the same free queries: what it costs a memo to be restored.
-#[divan::bench(args = SCALES, sample_count = 5, sample_size = 1)]
-fn scale_restore(bencher: divan::Bencher, rows: usize) {
-    let mut db = TestDb::default();
-    build_and_read_rows(&mut db, 0, rows, rows);
-    let snapshot = save(&mut db);
-    drop(db);
-    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
-        restore(db, &snapshot);
-        black_box(read_rows(db, rows));
-    });
+        }
+        "live_incremental" => {
+            build_and_read(&mut db, number(1), ROWS);
+            let ran = RENDERED.load(Ordering::Relaxed);
+            let (sum, edited) = timed_edit(&mut db, number(2));
+            assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, edited);
+            black_box(sum);
+        }
+        "save_all" => {
+            build_and_read(&mut db, number(1), ROWS);
+            black_box(save(&mut db));
+        }
+        "scale_scratch" => {
+            let rows = number(1);
+            black_box(build_and_read_rows(&mut db, 0, rows, rows));
+        }
+        "scale_restore" => {
+            let rows = number(1);
+            let snapshot = std::fs::read(file(2)).expect("the state is read");
+            restore(&mut db, &snapshot);
+            black_box(read_rows(&db, rows));
+        }
+        other => panic!("unknown mode {other}"),
+    }
 }
 
 #[salsa::input(persist)]
@@ -361,13 +250,7 @@ fn edit(db: &mut TestDb, changed: usize) -> usize {
     edited
 }
 
-/// A database that computed everything, as the bytes that restore it.
-fn snapshot(work: usize) -> Vec<u8> {
-    let mut db = TestDb::default();
-    build_and_read(&mut db, work, ROWS);
-    save(&mut db)
-}
-
+#[inline(never)]
 fn save(db: &mut TestDb) -> Vec<u8> {
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }
