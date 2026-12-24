@@ -115,7 +115,10 @@ where
 
     fn maybe_changed_after(&self, db: &Db, input: Id, revision: Revision) -> VerifyResult {
         let zalsa = db.zalsa();
-        let value = self.owner(zalsa).data(zalsa, input);
+        let Some(value) = self.owner(zalsa).data(zalsa, input) else {
+            // A key that names no input of this storage has changed: nothing is there to say it has not.
+            return VerifyResult::changed();
+        };
         VerifyResult::changed_if(value.revisions[self.field_index] > revision)
     }
 
@@ -149,7 +152,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn field_changed_at(&self, zalsa: &Zalsa<Db>, id: Id) -> Option<Revision> {
-        Some(self.owner(zalsa).data(zalsa, id).revisions[self.field_index])
+        Some(self.owner(zalsa).data(zalsa, id)?.revisions[self.field_index])
     }
 }
 
@@ -205,12 +208,14 @@ where
     C: Configuration,
 {
     fn watermarked(&self, zalsa: &Zalsa<Db>, input: Id) -> bool {
-        let value = self.owner(zalsa).data(zalsa, input);
-        value.durabilities[self.field_index] >= crate::flatten::WATERMARK_DURABILITY
+        self.owner(zalsa).data(zalsa, input).is_some_and(|value| {
+            value.durabilities[self.field_index] >= crate::flatten::WATERMARK_DURABILITY
+        })
     }
     fn is_lowest_durability(&self, zalsa: &Zalsa<Db>, input: Id) -> bool {
-        let value = self.owner(zalsa).data(zalsa, input);
-        value.durabilities[self.field_index] == crate::Durability::LOW
+        self.owner(zalsa)
+            .data(zalsa, input)
+            .is_some_and(|value| value.durabilities[self.field_index] == crate::Durability::LOW)
     }
 }
 

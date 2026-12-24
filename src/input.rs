@@ -162,16 +162,18 @@ impl<C: Configuration> IngredientImpl<C> {
         if !C::PERSIST {
             return None;
         }
-        let fields = &self.data(zalsa, id).fields;
+        let fields = &self.data(zalsa, id)?.fields;
         crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
     }
 
+    /// The value that the key `id` of a table names, if the table names one of this input: a key that came from a saved state is only as
+    /// good as the state, and it names nothing here if the state's pages do not have it.
     pub(super) fn data<'db, Db: Database>(
         &'db self,
-        zalsa: &'db Zalsa<Db>,
+        _zalsa: &'db Zalsa<Db>,
         id: Id,
-    ) -> &'db Value<C> {
-        self.pages.get_or_foreign(zalsa.table(), id)
+    ) -> Option<&'db Value<C>> {
+        self.pages.get(id)
     }
 
     pub fn database_key_index(&self, id: Id) -> DatabaseKeyIndex {
@@ -228,11 +230,12 @@ impl<C: Configuration> IngredientImpl<C> {
         setter: impl FnOnce(&mut C::Fields) -> R,
     ) -> R {
         self.touched.touch();
-        let id: Id = id.as_id();
+        let tag = crate::id::Tagged::tag(id);
+        let id: Id = tag.erase();
         self.dirty.mark(id.as_bits());
 
         // `&mut self` is the only access to the pages.
-        let data = self.pages.get_mut_or_foreign(runtime.table(), id);
+        let data = self.pages.at_mut(tag);
 
         crate::statistics::note_input_write(C::DEBUG_NAME);
         crate::tracing::diag!(DEBUG, target: "salsa::write",

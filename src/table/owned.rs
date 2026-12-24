@@ -258,16 +258,12 @@ impl<T: Slot> OwnedPages<T> {
         self.page_mut(page)?.slots[slot].get_mut()
     }
 
-    /// As [`Self::get_mut`], for a handle that this storage made.
+    /// The slot that `tag` names, for writing: as [`Self::at`], the slot is there.
     #[inline]
-    pub(crate) fn get_mut_or_foreign(&mut self, table: &Table, id: Id) -> &mut T {
-        match self.get_mut(id) {
+    pub(crate) fn at_mut(&mut self, tag: Id<One<T>>) -> &mut T {
+        match self.get_mut(tag.erase()) {
             Some(slot) => slot,
-            None => foreign_handle(
-                table,
-                id,
-                Some((TypeId::of::<T>(), std::any::type_name::<T>())),
-            ),
+            None => tag_names_no_slot(),
         }
     }
 
