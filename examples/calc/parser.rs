@@ -8,16 +8,16 @@ use crate::ir::{
 
 // ANCHOR: parse_statements
 #[salsa::tracked(returns(copy))]
-pub fn parse_statements(
-    db: &impl crate::Db,
-    source: SourceProgram,
-) -> salsa::Detached<Program<'static>, _> {
+pub fn parse_statements<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl crate::Db>,
+    source: salsa::Branded<'db, 'b, SourceProgram>,
+) -> salsa::Detached<Program<'static>, crate::db::CalcDatabaseImpl> {
     // Get the source text from the database
-    let source_text = source.text(db);
+    let source_text = SourceProgram::text_in(query.slotted(source), query);
 
     // Create the parser
     let mut parser = Parser {
-        db,
+        query,
         source_text,
         position: 0,
     };
@@ -45,7 +45,7 @@ pub fn parse_statements(
         }
     }
 
-    keep!(db, Program::new(db, result))
+    keep!(query, Program::new_in(query, result))
 }
 // ANCHOR_END: parse_statements
 
@@ -62,13 +62,13 @@ pub fn parse_statements(
 /// or [`Parser::word`]). These methods guarantee that, when they return `None`, the position
 /// is not changed apart from consuming whitespace. This allows them to be used to probe ahead
 /// and test the next token.
-struct Parser<'source, 'db, Db: crate::Db> {
-    db: &'db Db,
+struct Parser<'source, 'q, 'db, 'b, Db: crate::Db> {
+    query: &'q salsa::Query<'db, 'b, Db>,
     source_text: &'source str,
     position: usize,
 }
 
-impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
+impl<Db: crate::Db> Parser<'_, '_, '_, '_, Db> {
     // Invoke `f` and, if it returns `None`, then restore the parsing position.
     fn probe<T: std::fmt::Debug>(&mut self, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
         let p = self.position;
@@ -93,7 +93,7 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
             end: next_position,
             message: "unexpected character".to_string(),
         }
-        .accumulate(self.db);
+        .accumulate_in(self.query);
     }
     // ANCHOR_END: report_error
 
@@ -103,7 +103,10 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
 
     // Returns a span ranging from `start_position` until the current position (exclusive)
     fn span_from(&self, start_position: usize) -> Kept<Span<'static>> {
-        keep!(self.db, Span::new(self.db, start_position, self.position))
+        keep!(
+            self.query,
+            Span::new_in(self.query, start_position, self.position)
+        )
     }
 
     fn consume(&mut self, ch: char) {
@@ -148,7 +151,7 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
         let start_position = self.skip_whitespace();
         let name = self.word()?;
         let name_span = self.span_from(start_position);
-        let name = keep!(self.db, FunctionId::new(self.db, name));
+        let name = keep!(self.query, FunctionId::new_in(self.query, name));
         //                     ^^^^^^^^^^^^^^^
         //                Create a new interned struct.
         self.ch('(')?;
@@ -157,8 +160,8 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
         self.ch('=')?;
         let body = self.parse_expression()?;
         Some(keep!(
-            self.db,
-            Function::new(self.db, name, name_span, args, body)
+            self.query,
+            Function::new_in(self.query, name, name_span, args, body)
         ))
         //   ^^^^^^^^^^^^^
         // Create a new entity struct.
@@ -222,7 +225,7 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
         let start_position = self.skip_whitespace();
         if let Some(w) = self.word() {
             if self.ch('(').is_some() {
-                let f = keep!(self.db, FunctionId::new(self.db, w));
+                let f = keep!(self.query, FunctionId::new_in(self.query, w));
                 let args = self.parse_expressions()?;
                 self.ch(')')?;
                 return Some(Expression::new(
@@ -231,7 +234,7 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
                 ));
             }
 
-            let v = keep!(self.db, VariableId::new(self.db, w));
+            let v = keep!(self.query, VariableId::new_in(self.query, w));
             Some(Expression::new(
                 self.span_from(start_position),
                 ExpressionData::Variable(v),
@@ -269,7 +272,7 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
         let mut r = vec![];
         loop {
             let name = self.word()?;
-            let vid = keep!(self.db, VariableId::new(self.db, name));
+            let vid = keep!(self.query, VariableId::new_in(self.query, name));
             r.push(vid);
 
             if self.ch(',').is_none() {
@@ -344,23 +347,28 @@ impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
 /// Returns the statements and the diagnostics generated.
 #[cfg(test)]
 fn parse_string(source_text: &str) -> String {
-    use salsa::Database;
-
     use crate::db::CalcDatabaseImpl;
 
-    CalcDatabaseImpl::default().attach(|db| {
+    let db = CalcDatabaseImpl::default();
+    salsa::with_session(&db, |session| {
         // Create the source program
-        let source_program = SourceProgram::new(db, source_text.to_string());
+        let source_program = SourceProgram::new_in(session, source_text.to_string()).key();
 
         // Invoke the parser
-        let statements = parse_statements(db, source_program);
+        let statements = parse_statements::in_session(session, source_program);
 
         // Read out any diagnostics
-        let accumulated = parse_statements::accumulated::<Diagnostic>(db, source_program);
+        let accumulated =
+            parse_statements::accumulated_in::<Diagnostic, _>(session, source_program);
 
         // Format the result as a string and return it
-        format!("{:#?}", (statements.to_db(db).debug(db), accumulated))
+        let statements = session.slotted(session.attach::<Program<'static>>(statements).unwrap());
+        format!(
+            "{:#?}",
+            (Program::debug_in(statements, session), accumulated)
+        )
     })
+    .unwrap()
 }
 // ANCHOR_END: parse_string
 

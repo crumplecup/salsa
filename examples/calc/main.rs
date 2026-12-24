@@ -31,8 +31,11 @@ mod type_check;
 
 pub fn main() {
     let db: CalcDatabaseImpl = Default::default();
-    let source_program = SourceProgram::new(&db, String::new());
-    compile::compile(&db, source_program);
-    let diagnostics = compile::compile::accumulated::<Diagnostic>(&db, source_program);
+    let diagnostics = salsa::with_session(&db, |session| {
+        let source_program = SourceProgram::new_in(session, String::new()).key();
+        compile::compile::in_session(session, source_program);
+        compile::compile::accumulated_in::<Diagnostic, _>(session, source_program)
+    })
+    .unwrap();
     eprintln!("{diagnostics:?}");
 }

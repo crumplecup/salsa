@@ -7,9 +7,9 @@ pub type Kept<S> = salsa::Detached<S, crate::db::CalcDatabaseImpl>;
 
 /// Keeps a salsa struct that was just made, as the syntax tree holds it: by its id, with no lifetime.
 macro_rules! keep {
-    ($db:expr, $made:expr) => {{
+    ($query:expr, $made:expr) => {{
         let made = $made;
-        salsa::with_session($db, |session| session.detach(session.adopt(made).unwrap())).unwrap()
+        $query.detach(made.key())
     }};
 }
 
@@ -145,11 +145,11 @@ impl Diagnostic {
     }
 
     #[cfg(test)]
-    pub fn render(&self, db: &impl crate::Db, src: SourceProgram) -> String {
+    pub fn render(&self, text: &str) -> String {
         use annotate_snippets::*;
-        let line_start = src.text(db)[..self.start].lines().count() + 1;
+        let line_start = text[..self.start].lines().count() + 1;
         let report = [Level::ERROR.primary_title(&self.message).element(
-            Snippet::source(src.text(db))
+            Snippet::source(text)
                 .line_start(line_start)
                 .path("input")
                 .fold(true)

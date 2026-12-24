@@ -3,7 +3,10 @@ use crate::parser::parse_statements;
 use crate::type_check::type_check_program;
 
 #[salsa::tracked(returns(copy))]
-pub fn compile(db: &impl crate::Db, source_program: SourceProgram) {
-    let program = parse_statements(db, source_program);
-    type_check_program(db, program.to_db(db));
+pub fn compile<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl crate::Db>,
+    source_program: salsa::Branded<'db, 'b, SourceProgram>,
+) {
+    let program = *parse_statements::in_query(query, source_program);
+    type_check_program::in_query(query, query.attach(program).unwrap());
 }

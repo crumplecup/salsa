@@ -39,12 +39,18 @@ fn main() -> Result<()> {
 
     // Create the initial input using the input method so that changes to it
     // will be watched like the other files.
-    let initial = db.input(initial_file_path.into())?;
+    let initial =
+        salsa::with_session(&db, |session| db.input(session, initial_file_path.into())).unwrap()?;
     loop {
         // Compile the code starting at the provided input, this will read other
         // needed files using the on-demand mechanism.
-        let sum = compile(&db, initial);
-        let diagnostics = compile::accumulated::<Diagnostic>(&db, initial);
+        let (sum, diagnostics) = salsa::with_session(&db, |session| {
+            let initial = session.attach::<File>(initial).unwrap();
+            let sum = compile::in_session(session, initial);
+            let diagnostics = compile::accumulated_in::<Diagnostic, _>(session, initial);
+            (sum, diagnostics)
+        })
+        .unwrap();
         if diagnostics.is_empty() {
             println!("Sum is: {sum}");
         } else {
@@ -65,7 +71,7 @@ fn main() -> Result<()> {
                     let path = event.path.canonicalize().wrap_err_with(|| {
                         format!("Failed to canonicalize path {}", event.path.display())
                     })?;
-                    if let Some(file) = db.files.get(&path).map(|entry| *entry) {
+                    if let Some(file) = db.files.get(&path).map(|entry| *entry.value()) {
                         reload(&mut db, file)?;
                     }
                 }
@@ -83,13 +89,25 @@ fn main() -> Result<()> {
     }
 }
 
-fn reload(db: &mut LazyInputDatabase, file: File) -> Result<()> {
-    let path = file.path(db);
-    let contents = std::fs::read_to_string(path)
+fn reload(
+    db: &mut LazyInputDatabase,
+    file: salsa::Detached<File, LazyInputDatabase>,
+) -> Result<()> {
+    let path = salsa::with_session(db, |session| {
+        let file = session.slotted(session.attach::<File>(file).unwrap());
+        File::path_in(file, session).to_path_buf()
+    })
+    .unwrap();
+    let contents = std::fs::read_to_string(&path)
         .wrap_err_with(|| format!("Failed to read file {}", path.display()))?;
     // Only create a new Salsa revision if the contents changed.
-    if file.contents(db) != contents {
-        file.set_contents(db).to(contents);
+    let changed = salsa::with_session(db, |session| {
+        let file = session.slotted(session.attach::<File>(file).unwrap());
+        File::contents_in(file, session) != contents
+    })
+    .unwrap();
+    if changed {
+        file.to_db(db).set_contents(db).to(contents);
     }
     Ok(())
 }
@@ -105,7 +123,14 @@ struct File {
 }
 
 trait Db: salsa::Database {
-    fn input(&self, path: PathBuf) -> Result<File>;
+    /// The input for the file at `path`, read and watched the first time it is asked for.
+    fn input<'db, 'b, S>(
+        &self,
+        session: &salsa::Session<'db, 'b, S>,
+        path: PathBuf,
+    ) -> Result<salsa::Detached<File, LazyInputDatabase>>
+    where
+        S: salsa::Database + salsa::Identity<Is = LazyInputDatabase> + salsa::Has<File>;
 }
 
 /// Logs the queries that run.
@@ -128,7 +153,7 @@ impl<Db> salsa::EventSink<Db> for LogExecutions {
 struct LazyInputDatabase {
     storage: Storage<Self>,
     logs: Arc<Mutex<Vec<String>>>,
-    files: DashMap<PathBuf, File>,
+    files: DashMap<PathBuf, salsa::Detached<File, LazyInputDatabase>>,
     file_watcher: Arc<Mutex<Debouncer<RecommendedWatcher>>>,
 }
 
@@ -152,7 +177,14 @@ impl LazyInputDatabase {
 impl salsa::Database for LazyInputDatabase {}
 
 impl Db for LazyInputDatabase {
-    fn input(&self, path: PathBuf) -> Result<File> {
+    fn input<'db, 'b, S>(
+        &self,
+        session: &salsa::Session<'db, 'b, S>,
+        path: PathBuf,
+    ) -> Result<salsa::Detached<File, LazyInputDatabase>>
+    where
+        S: salsa::Database + salsa::Identity<Is = LazyInputDatabase> + salsa::Has<File>,
+    {
         let path = path
             .canonicalize()
             .wrap_err_with(|| format!("Failed to read {}", path.display()))?;
@@ -171,7 +203,8 @@ impl Db for LazyInputDatabase {
                     .unwrap();
                 let contents = std::fs::read_to_string(&path)
                     .wrap_err_with(|| format!("Failed to read {}", path.display()))?;
-                *entry.insert(File::new(self, path, contents))
+                let file = File::new_in(session, path, contents);
+                *entry.insert(session.detach(file.key()))
             }
         })
     }
@@ -182,16 +215,20 @@ impl Db for LazyInputDatabase {
 struct Diagnostic(String);
 
 impl Diagnostic {
-    fn push_error(db: &impl Needs, file: File, error: Report) {
+    fn push_error<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        file: salsa::Branded<'db, 'b, File>,
+        error: Report,
+    ) {
         Diagnostic(format!(
             "Error in file {}: {:?}\n",
-            file.path(db)
+            File::path_in(query.slotted(file), query)
                 .file_name()
                 .unwrap_or_else(|| "<unknown>".as_ref())
                 .display(),
             error,
         ))
-        .accumulate(db);
+        .accumulate_in(query);
     }
 }
 
@@ -204,19 +241,25 @@ struct ParsedFile<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn compile(db: &impl Needs, input: File) -> u32 {
-    let parsed = parse(db, input);
-    sum(db, parsed.to_db(db))
+fn compile<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, File>,
+) -> u32 {
+    let parsed = *parse::in_query(query, input);
+    *sum::in_query(query, query.attach::<ParsedFile<'static>>(parsed).unwrap())
 }
 
 #[salsa::tracked(returns(copy))]
-fn parse(db: &impl Needs, input: File) -> salsa::Detached<ParsedFile<'static>, _> {
-    let mut lines = input.contents(db).lines();
+fn parse<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, File>,
+) -> salsa::Detached<ParsedFile<'static>, LazyInputDatabase> {
+    let mut lines = File::contents_in(query.slotted(input), query).lines();
     let value = match lines.next().map(|line| (line.parse::<u32>(), line)) {
         Some((Ok(num), _)) => num,
         Some((Err(e), line)) => {
             Diagnostic::push_error(
-                db,
+                query,
                 input,
                 Report::new(e).wrap_err(format!(
                     "First line ({line}) could not be parsed as an integer"
@@ -225,33 +268,38 @@ fn parse(db: &impl Needs, input: File) -> salsa::Detached<ParsedFile<'static>, _
             0
         }
         None => {
-            Diagnostic::push_error(db, input, eyre!("File must contain an integer"));
+            Diagnostic::push_error(query, input, eyre!("File must contain an integer"));
             0
         }
     };
     let links = lines
         .filter_map(|path| {
             let relative_path = PathBuf::from(path);
-            let link_path = input.path(db).parent().unwrap().join(relative_path);
-            match db.input(link_path) {
-                Ok(file) => Some(parse(db, file)),
+            let link_path = File::path_in(query.slotted(input), query)
+                .parent()
+                .unwrap()
+                .join(relative_path);
+            match query.db().input(query, link_path) {
+                Ok(file) => Some(*parse::in_query(query, query.attach::<File>(file).unwrap())),
                 Err(err) => {
-                    Diagnostic::push_error(db, input, err);
+                    Diagnostic::push_error(query, input, err);
                     None
                 }
             }
         })
         .collect();
-    let parsed = ParsedFile::new(db, value, links);
-    salsa::with_session(db, |session| session.detach(session.adopt(parsed).unwrap())).unwrap()
+    query.detach(ParsedFile::new_in(query, value, links).key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn sum<'db>(db: &'db impl Needs, input: ParsedFile<'db>) -> u32 {
-    input.value(db)
-        + input
-            .links(db)
+fn sum<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, ParsedFile<'db>>,
+) -> u32 {
+    let input = query.slotted(input);
+    ParsedFile::value_in(input, query)
+        + ParsedFile::links_in(input, query)
             .iter()
-            .map(|&file| sum(db, file.to_db(db)))
+            .map(|&file| *sum::in_query(query, query.attach::<ParsedFile<'static>>(file).unwrap()))
             .sum::<u32>()
 }

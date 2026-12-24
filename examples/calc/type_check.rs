@@ -10,67 +10,87 @@ use crate::ir::{
 
 // ANCHOR: parse_statements
 #[salsa::tracked(returns(copy))]
-pub fn type_check_program<'db>(db: &'db impl crate::Db, program: Program<'db>) {
-    let kept = salsa::with_session(db, |session| {
-        session.detach(session.adopt(program).unwrap())
-    })
-    .unwrap();
-    for statement in program.statements(db) {
+pub fn type_check_program<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl crate::Db>,
+    program: salsa::Branded<'db, 'b, Program<'db>>,
+) {
+    let kept = query.detach(query.slotted(program).key());
+    for statement in Program::statements_in(query.slotted(program), query) {
         match &statement.data {
-            StatementData::Function(f) => type_check_function(db, *f, kept),
-            StatementData::Print(e) => CheckExpression::new(db, kept, &[]).check(e),
+            StatementData::Function(f) => {
+                type_check_function::in_query(query, *f, kept);
+            }
+            StatementData::Print(e) => CheckExpression::new(query, kept, &[]).check(e),
         }
     }
 }
 
 #[salsa::tracked(returns(copy))]
-pub fn type_check_function(
-    db: &impl crate::Db,
+pub fn type_check_function<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl crate::Db>,
     function: Kept<Function<'static>>,
     program: Kept<Program<'static>>,
 ) {
-    let function = function.to_db(db);
-    CheckExpression::new(db, program, function.args(db)).check(function.body(db))
+    let function = query.slotted(query.attach(function).unwrap());
+    CheckExpression::new(query, program, Function::args_in(function, query))
+        .check(Function::body_in(function, query))
 }
 
 #[salsa::tracked(returns(copy))]
-pub fn find_function(
-    db: &impl crate::Db,
+pub fn find_function<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl crate::Db>,
     program: Kept<Program<'static>>,
     name: Kept<FunctionId<'static>>,
 ) -> Option<Kept<Function<'static>>> {
-    program
-        .to_db(db)
-        .statements(db)
+    let program = query.slotted(query.attach(program).unwrap());
+    Program::statements_in(program, query)
         .iter()
         .flat_map(|s| match &s.data {
-            StatementData::Function(f) if f.to_db(db).name(db) == name => Some(*f),
+            StatementData::Function(f)
+                if Function::name_in(query.slotted(query.attach(*f).unwrap()), query) == name =>
+            {
+                Some(*f)
+            }
             _ => None,
         })
         .next()
 }
 
-struct CheckExpression<'input, 'db, Db: crate::Db> {
-    db: &'db Db,
+struct CheckExpression<'input, 'q, 'db, 'b, Db: crate::Db> {
+    query: &'q salsa::Query<'db, 'b, Db>,
     program: Kept<Program<'static>>,
     names_in_scope: &'input [Kept<VariableId<'static>>],
 }
 
-impl<'input, 'db, Db: crate::Db> CheckExpression<'input, 'db, Db> {
+impl<'input, 'q, 'db, 'b, Db: crate::Db> CheckExpression<'input, 'q, 'db, 'b, Db> {
     pub fn new(
-        db: &'db Db,
+        query: &'q salsa::Query<'db, 'b, Db>,
         program: Kept<Program<'static>>,
         names_in_scope: &'input [Kept<VariableId<'static>>],
     ) -> Self {
         CheckExpression {
-            db,
+            query,
             program,
             names_in_scope,
         }
     }
 }
 
-impl<'db, Db: crate::Db> CheckExpression<'_, 'db, Db> {
+impl<Db: crate::Db> CheckExpression<'_, '_, '_, '_, Db> {
+    fn text_of_variable(&self, v: Kept<VariableId<'static>>) -> &str {
+        VariableId::text_in(
+            self.query.slotted(self.query.attach(v).unwrap()),
+            self.query,
+        )
+    }
+
+    fn text_of_function(&self, f: Kept<FunctionId<'static>>) -> &str {
+        FunctionId::text_in(
+            self.query.slotted(self.query.attach(f).unwrap()),
+            self.query,
+        )
+    }
+
     fn check(&self, expression: &Expression) {
         match &expression.data {
             crate::ir::ExpressionData::Op(left, _, right) => {
@@ -84,7 +104,7 @@ impl<'db, Db: crate::Db> CheckExpression<'_, 'db, Db> {
                         expression.span,
                         format!(
                             "the variable `{}` is not declared",
-                            v.to_db(self.db).text(self.db)
+                            self.text_of_variable(*v)
                         ),
                     );
                 }
@@ -95,7 +115,7 @@ impl<'db, Db: crate::Db> CheckExpression<'_, 'db, Db> {
                         expression.span,
                         format!(
                             "the function `{}` is not declared",
-                            f.to_db(self.db).text(self.db)
+                            self.text_of_function(*f)
                         ),
                     );
                 }
@@ -107,12 +127,17 @@ impl<'db, Db: crate::Db> CheckExpression<'_, 'db, Db> {
     }
 
     fn find_function(&self, f: Kept<FunctionId<'static>>) -> Option<Kept<Function<'static>>> {
-        find_function(self.db, self.program, f)
+        *find_function::in_query(self.query, self.program, f)
     }
 
     fn report_error(&self, span: Kept<Span<'static>>, message: String) {
-        let span = span.to_db(self.db);
-        Diagnostic::new(span.start(self.db), span.end(self.db), message).accumulate(self.db);
+        let span = self.query.slotted(self.query.attach(span).unwrap());
+        Diagnostic::new(
+            Span::start_in(span, self.query),
+            Span::end_in(span, self.query),
+            message,
+        )
+        .accumulate_in(self.query);
     }
 }
 
@@ -124,7 +149,7 @@ fn check_string(
     expected_diagnostics: expect_test::Expect,
     edits: &[(&str, expect_test::Expect)],
 ) {
-    use salsa::{Database, Setter};
+    use salsa::Setter;
 
     use crate::db::CalcDatabaseImpl;
     use crate::ir::SourceProgram;
@@ -135,21 +160,27 @@ fn check_string(
     db.enable_logging();
 
     // Create the source program
-    let source_program = SourceProgram::new(&db, source_text.to_string());
+    let source_program = salsa::with_session(&db, |session| {
+        session
+            .detach(SourceProgram::new_in(session, source_text.to_string()).key())
+            .to_db(&db)
+    })
+    .unwrap();
 
-    // Invoke the parser
-    let program = parse_statements(&db, source_program).to_db(&db);
-
-    // Read out any diagnostics
-    db.attach(|db| {
-        let rendered_diagnostics: String =
-            type_check_program::accumulated::<Diagnostic>(db, program)
-                .into_iter()
-                .map(|d| d.render(db, source_program))
-                .collect::<Vec<_>>()
-                .join("\n");
-        expected_diagnostics.assert_eq(&rendered_diagnostics);
-    });
+    // Invoke the parser and read out any diagnostics
+    let rendered_diagnostics: String = salsa::with_session(&db, |session| {
+        let source = session.adopt(source_program).unwrap();
+        let program = session
+            .attach::<Program<'static>>(parse_statements::in_session(session, source))
+            .unwrap();
+        type_check_program::accumulated_in::<Diagnostic, _>(session, program)
+            .into_iter()
+            .map(|d| d.render(SourceProgram::text_in(session.slotted(source), session)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+    .unwrap();
+    expected_diagnostics.assert_eq(&rendered_diagnostics);
 
     // Apply edits and check diagnostics/logs after each one
     for (new_source_text, expected_diagnostics) in edits {
@@ -157,11 +188,17 @@ fn check_string(
             .set_text(&mut db)
             .to(new_source_text.to_string());
 
-        db.attach(|db| {
-            let program = parse_statements(db, source_program).to_db(db);
+        salsa::with_session(&db, |session| {
+            let source = session.adopt(source_program).unwrap();
+            let program = session
+                .attach::<Program<'static>>(parse_statements::in_session(session, source))
+                .unwrap();
             expected_diagnostics
-                .assert_debug_eq(&type_check_program::accumulated::<Diagnostic>(db, program));
-        });
+                .assert_debug_eq(&type_check_program::accumulated_in::<Diagnostic, _>(
+                    session, program,
+                ));
+        })
+        .unwrap();
     }
 }
 
