@@ -193,25 +193,25 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             }
 
             #[inline]
-            fn guard(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> zalsa::SlotGuard<'_, Self::Shape> {
-                // The `Id` could map to any variant of the supertype enum: the last is the one that none of the others says it is.
+            fn guard(zalsa: &zalsa::Zalsa<__SalsaDb>, tag: zalsa::Id<Self::Shape>) -> zalsa::SlotGuard<'_, Self::Shape> {
+                // The tag is of the slot of one of the variants: the last is the one that none of the others says it is.
                 #(
-                    if zalsa.names_a::<#init_types>(id) {
-                        return <<#init_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(<#init_types as zalsa::InDb<__SalsaDb>>::guard(zalsa, id));
+                    if let ::core::option::Option::Some(tag) = zalsa.tag_if_a::<#init_types>(tag.erase()) {
+                        return <<#init_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(<#init_types as zalsa::InDb<__SalsaDb>>::guard(zalsa, tag));
                     }
                 )*
-                <<#last_type as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(<#last_type as zalsa::InDb<__SalsaDb>>::guard(zalsa, id))
+                <<#last_type as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(<#last_type as zalsa::InDb<__SalsaDb>>::guard(zalsa, zalsa.tag_of_the_rest::<#last_type>(tag)))
             }
 
             #[inline]
-            fn try_guard(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> ::core::result::Result<zalsa::SlotGuard<'_, Self::Shape>, zalsa::Gone> {
+            fn try_guard(zalsa: &zalsa::Zalsa<__SalsaDb>, tag: zalsa::Id<Self::Shape>) -> ::core::result::Result<zalsa::SlotGuard<'_, Self::Shape>, zalsa::Gone> {
                 #(
-                    if zalsa.names_a::<#init_types>(id) {
-                        return <#init_types as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, id)
+                    if let ::core::option::Option::Some(tag) = zalsa.tag_if_a::<#init_types>(tag.erase()) {
+                        return <#init_types as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, tag)
                             .map(<<#init_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many);
                     }
                 )*
-                <#last_type as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, id)
+                <#last_type as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, zalsa.tag_of_the_rest::<#last_type>(tag))
                     .map(<<#last_type as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many)
             }
         }

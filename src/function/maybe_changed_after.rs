@@ -306,7 +306,10 @@ where
                     return Some(VerifyResult::changed());
                 }
 
-                let Ok(slot) = TypedSlot::open(bound, database_key_index.key_index()) else {
+                let Ok(slot) = bound
+                    .ingredient()
+                    .memo_slot(bound.zalsa(), database_key_index.key_index())
+                else {
                     return Some(VerifyResult::changed());
                 };
                 let memo = bound.execute(db, claim_guard, Some(old_memo), &slot)?;

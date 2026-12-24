@@ -20,7 +20,7 @@ pub trait Fate: fate_sealed::Sealed + 'static {
     /// kind that is never gone, the slot is the one `id` names; for a kind that can be, the slot is checked to be).
     fn open<S: InDb<Db>, Db: Database>(
         zalsa: &Zalsa<Db>,
-        id: Id,
+        tag: Id<S::Shape>,
     ) -> Result<SlotGuard<'_, S::Shape>, Gone>;
 }
 
@@ -40,9 +40,9 @@ impl Fate for Immortal {
     #[inline(always)]
     fn open<S: InDb<Db>, Db: Database>(
         zalsa: &Zalsa<Db>,
-        id: Id,
+        tag: Id<S::Shape>,
     ) -> Result<SlotGuard<'_, S::Shape>, Gone> {
-        Ok(S::guard(zalsa, id))
+        Ok(S::guard(zalsa, tag))
     }
 }
 
@@ -52,9 +52,9 @@ impl Fate for Mortal {
     #[inline(always)]
     fn open<S: InDb<Db>, Db: Database>(
         zalsa: &Zalsa<Db>,
-        id: Id,
+        tag: Id<S::Shape>,
     ) -> Result<SlotGuard<'_, S::Shape>, Gone> {
-        S::try_guard(zalsa, id)
+        S::try_guard(zalsa, tag)
     }
 }
 
@@ -103,13 +103,13 @@ pub trait InDb<Db: Database>: SalsaStructInDb {
     fn guard_if_of(zalsa: &Zalsa<Db>, id: Id) -> Option<SlotGuard<'_, Self::Shape>>;
 
     /// Return the guard of the slot of `id`, which the columns of the queries are read with.
-    fn guard(zalsa: &Zalsa<Db>, id: Id) -> SlotGuard<'_, Self::Shape>;
+    fn guard(zalsa: &Zalsa<Db>, tag: Id<Self::Shape>) -> SlotGuard<'_, Self::Shape>;
 
     /// The guard of the slot `id` names, or why it names none now: the way to a slot for a caller that has no proof that `id` is
     /// not stale, which for a kind that is never gone is always the guard.
     #[inline(always)]
-    fn open(zalsa: &Zalsa<Db>, id: Id) -> Result<SlotGuard<'_, Self::Shape>, Gone> {
-        <Self::Fate as Fate>::open::<Self, _>(zalsa, id)
+    fn open(zalsa: &Zalsa<Db>, tag: Id<Self::Shape>) -> Result<SlotGuard<'_, Self::Shape>, Gone> {
+        <Self::Fate as Fate>::open::<Self, _>(zalsa, tag)
     }
 
     /// Return the memo table associated with `id`, or why `id` no longer names a struct: a tracked struct is deleted when
@@ -117,7 +117,10 @@ pub trait InDb<Db: Database>: SalsaStructInDb {
     /// can be a salsa struct is never deleted while a database is used, and always gives its table.
     ///
     /// There is no default: whether the slot of a struct can be gone is for each kind to say.
-    fn try_guard(zalsa: &Zalsa<Db>, id: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone>;
+    fn try_guard(
+        zalsa: &Zalsa<Db>,
+        tag: Id<Self::Shape>,
+    ) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone>;
 }
 
 /// A salsa struct that can be named with no session and no borrow, as a [`Detached`](crate::Detached)

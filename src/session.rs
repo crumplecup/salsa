@@ -376,7 +376,7 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
         held: Seared<'s, 'b, Detached<S::Static, <Db as crate::Identity>::Is>>,
     ) -> Branded<'s, 'b, S> {
         let id = held.value.id;
-        let guard = S::guard(self.session.zalsa, id.erase());
+        let guard = S::guard(self.session.zalsa, id);
         Branded {
             id,
             guard,
@@ -400,7 +400,7 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
             + crate::salsa_struct::InDb<Db>
             + crate::salsa_struct::SalsaStructInDb<Fate = crate::salsa_struct::Immortal>,
     {
-        let guard = S::guard(self.session.zalsa, key.id.erase());
+        let guard = S::guard(self.session.zalsa, key.id);
         Branded {
             id: key.id,
             guard,
@@ -708,6 +708,7 @@ impl From<crate::Gone> for AttachError {
         match gone {
             crate::Gone::Deleted => Self::Deleted,
             crate::Gone::Replaced => Self::Replaced,
+            crate::Gone::Absent => Self::Deleted,
         }
     }
 }
@@ -748,7 +749,7 @@ fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database
     if detached.epoch != zalsa.epoch() {
         return Err(AttachError::OfAnotherStorage);
     }
-    let guard = S::open(zalsa, detached.id.erase())?;
+    let guard = S::open(zalsa, detached.id)?;
     Ok(Branded {
         id: detached.id,
         guard,
@@ -904,12 +905,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     where
         C: Inputs<DbView = Db>,
     {
-        ingredient(self.db, self.zalsa).fetch_in(
-            self.db,
-            self.zalsa_local,
-            key.id.erase(),
-            key.guard,
-        )
+        ingredient(self.db, self.zalsa).fetch_in(self.db, self.zalsa_local, key.id, key.guard)
     }
 }
 
@@ -945,6 +941,13 @@ impl<'s, 'b, S: SlotStruct> Made<'s, 'b, S> {
     #[inline(always)]
     pub fn id(self) -> Id {
         self.0.id()
+    }
+
+    /// The id of the struct as the tag of its slot, for the code that the macros write.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn tag(self) -> Id<S::Shape> {
+        self.0.key().tag()
     }
 }
 
@@ -1025,7 +1028,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         let ingredient = ingredient(self.zalsa);
         let id = ingredient.intern_id(self.zalsa, self.zalsa_local, key);
         // The slot is of the ingredient that made it, in the storage it was found in.
-        let guard = ingredient.guard(self.zalsa, id.erase());
+        let guard = ingredient.guard(self.zalsa, id);
         Branded {
             id,
             guard,
@@ -1122,7 +1125,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         &self,
         id: Id<S::Shape>,
     ) -> Branded<'s, 'b, S> {
-        let guard = self.zalsa.guard_of_live::<S>(id.erase());
+        let guard = self.zalsa.guard_of_live::<S>(id);
         Branded {
             id,
             guard,
@@ -1191,13 +1194,17 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     /// of one of them. For the code that the macros write.
     #[doc(hidden)]
     #[inline]
-    pub fn variant_of_the_rest<S: SalsaStructInDb, V: crate::salsa_struct::InDb<Db>>(
+    pub fn variant_of_the_rest<
+        S: SalsaStructInDb<Shape = crate::table::column::Many>,
+        V: crate::salsa_struct::InDb<Db>,
+    >(
         &self,
         key: Branded<'s, 'b, S>,
     ) -> Branded<'s, 'b, V> {
-        let guard = V::guard(self.zalsa, key.id.erase());
+        let tag = self.zalsa.tag_of_the_rest::<V>(key.id);
+        let guard = V::guard(self.zalsa, tag);
         Branded {
-            id: key.id.erase().of_guard(&guard),
+            id: tag,
             guard,
             _brand: key._brand,
             _of: PhantomData,

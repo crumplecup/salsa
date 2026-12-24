@@ -50,6 +50,18 @@ fn new_input(db: &TestDb, value: u32) -> Input {
     .unwrap()
 }
 
+/// The handle for the input that `old` names in `db`: a saved state keeps the id, and a storage that a state was restored into is
+/// another one than the handle was made in.
+fn reseat(db: &TestDb, old: Input) -> Input {
+    salsa::with_session(db, |session| {
+        let key = session
+            .adopt_id::<Input>(salsa::plumbing::AsId::as_id(&old))
+            .unwrap();
+        session.detach(key).to_db(db).unwrap()
+    })
+    .unwrap()
+}
+
 /// What a query that is keyed on an input gives for it.
 macro_rules! ask {
     ($db:expr, $query:ident, $input:expr) => {{
@@ -100,6 +112,7 @@ fn serialize_through_stale_nonpersistent_key() {
     )
     .unwrap();
 
+    let input = reseat(&restored, input);
     assert_eq!(ask!(&restored, outer, input), 1);
     input.set_value(&mut restored).to(2);
     assert_eq!(ask!(&restored, outer, input), 2);
@@ -119,6 +132,7 @@ fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_m
     )
     .unwrap();
 
+    let input = reseat(&db, input);
     db.synthetic_write(salsa::Durability::LOW);
     // The flattened set is unordered: its query is verified before its interned
     // key edge. A new revision has made the key's validation idle, not invalid.
@@ -145,6 +159,7 @@ fn restore_into_a_later_revision() {
     )
     .unwrap();
 
+    let input = reseat(&restored, input);
     assert_eq!(payload_of(&restored, input), 1);
 }
 

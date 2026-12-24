@@ -192,10 +192,6 @@ impl ActiveQuery {
         }
     }
 
-    pub(crate) fn tracked_struct_ids(&self) -> &IdentityMap {
-        &self.tracked_struct_ids
-    }
-
     pub(crate) fn tracked_struct_ids_mut(&mut self) -> &mut IdentityMap {
         &mut self.tracked_struct_ids
     }

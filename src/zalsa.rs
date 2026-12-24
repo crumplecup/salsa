@@ -758,9 +758,9 @@ impl<Db: Database> Zalsa<Db> {
     #[cfg_attr(feature = "persistence", inline(never))]
     pub(crate) fn guard_of_live<T: crate::salsa_struct::InDb<Db>>(
         &self,
-        id: Id,
+        tag: Id<T::Shape>,
     ) -> SlotGuard<'_, T::Shape> {
-        T::guard(self, id)
+        T::guard(self, tag)
     }
 
     /// [`Self::guard_if_of`], for a struct whose slots are in the pages that its ingredient owns.
@@ -770,15 +770,6 @@ impl<Db: Database> Zalsa<Db> {
         id: Id,
     ) -> Option<SlotGuard<'_, crate::table::column::One<T>>> {
         self.table().owned_guard_if_of::<T>(id)
-    }
-
-    /// [`Self::guard`], for a struct whose slots are in the pages that its ingredient owns.
-    #[inline]
-    pub fn owned_guard<T: crate::table::Slot>(
-        &self,
-        id: Id,
-    ) -> SlotGuard<'_, crate::table::column::One<T>> {
-        self.table().owned_guard::<T>(id)
     }
 
     /// Whether `id` is an initialized slot of the kind `T` in this storage, which is what a handle that was made elsewhere may not be.

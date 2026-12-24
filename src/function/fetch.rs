@@ -24,7 +24,7 @@ where
         self,
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
     ) -> &'db C::Output {
         self.zalsa().unwind_if_revision_cancelled(zalsa_local);
 
@@ -46,7 +46,7 @@ where
         self,
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     ) -> &'db C::Output {
         self.zalsa().unwind_if_revision_cancelled(zalsa_local);
@@ -68,7 +68,7 @@ where
         self,
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
         slot: TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> &'db C::Output {
         let this = self.ingredient();
@@ -90,7 +90,7 @@ where
                 // The read is recorded.
                 Some(memo) => {
                     crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
-                    this.eviction.record_use(id);
+                    this.eviction.record_use(id.erase());
                     memo
                 }
                 // That the memo is not current is known, and so is its slot: go on from there, and
@@ -98,7 +98,7 @@ where
                 None => {
                     crate::statistics::note_fetch_cold(this.index.erase());
                     let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id);
-                    this.eviction.record_use(id);
+                    this.eviction.record_use(id.erase());
                     memo.header.record_read(zalsa_local, key);
                     memo
                 }
@@ -128,7 +128,7 @@ where
     fn finish_read(
         self,
         zalsa_local: &'db DbLocal<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
         memo: &'db Memo<C>,
         memo_value: &'db C::Output,
     ) -> &'db C::Output {
@@ -157,7 +157,7 @@ where
         self,
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
     ) -> &'db C::Output {
         let zalsa = self.zalsa();
         #[cfg(feature = "persistence")]
@@ -181,8 +181,13 @@ where
     /// This must not require decoding the memo's return value.
     #[cfg(any(not(feature = "persistence"), feature = "accumulator"))]
     #[inline]
-    pub(super) fn record_memo_read(&self, zalsa_local: &ZalsaLocal, id: Id, memo: &Memo<C>) {
-        self.eviction.record_use(id);
+    pub(super) fn record_memo_read(
+        &self,
+        zalsa_local: &ZalsaLocal,
+        id: Id<C::StructShape>,
+        memo: &Memo<C>,
+    ) {
+        self.eviction.record_use(id.erase());
 
         #[cfg(feature = "persistence")]
         memo.header
@@ -199,7 +204,7 @@ where
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
     ) -> &'db Memo<C> {
         Self::refresh_memo_for::<false>(bound, db, zalsa_local, id)
     }
@@ -210,7 +215,7 @@ where
         this: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
     ) -> &'db Memo<C> {
         // Resolve the table once, but reload the pointer after acquiring the claim.
         // Keep retries out of the first probe so a hit can return directly.
@@ -230,7 +235,7 @@ where
     fn fetch_hot<'db, const NEEDS_VALUE: bool>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         let memo = slot.get()?;
@@ -248,7 +253,7 @@ where
     fn fetch_hot<'db, const NEEDS_VALUE: bool>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         self.verify_hit::<NEEDS_VALUE>(zalsa, id, slot.get())
@@ -260,7 +265,7 @@ where
     fn verify_hit<'db, const NEEDS_VALUE: bool>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
         memo: Option<&'db Memo<C>>,
     ) -> Option<&'db Memo<C>> {
         let memo = memo?;
@@ -271,7 +276,7 @@ where
 
         self.shallow_verify_final_memo(
             zalsa,
-            id,
+            id.erase(),
             &memo.header,
             #[cfg(feature = "detailed-trace")]
             memo.holds_value(),
@@ -289,7 +294,7 @@ where
         self,
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
-        id: Id,
+        id: Id<C::StructShape>,
     ) -> &'db Memo<C> {
         // Found again, here: a hit is not given the slot, so it is never kept in memory for a miss that may not come.
         let slot = &TypedSlot::of_live(self, id);
@@ -311,7 +316,7 @@ where
         self,
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
-        id: Id,
+        id: Id<C::StructShape>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         let this = self.ingredient();
@@ -321,7 +326,7 @@ where
         let claim_guard = match this.sync_table.try_claim(
             zalsa,
             zalsa_local,
-            id,
+            id.erase(),
             slot.claim_cell(),
             Reentrancy::Allow,
         ) {
@@ -376,7 +381,7 @@ where
         self,
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
-        id: Id,
+        id: Id<C::StructShape>,
         database_key_index: crate::cycle::FunctionKey,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> &'db Memo<C> {
@@ -410,7 +415,7 @@ where
         self,
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
-        id: Id,
+        id: Id<C::StructShape>,
         database_key_index: crate::cycle::FunctionKey,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> &'db Memo<C> {
@@ -420,11 +425,14 @@ where
         // check if there's a provisional value for this query
         // Note we don't `validate_may_be_provisional` the memo here as we want to reuse an
         // existing provisional memo if it exists
-        let last_provisional_memo = this.get_memo_from_table_for(zalsa, id).filter(|memo| {
-            memo.header.verified_at.load() == zalsa.current_revision()
-                && memo.header.may_be_provisional()
-                && memo.header.revisions.iteration().cancellation_count() == cancellation_count
-        });
+        let last_provisional_memo =
+            this.get_memo_from_table_for(zalsa, id.erase())
+                .filter(|memo| {
+                    memo.header.verified_at.load() == zalsa.current_revision()
+                        && memo.header.may_be_provisional()
+                        && memo.header.revisions.iteration().cancellation_count()
+                            == cancellation_count
+                });
         if let Some(memo) = last_provisional_memo {
             let revisions = &memo.header.revisions;
             // Don't replace a poisoned memo from this execution with a new initial value.
@@ -468,9 +476,9 @@ where
         }
         let initial_value = R::initial(
             db,
-            id,
+            id.erase(),
             last_provisional_memo.and_then(|memo| memo.value(zalsa)),
-            C::id_to_input(zalsa, C::tag_of_live(zalsa, id)),
+            C::id_to_input(zalsa, id),
         );
 
         let revisions = complete_cycle_query(zalsa, active_query, iteration)
@@ -488,7 +496,7 @@ where
             "cycle initializers cannot directly create tracked structs; call another tracked query instead"
         );
         self.insert_memo(
-            id,
+            id.erase(),
             Memo::new(Some(initial_value), zalsa.current_revision(), revisions),
             slot,
         )

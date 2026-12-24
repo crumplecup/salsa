@@ -126,7 +126,7 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             zalsa_local: &'db DbLocal<C::DbView>,
             db: &'db C::DbView,
-            id: Id,
+            id: Id<C::StructShape>,
             key: FunctionKey,
             slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         ) -> &'db Memo<C>
@@ -153,7 +153,7 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             zalsa_local: &'db DbLocal<C::DbView>,
             _db: &'db C::DbView,
-            _id: Id,
+            _id: Id<C::StructShape>,
             key: FunctionKey,
             _slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         ) -> &'db Memo<C>
@@ -183,7 +183,7 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             zalsa_local: &'db DbLocal<C::DbView>,
             db: &'db C::DbView,
-            id: Id,
+            id: Id<C::StructShape>,
             key: FunctionKey,
             slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         ) -> &'db Memo<C>

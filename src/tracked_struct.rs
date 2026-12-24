@@ -444,17 +444,6 @@ impl IdentityMap {
         (identity, entry.id)
     }
 
-    /// Returns `true` if the given tracked struct key was created in the current query execution.
-    pub(crate) fn is_active(&self, key: DatabaseKeyIndex) -> bool {
-        self.table
-            .iter()
-            .find(|(identity, entry)| {
-                entry.id == Some(key.key_index())
-                    && identity.ingredient_index() == key.ingredient_index()
-            })
-            .is_some_and(|(_, entry)| entry.active)
-    }
-
     /// Drains the [`IdentityMap`] into a tuple of active and stale tracked structs.
     ///
     /// The first entry contains the identity and IDs of any tracked structs that were
@@ -733,12 +722,9 @@ where
     pub fn guard<'z, Db: Database>(
         &'z self,
         zalsa: &'z Zalsa<Db>,
-        id: Id,
+        tag: Id<crate::table::column::One<Value<C>>>,
     ) -> crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>> {
-        let Some((value, guard)) = self.pages.get_guarded(id) else {
-            self.value(zalsa.table(), id);
-            unreachable!("a handle that is no slot of its ingredient is reported by the table")
-        };
+        let (value, guard) = self.pages.at_guarded(tag);
         if value
             .state
             .read(zalsa.current_revision_of_storage())
@@ -755,13 +741,11 @@ where
     pub fn try_guard<'z, Db: Database>(
         &'z self,
         zalsa: &'z Zalsa<Db>,
-        id: Id,
+        tag: Id<crate::table::column::One<Value<C>>>,
     ) -> Result<crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>>, crate::Gone>
     {
-        let Some((value, guard)) = self.pages.get_guarded(id) else {
-            self.value(zalsa.table(), id);
-            unreachable!("a handle that is no slot of its ingredient is reported by the table")
-        };
+        let (value, guard) = self.pages.at_guarded(tag);
+        let id = tag.erase();
         value.state.read(zalsa.current_revision_of_storage())?;
         // With the read lock held the slot cannot be deleted or reused in this revision, so what it holds is settled: the generation is
         // compared after, because a slot that was reused between a comparison and the lock would be another struct's.

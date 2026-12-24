@@ -80,7 +80,19 @@ impl<C: super::Inputs> IngredientImpl<C> {
         zalsa: &'db Zalsa<C::DbView>,
         id: Id,
     ) -> Result<TypedSlot<'db, Memo<C>, C::StructShape>, crate::Gone> {
-        let guard = C::open(zalsa, id)?;
+        // A key from a table is a number, which names a slot of the struct or does not: this is where it is told, once.
+        let tag = C::tag_if_of(zalsa, id).ok_or(crate::Gone::Absent)?;
+        self.memo_slot_at(zalsa, tag)
+    }
+
+    /// As [`Self::memo_slot`], for the tag of a slot.
+    #[inline]
+    pub(super) fn memo_slot_at<'db>(
+        &'db self,
+        zalsa: &'db Zalsa<C::DbView>,
+        tag: Id<C::StructShape>,
+    ) -> Result<TypedSlot<'db, Memo<C>, C::StructShape>, crate::Gone> {
+        let guard = C::open(zalsa, tag)?;
         Ok(TypedSlot::from_parts(&self.column, guard))
     }
 
@@ -1382,7 +1394,7 @@ mod publication_tests {
             zalsa.current_revision(),
             QueryRevisions::empty(),
         ));
-        let slot = TypedSlot::of_live(ingredient, key.as_id());
+        let slot = TypedSlot::of_live(ingredient, crate::id::Tagged::tag(key));
         let (replacement, retired) =
             ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot);
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1457,7 +1469,7 @@ mod _memory_usage {
             crate::memo_ingredient_indices::IngredientIndices::empty()
         }
 
-        fn guard(_: &Zalsa<Db>, _: Id) -> SlotGuard<'_, Self::Shape> {
+        fn guard(_: &Zalsa<Db>, _: Id<Self::Shape>) -> SlotGuard<'_, Self::Shape> {
             unimplemented!()
         }
 
@@ -1465,7 +1477,10 @@ mod _memory_usage {
             unimplemented!()
         }
 
-        fn try_guard(_: &Zalsa<Db>, _: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
+        fn try_guard(
+            _: &Zalsa<Db>,
+            _: Id<Self::Shape>,
+        ) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
             unimplemented!()
         }
     }

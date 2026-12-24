@@ -770,12 +770,9 @@ where
     pub fn guard<'z, Db: Database>(
         &'z self,
         zalsa: &'z Zalsa<Db>,
-        id: Id,
+        tag: Id<crate::table::column::One<Value<C>>>,
     ) -> crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>> {
-        let Some((value, guard)) = self.pages.get_guarded(id) else {
-            self.pages.get_or_foreign(zalsa.table(), id);
-            unreachable!("a handle that is no slot of its ingredient is reported by the table")
-        };
+        let (value, guard) = self.pages.at_guarded(tag);
         value.assert_validated(zalsa.current_revision());
         guard
     }

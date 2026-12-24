@@ -307,13 +307,13 @@ macro_rules! setup_interned_struct {
                 }
 
                 #[inline]
-                fn guard(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
-                    $Configuration::ingredient(zalsa).guard(zalsa, id)
+                fn guard(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<Self::Shape>) -> $zalsa::SlotGuard<'_, Self::Shape> {
+                    $Configuration::ingredient(zalsa).guard(zalsa, tag)
                 }
 
                 #[inline]
-                fn try_guard(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
-                    ::std::result::Result::Ok($Configuration::ingredient(zalsa).guard(zalsa, id))
+                fn try_guard(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<Self::Shape>) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
+                    ::std::result::Result::Ok($Configuration::ingredient(zalsa).guard(zalsa, tag))
                 }
             }
 

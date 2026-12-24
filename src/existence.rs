@@ -26,6 +26,8 @@ pub enum Gone {
     Deleted,
     /// The slot was reused for another struct, with the next generation.
     Replaced,
+    /// The key names no slot of this kind at all: a key that a saved state held, which the state's own pages do not have.
+    Absent,
 }
 
 impl From<Gone> for Existence {
@@ -33,6 +35,7 @@ impl From<Gone> for Existence {
         match gone {
             Gone::Deleted => Existence::Deleted,
             Gone::Replaced => Existence::Replaced,
+            Gone::Absent => Existence::Deleted,
         }
     }
 }

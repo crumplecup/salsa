@@ -149,23 +149,23 @@ macro_rules! setup_tracked_fn {
                 }
 
                 #[inline]
-                fn guard_of_live(zalsa: &$zalsa::Zalsa<$DB>, id: ::salsa::Id) -> $zalsa::SlotGuard<'_, Self::StructShape> {
+                fn guard_of_live(zalsa: &$zalsa::Zalsa<$DB>, tag: $zalsa::Id<Self::StructShape>) -> $zalsa::SlotGuard<'_, Self::StructShape> {
                     $zalsa::macro_if! {
                         if $needs_interner {
-                            $fn_name::intern_ingredient_(zalsa).guard(zalsa, id)
+                            $fn_name::intern_ingredient_(zalsa).guard(zalsa, tag)
                         } else {
-                            <Self::SalsaStruct<'_> as $zalsa::InDb<$DB>>::guard(zalsa, id)
+                            <Self::SalsaStruct<'_> as $zalsa::InDb<$DB>>::guard(zalsa, tag)
                         }
                     }
                 }
 
                 #[inline]
-                fn open(zalsa: &$zalsa::Zalsa<$DB>, id: ::salsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::StructShape>, $zalsa::Gone> {
+                fn open(zalsa: &$zalsa::Zalsa<$DB>, tag: $zalsa::Id<Self::StructShape>) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::StructShape>, $zalsa::Gone> {
                     $zalsa::macro_if! {
                         if $needs_interner {
-                            $zalsa::Result::Ok($fn_name::intern_ingredient_(zalsa).guard(zalsa, id))
+                            $zalsa::Result::Ok($fn_name::intern_ingredient_(zalsa).guard(zalsa, tag))
                         } else {
-                            <Self::SalsaStruct<'_> as $zalsa::InDb<$DB>>::open(zalsa, id)
+                            <Self::SalsaStruct<'_> as $zalsa::InDb<$DB>>::open(zalsa, tag)
                         }
                     }
                 }
@@ -592,9 +592,9 @@ macro_rules! setup_tracked_fn {
                                 session.intern::<$Configuration, _>(
                                     $fn_name::intern_ingredient_::<$DB>,
                                     ($($($key_expr)*),*),
-                                ).id()
+                                ).tag()
                             } else {
-                                ($($input_id.id()),*)
+                                ($($input_id.tag()),*)
                             }
                         };
                         let db = session.db();
@@ -619,9 +619,9 @@ macro_rules! setup_tracked_fn {
                                 session.intern::<$Configuration, _>(
                                     $fn_name::intern_ingredient_::<$DB>,
                                     ($($($key_expr)*),*),
-                                ).id()
+                                ).tag()
                             } else {
-                                ($($input_id.id()),*)
+                                ($($input_id.tag()),*)
                             }
                         };
                         let db = session.db();
@@ -641,7 +641,7 @@ macro_rules! setup_tracked_fn {
                     where
                         $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                     {
-                        let key = $zalsa::AsId::as_id(&($($input_id.id()),*));
+                        let key = ($($input_id.tag()),*);
                         $fn_name::fn_ingredient_(query.db(), query.zalsa()).specify_made(query, key, value)
                     }
                 }

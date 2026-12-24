@@ -14,7 +14,7 @@ where
     /// Helper used by `accumulate` functions. Computes the results accumulated by `database_key_index`
     /// and its inputs.
     #[track_caller]
-    pub fn accumulated_by<A>(self, db: &'db C::DbView, key: Id) -> Vec<&'db A>
+    pub fn accumulated_by<A>(self, db: &'db C::DbView, key: Id<C::StructShape>) -> Vec<&'db A>
     where
         A: accumulator::Accumulator,
         C::DbView: crate::zalsa::StoresJar<accumulator::JarImpl<A>>,
@@ -31,7 +31,7 @@ where
     pub fn try_accumulated_by<A>(
         self,
         db: &'db C::DbView,
-        key: Id,
+        key: Id<C::StructShape>,
     ) -> Result<Vec<&'db A>, AccumulatorReadError>
     where
         A: accumulator::Accumulator,
@@ -167,7 +167,7 @@ where
     pub(super) fn accumulated_map(
         self,
         db: &'db C::DbView,
-        key: Id,
+        key: Id<C::StructShape>,
     ) -> (
         Option<&'db AccumulatedMap<C::DbView>>,
         InputAccumulatedValues,
@@ -184,7 +184,7 @@ where
     fn retained_contributions(
         self,
         db: &'db C::DbView,
-        key: Id,
+        key: Id<C::StructShape>,
     ) -> Option<&'db super::contribution_snapshot::ContributionSnapshot<C::DbView>> {
         if !self
             .layers
@@ -203,8 +203,8 @@ where
                 .variants
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let variants = variants.get_mut(&key)?;
-            this.decode_kept(key, variants);
+            let variants = variants.get_mut(&key.erase())?;
+            this.decode_kept(key.erase(), variants);
             variants
                 .iter()
                 .filter_map(|variant| variant.held.as_ref()?.0.contribution_snapshot.clone())
@@ -218,7 +218,7 @@ where
                 .variants
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(variants) = variants.get_mut(&key) {
+            if let Some(variants) = variants.get_mut(&key.erase()) {
                 for variant in variants {
                     if variant
                         .held

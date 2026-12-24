@@ -261,13 +261,13 @@ macro_rules! setup_input_struct {
                 }
 
                 #[inline]
-                fn guard(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
-                    zalsa.owned_guard::<$zalsa_struct::Value<$Configuration>>(id)
+                fn guard(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<Self::Shape>) -> $zalsa::SlotGuard<'_, Self::Shape> {
+                    $Configuration::ingredient_(zalsa).guard(tag)
                 }
 
                 #[inline]
-                fn try_guard(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
-                    ::std::result::Result::Ok(zalsa.owned_guard::<$zalsa_struct::Value<$Configuration>>(id))
+                fn try_guard(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<Self::Shape>) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
+                    ::std::result::Result::Ok($Configuration::ingredient_(zalsa).guard(tag))
                 }
             }
 

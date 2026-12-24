@@ -306,28 +306,6 @@ impl ZalsaLocal {
             .map(|query| (query.database_key_index.erase(), query.stamp()))
     }
 
-    /// Returns the active query's metadata after checking that it created the specified key.
-    pub(crate) fn specify_context(
-        &self,
-        input_key: DatabaseKeyIndex,
-    ) -> (DatabaseKeyIndex, Stamp, CycleHeads) {
-        let stack = self.query_stack.borrow();
-        let Some(query) = stack.last() else {
-            drop(stack);
-            panic!("can only use `specify` inside a tracked function");
-        };
-        if !query.tracked_struct_ids().is_active(input_key) {
-            drop(stack);
-            panic!("can only use `specify` on salsa structs created during the current tracked fn");
-        }
-
-        (
-            query.database_key_index.erase(),
-            query.stamp(),
-            query.cycle_heads().clone(),
-        )
-    }
-
     /// What the running query has seen so far, for a `specify` that has the proof of it: the proof says a query is running, so
     /// there is nothing to check but what it has read, which is the one thing that is not known before. `running` is that query,
     /// as the proof has it.

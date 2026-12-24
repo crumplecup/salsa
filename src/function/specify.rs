@@ -10,7 +10,7 @@ use crate::ingredient_cache::Bound;
 use crate::runtime::Stamp;
 use crate::table::memo::TypedSlot;
 use crate::tracked_struct::TrackedStructInDb;
-use crate::zalsa::{Zalsa, ZalsaDatabase};
+use crate::zalsa::Zalsa;
 use crate::zalsa_local::{OriginAndExtra, QueryOriginRef, QueryRevisions};
 use crate::{DatabaseKeyIndex, Id};
 
@@ -18,42 +18,13 @@ impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
     C: super::Inputs,
 {
-    /// Specify the value for `key` *and* record that we did so.
-    /// Used for explicit calls to `specify`, but not needed for pre-declared tracked struct fields.
-    pub fn specify_and_record(self, db: &'db C::DbView, key: Id, value: C::Output)
-    where
-        C::Input<'db>: TrackedStructInDb<C::DbView>,
-    {
-        let zalsa = self.zalsa();
-        let (_, zalsa_local) = db.zalsas();
-
-        // Classification reads belong to the assigning frame's normal dependencies, so they are made before what the query has
-        // seen is read.
-        #[cfg(feature = "persistence")]
-        let ownership =
-            crate::ownership::resolve_ownership(db, zalsa, self.database_key_index(key));
-
-        // `specify` only works if the key is a tracked struct created in the current query: which is looked for, here, because
-        // nothing says it.
-        let input_key = <C::Input<'db>>::database_key_index(zalsa, key);
-        let (active_query_key, current_deps, cycle_heads) = zalsa_local.specify_context(input_key);
-        self.specify_with(
-            zalsa_local,
-            key,
-            value,
-            (active_query_key, current_deps, cycle_heads),
-            #[cfg(feature = "persistence")]
-            ownership,
-        );
-    }
-
-    /// As [`Self::specify_and_record`], for a struct that the running query made, and which `query` is the proof of: that a query
+    /// Specify the value for a struct that the running query made, and which `query` is the proof of: that a query
     /// is running, and that it made the struct, is said by the types of `query` and `made`, and the stack of queries is not
     /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
     pub fn specify_made(
         self,
         query: &crate::session::Query<'db, '_, C::DbView>,
-        key: Id,
+        key: Id<C::StructShape>,
         value: C::Output,
     ) where
         C::Input<'db>: TrackedStructInDb<C::DbView>,
@@ -81,7 +52,7 @@ where
     fn specify_with(
         self,
         zalsa_local: &'db crate::zalsa_local::DbLocal<C::DbView>,
-        key: Id,
+        key: Id<C::StructShape>,
         value: C::Output,
         (active_query_key, current_deps, cycle_heads): (DatabaseKeyIndex, Stamp, CycleHeads),
         #[cfg(feature = "persistence")] ownership: Option<Box<crate::ownership::MemoOwnership>>,
@@ -124,7 +95,7 @@ where
         let database_key_index = self.database_key_index(key);
 
         zalsa.unwind_if_revision_cancelled(zalsa_local);
-        // The key is of a struct that the running query made, which `specify_context` checked above: its slot is there to be had.
+        // The key is of a struct that the running query made, which `specify_in` takes the proof of: its slot is there to be had.
         let this = self;
         let slot = TypedSlot::open(this, key).unwrap_or_else(|gone| {
             panic!("cannot specify a value for a struct that is gone: {gone:?}")
@@ -132,7 +103,7 @@ where
         let _claim_guard = match ingredient.sync_table.try_claim(
             zalsa,
             zalsa_local,
-            key,
+            key.erase(),
             slot.claim_cell(),
             Reentrancy::Deny,
         ) {
@@ -145,7 +116,7 @@ where
 
         // Re-read the memo after claiming the query so that no concurrent execution or
         // specification can replace it while we decide whether to keep or overwrite it.
-        let old_memo = ingredient.get_memo_from_table_for(zalsa, key);
+        let old_memo = ingredient.get_memo_from_table_for(zalsa, key.erase());
 
         if let Some(old_memo) = old_memo
             && old_memo.header.verified_at.load() == revision
@@ -212,7 +183,7 @@ where
             memo.tracing_debug(),
             key
         );
-        this.insert_memo(key, memo, &slot);
+        this.insert_memo(key.erase(), memo, &slot);
 
         // Record that the current query *specified* a value for this cell.
         zalsa_local.add_output(database_key_index);

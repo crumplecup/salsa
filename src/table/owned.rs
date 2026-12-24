@@ -219,6 +219,15 @@ impl<T: Slot> OwnedPages<T> {
         ))
     }
 
+    /// The slot that `tag` names, and the guard of it, in one look: as [`Self::at`], the slot is there.
+    #[inline(always)]
+    pub(crate) fn at_guarded(&self, tag: Id<One<T>>) -> (&T, SlotGuard<'_, One<T>>) {
+        match self.get_guarded(tag.erase()) {
+            Some(found) => found,
+            None => tag_names_no_slot(),
+        }
+    }
+
     /// The slot that `tag` names: a tag is made only as its slot is allocated in these pages, so the slot is there, and is not looked for
     /// by anything but the page that holds it.
     #[inline(always)]
@@ -309,19 +318,6 @@ impl Table {
         (header.meta.slot_type_id == TypeId::of::<T>()
             && slot.0 < header.allocated.load(std::sync::atomic::Ordering::Acquire) as usize)
             .then(|| SlotGuard::new(header.pos(slot)))
-    }
-
-    /// As [`Self::owned_guard_if_of`], for a handle that this storage made.
-    #[inline]
-    pub(crate) fn owned_guard<T: Slot>(&self, id: Id) -> SlotGuard<'_, One<T>> {
-        match self.owned_guard_if_of::<T>(id) {
-            Some(guard) => guard,
-            None => foreign_handle(
-                self,
-                id,
-                Some((TypeId::of::<T>(), std::any::type_name::<T>())),
-            ),
-        }
     }
 
     /// A writer of a page of `T` slots of `ingredient` that is not full, if one is up for grabs, and a new page's if not.

@@ -55,7 +55,11 @@ fn populate(db: &Db) -> Vec<Number> {
 fn check(db: &Db, numbers: &[Number]) {
     salsa::with_session(db, |session| {
         for (i, &number) in numbers.iter().enumerate() {
-            let slot = session.adopt_slot(number).unwrap();
+            // The id is what a saved state keeps: the handle is of the storage that made it.
+            let key = session
+                .adopt_id::<Number>(salsa::plumbing::AsId::as_id(&number))
+                .unwrap();
+            let slot = session.slotted(key);
             assert_eq!(Number::value_in(slot, session), i);
         }
     })

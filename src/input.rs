@@ -349,6 +349,15 @@ impl<C: Configuration> IngredientImpl<C> {
         })
     }
 
+    /// The guard of the slot `tag` names, which this storage made.
+    #[inline(always)]
+    pub fn guard(
+        &self,
+        tag: Id<crate::table::column::One<Value<C>>>,
+    ) -> crate::table::column::SlotGuard<'_, crate::table::column::One<Value<C>>> {
+        self.pages.at_guarded(tag).1
+    }
+
     /// Peek at the field values without recording any read dependency, if the handle is of this storage: a handle kept from another
     /// is told by its epoch. Used for debug printouts.
     pub fn leak_fields<'db, Db: Database>(

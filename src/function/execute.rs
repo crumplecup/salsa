@@ -794,6 +794,8 @@ where
         let zalsa = self.zalsa();
 
         let id = database_key_index.key_index();
+        // The struct the query is of is live while it runs: the slot it holds is the proof that makes the key a tag.
+        let tag = id.of_guard(&slot.guard());
 
         // Our provisional value from the previous iteration, when doing fixpoint iteration.
         // This is different from `opt_old_memo` which might be from a different revision.
@@ -874,12 +876,7 @@ where
                         // for all cycle participants. This ensures that the results don't depend on the query call order, see
                         // https://github.com/salsa-rs/salsa/pull/798#issuecomment-2812855285.
                         if R::IMMEDIATE {
-                            new_value = R::initial(
-                                db,
-                                id,
-                                None,
-                                C::id_to_input(zalsa, C::tag_of_live(zalsa, id)),
-                            );
+                            new_value = R::initial(db, id, None, C::id_to_input(zalsa, tag));
                         }
 
                         let completed_query = complete_cycle_participant(
@@ -933,12 +930,7 @@ where
             // For Fixpoint, ask the recovery function what value to use and check convergence.
             let value_converged = if R::IMMEDIATE {
                 // Use the fallback value instead of the computed value.
-                new_value = R::initial(
-                    db,
-                    id,
-                    None,
-                    C::id_to_input(zalsa, C::tag_of_live(zalsa, id)),
-                );
+                new_value = R::initial(db, id, None, C::id_to_input(zalsa, tag));
                 true
             } else {
                 let cycle = Cycle {
@@ -958,7 +950,7 @@ where
                     &cycle,
                     last_provisional_value,
                     new_value,
-                    C::id_to_input(zalsa, C::tag_of_live(zalsa, id)),
+                    C::id_to_input(zalsa, tag),
                 );
 
                 C::values_equal(&new_value, last_provisional_value)

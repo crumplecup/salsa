@@ -160,24 +160,26 @@ pub trait Inputs: Configuration {
     /// This is a no-op if the input to the function is a salsa struct.
     fn id_to_input(zalsa: &Zalsa<Self::DbView>, key: Id<Self::StructShape>) -> Self::Input<'_>;
 
-    /// The id `id` as that of a slot of the struct, for a key that the table holds, whose struct is live while the key is.
+    /// The tag of the slot `id` names, if it is a slot of the struct of this function in this storage: the one place a number from a
+    /// table of keys becomes the tag of a slot, so that nothing after it looks the slot up again. The slot is not read: a key of a
+    /// struct that is gone names a slot all the same, and what is in it now is for [`Self::open`] to say.
     #[inline]
-    fn tag_of_live(zalsa: &Zalsa<Self::DbView>, id: Id) -> Id<Self::StructShape> {
-        id.of_guard(&Self::guard_of_live(zalsa, id))
+    fn tag_if_of(zalsa: &Zalsa<Self::DbView>, id: Id) -> Option<Id<Self::StructShape>> {
+        zalsa.tag_if_a::<Self::SalsaStruct<'_>>(id)
     }
 
-    /// The guard of the slot of the struct `id` that the function is of, for a caller that holds a handle of the struct (see
+    /// The guard of the slot of the struct `tag` names, for a caller that holds a handle of the struct (see
     /// [`InDb::guard`](crate::salsa_struct::InDb::guard)): where the struct that interns the arguments of the function has its slots is
     /// in the jar of the function, and so it is said here, where the jar is.
     fn guard_of_live(
         zalsa: &Zalsa<Self::DbView>,
-        id: Id,
+        tag: Id<Self::StructShape>,
     ) -> crate::table::column::SlotGuard<'_, Self::StructShape>;
 
-    /// The guard of the slot of the struct `id`, or why it names none now (see [`InDb::open`](crate::salsa_struct::InDb::open)).
+    /// The guard of the slot of the struct `tag` names, or why it names none now (see [`InDb::open`](crate::salsa_struct::InDb::open)).
     fn open(
         zalsa: &Zalsa<Self::DbView>,
-        id: Id,
+        tag: Id<Self::StructShape>,
     ) -> Result<crate::table::column::SlotGuard<'_, Self::StructShape>, crate::Gone>;
 }
 
@@ -616,14 +618,14 @@ where
     }
 
     #[inline]
-    pub fn database_key_index(&self, key: Id) -> DatabaseKeyIndex {
+    pub fn database_key_index<K>(&self, key: Id<K>) -> DatabaseKeyIndex {
         self.function_key(key).erase()
     }
 
     /// The key of this function's query for `key`, as the key of a function: its type says so.
     #[inline]
-    pub(crate) fn function_key(&self, key: Id) -> DatabaseKeyIndex<crate::zalsa::Function> {
-        DatabaseKeyIndex::of_function(self.index, key)
+    pub(crate) fn function_key<K>(&self, key: Id<K>) -> DatabaseKeyIndex<crate::zalsa::Function> {
+        DatabaseKeyIndex::of_function(self.index, key.erase())
     }
 
     /// Set eviction capacity. Only available when eviction policy supports it.
@@ -652,18 +654,18 @@ impl<C: Inputs> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl<C> {
     fn guard_of_live<'z>(
         &self,
         zalsa: &'z Zalsa<C::DbView>,
-        id: Id,
+        tag: Id<C::StructShape>,
     ) -> crate::table::column::SlotGuard<'z, C::StructShape> {
-        C::guard_of_live(zalsa, id)
+        C::guard_of_live(zalsa, tag)
     }
 
     #[inline(always)]
     fn open<'z>(
         &self,
         zalsa: &'z Zalsa<C::DbView>,
-        id: Id,
+        tag: Id<C::StructShape>,
     ) -> Result<crate::table::column::SlotGuard<'z, C::StructShape>, crate::Gone> {
-        C::open(zalsa, id)
+        C::open(zalsa, tag)
     }
 }
 
@@ -967,6 +969,7 @@ where
     ) -> Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>> {
         let view = db;
         let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
+        let key_index = C::tag_if_of(crate::zalsa::ZalsaDatabase::zalsa(db), key_index)?;
         Some(
             &Self::refresh_accumulated_memo(Bound::of_own(db, self), view, zalsa_local, key_index)
                 .header
@@ -1212,6 +1215,13 @@ where
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         let view = db;
+        let Some(key_index) = C::tag_if_of(crate::zalsa::ZalsaDatabase::zalsa(db), key_index)
+        else {
+            return (
+                None,
+                crate::accumulator::accumulated_map::InputAccumulatedValues::Empty,
+            );
+        };
         Bound::of_own(db, self).accumulated_map(view, key_index)
     }
 
@@ -1224,6 +1234,13 @@ where
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<C::DbView>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
+        let Some(key_index) = C::tag_if_of(crate::zalsa::ZalsaDatabase::zalsa(db), key_index)
+        else {
+            return (
+                None,
+                crate::accumulator::accumulated_map::InputAccumulatedValues::Empty,
+            );
+        };
         Bound::of_own(db, self).accumulated_map(db, key_index)
     }
 
