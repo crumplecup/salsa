@@ -219,17 +219,20 @@ impl Benchmark for Recurring {
     }
 }
 
-// Every sample replays all three traces, in the same order, for every policy.
+// Each case replays one of three traces, which is the same for every policy. Only one database of a type is alive at once, so the
+// traces are cases of their own and not three databases of one sample.
 const SEEDS: [u64; 3] = [17, 42, 99];
 const REVISIONS: usize = 8;
 const KEYS: usize = 1_024;
 const POPULAR: usize = 128;
 const READS: usize = 2_048;
 
-fn mixed_cases() -> impl Iterator<Item = (Policy, usize)> {
-    POLICIES
-        .iter()
-        .flat_map(|&policy| [(policy, 64), (policy, 256)])
+fn mixed_cases() -> impl Iterator<Item = (Policy, usize, u64)> {
+    POLICIES.iter().flat_map(|&policy| {
+        [64, 256]
+            .into_iter()
+            .flat_map(move |capacity| SEEDS.map(|seed| (policy, capacity, seed)))
+    })
 }
 
 /// Each revision performs 2,048 reads. Each read has an 80% chance of choosing
@@ -237,11 +240,12 @@ fn mixed_cases() -> impl Iterator<Item = (Policy, usize)> {
 /// 896 keys. Keys can repeat, even on consecutive reads. The popular set fits
 /// at capacity 256 but exceeds capacity 64.
 #[divan::bench(args = mixed_cases(), sample_count = 20, sample_size = 1)]
-fn mixed_access(bencher: divan::Bencher, (policy, capacity): (Policy, usize)) {
+fn mixed_access(bencher: divan::Bencher, (policy, capacity, seed): (Policy, usize, u64)) {
     policy.bench(
         bencher,
         Mixed {
             capacity,
+            seed,
             switch: false,
         },
     );
@@ -252,11 +256,12 @@ fn mixed_access(bencher: divan::Bencher, (policy, capacity): (Policy, usize)) {
 /// the popular set. The old popular keys join the group of 896 keys chosen with
 /// 20% probability.
 #[divan::bench(args = mixed_cases(), sample_count = 20, sample_size = 1)]
-fn phase_change(bencher: divan::Bencher, (policy, capacity): (Policy, usize)) {
+fn phase_change(bencher: divan::Bencher, (policy, capacity, seed): (Policy, usize, u64)) {
     policy.bench(
         bencher,
         Mixed {
             capacity,
+            seed,
             switch: true,
         },
     );
@@ -264,6 +269,7 @@ fn phase_change(bencher: divan::Bencher, (policy, capacity): (Policy, usize)) {
 
 struct Mixed {
     capacity: usize,
+    seed: u64,
     switch: bool,
 }
 
@@ -294,22 +300,18 @@ impl Mixed {
 
 impl Benchmark for Mixed {
     fn run<I: Item>(self, bencher: divan::Bencher) {
-        // Start each trace with a fresh database. Charge each revision for
+        // Start the trace with a fresh database. Charge each revision for
         // its sweep, including the last. Sequence generation is untimed.
         bencher
             .with_inputs(|| {
-                SEEDS.map(|seed| {
-                    let (db, items) = setup::<I>(self.capacity, KEYS);
-                    let rounds = self.rounds(items, seed);
-                    (db, rounds)
-                })
+                let (db, items) = setup::<I>(self.capacity, KEYS);
+                let rounds = self.rounds(items, self.seed);
+                (db, rounds)
             })
-            .bench_local_refs(|traces| {
-                for (db, rounds) in traces {
-                    for round in rounds {
-                        black_box(access_all(db, round.iter().copied()));
-                        db.synthetic_write(salsa::Durability::LOW);
-                    }
+            .bench_local_refs(|(db, rounds)| {
+                for round in rounds {
+                    black_box(access_all(db, round.iter().copied()));
+                    db.synthetic_write(salsa::Durability::LOW);
                 }
             });
     }
