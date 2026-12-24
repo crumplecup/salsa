@@ -72,20 +72,112 @@ struct Db {
 
 impl Database for Db {}
 
+/// The one value of a singleton input's field, read in a query or a session.
+macro_rules! single {
+    ($session:expr, $S:ident, $getter:ident) => {
+        $S::$getter($S::get_in($session).unwrap(), $session)
+    };
+}
+
+/// A new struct, whose handle is not wanted.
+macro_rules! make {
+    ($db:expr, $Struct:ident $(, $arg:expr)*) => {
+        salsa::with_session($db, |session| {
+            $Struct::new_in(session $(, $arg)*);
+        })
+        .unwrap()
+    };
+}
+
+/// What a query gives, asked of a database: the plain keys are admitted by the session.
+macro_rules! ask {
+    ($db:expr, $query:ident) => {
+        salsa::with_session($db, |session| $query::in_session(session)).unwrap()
+    };
+    ($db:expr, $query:ident, $a:expr) => {{
+        let a = $a;
+        salsa::with_session($db, |session| {
+            $query::in_session(session, session.adopt(a).unwrap())
+        })
+        .unwrap()
+    }};
+}
+
+/// A new input, as the database holds it.
+macro_rules! make_handle {
+    ($db:expr, $Struct:ident $(, $arg:expr)*) => {{
+        let db = &*$db;
+        salsa::with_session(db, |session| {
+            session.detach($Struct::new_in(session $(, $arg)*).key()).to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
+/// The handle of a singleton input.
+macro_rules! singleton {
+    ($db:expr, $Struct:ident) => {{
+        let db = &*$db;
+        salsa::with_session(db, |session| {
+            session
+                .detach($Struct::get_in(session).unwrap().key())
+                .to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
+/// The interned key of a number, as the database holds it.
+fn new_key(db: &Db, n: usize) -> Key<'_> {
+    make_handle!(db, Key, n)
+}
+
+/// The key of a number as a query that is given it by value takes it.
+fn detached_key(db: &Db, n: usize) -> salsa::Detached<Key<'static>, Db> {
+    salsa::with_session(db, |session| session.detach(Key::new_in(session, n).key())).unwrap()
+}
+
+/// The library input, whose value rarely changes.
+fn make_library(db: &Db) {
+    salsa::with_session(db, |session| {
+        Library::builder(10)
+            .durability(salsa::Durability::HIGH)
+            .new_in(session);
+    })
+    .unwrap()
+}
+
+fn cell_value(db: &Db, cell: Cell) -> usize {
+    salsa::with_session(db, |session| {
+        Cell::value_in(session.adopt_slot(cell).unwrap(), session)
+    })
+    .unwrap()
+}
+
+fn library_value(db: &Db) -> usize {
+    salsa::with_session(db, |session| single!(session, Library, value_in)).unwrap()
+}
+
 /// A chain of queries that are not persisted, each reading the one below and the input.
 #[salsa::tracked(returns(copy))]
-fn layer<'db>(db: &'db impl Needs, depth: Key<'db>) -> usize {
-    let source = Source::get(db).value(db);
-    match depth.n(db) {
+fn layer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    depth: salsa::Branded<'db, 'b, Key<'db>>,
+) -> usize {
+    let source = single!(query, Source, value_in);
+    match *Key::n_in(query.slotted(depth), query) {
         0 => source,
-        n => layer(db, Key::new(db, n - 1)) + source,
+        n => *layer::in_query(query, Key::new_in(query, n - 1).key()) + source,
     }
 }
 
 /// Two queries that call each other and settle: a cycle between queries not persisted.
 #[salsa::tracked(returns(copy), cycle_initial = ping_initial)]
-fn ping<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
-    pong(db, key).max(Source::get(db).value(db))
+fn ping<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> usize {
+    (*pong::in_query(query, key)).max(single!(query, Source, value_in))
 }
 
 fn ping_initial<'db>(
@@ -98,8 +190,11 @@ fn ping_initial<'db>(
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = pong_initial)]
-fn pong<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
-    ping(db, key).min(Source::get(db).value(db))
+fn pong<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> usize {
+    (*ping::in_query(query, key)).min(single!(query, Source, value_in))
 }
 
 fn pong_initial<'db>(
@@ -116,14 +211,17 @@ fn pong_initial<'db>(
 const CLUSTER: usize = 14;
 
 #[salsa::tracked(returns(copy), cycle_initial = cluster_initial)]
-fn cluster<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
-    let me = *key.n(db);
+fn cluster<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> usize {
+    let me = *Key::n_in(query.slotted(key), query);
     let others = (0..CLUSTER)
         .filter(|other| *other != me)
-        .map(|other| cluster(db, Key::new(db, other)))
+        .map(|other| *cluster::in_query(query, Key::new_in(query, other).key()))
         .max()
         .unwrap_or(0);
-    others.min(Source::get(db).value(db))
+    others.min(single!(query, Source, value_in))
 }
 
 fn cluster_initial<'db>(
@@ -139,12 +237,15 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads the chain and the cycle.
 #[salsa::tracked(returns(copy), persist)]
-fn persisted<'db>(db: &'db impl Needs, k: Key<'db>) -> usize {
+fn persisted<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    k: salsa::Branded<'db, 'b, Key<'db>>,
+) -> usize {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    layer(db, Key::new(db, DEPTH))
-        + ping(db, Key::new(db, 0))
-        + cluster(db, Key::new(db, 0))
-        + k.n(db)
+    *layer::in_query(query, Key::new_in(query, DEPTH).key())
+        + *ping::in_query(query, Key::new_in(query, 0).key())
+        + *cluster::in_query(query, Key::new_in(query, 0).key())
+        + *Key::n_in(query.slotted(k), query)
 }
 
 const DEPTH: usize = 60;
@@ -208,9 +309,9 @@ fn a_shared_graph_is_walked_once_and_what_is_saved_still_covers_it() {
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let mut db = Db::default();
-    Source::new(&db, 1);
+    make!(&db, Source, 1);
     let expected: Vec<usize> = (0..PERSISTED)
-        .map(|k| persisted(&db, Key::new(&db, k)))
+        .map(|k| ask!(&db, persisted, new_key(&db, k)))
         .collect();
     assert_eq!(EXECUTED.load(Ordering::SeqCst), PERSISTED);
 
@@ -259,7 +360,7 @@ fn a_shared_graph_is_walked_once_and_what_is_saved_still_covers_it() {
     )
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
     let again: Vec<usize> = (0..PERSISTED)
-        .map(|k| persisted(&restored, Key::new(&restored, k)))
+        .map(|k| ask!(&restored, persisted, new_key(&restored, k)))
         .collect();
     assert_eq!(again, expected);
     assert_eq!(
@@ -270,9 +371,9 @@ fn a_shared_graph_is_walked_once_and_what_is_saved_still_covers_it() {
 
     // ...and when the input changes, every one that reached it through the chain and the
     // cycle is computed again: the flattened edges cover what the queries between read.
-    Source::get(&restored).set_value(&mut restored).to(2);
+    singleton!(&restored, Source).set_value(&mut restored).to(2);
     let changed: Vec<usize> = (0..PERSISTED)
-        .map(|k| persisted(&restored, Key::new(&restored, k)))
+        .map(|k| ask!(&restored, persisted, new_key(&restored, k)))
         .collect();
     assert_ne!(changed, expected);
     assert_eq!(
@@ -290,16 +391,24 @@ struct Library {
 
 /// Reads the input that changes (workspace) and the one that rarely does (library).
 #[salsa::tracked(returns(copy), persist)]
-fn reads_both<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
+fn reads_both<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> usize {
     EXECUTED_BOTH.fetch_add(1, Ordering::SeqCst);
-    Source::get(db).value(db) + Library::get(db).value(db) + key.n(db)
+    single!(query, Source, value_in)
+        + single!(query, Library, value_in)
+        + *Key::n_in(query.slotted(key), query)
 }
 
 /// Reads only the workspace's input.
 #[salsa::tracked(returns(copy), persist)]
-fn reads_workspace<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
+fn reads_workspace<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> usize {
     EXECUTED_WORKSPACE.fetch_add(1, Ordering::SeqCst);
-    Source::get(db).value(db) + key.n(db)
+    single!(query, Source, value_in) + *Key::n_in(query.slotted(key), query)
 }
 
 static EXECUTED_BOTH: AtomicUsize = AtomicUsize::new(0);
@@ -308,13 +417,11 @@ static EXECUTED_WORKSPACE: AtomicUsize = AtomicUsize::new(0);
 #[test]
 fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
     let mut db = Db::default();
-    Source::new(&db, 1);
-    let _library = Library::builder(10)
-        .durability(salsa::Durability::HIGH)
-        .new(&db);
-    let key = Key::new(&db, 0);
-    assert_eq!(reads_both(&db, key), 11);
-    assert_eq!(reads_workspace(&db, key), 1);
+    make!(&db, Source, 1);
+    make_library(&db);
+    let key = new_key(&db, 0);
+    assert_eq!(ask!(&db, reads_both, key), 11);
+    assert_eq!(ask!(&db, reads_workspace, key), 1);
 
     let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
@@ -332,30 +439,32 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
         &mut serde_json::Deserializer::from_str(&saved),
     )
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
-    let key = Key::new(&restored, 0);
+    let key = new_key(&restored, 0);
     let (both, workspace) = (
         EXECUTED_BOTH.load(Ordering::SeqCst),
         EXECUTED_WORKSPACE.load(Ordering::SeqCst),
     );
 
     // Nothing changed: both are reused.
-    assert_eq!(reads_both(&restored, key), 11);
-    assert_eq!(reads_workspace(&restored, key), 1);
+    assert_eq!(ask!(&restored, reads_both, key), 11);
+    assert_eq!(ask!(&restored, reads_workspace, key), 1);
     assert_eq!(EXECUTED_BOTH.load(Ordering::SeqCst), both);
     assert_eq!(EXECUTED_WORKSPACE.load(Ordering::SeqCst), workspace);
 
     // The workspace's input changes: only what read it is computed again.
-    Source::get(&restored).set_value(&mut restored).to(2);
-    let key = Key::new(&restored, 0);
-    assert_eq!(reads_both(&restored, key), 12);
-    assert_eq!(reads_workspace(&restored, key), 2);
+    singleton!(&restored, Source).set_value(&mut restored).to(2);
+    let key = new_key(&restored, 0);
+    assert_eq!(ask!(&restored, reads_both, key), 12);
+    assert_eq!(ask!(&restored, reads_workspace, key), 2);
     assert_eq!(EXECUTED_BOTH.load(Ordering::SeqCst), both + 1);
     assert_eq!(EXECUTED_WORKSPACE.load(Ordering::SeqCst), workspace + 1);
 
     // The library's input changes: what read it is computed again, whichever of its inputs.
-    Library::get(&restored).set_value(&mut restored).to(20);
-    let key = Key::new(&restored, 0);
-    assert_eq!(reads_both(&restored, key), 22);
+    singleton!(&restored, Library)
+        .set_value(&mut restored)
+        .to(20);
+    let key = new_key(&restored, 0);
+    assert_eq!(ask!(&restored, reads_both, key), 22);
     assert_eq!(EXECUTED_BOTH.load(Ordering::SeqCst), both + 2);
 }
 
@@ -373,8 +482,11 @@ struct Unrelated {
 
 /// Not persisted, keyed by an interned value.
 #[salsa::tracked(returns(copy))]
-fn keyed_by_plain<'db>(db: &'db impl Needs, key: Plain<'db>) -> usize {
-    Source::get(db).value(db) + key.n(db)
+fn keyed_by_plain<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Plain<'db>>,
+) -> usize {
+    single!(query, Source, value_in) + *Plain::n_in(query.slotted(key), query)
 }
 
 /// Whether the query that interns the key has read an input yet.
@@ -396,21 +508,21 @@ struct Mode {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn reads_keyed_by_plain(db: &impl Needs) -> usize {
-    if Mode::get(db).read_before_interning(db) {
-        let _ = Unrelated::get(db).value(db);
+fn reads_keyed_by_plain<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    if single!(query, Mode, read_before_interning_in) {
+        let _ = single!(query, Unrelated, value_in);
     }
-    keyed_by_plain(db, Plain::new(db, 7))
+    *keyed_by_plain::in_query(query, Plain::new_in(query, 7).key())
 }
 
 /// Compute the query, let revisions pass that neither read it nor intern its key again, save,
 /// restore, and ask again.
 fn save_and_restore(scenario: Scenario) -> usize {
     let mut db = Db::default();
-    Source::new(&db, 1);
-    Mode::new(&db, matches!(scenario, Scenario::SomethingToCatch));
-    let unrelated = Unrelated::new(&db, 0);
-    assert_eq!(reads_keyed_by_plain(&db), 8);
+    make!(&db, Source, 1);
+    make!(&db, Mode, matches!(scenario, Scenario::SomethingToCatch));
+    let unrelated = make_handle!(&db, Unrelated, 0);
+    assert_eq!(ask!(&db, reads_keyed_by_plain), 8);
 
     for step in 1..=4 {
         unrelated.set_value(&mut db).to(step);
@@ -428,7 +540,7 @@ fn save_and_restore(scenario: Scenario) -> usize {
         &mut serde_json::Deserializer::from_str(&saved),
     )
     .unwrap_or_else(|error| panic!("deserializing {scenario:?}: {error}"));
-    reads_keyed_by_plain(&restored)
+    ask!(&restored, reads_keyed_by_plain)
 }
 
 /// Saving must not look at a stale interned key through the checked accessor: it refused
@@ -461,20 +573,20 @@ struct SideB {
 
 /// Not persisted; which input it reads depends on the switch, and its answer is the same either way.
 #[salsa::tracked(returns(copy))]
-fn middle(db: &impl Needs) -> usize {
-    if Switch::get(db).value(db) == 0 {
-        SideA::get(db).value(db)
+fn middle<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    if single!(query, Switch, value_in) == 0 {
+        single!(query, SideA, value_in)
     } else {
-        SideB::get(db).value(db)
+        single!(query, SideB, value_in)
     }
 }
 
 static EXECUTED_OUTER: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn outer(db: &impl Needs) -> usize {
+fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     EXECUTED_OUTER.fetch_add(1, Ordering::SeqCst);
-    middle(db) + 1
+    *middle::in_query(query) + 1
 }
 
 /// What is done between the rerun of `middle` and the save.
@@ -492,18 +604,18 @@ enum BeforeSaving {
 /// and `middle` (not `outer`) was asked, and then `before` was done.
 fn outer_runs_again(before: BeforeSaving) -> bool {
     let mut db = Db::default();
-    Switch::new(&db, 0);
-    SideA::new(&db, 1);
-    SideB::new(&db, 1);
-    assert_eq!(outer(&db), 2);
+    make!(&db, Switch, 0);
+    make!(&db, SideA, 1);
+    make!(&db, SideB, 1);
+    assert_eq!(ask!(&db, outer), 2);
 
     // The switch flips; `middle` is asked on its own and now depends on the other side. Its
     // answer is the same, so `outer` is as valid as it was, but nothing has verified it since.
-    Switch::get(&db).set_value(&mut db).to(1);
-    assert_eq!(middle(&db), 1);
+    singleton!(&db, Switch).set_value(&mut db).to(1);
+    assert_eq!(ask!(&db, middle), 1);
     match before {
         BeforeSaving::SomethingToCatch => {}
-        BeforeSaving::AskedOuter => assert_eq!(outer(&db), 2),
+        BeforeSaving::AskedOuter => assert_eq!(ask!(&db, outer), 2),
         BeforeSaving::VerifiedPersisted => salsa::PersistenceExt::verify_persisted_memos(&db),
     }
 
@@ -518,7 +630,7 @@ fn outer_runs_again(before: BeforeSaving) -> bool {
     .unwrap_or_else(|error| panic!("deserializing {before:?}: {error}"));
 
     let executed = EXECUTED_OUTER.load(Ordering::SeqCst);
-    assert_eq!(outer(&restored), 2, "{before:?}");
+    assert_eq!(ask!(&restored, outer), 2, "{before:?}");
     EXECUTED_OUTER.load(Ordering::SeqCst) != executed
 }
 
@@ -558,25 +670,27 @@ static EXECUTED_READERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads every page, as a function of a crate reads the files of every crate.
 #[salsa::tracked(returns(copy), persist)]
-fn reader<'db>(db: &'db impl Needs, k: Key<'db>) -> usize {
+fn reader<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    k: salsa::Branded<'db, 'b, Key<'db>>,
+) -> usize {
     EXECUTED_READERS.fetch_add(1, Ordering::SeqCst);
-    Pages::get(db)
-        .all(db)
-        .iter()
-        .map(|page| page.value(db))
-        .sum::<usize>()
-        + k.n(db)
+    let mut sum = 0;
+    for &page in single!(query, Pages, all_in) {
+        sum += Page::value_in(query.adopt_slot(page).unwrap(), query);
+    }
+    sum + *Key::n_in(query.slotted(k), query)
 }
 
 /// How long a restored database takes to find `readers` memos that each read `pages` inputs
 /// still valid, and how many ran again.
 fn verify_restored(pages: usize, readers: usize) -> (std::time::Duration, usize) {
     let mut db = Db::default();
-    let all = (0..pages).map(|n| Page::new(&db, n)).collect();
-    Pages::new(&db, all);
-    Unrelated::new(&db, 0);
+    let all = (0..pages).map(|n| make_handle!(&db, Page, n)).collect();
+    make!(&db, Pages, all);
+    make!(&db, Unrelated, 0);
     for n in 0..readers {
-        reader(&db, Key::new(&db, n));
+        ask!(&db, reader, new_key(&db, n));
     }
     let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
@@ -587,11 +701,13 @@ fn verify_restored(pages: usize, readers: usize) -> (std::time::Duration, usize)
         &mut serde_json::Deserializer::from_str(&saved),
     )
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
-    Unrelated::get(&restored).set_value(&mut restored).to(1);
+    singleton!(&restored, Unrelated)
+        .set_value(&mut restored)
+        .to(1);
     let executed = EXECUTED_READERS.load(Ordering::SeqCst);
     let started = std::time::Instant::now();
     for n in 0..readers {
-        reader(&restored, Key::new(&restored, n));
+        ask!(&restored, reader, new_key(&restored, n));
     }
     (
         started.elapsed(),
@@ -632,20 +748,38 @@ struct Group {
 /// Not persisted: everything a persisted query of the group reaches goes through here, so the
 /// group's queries all flatten to the same set of edges, one for each cell and the library.
 #[salsa::tracked(returns(copy))]
-fn total(db: &impl Needs, group: Group) -> usize {
-    let cells: usize = group.cells(db).iter().map(|cell| cell.value(db)).sum();
-    cells + Library::get(db).value(db)
+fn total<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    group: salsa::Branded<'db, 'b, Group>,
+) -> usize {
+    let mut cells = 0;
+    for &cell in Group::cells_in(query.slotted(group), query) {
+        cells += Cell::value_in(query.adopt_slot(cell).unwrap(), query);
+    }
+    cells + single!(query, Library, value_in)
 }
 
 static MEMBER_EXECUTIONS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 
 /// Persisted, and reads its group's cells (through `total`) and its own number.
 #[salsa::tracked(returns(copy), persist)]
-fn member(db: &impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
-    let key = key.to_db(db);
+fn member<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    group: salsa::Branded<'db, 'b, Group>,
+    key: salsa::Detached<Key<'static>, Db>,
+) -> usize {
+    let key = query.attach::<Key<'static>>(key).unwrap();
+    let n = *Key::n_in(query.slotted(key), query);
+    MEMBER_EXECUTIONS[n % 2].fetch_add(1, Ordering::SeqCst);
+    *total::in_query(query, group) + n
+}
 
-    MEMBER_EXECUTIONS[*key.n(db) % 2].fetch_add(1, Ordering::SeqCst);
-    total(db, group) + key.n(db)
+/// What `member` gives for a group and the key of a number, asked of a database.
+fn member_of(db: &Db, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
+    salsa::with_session(db, |session| {
+        member::in_session(session, session.adopt(group).unwrap(), key)
+    })
+    .unwrap()
 }
 
 /// Cells each group reads, queries in each group, and how many of the cells both groups read.
@@ -666,22 +800,20 @@ struct Fixture {
 
 impl Fixture {
     fn new(db: &Db) -> Self {
-        let _library = Library::builder(10)
-            .durability(salsa::Durability::HIGH)
-            .new(db);
-        let common: Vec<Cell> = (0..COMMON).map(|n| Cell::new(db, n)).collect();
+        make_library(db);
+        let common: Vec<Cell> = (0..COMMON).map(|n| make_handle!(db, Cell, n)).collect();
         let cells = [0, 1].map(|group| {
             common
                 .iter()
                 .copied()
-                .chain((COMMON..CELLS).map(|n| Cell::new(db, group * 1000 + n)))
+                .chain((COMMON..CELLS).map(|n| make_handle!(db, Cell, group * 1000 + n)))
                 .collect::<Vec<_>>()
         });
-        let groups = [0, 1].map(|group| Group::new(db, cells[group].clone()));
+        let groups = [0, 1].map(|group| make_handle!(db, Group, cells[group].clone()));
         Self {
             groups,
             cells,
-            unread: Cell::new(db, 5),
+            unread: make_handle!(db, Cell, 5),
         }
     }
 
@@ -689,14 +821,7 @@ impl Fixture {
     fn ask_all(&self, db: &Db) -> [usize; 2] {
         let mut answers = [0, 0];
         for n in 0..MEMBERS * 2 {
-            answers[n % 2] += member(
-                db,
-                self.groups[n % 2],
-                salsa::with_session(db, |session| {
-                    session.detach(session.adopt(Key::new(db, n)).unwrap())
-                })
-                .unwrap(),
-            );
+            answers[n % 2] += member_of(db, self.groups[n % 2], detached_key(db, n));
         }
         answers
     }
@@ -875,12 +1000,12 @@ fn after(format: Format, trips: Trips, changes: &[Change]) -> (Vec<[usize; 2]>, 
                 cell.set_value(&mut restored).to(600_000 + step);
             }
             Change::InTheLibrary => {
-                Library::get(&restored)
+                singleton!(&restored, Library)
                     .set_value(&mut restored)
                     .to(700_000 + step);
             }
             Change::NothingToSee => {
-                Cell::new(&restored, 7);
+                make!(&restored, Cell, 7);
             }
             Change::InAnUnreadCell => {
                 fixture.unread.set_value(&mut restored).to(8_000 + step);
@@ -890,9 +1015,9 @@ fn after(format: Format, trips: Trips, changes: &[Change]) -> (Vec<[usize; 2]>, 
         let expected = [0, 1].map(|group| {
             let total = fixture.cells[group]
                 .iter()
-                .map(|cell| cell.value(&restored))
+                .map(|&cell| cell_value(&restored, cell))
                 .sum::<usize>()
-                + Library::get(&restored).value(&restored);
+                + library_value(&restored);
             (0..MEMBERS * 2)
                 .filter(|n| n % 2 == group)
                 .map(|n| total + n)
@@ -1158,7 +1283,7 @@ fn verified_after(change: Change, parts: usize, how: How) -> ([u64; 5], usize) {
             cell.set_value(&mut db).to(31_337);
         }
         Change::NothingToSee => {
-            Cell::new(&db, 7);
+            make!(&db, Cell, 7);
         }
         Change::InAnUnreadCell => {
             fixture.unread.set_value(&mut db).to(31_338);
@@ -1277,11 +1402,13 @@ fn what_flattening_shows_verifies_a_memo_only_when_nothing_it_covers_changed() {
 
 /// Not persisted: how many cells of a group are large. A cell changing rarely changes this.
 #[salsa::tracked(returns(copy))]
-fn shape(db: &impl Needs, group: Group) -> usize {
-    group
-        .cells(db)
+fn shape<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    group: salsa::Branded<'db, 'b, Group>,
+) -> usize {
+    Group::cells_in(query.slotted(group), query)
         .iter()
-        .filter(|cell| cell.value(db) >= LARGE)
+        .filter(|&&cell| Cell::value_in(query.adopt_slot(cell).unwrap(), query) >= LARGE)
         .count()
 }
 
@@ -1292,20 +1419,26 @@ static SHAPE_FINGERPRINTED: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and what `shape` is a fingerprint of: its value, a number being its own fingerprint.
 #[salsa::tracked(returns(copy), persist)]
-fn shape_fingerprint(db: &impl Needs, group: Group) -> usize {
+fn shape_fingerprint<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    group: salsa::Branded<'db, 'b, Group>,
+) -> usize {
     SHAPE_FINGERPRINTED.fetch_add(1, Ordering::SeqCst);
-    shape(db, group)
+    *shape::in_query(query, group)
 }
 
 static SIZED_EXECUTIONS: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads only the shape of its group: not the cells.
 #[salsa::tracked(returns(copy), persist)]
-fn sized(db: &impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
-    let key = key.to_db(db);
-
+fn sized<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    group: salsa::Branded<'db, 'b, Group>,
+    key: salsa::Detached<Key<'static>, Db>,
+) -> usize {
+    let key = query.attach::<Key<'static>>(key).unwrap();
     SIZED_EXECUTIONS.fetch_add(1, Ordering::SeqCst);
-    shape(db, group) + key.n(db)
+    *shape::in_query(query, group) + *Key::n_in(query.slotted(key), query)
 }
 
 /// Whether `shape` is declared to have a saved fingerprint.
@@ -1329,14 +1462,12 @@ enum Edit {
 /// The queries asked for, for each of the groups.
 fn ask_sizes(db: &Db, fixture: &Fixture) {
     for n in 0..MEMBERS * 2 {
-        sized(
-            db,
-            fixture.groups[n % 2],
-            salsa::with_session(db, |session| {
-                session.detach(session.adopt(Key::new(db, n)).unwrap())
-            })
-            .unwrap(),
-        );
+        let key = detached_key(db, n);
+        let group = fixture.groups[n % 2];
+        salsa::with_session(db, |session| {
+            sized::in_session(session, session.adopt(group).unwrap(), key)
+        })
+        .unwrap();
     }
 }
 
@@ -1344,7 +1475,7 @@ fn ask_sizes(db: &Db, fixture: &Fixture) {
 /// which a restored run asks for before the memos that depend on them (so each is set up).
 fn ask_fingerprints(db: &Db, fixture: &Fixture) {
     for group in fixture.groups {
-        shape_fingerprint(db, group);
+        ask!(db, shape_fingerprint, group);
     }
 }
 
@@ -1430,7 +1561,7 @@ fn sized_after_an_edit_to_the_second_group(asked: Asked, format: Format) -> usiz
     match asked {
         Asked::BothGroups => ask_fingerprints(&db, &fixture),
         Asked::TheFirstGroupsOnly => {
-            shape_fingerprint(&db, fixture.groups[0]);
+            ask!(&db, shape_fingerprint, fixture.groups[0]);
         }
     }
     assert!(salsa::PersistenceExt::register_cutoff(
@@ -1478,31 +1609,40 @@ struct Shaped<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn shaped<'db>(db: &'db impl Needs, group: Group) -> salsa::Detached<Shaped<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({ Shaped::new(db, shape(db, group)) }).unwrap())
-    })
-    .unwrap()
+fn shaped<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    group: salsa::Branded<'db, 'b, Group>,
+) -> salsa::Detached<Shaped<'static>, Db> {
+    let count = *shape::in_query(query, group);
+    query.detach(Shaped::new_in(query, count).slotted().key())
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn shaped_fingerprint(db: &impl Needs, group: Group) -> usize {
-    *shaped(db, group).to_db(db).count(db)
+fn shaped_fingerprint<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    group: salsa::Branded<'db, 'b, Group>,
+) -> usize {
+    let shaped = query
+        .attach::<Shaped<'static>>(*shaped::in_query(query, group))
+        .unwrap();
+    *Shaped::count_in(query.slotted(shaped), query)
 }
 
 static READ_THROUGH_A_STRUCT: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads the field of the tracked struct `shaped` makes.
 #[salsa::tracked(returns(copy), persist)]
-fn sized_through_a_struct(
-    db: &impl Needs,
-    group: Group,
+fn sized_through_a_struct<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    group: salsa::Branded<'db, 'b, Group>,
     key: salsa::Detached<Key<'static>, Db>,
 ) -> usize {
-    let key = key.to_db(db);
-
+    let key = query.attach::<Key<'static>>(key).unwrap();
     READ_THROUGH_A_STRUCT.fetch_add(1, Ordering::SeqCst);
-    *shaped(db, group).to_db(db).count(db) + key.n(db)
+    let shaped = query
+        .attach::<Shaped<'static>>(*shaped::in_query(query, group))
+        .unwrap();
+    *Shaped::count_in(query.slotted(shaped), query) + *Key::n_in(query.slotted(key), query)
 }
 
 /// How many queries that read a tracked struct's field ran again after `edit`, with `shaped`
@@ -1512,17 +1652,15 @@ fn read_through_a_struct_after(cutoff: Cutoff, format: Format, edit: Edit) -> us
     let fixture = Fixture::new(&db);
     let ask = |db: &Db| {
         for n in 0..MEMBERS * 2 {
-            sized_through_a_struct(
-                db,
-                fixture.groups[n % 2],
-                salsa::with_session(db, |session| {
-                    session.detach(session.adopt(Key::new(db, n)).unwrap())
-                })
-                .unwrap(),
-            );
+            let key = detached_key(db, n);
+            let group = fixture.groups[n % 2];
+            salsa::with_session(db, |session| {
+                sized_through_a_struct::in_session(session, session.adopt(group).unwrap(), key)
+            })
+            .unwrap();
         }
         for group in fixture.groups {
-            shaped_fingerprint(db, group);
+            ask!(db, shaped_fingerprint, group);
         }
     };
     ask(&db);
@@ -1539,7 +1677,7 @@ fn read_through_a_struct_after(cutoff: Cutoff, format: Format, edit: Edit) -> us
     let (mut restored, _) = round_trip_in(db, format);
     declare(&restored);
     for group in fixture.groups {
-        shaped_fingerprint(&restored, group);
+        ask!(&restored, shaped_fingerprint, group);
     }
     ask(&restored);
     let before = READ_THROUGH_A_STRUCT.load(Ordering::SeqCst);
@@ -1575,18 +1713,9 @@ fn a_query_read_through_a_tracked_struct_it_made_has_its_fingerprint_depended_on
     }
 }
 
-/// What is done to a restored database before its memos are verified.
-#[derive(Clone, Copy, Debug)]
-enum Setup {
-    /// Nothing: no query has been called in this process.
-    Nothing,
-    /// The tracked functions are set up from the registered views, without calling any.
-    InitViewCasters,
-}
-
-/// How many `sized` queries ran after an edit to a database restored with `setup`, and `None` when
+/// How many `sized` queries ran after an edit to a restored database, and `None` when
 /// verifying them panicked: they depend on `shape_fingerprint`, which nothing has called.
-fn sized_after_a_restore_with(setup: Setup) -> Option<usize> {
+fn sized_after_a_restore() -> Option<usize> {
     let db = Db::default();
     let fixture = Fixture::new(&db);
     ask_sizes(&db, &fixture);
@@ -1602,7 +1731,6 @@ fn sized_after_a_restore_with(setup: Setup) -> Option<usize> {
         "shape",
         "shape_fingerprint"
     ));
-    if let Setup::InitViewCasters = setup {}
     let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
     let cell = fixture.cells[0][CELLS / 2];
     cell.set_value(&mut restored).to(7);
@@ -1617,12 +1745,7 @@ fn sized_after_a_restore_with(setup: Setup) -> Option<usize> {
 #[test]
 fn a_restored_memo_that_depends_on_a_query_nothing_has_called_is_verified_without_setup() {
     assert_eq!(
-        sized_after_a_restore_with(Setup::InitViewCasters),
-        Some(0),
-        "set up from the registered views, verifying finds the fingerprint as it was"
-    );
-    assert_eq!(
-        sized_after_a_restore_with(Setup::Nothing),
+        sized_after_a_restore(),
         Some(0),
         "a tracked function that nothing has called sets itself up when verification first reaches it"
     );
