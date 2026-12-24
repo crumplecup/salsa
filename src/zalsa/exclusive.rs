@@ -1347,6 +1347,7 @@ mod field_inspection_tests {
 
     trait Needs:
         Database
+        + salsa::Identity<Is = TestDb>
         + salsa::Has<Setting>
         + salsa::Has<Output<'static>>
         + salsa::Has<make>
@@ -1365,23 +1366,45 @@ mod field_inspection_tests {
     impl Needs for TestDb {}
 
     #[salsa::tracked]
-    fn make(db: &impl Needs, setting: Setting) -> salsa::Detached<Output<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(Output::new_in(query, *setting.value(db)).key())
+    fn make<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        setting: salsa::Branded<'db, 'b, Setting>,
+    ) -> salsa::Detached<Output<'static>, TestDb> {
+        let value = *Setting::value_in(query.slotted(setting), query);
+        query.detach(Output::new_in(query, value).key())
+    }
+
+    /// A setting holding `value`.
+    fn new_setting(db: &TestDb, value: u32) -> Setting {
+        salsa::with_session(db, |session| {
+            session
+                .detach(Setting::new_in(session, value).key())
+                .to_db(db)
+        })
+        .unwrap()
+    }
+
+    /// What `make` gives for `setting`.
+    fn made(db: &TestDb, setting: Setting) -> salsa::Detached<Output<'static>, TestDb> {
+        salsa::with_session(db, |session| {
+            *make::in_session(session, session.adopt(setting).unwrap())
         })
         .unwrap()
     }
 
     #[salsa::tracked(returns(ref))]
-    fn payload(db: &impl Needs, setting: Setting) -> String {
-        setting.value(db).to_string()
+    fn payload<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        setting: salsa::Branded<'db, 'b, Setting>,
+    ) -> String {
+        Setting::value_in(query.slotted(setting), query).to_string()
     }
 
     #[test]
     fn field_inspection_checks_changes_and_rejects_invalid_slot_identities() {
         let mut db = TestDb::default();
-        let setting = Setting::new(&db, 10);
-        let id = make(&db, setting).id();
+        let setting = new_setting(&db, 10);
+        let id = made(&db, setting).id();
         let index = db.zalsa().ingredient_index(id);
         let before = db.zalsa().current_revision();
         {
@@ -1395,7 +1418,7 @@ mod field_inspection_tests {
             assert!(ingredient.struct_fields_changed_after(missing, before));
         }
         setting.set_value(&mut db).to(20);
-        assert_eq!(make(&db, setting).id(), id);
+        assert_eq!(made(&db, setting).id(), id);
         let memos = db.zalsa_mut_for_inspection().exclusive_memos();
         let inspection = memos.inspection();
         let ingredient = inspection.ingredient(index);

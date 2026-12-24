@@ -135,17 +135,48 @@ mod tests {
     }
 
     trait Needs:
-        salsa::Database + salsa::Has<Source> + salsa::Has<Output<'static>> + salsa::Has<make>
+        salsa::Database
+        + salsa::Identity<Is = TestDb>
+        + salsa::Has<Source>
+        + salsa::Has<Output<'static>>
+        + salsa::Has<make>
     {
     }
 
     impl Needs for TestDb {}
 
     #[salsa::tracked]
-    fn make(db: &impl Needs, source: Source) -> salsa::Detached<Output<'static>, _> {
-        salsa::with_query(db, |query| {
-            let value = source.value(db).clone();
-            query.detach(Output::new_in(query, "output".into(), value).key())
+    fn make<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        source: salsa::Branded<'db, 'b, Source>,
+    ) -> salsa::Detached<Output<'static>, TestDb> {
+        let value = Source::value_in(query.slotted(source), query).clone();
+        query.detach(Output::new_in(query, "output".into(), value).key())
+    }
+
+    /// A source with `value`.
+    fn new_source(db: &TestDb, value: &str) -> Source {
+        salsa::with_session(db, |session| {
+            session
+                .detach(Source::new_in(session, value.into()).key())
+                .to_db(db)
+        })
+        .unwrap()
+    }
+
+    /// What `make` gives for `source`.
+    fn made(db: &TestDb, source: Source) -> salsa::Detached<Output<'static>, TestDb> {
+        salsa::with_session(db, |session| {
+            *make::in_session(session, session.adopt(source).unwrap())
+        })
+        .unwrap()
+    }
+
+    /// The tracked value of an output that `make` gave.
+    fn value_of(db: &TestDb, output: salsa::Detached<Output<'static>, TestDb>) -> String {
+        salsa::with_session(db, |session| {
+            let output = session.attach::<Output<'static>>(output).unwrap();
+            Output::value_in(session.slotted(output), session).clone()
         })
         .unwrap()
     }
@@ -179,8 +210,8 @@ mod tests {
     fn output_fingerprint_is_of_its_own_ingredient() {
         crate::in_execution(|| {
             let db = TestDb::default();
-            let source = Source::new(&db, "first".into());
-            make(&db, source);
+            let source = new_source(&db, "first");
+            made(&db, source);
 
             let claim = claim(&db, source);
             let outputs = ClaimedOutputs::new(&claim).unwrap();
@@ -195,8 +226,8 @@ mod tests {
     fn output_fingerprints_leave_fallback_fields_writable() {
         crate::in_execution(|| {
             let mut db = TestDb::default();
-            let source = Source::new(&db, "first".into());
-            let old = make(&db, source).id();
+            let source = new_source(&db, "first");
+            let old = made(&db, source).id();
             source.set_value(&mut db).to("second".into());
             {
                 let claim = claim(&db, source);
@@ -204,9 +235,9 @@ mod tests {
                 assert!(!outputs.is_current());
                 assert!(outputs.get(0).unwrap().fingerprint().is_some());
             }
-            let updated = make(&db, source);
+            let updated = made(&db, source);
             assert_eq!(updated.id(), old);
-            assert_eq!(updated.to_db(&db).value(&db), "second");
+            assert_eq!(value_of(&db, updated), "second");
         });
     }
 
@@ -214,8 +245,8 @@ mod tests {
     fn atomic_stamps_reject_missing_wrongly_typed_and_stale_slots() {
         crate::in_execution(|| {
             let db = TestDb::default();
-            let source = Source::new(&db, "first".into());
-            let id = make(&db, source).id();
+            let source = new_source(&db, "first");
+            let id = made(&db, source).id();
             let ingredient = db.zalsa().ingredient_at(
                 crate::ingredient::Ingredient::<TestDb>::ingredient_index(Output::ingredient(&db)),
             );

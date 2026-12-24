@@ -1342,7 +1342,10 @@ mod publication_tests {
     struct Key {}
 
     #[salsa::tracked(returns(ref))]
-    fn payload(_db: &impl Needs, _key: Key) -> String {
+    fn payload<'db, 'b>(
+        _query: &crate::Query<'db, 'b, impl Needs>,
+        _key: crate::Branded<'db, 'b, Key>,
+    ) -> String {
         "original".to_owned()
     }
 
@@ -1361,8 +1364,14 @@ mod publication_tests {
     #[test]
     fn publication_retires_displaced_allocations_on_unwinding_and_normal_drop() {
         let db = TestDb::default();
-        let key = Key::new(&db);
-        let original = payload(&db, key);
+        let key = crate::with_session(&db, |session| {
+            session.detach(Key::new_in(session).key()).to_db(&db)
+        })
+        .unwrap();
+        let original = crate::with_session(&db, |session| {
+            payload::in_session(session, session.adopt(key).unwrap())
+        })
+        .unwrap();
         let zalsa = db.zalsa();
         let ingredient = payload::fn_ingredient_(&db, zalsa);
         let memo = Box::new(Memo::new(
