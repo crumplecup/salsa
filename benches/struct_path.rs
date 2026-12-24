@@ -118,10 +118,7 @@ fn read_name<'db, 'b>(
 /// The seed as the plain handle that the modes keep.
 fn plain_seed(db: &TestDb, value: usize) -> Seed {
     salsa::with_session(db, |session| {
-        session
-            .detach(Seed::new_in(session, value).key())
-            .to_db(db)
-            .unwrap()
+        session.detach(Seed::new_in(session, value).key()).to_db(db)
     })
     .unwrap()
 }

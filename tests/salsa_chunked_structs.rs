@@ -7,6 +7,9 @@
 //! last state. A tracked function does this; a tracked struct was encoded whole whenever any one of its values changed, which is
 //! every module cell of every crate when a flip changes one.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -96,9 +99,17 @@ impl<'de> serde::Deserialize<'de> for Ordered {
 }
 
 /// A save, as the tool sees it: the header, and each ingredient's entries as text, in order.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Saved {
     header: String,
-    segments: Vec<(salsa::Segment, String)>,
+    segments: Vec<(Part, String)>,
+}
+
+/// What of an ingredient's segment the tool keeps, so a save can be carried to another process.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Part {
+    index: u32,
+    name: String,
 }
 
 fn save(mut db: Db) -> Saved {
@@ -110,7 +121,10 @@ fn save(mut db: Db) -> Saved {
         &mut JsonSink {
             header: &mut header,
             segments: &mut segments,
-            key: |segment| segment,
+            key: |segment| Part {
+                index: segment.index,
+                name: segment.name.to_string(),
+            },
         },
     )
     .expect("the database is saved");
@@ -149,61 +163,70 @@ fn plan_of(entries: &Ordered) -> Vec<salsa::PlannedChunk> {
 
 #[test]
 fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encoded_again() {
-    let db = Db::default();
-    salsa::with_session(&db, |session| {
-        Source::new_in(session, 1);
-    })
-    .unwrap();
-    ask_cells(&db);
-    let first = save(db);
-    let (segment, text) = first
-        .segments
-        .iter()
-        .find(|(segment, _)| segment.name == "Cell")
-        .expect("the structs are saved");
-    let entries: Ordered = serde_json::from_str(text).expect("the entries read back");
-    assert_eq!(
-        entries.0.len(),
-        STRUCTS,
-        "not vacuous: every struct is an entry"
-    );
-    let (index, plan) = (segment.index, plan_of(&entries));
+    const TEST: &str =
+        "a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encoded_again";
+    // The first process saves the structs; the second restores that, changes one, and saves again.
+    process::across_restart(
+        TEST,
+        || {
+            let db = Db::default();
+            salsa::with_session(&db, |session| {
+                Source::new_in(session, 1);
+            })
+            .unwrap();
+            ask_cells(&db);
+            save(db)
+        },
+        |first: Saved| {
+            let (segment, text) = first
+                .segments
+                .iter()
+                .find(|(segment, _)| segment.name == "Cell")
+                .expect("the structs are saved");
+            let entries: Ordered = serde_json::from_str(text).expect("the entries read back");
+            assert_eq!(
+                entries.0.len(),
+                STRUCTS,
+                "not vacuous: every struct is an entry"
+            );
+            let (index, plan) = (segment.index, plan_of(&entries));
 
-    // Restored, and one struct changed: the source it reads is written, and what makes the structs runs again.
-    let mut restored = restore(&first);
-    let source = salsa::with_session(&restored, |session| {
-        session
-            .detach(Source::get_in(session).unwrap().key())
-            .to_db(&restored)
-            .unwrap()
-    })
-    .unwrap();
-    source.set_value(&mut restored).to(2);
-    ask_cells(&restored);
-    salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan.clone())]);
-    let second = save(restored);
-    let (_, text) = second
-        .segments
-        .iter()
-        .find(|(segment, _)| segment.name == "Cell")
-        .expect("the structs are saved again");
-    let entries: Ordered = serde_json::from_str(text).expect("the entries read back");
+            // Restored, and one struct changed: the source it reads is written, and what makes the structs runs again.
+            let mut restored = restore(&first);
+            let source = salsa::with_session(&restored, |session| {
+                session
+                    .detach(Source::get_in(session).unwrap().key())
+                    .to_db(&restored)
+            })
+            .unwrap();
+            source.set_value(&mut restored).to(2);
+            ask_cells(&restored);
+            salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan.clone())]);
+            let second = save(restored);
+            let (_, text) = second
+                .segments
+                .iter()
+                .find(|(segment, _)| segment.name == "Cell")
+                .expect("the structs are saved again");
+            let entries: Ordered = serde_json::from_str(text).expect("the entries read back");
 
-    let reused = entries
-        .0
-        .iter()
-        .filter(|(key, _)| key.starts_with(salsa::REUSED_PREFIX))
-        .count();
-    let written = entries.0.len() - reused;
-    assert_eq!(
-        (reused, written),
-        (STRUCTS / CHUNK - 1, CHUNK),
-        "the nine chunks no struct of which changed are markers, and the one that has the changed struct is encoded: {:?}",
-        entries
-            .0
-            .iter()
-            .map(|(key, _)| key.as_str())
-            .collect::<Vec<_>>()
+            let reused = entries
+                .0
+                .iter()
+                .filter(|(key, _)| key.starts_with(salsa::REUSED_PREFIX))
+                .count();
+            let written = entries.0.len() - reused;
+            assert_eq!(
+                (reused, written),
+                (STRUCTS / CHUNK - 1, CHUNK),
+                "the nine chunks no struct of which changed are markers, and the one that has the changed struct is encoded: {:?}",
+                entries
+                    .0
+                    .iter()
+                    .map(|(key, _)| key.as_str())
+                    .collect::<Vec<_>>()
+            );
+        },
     );
 }
 

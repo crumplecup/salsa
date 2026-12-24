@@ -160,15 +160,13 @@ fn computed(keys: usize) -> (TestDb, Setting, Vec<Item>) {
     let (setting, items) = salsa::with_session(&db, |session| {
         let setting = session
             .detach(Setting::new_in(session, BASE).key())
-            .to_db(&db)
-            .unwrap();
+            .to_db(&db);
         // Start at one: an item scaled to zero by either setting would be reused anyway.
         let items: Vec<_> = (1..=keys)
             .map(|value| {
                 session
                     .detach(Item::new_in(session, value).key())
                     .to_db(&db)
-                    .unwrap()
             })
             .collect();
         (setting, items)

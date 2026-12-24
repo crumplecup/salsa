@@ -58,7 +58,6 @@ fn interleaved_query_and_field_reads_same_revision(bencher: divan::Bencher) {
         session
             .detach(Project::new_in(session, files).key())
             .to_db(&db)
-            .unwrap()
     })
     .map(|project| (project, db))
     .unwrap();

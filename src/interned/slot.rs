@@ -148,7 +148,6 @@ mod tests {
             session
                 .detach(Source::new_in(session, text.into()).key())
                 .to_db(db)
-                .unwrap()
         })
         .unwrap()
     }
@@ -222,7 +221,6 @@ mod tests {
                 session
                     .detach(Symbol::new_in(session, SameShard("outside a query".into())).key())
                     .to_db(&db)
-                    .unwrap()
             })
             .unwrap();
             let slot =

@@ -27,7 +27,7 @@ fn main() {
     let a = TestDb::default();
     let b = TestDb::default();
     let cell = salsa::with_session(&a, |session| {
-        session.detach(Cell::new_in(session, 1).key()).to_db(&a).unwrap()
+        session.detach(Cell::new_in(session, 1).key()).to_db(&a)
     })
     .unwrap();
     salsa::with_session(&a, |session_a| {

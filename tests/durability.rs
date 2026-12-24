@@ -62,7 +62,7 @@ fn durable_to_less_durable() {
         })
     })
     .unwrap()
-    .map(|detached| detached.to_db(&db).unwrap());
+    .map(|detached| detached.to_db(&db));
 
     // Here, `add3` invokes `add(a, b)`, which yields 33.
     assert_eq!(run(&db, a, b, c), 66);

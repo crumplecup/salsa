@@ -6,6 +6,9 @@
 //! writes its big subtrees as rows through the writer it is given), and so the derive is what carries the writer from the memo to the
 //! tree that names the rows.
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -196,8 +199,8 @@ struct Db {
 impl Database for Db {}
 
 fn directory(test: &str) -> PathBuf {
-    let directory =
-        std::env::temp_dir().join(format!("salsa-persist-{}-{test}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("salsa-persist-{test}"));
+    std::fs::remove_dir_all(&directory).ok();
     std::fs::create_dir_all(&directory).unwrap();
     directory
 }
@@ -206,12 +209,7 @@ fn live() -> Db {
     let db = Db::default();
     salsa::with_session(&db, |session| {
         let nodes = (0..NODES as u32)
-            .map(|n| {
-                session
-                    .detach(Node::new_in(session, n).key())
-                    .to_db(&db)
-                    .unwrap()
-            })
+            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
             .collect();
         All::new_in(session, nodes);
     })
@@ -241,68 +239,85 @@ fn restored(file: &SavedFile) -> Db {
 
 #[test]
 fn a_derived_value_is_given_the_context_and_restores_as_it_was() {
-    let directory = directory("round_trip");
-    let path = directory.join("db.saved");
-    let mut db = live();
-    assert_eq!(answers(&db), expected());
-    let stats = save(&mut db, b"", None, &path).expect("the database saves");
-    assert!(
-        stats
-            .ingredients
-            .iter()
-            .any(|ingredient| ingredient.name == "rows"),
-        "the table is saved: {stats:?}"
-    );
+    const TEST: &str = "a_derived_value_is_given_the_context_and_restores_as_it_was";
+    process::across_restart(
+        TEST,
+        || {
+            let directory = directory("round_trip");
+            let path = directory.join("db.saved");
+            let mut db = live();
+            assert_eq!(answers(&db), expected());
+            let stats = save(&mut db, b"", None, &path).expect("the database saves");
+            assert!(
+                stats
+                    .ingredients
+                    .iter()
+                    .any(|ingredient| ingredient.name == "rows"),
+                "the table is saved: {stats:?}"
+            );
 
-    // What the same values are where nothing names a row: a writer with no table.
-    let none = RowWriter::into_nothing();
-    let full: usize = expected()
-        .iter()
-        .map(|value| {
-            let mut bytes = Vec::new();
-            value
-                .save(&none, &mut rmp_serde::Serializer::new(&mut bytes))
-                .unwrap();
-            bytes.len()
-        })
-        .sum();
-    assert!(
-        (stats.bytes as usize) < full / 3,
-        "{} bytes saved for values that are {full} bytes in full",
-        stats.bytes
-    );
+            // What the same values are where nothing names a row: a writer with no table.
+            let none = RowWriter::into_nothing();
+            let full: usize = expected()
+                .iter()
+                .map(|value| {
+                    let mut bytes = Vec::new();
+                    value
+                        .save(&none, &mut rmp_serde::Serializer::new(&mut bytes))
+                        .unwrap();
+                    bytes.len()
+                })
+                .sum();
+            assert!(
+                (stats.bytes as usize) < full / 3,
+                "{} bytes saved for values that are {full} bytes in full",
+                stats.bytes
+            );
 
-    let file = SavedFile::open(&path).expect("the file opens");
-    drop(db);
-    let db = restored(&file);
-    assert_eq!(answers(&db), expected());
-    std::fs::remove_dir_all(directory).ok();
+            directory
+        },
+        |directory| {
+            let file = SavedFile::open(&directory.join("db.saved")).expect("the file opens");
+            let db = restored(&file);
+            assert_eq!(answers(&db), expected());
+            std::fs::remove_dir_all(directory).ok();
+        },
+    );
 }
 
 #[test]
 fn an_edit_after_a_restore_is_saved_and_restored() {
-    let directory = directory("edit");
-    let (first, second) = (directory.join("1.saved"), directory.join("2.saved"));
-    let mut db = live();
-    answers(&db);
-    save(&mut db, b"", None, &first).unwrap();
-
-    let file = SavedFile::open(&first).unwrap();
-    drop(db);
-    let mut db = restored(&file);
-    let node = salsa::with_session(&db, |session| {
-        All::nodes_in(All::get_in(session).unwrap(), session)[NODES / 2]
-    })
-    .unwrap();
-    node.set_value(&mut db).to(1_000_001);
+    const TEST: &str = "an_edit_after_a_restore_is_saved_and_restored";
     let mut want = expected();
     want[NODES / 2] = shaped_of(1_000_001);
-    assert_eq!(answers(&db), want);
-    save(&mut db, b"", Some(&file), &second).unwrap();
-
-    let again = SavedFile::open(&second).unwrap();
-    drop(db);
-    let db = restored(&again);
-    assert_eq!(answers(&db), want);
-    std::fs::remove_dir_all(directory).ok();
+    // Three processes: one saves; one restores that, edits, and saves onto it; one restores that.
+    process::across_restarts::<PathBuf>(TEST, 3, |stage, carried| match stage {
+        0 => {
+            let directory = directory("edit");
+            let mut db = live();
+            answers(&db);
+            save(&mut db, b"", None, &directory.join("1.saved")).unwrap();
+            directory
+        }
+        1 => {
+            let directory = carried.unwrap();
+            let file = SavedFile::open(&directory.join("1.saved")).unwrap();
+            let mut db = restored(&file);
+            let node = salsa::with_session(&db, |session| {
+                All::nodes_in(All::get_in(session).unwrap(), session)[NODES / 2]
+            })
+            .unwrap();
+            node.set_value(&mut db).to(1_000_001);
+            assert_eq!(answers(&db), want);
+            save(&mut db, b"", Some(&file), &directory.join("2.saved")).unwrap();
+            directory
+        }
+        _ => {
+            let directory = carried.unwrap();
+            let db = restored(&SavedFile::open(&directory.join("2.saved")).unwrap());
+            assert_eq!(answers(&db), want);
+            std::fs::remove_dir_all(&directory).ok();
+            directory
+        }
+    });
 }

@@ -86,7 +86,7 @@ fn create_graph<'db, 'b>(
     input: salsa::Branded<'db, 'b, GraphInput>,
 ) -> Graph {
     let simple = GraphInput::simple_in(query.slotted(input), query);
-    let input = query.detach(input).to_db(query.db()).unwrap();
+    let input = query.detach(input).to_db(query.db());
     if simple {
         let a = Node::new_in(query, "a".to_string(), vec![], input);
         let b = Node::new_in(
@@ -193,7 +193,6 @@ fn main() {
         session
             .detach(GraphInput::new_in(session, false, 0).key())
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
 
@@ -345,7 +344,6 @@ fn test_cycle_with_fixpoint_structs() {
         session
             .detach(GraphInput::new_in(session, false, 1).key())
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
 

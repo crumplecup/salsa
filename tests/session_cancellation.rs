@@ -33,10 +33,7 @@ fn double<'db, 'b>(
 /// A new cell, as the database holds it.
 fn new_cell(db: &TestDb, value: u32) -> Cell {
     salsa::with_session(db, |session| {
-        session
-            .detach(Cell::new_in(session, value).key())
-            .to_db(db)
-            .unwrap()
+        session.detach(Cell::new_in(session, value).key()).to_db(db)
     })
     .unwrap()
 }
@@ -88,12 +85,10 @@ fn a_cancellation_does_not_outlast_its_session() {
         double::in_session(session, session.adopt(cell).unwrap())
     });
     assert!(first.is_err());
-    drop(db);
 
-    // Another database on the same thread is not cancelled, and the earlier one is not held against it.
-    let other = TestDb::default();
-    let cell = new_cell(&other, 5);
-    let second = salsa::with_session(&other, |session| {
+    // The cancellation ended with the session that it ended: the next one on the same thread is not cancelled.
+    let cell = new_cell(&db, 5);
+    let second = salsa::with_session(&db, |session| {
         double::in_session(session, session.adopt(cell).unwrap())
     });
     assert_eq!(second.unwrap(), 10);

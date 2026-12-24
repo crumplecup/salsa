@@ -45,8 +45,6 @@ common::event_logger_database!(jars(
     cancel_before_nested_cycle_panic
 ));
 
-impl Needs for Outer {}
-
 impl Needs for LoggerDatabase {}
 
 impl Needs for EventLoggerDatabase {}
@@ -131,7 +129,6 @@ fn cancellation_token() {
         session
             .detach(MyInput::new_in(session, 22).key())
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
     let res = thread::scope(|s| {
@@ -176,45 +173,6 @@ fn reattaching_the_same_database_preserves_cancellation() {
     assert!(!token.is_cancelled());
 }
 
-#[salsa::db(jars(
-    MyInput,
-    a,
-    b,
-    panicking_cycle_query,
-    uncancelled_query,
-    cancel_after_cycle_panic,
-    cancel_before_nested_cycle_panic
-))]
-#[derive(Default)]
-#[repr(C)]
-struct Outer {
-    inner: LoggerDatabase,
-    storage: salsa::Storage<Self>,
-}
-
-impl Database for Outer {}
-
-impl crate::common::HasLogger for Outer {
-    fn logger(&self) -> &crate::common::Logger {
-        self.inner.logger()
-    }
-}
-
-#[test]
-#[should_panic(expected = "Cannot change database mid-query")]
-fn attach_rejects_a_different_database_at_the_same_address() {
-    let outer = Outer::default();
-    salsa::attach(&outer, || salsa::attach(&outer.inner, || ()));
-}
-
-#[test]
-#[should_panic(expected = "Cannot change database mid-query")]
-fn memo_hit_rejects_a_different_database_at_the_same_address() {
-    let outer = Outer::default();
-    ask!(&outer.inner, uncancelled_query);
-    salsa::attach(&outer, || ask!(&outer.inner, uncancelled_query));
-}
-
 #[test]
 fn cancelled_switch_restores_the_outer_query_handle() {
     let outer = LoggerDatabase::default();
@@ -228,28 +186,6 @@ fn cancelled_switch_restores_the_outer_query_handle() {
         assert!(matches!(result, Err(Cancelled::Local)));
         assert!(!inner.cancellation_token().is_cancelled());
         assert_eq!(ask!(&outer, uncancelled_query), 1);
-    });
-}
-
-#[test]
-fn switching_to_a_database_at_the_same_address() {
-    let outer = Outer::default();
-    let inner = &outer.inner;
-    assert!(std::ptr::addr_eq(&outer, inner));
-
-    let nonce = || salsa::with_attached_local(|local| std::ptr::from_ref(local) as usize).unwrap();
-    salsa::attach(&outer, || {
-        let outer_nonce = nonce();
-        outer.cancellation_token().cancel();
-        salsa::attach_allow_change(inner, || {
-            // What is attached is the other database, though it is at the same address.
-            assert!(nonce() != outer_nonce);
-            inner.cancellation_token().cancel();
-            assert!(inner.cancellation_token().is_cancelled());
-        });
-        assert!(!inner.cancellation_token().is_cancelled());
-        assert!(nonce() == outer_nonce);
-        assert!(outer.cancellation_token().is_cancelled());
     });
 }
 
@@ -290,17 +226,10 @@ fn nested_attachment_keeps_cancellation_until_outer_detach() {
 
 #[test]
 #[should_panic(expected = "Cannot change database mid-query")]
-fn nested_attachment_rejects_another_database() {
-    #[salsa::db]
-    #[derive(Default)]
-    struct Another {
-        storage: salsa::Storage<Self>,
-    }
-
-    impl salsa::Database for Another {}
-
+fn nested_attachment_rejects_another_handle_of_the_database() {
+    // A clone shares the storage and is a handle of its own, which is what attaching tells apart.
     let db = LoggerDatabase::default();
-    let other = Another::default();
+    let other = db.clone();
     let view = &db;
 
     salsa::attach(view, || salsa::attach(&other, || ()));

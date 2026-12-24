@@ -43,10 +43,7 @@ struct Node<'db> {
 /// A new cell, as the database holds it.
 fn cell(db: &TestDb, value: u32) -> Cell {
     salsa::with_session(db, |session| {
-        session
-            .detach(Cell::new_in(session, value).key())
-            .to_db(db)
-            .unwrap()
+        session.detach(Cell::new_in(session, value).key()).to_db(db)
     })
     .unwrap()
 }

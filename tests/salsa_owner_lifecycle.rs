@@ -3,6 +3,8 @@
 //! Owner links follow actual RAM representations, including delayed and encoded payloads.
 
 mod common;
+#[path = "common/process.rs"]
+mod process;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -45,7 +47,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
     }};
@@ -282,65 +284,81 @@ fn replacement_releases_deferred_allocations_at_the_exclusive_boundary() {
 
 #[test]
 fn spill_fetch_and_restore_track_encoded_and_decoded_ram_without_reclassification() {
-    let _fixture = FIXTURE.lock().unwrap();
-    let _reset = Reset;
-    let store = Arc::new(Store::default());
-    common::set_spill_store(Some(store));
-    let (mut db, root, _, key) = fixture();
-    let original = seen!(&db, persisted, key).alive;
-    let before = (
-        EXECUTIONS.load(Ordering::SeqCst),
-        CLASSIFICATIONS.load(Ordering::SeqCst),
-        DECODES.load(Ordering::SeqCst),
-    );
-    let report = salsa::retire_owned_values(&mut db, &[root]);
-    assert_eq!((report.released, report.spill.written), (1, 1));
-    assert_eq!(original.strong_count(), 0);
-    assert_eq!(salsa::owner_index_stats(&mut db).memberships, 0);
-    salsa::activate_owner_roots(&mut db, &[root]);
-    assert_eq!(seen!(&db, persisted, key).bytes, vec![7; 4096]);
-    assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
-    assert_eq!(
-        (
-            EXECUTIONS.load(Ordering::SeqCst),
-            CLASSIFICATIONS.load(Ordering::SeqCst)
-        ),
-        (before.0, before.1)
-    );
-    assert_eq!(DECODES.load(Ordering::SeqCst), before.2 + 1);
-    let encoded = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-    let before_decode = DECODES.load(Ordering::SeqCst);
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut rmp_serde::Deserializer::new(encoded.as_slice()),
-    )
-    .unwrap();
-    register(&mut restored);
-    assert_eq!(
-        salsa::owner_index_stats(&mut restored).memberships,
-        1,
-        "held bytes are indexed before decode"
-    );
-    assert_eq!(DECODES.load(Ordering::SeqCst), before_decode);
-    let report = salsa::retire_owned_values(&mut restored, &[root]);
-    assert_eq!((report.released, report.spill.written), (1, 1));
-    assert_eq!(
-        DECODES.load(Ordering::SeqCst),
-        before_decode,
-        "retirement never decodes"
-    );
-    assert_eq!(salsa::owner_index_stats(&mut restored).capacity, 0);
-    salsa::activate_owner_roots(&mut restored, &[root]);
-    assert_eq!(seen!(&restored, persisted, key).bytes, vec![7; 4096]);
-    assert_eq!(salsa::owner_index_stats(&mut restored).memberships, 1);
-    assert_eq!(
-        (
-            EXECUTIONS.load(Ordering::SeqCst),
-            CLASSIFICATIONS.load(Ordering::SeqCst)
-        ),
-        (before.0, before.1)
+    const TEST: &str =
+        "spill_fetch_and_restore_track_encoded_and_decoded_ram_without_reclassification";
+    process::across_restart(
+        TEST,
+        || {
+            let _fixture = FIXTURE.lock().unwrap();
+            let _reset = Reset;
+            let store = Arc::new(Store::default());
+            common::set_spill_store(Some(store));
+            let (mut db, root, _, key) = fixture();
+            let original = seen!(&db, persisted, key).alive;
+            let before = (
+                EXECUTIONS.load(Ordering::SeqCst),
+                CLASSIFICATIONS.load(Ordering::SeqCst),
+                DECODES.load(Ordering::SeqCst),
+            );
+            let report = salsa::retire_owned_values(&mut db, &[root]);
+            assert_eq!((report.released, report.spill.written), (1, 1));
+            assert_eq!(original.strong_count(), 0);
+            assert_eq!(salsa::owner_index_stats(&mut db).memberships, 0);
+            salsa::activate_owner_roots(&mut db, &[root]);
+            assert_eq!(seen!(&db, persisted, key).bytes, vec![7; 4096]);
+            assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
+            assert_eq!(
+                (
+                    EXECUTIONS.load(Ordering::SeqCst),
+                    CLASSIFICATIONS.load(Ordering::SeqCst)
+                ),
+                (before.0, before.1)
+            );
+            assert_eq!(DECODES.load(Ordering::SeqCst), before.2 + 1);
+            let encoded = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            (root, key, encoded)
+        },
+        |(root, key, encoded)| {
+            let _fixture = FIXTURE.lock().unwrap();
+            let _reset = Reset;
+            common::set_spill_store(Some(Arc::new(Store::default())));
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut rmp_serde::Deserializer::new(encoded.as_slice()),
+            )
+            .unwrap();
+            register(&mut restored);
+            let before = (
+                EXECUTIONS.load(Ordering::SeqCst),
+                CLASSIFICATIONS.load(Ordering::SeqCst),
+            );
+            let before_decode = DECODES.load(Ordering::SeqCst);
+            assert_eq!(
+                salsa::owner_index_stats(&mut restored).memberships,
+                1,
+                "held bytes are indexed before decode"
+            );
+            assert_eq!(DECODES.load(Ordering::SeqCst), before_decode);
+            let report = salsa::retire_owned_values(&mut restored, &[root]);
+            assert_eq!((report.released, report.spill.written), (1, 1));
+            assert_eq!(
+                DECODES.load(Ordering::SeqCst),
+                before_decode,
+                "retirement never decodes"
+            );
+            assert_eq!(salsa::owner_index_stats(&mut restored).capacity, 0);
+            salsa::activate_owner_roots(&mut restored, &[root]);
+            assert_eq!(seen!(&restored, persisted, key).bytes, vec![7; 4096]);
+            assert_eq!(salsa::owner_index_stats(&mut restored).memberships, 1);
+            assert_eq!(
+                (
+                    EXECUTIONS.load(Ordering::SeqCst),
+                    CLASSIFICATIONS.load(Ordering::SeqCst)
+                ),
+                before
+            );
+        },
     );
 }
 
@@ -541,7 +559,7 @@ fn keys<'db, 'b>(
     source: salsa::Branded<'db, 'b, Source>,
 ) -> Vec<salsa::Detached<Reusable<'static>, Db>> {
     let revision = u32::from(Source::value_in(query.slotted(source), query));
-    let plain: Source = query.detach(source).to_db(query.db()).unwrap();
+    let plain: Source = query.detach(source).to_db(query.db());
     (0..1024)
         .map(|number| query.detach(Reusable::new_in(query, plain, revision * 1024 + number).key()))
         .collect()
@@ -623,7 +641,7 @@ fn assign<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
 ) -> salsa::Detached<Assigned<'static>, Db> {
-    let plain: Source = query.detach(source).to_db(query.db()).unwrap();
+    let plain: Source = query.detach(source).to_db(query.db());
     let key = Assigned::new_in(query, plain);
     assigned::specify_in(
         query,
@@ -674,10 +692,11 @@ fn assigned_values_refuse_retirement_without_changing_revision() {
 
 #[test]
 fn incompatible_snapshot_versions_fail_before_loading_memos() {
-    let _fixture = FIXTURE.lock().unwrap();
+    const TEST: &str = "incompatible_snapshot_versions_fail_before_loading_memos";
     // Versions 4 and 5 are the two ways of saving entries (see `blob`); any other is refused, as is 1, the format of
     // stamps as they were, which is no longer written or read.
-    for encoded in ["[0]", "[1]", "[6]", "{\"format\":6}"] {
+    process::each(TEST, &["[0]", "[1]", "[6]", "{\"format\":6}"], |&encoded| {
+        let _fixture = FIXTURE.lock().unwrap();
         let mut db = Db::default();
         let error = salsa::PersistenceExt::deserialize(
             &mut db,
@@ -689,7 +708,7 @@ fn incompatible_snapshot_versions_fail_before_loading_memos() {
             "{error}"
         );
         assert_eq!(salsa::owner_index_stats(&mut db), Default::default());
-    }
+    });
 }
 
 static STARTED: Mutex<Option<std::sync::mpsc::SyncSender<()>>> = Mutex::new(None);
@@ -762,93 +781,108 @@ fn immediate_cycle_fallback_has_one_current_membership() {
 
 #[test]
 fn restored_encoded_population_retires_by_owner_without_decoding_or_scanning_neighbors() {
-    let _fixture = FIXTURE.lock().unwrap();
-    let _reset = Reset;
-    common::set_spill_store(Some(Arc::new(Store::default())));
+    const TEST: &str =
+        "restored_encoded_population_retires_by_owner_without_decoding_or_scanning_neighbors";
+    let mut cases = Vec::new();
     for contexts in [1, 4, 16] {
         for shared_count in [1, 32] {
-            let mut db = Db::default();
-            register(&mut db);
-            let roots: Vec<_> = (0..contexts)
-                .map(|_| make!(&db, Source, vec![], 0).as_id())
-                .collect();
-            salsa::activate_owner_roots(&mut db, &roots);
-            let local_keys: Vec<_> = roots
-                .iter()
-                .enumerate()
-                .map(|(index, &root)| {
-                    let source = make!(&db, Source, vec![root], index as u8);
-                    persisted_id(&db, source, 0)
-                })
-                .collect();
-            let source = make!(&db, Source, vec![], 23);
-            let shared_keys: Vec<_> = (0..shared_count)
-                .map(|offset| persisted_id(&db, source, offset as u8))
-                .collect();
-            let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-            let before = (
-                DECODES.load(Ordering::SeqCst),
-                EXECUTIONS.load(Ordering::SeqCst),
-                CLASSIFICATIONS.load(Ordering::SeqCst),
-            );
-            drop(db);
-            let mut restored = Db::default();
-            salsa::PersistenceExt::deserialize(
-                &mut restored,
-                &mut rmp_serde::Deserializer::new(saved.as_slice()),
-            )
-            .unwrap();
-            register(&mut restored);
-            assert_eq!(
-                salsa::owner_index_stats(&mut restored).memberships,
-                contexts
-            );
-            for (index, &root) in roots.iter().enumerate() {
-                let report = salsa::retire_owned_values(&mut restored, &[root]);
-                assert_eq!(
-                    (
-                        report.visited,
-                        report.selected,
-                        report.released,
-                        report.spill.written
-                    ),
-                    (1, 1, 1, 1)
-                );
-                let stats = salsa::owner_index_stats(&mut restored);
-                assert_eq!(
-                    (stats.memberships, stats.shared),
-                    (contexts - index - 1, shared_count as usize)
-                );
-            }
-            assert_eq!(salsa::owner_index_stats(&mut restored).capacity, 0);
-            assert_eq!(
-                (
-                    DECODES.load(Ordering::SeqCst),
-                    EXECUTIONS.load(Ordering::SeqCst),
-                    CLASSIFICATIONS.load(Ordering::SeqCst)
-                ),
-                before
-            );
-            for (index, &key) in local_keys.iter().enumerate() {
-                salsa::activate_owner_roots(&mut restored, &roots[index..index + 1]);
-                assert_eq!(
-                    seen!(&restored, persisted, key).bytes,
-                    vec![index as u8; 4096]
-                );
-            }
-            for (offset, &key) in shared_keys.iter().enumerate() {
-                assert_eq!(
-                    seen!(&restored, persisted, key).bytes,
-                    vec![23 + offset as u8; 4096]
-                );
-            }
-            assert_eq!(
-                (
-                    EXECUTIONS.load(Ordering::SeqCst),
-                    CLASSIFICATIONS.load(Ordering::SeqCst)
-                ),
-                (before.1, before.2)
-            );
+            cases.push((contexts, shared_count));
         }
     }
+    // Each case saves in one process and restores in another.
+    process::each(TEST, &cases, |&(contexts, shared_count)| {
+        let _fixture = FIXTURE.lock().unwrap();
+        let _reset = Reset;
+        common::set_spill_store(Some(Arc::new(Store::default())));
+        process::across_restart(
+            TEST,
+            || {
+                let mut db = Db::default();
+                register(&mut db);
+                let roots: Vec<_> = (0..contexts)
+                    .map(|_| make!(&db, Source, vec![], 0).as_id())
+                    .collect();
+                salsa::activate_owner_roots(&mut db, &roots);
+                let local_keys: Vec<_> = roots
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &root)| {
+                        let source = make!(&db, Source, vec![root], index as u8);
+                        persisted_id(&db, source, 0)
+                    })
+                    .collect();
+                let source = make!(&db, Source, vec![], 23);
+                let shared_keys: Vec<_> = (0..shared_count)
+                    .map(|offset| persisted_id(&db, source, offset as u8))
+                    .collect();
+                let saved =
+                    rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                (saved, roots, local_keys, shared_keys)
+            },
+            |(saved, roots, local_keys, shared_keys): (Vec<u8>, Vec<Id>, Vec<Id>, Vec<Id>)| {
+                let before = (
+                    DECODES.load(Ordering::SeqCst),
+                    EXECUTIONS.load(Ordering::SeqCst),
+                    CLASSIFICATIONS.load(Ordering::SeqCst),
+                );
+                let mut restored = Db::default();
+                salsa::PersistenceExt::deserialize(
+                    &mut restored,
+                    &mut rmp_serde::Deserializer::new(saved.as_slice()),
+                )
+                .unwrap();
+                register(&mut restored);
+                assert_eq!(
+                    salsa::owner_index_stats(&mut restored).memberships,
+                    contexts
+                );
+                for (index, &root) in roots.iter().enumerate() {
+                    let report = salsa::retire_owned_values(&mut restored, &[root]);
+                    assert_eq!(
+                        (
+                            report.visited,
+                            report.selected,
+                            report.released,
+                            report.spill.written
+                        ),
+                        (1, 1, 1, 1)
+                    );
+                    let stats = salsa::owner_index_stats(&mut restored);
+                    assert_eq!(
+                        (stats.memberships, stats.shared),
+                        (contexts - index - 1, shared_count as usize)
+                    );
+                }
+                assert_eq!(salsa::owner_index_stats(&mut restored).capacity, 0);
+                assert_eq!(
+                    (
+                        DECODES.load(Ordering::SeqCst),
+                        EXECUTIONS.load(Ordering::SeqCst),
+                        CLASSIFICATIONS.load(Ordering::SeqCst)
+                    ),
+                    before
+                );
+                for (index, &key) in local_keys.iter().enumerate() {
+                    salsa::activate_owner_roots(&mut restored, &roots[index..index + 1]);
+                    assert_eq!(
+                        seen!(&restored, persisted, key).bytes,
+                        vec![index as u8; 4096]
+                    );
+                }
+                for (offset, &key) in shared_keys.iter().enumerate() {
+                    assert_eq!(
+                        seen!(&restored, persisted, key).bytes,
+                        vec![23 + offset as u8; 4096]
+                    );
+                }
+                assert_eq!(
+                    (
+                        EXECUTIONS.load(Ordering::SeqCst),
+                        CLASSIFICATIONS.load(Ordering::SeqCst)
+                    ),
+                    (before.1, before.2)
+                );
+            },
+        );
+    });
 }

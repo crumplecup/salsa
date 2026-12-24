@@ -54,12 +54,6 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
                 }
             }
 
-            #[inline]
-            fn epoch(&self) -> ::core::option::Option<zalsa::Epoch> {
-                match self {
-                    #( Self::#variant_names(__v) => zalsa::AsId::epoch(__v), )*
-                }
-            }
         }
     };
 

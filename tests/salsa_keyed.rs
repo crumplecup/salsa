@@ -6,6 +6,9 @@
 //! when any other name of the scope changes. A keyed dependency is on one name: whoever makes the scope says which
 //! names changed (`salsa::keyed::touch`), and a reader says which it read (`salsa::keyed::read`).
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -220,10 +223,7 @@ fn unrecorded_durability<'db, 'b>(
 /// A new input of the names.
 fn new_held(db: &Db, names: Vec<String>) -> Held {
     salsa::with_session(db, |session| {
-        session
-            .detach(Held::new_in(session, names).key())
-            .to_db(db)
-            .unwrap()
+        session.detach(Held::new_in(session, names).key()).to_db(db)
     })
     .unwrap()
 }
@@ -366,70 +366,101 @@ fn restore(saved: &str) -> Db {
 
 #[test]
 fn a_reader_of_a_key_that_was_saved_is_not_run_again_when_nothing_touched_the_key() {
-    let db = Db::default();
-    SCOPE.with(|scope| {
-        *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
-    });
-    assert_eq!(read_saved(&db, "twice"), Some(1));
-    assert_eq!(read_saved(&db, "plain"), Some(2));
-    assert_eq!(read_saved(&db, "tests"), None);
-    let _ = db.ran();
-
-    let restored = restore(&save(db));
-    assert_eq!(read_saved(&restored, "twice"), Some(1));
-    assert_eq!(read_saved(&restored, "plain"), Some(2));
-    assert_eq!(read_saved(&restored, "tests"), None);
-    assert_eq!(
-        restored.ran(),
-        Vec::<String>::new(),
-        "what was saved is read from what was saved"
+    let scope = || {
+        SCOPE.with(|scope| {
+            *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
+        });
+    };
+    process::across_restart(
+        "a_reader_of_a_key_that_was_saved_is_not_run_again_when_nothing_touched_the_key",
+        || {
+            let db = Db::default();
+            scope();
+            assert_eq!(read_saved(&db, "twice"), Some(1));
+            assert_eq!(read_saved(&db, "plain"), Some(2));
+            assert_eq!(read_saved(&db, "tests"), None);
+            save(db)
+        },
+        |saved: String| {
+            let restored = restore(&saved);
+            scope();
+            assert_eq!(read_saved(&restored, "twice"), Some(1));
+            assert_eq!(read_saved(&restored, "plain"), Some(2));
+            assert_eq!(read_saved(&restored, "tests"), None);
+            assert_eq!(
+                restored.ran(),
+                Vec::<String>::new(),
+                "what was saved is read from what was saved"
+            );
+        },
     );
 }
 
 #[test]
 fn a_key_touched_after_a_restore_runs_its_reader_and_no_other() {
-    let db = Db::default();
-    SCOPE.with(|scope| {
-        *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
-    });
-    for name in ["twice", "plain", "tests"] {
-        let _ = read_saved(&db, name);
-    }
-    let mut restored = restore(&save(db));
-    let _ = restored.ran();
+    process::across_restart(
+        "a_key_touched_after_a_restore_runs_its_reader_and_no_other",
+        || {
+            let db = Db::default();
+            SCOPE.with(|scope| {
+                *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
+            });
+            for name in ["twice", "plain", "tests"] {
+                let _ = read_saved(&db, name);
+            }
+            save(db)
+        },
+        |saved: String| {
+            let mut restored = restore(&saved);
+            SCOPE.with(|scope| {
+                *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
+            });
+            let _ = restored.ran();
 
-    SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
-    restored.synthetic_write(Durability::LOW);
-    salsa::keyed::touch(&restored, saved_name_id(&restored, "tests"));
-    let found: Vec<_> = ["twice", "plain", "tests"]
-        .iter()
-        .map(|name| read_saved(&restored, name))
-        .collect();
-    assert_eq!(found, [Some(1), Some(2), Some(3)]);
-    assert_eq!(
-        restored.ran(),
-        ["tests"],
-        "only the reader of the key that was touched runs"
+            SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
+            restored.synthetic_write(Durability::LOW);
+            salsa::keyed::touch(&restored, saved_name_id(&restored, "tests"));
+            let found: Vec<_> = ["twice", "plain", "tests"]
+                .iter()
+                .map(|name| read_saved(&restored, name))
+                .collect();
+            assert_eq!(found, [Some(1), Some(2), Some(3)]);
+            assert_eq!(
+                restored.ran(),
+                ["tests"],
+                "only the reader of the key that was touched runs"
+            );
+        },
     );
 }
 
 #[test]
 fn a_reader_that_was_stale_when_the_state_was_saved_is_not_taken_as_current_after_the_restore() {
-    let mut db = Db::default();
-    SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
-    assert_eq!(read_saved(&db, "twice"), Some(1));
-    assert_eq!(read_saved(&db, "tests"), None);
+    process::across_restart(
+        "a_reader_that_was_stale_when_the_state_was_saved_is_not_taken_as_current_after_the_restore",
+        || {
+            let mut db = Db::default();
+            SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
+            assert_eq!(read_saved(&db, "twice"), Some(1));
+            assert_eq!(read_saved(&db, "tests"), None);
 
-    // `tests` is added and its key touched, and nothing reads it before the state is saved.
-    SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
-    db.synthetic_write(Durability::LOW);
-    salsa::keyed::touch(&db, saved_name_id(&db, "tests"));
-
-    let restored = restore(&save(db));
-    assert_eq!(
-        read_saved(&restored, "tests"),
-        Some(3),
-        "the reader of the key that changed does not answer from before"
+            // `tests` is added and its key touched, and nothing reads it before the state is saved.
+            SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
+            db.synthetic_write(Durability::LOW);
+            salsa::keyed::touch(&db, saved_name_id(&db, "tests"));
+            save(db)
+        },
+        |saved: String| {
+            let restored = restore(&saved);
+            SCOPE.with(|scope| {
+                *scope.borrow_mut() = [("twice".to_owned(), 1), ("tests".to_owned(), 3)].into()
+            });
+            assert_eq!(
+                read_saved(&restored, "tests"),
+                Some(3),
+                "the reader of the key that changed does not answer from before"
+            );
+        },
     );
 }
 
@@ -474,13 +505,22 @@ fn far_lookup_of(db: &Db, text: &str) -> Option<u32> {
 /// what it holds, and what was verified is not run again.
 #[test]
 fn a_reader_of_a_key_that_is_no_slot_is_verified_after_a_restore_by_the_key_and_not_run_again() {
-    let db = Db::default();
-    SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
-    assert_eq!(far_lookup_of(&db, "twice"), Some(1));
-    let mut restored = restore(&save(db));
-    let _ = restored.ran();
+    process::across_restart(
+        "a_reader_of_a_key_that_is_no_slot_is_verified_after_a_restore_by_the_key_and_not_run_again",
+        || {
+            let db = Db::default();
+            SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
+            assert_eq!(far_lookup_of(&db, "twice"), Some(1));
+            save(db)
+        },
+        |saved: String| {
+            let mut restored = restore(&saved);
+            SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
+            let _ = restored.ran();
 
-    restored.synthetic_write(Durability::LOW);
-    assert_eq!(far_lookup_of(&restored, "twice"), Some(1));
-    assert_eq!(restored.ran(), Vec::<String>::new());
+            restored.synthetic_write(Durability::LOW);
+            assert_eq!(far_lookup_of(&restored, "twice"), Some(1));
+            assert_eq!(restored.ran(), Vec::<String>::new());
+        },
+    );
 }

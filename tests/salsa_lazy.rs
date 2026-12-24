@@ -3,6 +3,9 @@
 //! A restored memo keeps its value as the bytes it was saved as until a query reads it: restoring
 //! decodes nothing, and what is saved again without having been read is saved as the bytes it was.
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
@@ -113,6 +116,7 @@ fn restore(saved: &str) -> Db {
 }
 
 /// Everything a test needs to know of one save, restore, read, save again.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Run {
     /// Values decoded by the restore itself.
     decoded_by_restore: usize,
@@ -127,31 +131,38 @@ struct Run {
     first: String,
 }
 
-fn run(read_count: usize) -> Run {
-    let db = Db::default();
-    new_source(&db, 1);
-    read(&db, KEYS);
-    let first = save(db);
-
-    let (decoded, executed) = (
-        DECODED.load(Ordering::SeqCst),
-        EXECUTED.load(Ordering::SeqCst),
-    );
-    let restored = restore(&first);
-    let decoded_by_restore = DECODED.load(Ordering::SeqCst) - decoded;
-    let values = read(&restored, read_count);
-    let decoded_after_reading = DECODED.load(Ordering::SeqCst) - decoded;
-    let encoded = ENCODED.load(Ordering::SeqCst);
-    let second = save(restored);
-    Run {
-        decoded_by_restore,
-        decoded_after_reading,
-        encoded_by_second_save: ENCODED.load(Ordering::SeqCst) - encoded,
-        executed: EXECUTED.load(Ordering::SeqCst) - executed,
-        values,
-        second,
-        first,
-    }
+fn run(test: &str, read_count: usize) -> Run {
+    // The first process saves; the second restores that, reads, and saves again.
+    process::across_restart(
+        test,
+        || {
+            let db = Db::default();
+            new_source(&db, 1);
+            read(&db, KEYS);
+            save(db)
+        },
+        |first: String| {
+            let (decoded, executed) = (
+                DECODED.load(Ordering::SeqCst),
+                EXECUTED.load(Ordering::SeqCst),
+            );
+            let restored = restore(&first);
+            let decoded_by_restore = DECODED.load(Ordering::SeqCst) - decoded;
+            let values = read(&restored, read_count);
+            let decoded_after_reading = DECODED.load(Ordering::SeqCst) - decoded;
+            let encoded = ENCODED.load(Ordering::SeqCst);
+            let second = save(restored);
+            Run {
+                decoded_by_restore,
+                decoded_after_reading,
+                encoded_by_second_save: ENCODED.load(Ordering::SeqCst) - encoded,
+                executed: EXECUTED.load(Ordering::SeqCst) - executed,
+                values,
+                second,
+                first,
+            }
+        },
+    )
 }
 
 /// Restoring decodes no value; a value is decoded when a query reads it, and no query runs again.
@@ -161,14 +172,16 @@ fn source(db: &Db) -> Source {
         session
             .detach(Source::get_in(session).unwrap().key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
 
 #[test]
 fn a_restore_decodes_nothing_and_a_read_decodes_what_it_reads() {
-    let run = run(5);
+    let run = run(
+        "a_restore_decodes_nothing_and_a_read_decodes_what_it_reads",
+        5,
+    );
     assert_eq!(run.decoded_by_restore, 0, "restoring decoded values");
     assert_eq!(run.decoded_after_reading, 5, "only what was read");
     assert_eq!(run.executed, 0, "no query ran again");
@@ -179,7 +192,7 @@ fn a_restore_decodes_nothing_and_a_read_decodes_what_it_reads() {
 /// nothing is encoded, and the same state comes out.
 #[test]
 fn a_restored_value_is_saved_again_as_the_bytes_it_was() {
-    let run = run(5);
+    let run = run("a_restored_value_is_saved_again_as_the_bytes_it_was", 5);
     assert_eq!(
         run.encoded_by_second_save, 0,
         "no value is encoded again, those that were read included"
@@ -190,54 +203,71 @@ fn a_restored_value_is_saved_again_as_the_bytes_it_was() {
 /// An edit reaches a memo whose value was never decoded.
 #[test]
 fn an_edit_reaches_a_value_that_was_never_decoded() {
-    let db = Db::default();
-    new_source(&db, 1);
-    read(&db, KEYS);
-    let saved = save(db);
-    let mut restored = restore(&saved);
-    let before = EXECUTED.load(Ordering::SeqCst);
-    source(&restored).set_value(&mut restored).to(2);
-    assert_eq!(
-        read(&restored, 3)[1],
-        "1:2",
-        "the edit reached the saved memo"
-    );
-    assert_eq!(
-        EXECUTED.load(Ordering::SeqCst) - before,
-        3,
-        "and only what was read ran"
+    process::across_restart(
+        "an_edit_reaches_a_value_that_was_never_decoded",
+        || {
+            let db = Db::default();
+            new_source(&db, 1);
+            read(&db, KEYS);
+            save(db)
+        },
+        |saved: String| {
+            let mut restored = restore(&saved);
+            let before = EXECUTED.load(Ordering::SeqCst);
+            source(&restored).set_value(&mut restored).to(2);
+            assert_eq!(
+                read(&restored, 3)[1],
+                "1:2",
+                "the edit reached the saved memo"
+            );
+            assert_eq!(
+                EXECUTED.load(Ordering::SeqCst) - before,
+                3,
+                "and only what was read ran"
+            );
+        },
     );
 }
 
 /// Reader-backed map keys do not force lazy memo values to decode or queries to run.
 #[test]
 fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
-    let mut db = Db::default();
-    new_source(&db, 1);
-    read(&db, KEYS);
-    let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db))
-        .unwrap_or_else(|error| panic!("serializing: {error}"));
-    drop(db);
+    const TEST: &str = "a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = Db::default();
+            new_source(&db, 1);
+            read(&db, KEYS);
 
-    let decoded = DECODED.load(Ordering::SeqCst);
-    let executed = EXECUTED.load(Ordering::SeqCst);
-    let encoded = ENCODED.load(Ordering::SeqCst);
-    let mut restored = Db::default();
-    let reader = std::io::BufReader::with_capacity(7, saved.as_slice());
-    salsa::PersistenceExt::deserialize(&mut restored, &mut rmp_serde::Deserializer::new(reader))
-        .unwrap_or_else(|error| panic!("deserializing from reader: {error}"));
-    assert_eq!(DECODED.load(Ordering::SeqCst), decoded);
-    assert_eq!(EXECUTED.load(Ordering::SeqCst), executed);
+            rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db))
+                .unwrap_or_else(|error| panic!("serializing: {error}"))
+        },
+        |saved| {
+            let decoded = DECODED.load(Ordering::SeqCst);
+            let executed = EXECUTED.load(Ordering::SeqCst);
+            let encoded = ENCODED.load(Ordering::SeqCst);
+            let mut restored = Db::default();
+            let reader = std::io::BufReader::with_capacity(7, saved.as_slice());
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut rmp_serde::Deserializer::new(reader),
+            )
+            .unwrap_or_else(|error| panic!("deserializing from reader: {error}"));
+            assert_eq!(DECODED.load(Ordering::SeqCst), decoded);
+            assert_eq!(EXECUTED.load(Ordering::SeqCst), executed);
 
-    assert_eq!(read(&restored, 5)[3], "3:1");
-    assert_eq!(DECODED.load(Ordering::SeqCst) - decoded, 5);
-    assert_eq!(EXECUTED.load(Ordering::SeqCst), executed);
-    let again = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut restored))
-        .unwrap_or_else(|error| panic!("serializing again: {error}"));
-    assert_eq!(ENCODED.load(Ordering::SeqCst), encoded);
-    assert_eq!(again, saved);
+            assert_eq!(read(&restored, 5)[3], "3:1");
+            assert_eq!(DECODED.load(Ordering::SeqCst) - decoded, 5);
+            assert_eq!(EXECUTED.load(Ordering::SeqCst), executed);
+            let again = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut restored))
+                .unwrap_or_else(|error| panic!("serializing again: {error}"));
+            assert_eq!(ENCODED.load(Ordering::SeqCst), encoded);
+            assert_eq!(again, saved);
 
-    source(&restored).set_value(&mut restored).to(2);
-    assert_eq!(read(&restored, 3)[1], "1:2");
-    assert_eq!(EXECUTED.load(Ordering::SeqCst) - executed, 3);
+            source(&restored).set_value(&mut restored).to(2);
+            assert_eq!(read(&restored, 3)[1], "1:2");
+            assert_eq!(EXECUTED.load(Ordering::SeqCst) - executed, 3);
+        },
+    );
 }

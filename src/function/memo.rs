@@ -907,7 +907,7 @@ fn restore<C: Configuration>(
     // The value may name rows of the table of the database that is reading it: the one `zalsa` is the state of.
     let table = crate::rows::RowsIngredient::table_of(zalsa);
     // What is decoded is the value of a memo, which the walk of the memos keeps the handles of.
-    let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps(zalsa.epoch());
+    let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps();
     match C::deserialize(
         &crate::rows::RowReader::new(&table),
         &mut rmp_serde::Deserializer::from_read_ref(bytes),
@@ -1377,10 +1377,7 @@ mod publication_tests {
     fn publication_retires_displaced_allocations_on_unwinding_and_normal_drop() {
         let db = TestDb::default();
         let key = crate::with_session(&db, |session| {
-            session
-                .detach(Key::new_in(session).key())
-                .to_db(&db)
-                .unwrap()
+            session.detach(Key::new_in(session).key()).to_db(&db)
         })
         .unwrap();
         let original = crate::with_session(&db, |session| {

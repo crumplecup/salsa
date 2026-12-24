@@ -77,7 +77,7 @@ fn execute() {
             "tracked".len()
         );
 
-        session.detach(input.key()).to_db(&db).unwrap()
+        session.detach(input.key()).to_db(&db)
     })
     .unwrap();
     input.set_text(&mut db).to("changed".to_string());

@@ -357,13 +357,6 @@ impl<K> Debug for Id<K> {
 /// Internal salsa trait for types that can be represented as a salsa id.
 pub trait AsId: Sized {
     fn as_id(&self) -> Id;
-
-    /// The storage this handle says it is of, if it says: an input's does, as it can be kept for longer than its storage is. The other
-    /// structs hold the borrow of their storage, which is what proves it.
-    #[inline(always)]
-    fn epoch(&self) -> Option<crate::database::Epoch> {
-        None
-    }
 }
 
 impl AsId for Id {
@@ -380,9 +373,8 @@ pub trait FromMinted: Sized {
     /// The shape of the slot it names.
     type Kind;
 
-    /// The handle for the slot that `tag` was made for, in the storage of `epoch`: an input's handle says which storage it is of, as it
-    /// can be kept for longer than the storage is (the others hold the borrow of theirs).
-    fn from_minted(tag: Id<Self::Kind>, epoch: crate::database::Epoch) -> Self;
+    /// The handle for the slot that `tag` was made for.
+    fn from_minted(tag: Id<Self::Kind>) -> Self;
 }
 
 /// A handle that holds the tag of its slot, which is what it was made from.
@@ -407,8 +399,8 @@ impl<T: FromMinted> FromTagIn for T {
     type Kind = <T as FromMinted>::Kind;
 
     #[inline]
-    fn from_tag<Db: Database>(tag: Id<Self::Kind>, zalsa: &Zalsa<Db>) -> Self {
-        FromMinted::from_minted(tag, zalsa.epoch())
+    fn from_tag<Db: Database>(tag: Id<Self::Kind>, _zalsa: &Zalsa<Db>) -> Self {
+        FromMinted::from_minted(tag)
     }
 }
 

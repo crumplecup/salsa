@@ -24,7 +24,6 @@ fn low_durability_cycle_enter_from_different_head() {
         session
             .detach(Input::builder(0).new_in(session).key())
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
     db.input = Some(input);

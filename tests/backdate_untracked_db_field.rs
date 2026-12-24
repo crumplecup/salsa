@@ -92,7 +92,7 @@ fn db_field_branch_can_trip_backdate_assertion() {
         [0, 0].map(|field| session.detach(MyInput::new_in(session, field).key()))
     })
     .unwrap()
-    .map(|input| input.to_db(&db).unwrap());
+    .map(|input| input.to_db(&db));
 
     // R1: depends on `a`, returns 0
     assert_eq!(branch(&db, a, b), 0);

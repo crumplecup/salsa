@@ -1,6 +1,8 @@
 #![cfg(feature = "persistence")]
 
 mod common;
+#[path = "common/process.rs"]
+mod process;
 
 use salsa::{Database, SaveError, SaveErrorKind, SpillError, SpillErrorKind, SpillKey, SpillStore};
 use std::collections::HashMap;
@@ -314,25 +316,33 @@ fn save(db: &mut Db) -> Result<Vec<u8>, SaveError> {
 
 #[test]
 fn lazy_snapshot_decode_failures_are_typed_without_a_store() {
-    let mut fixture = Fixture::new();
-    let text = String::from_utf8(save(&mut fixture.db).unwrap()).unwrap();
-    let encoded = serde_json::to_string(&rmp_serde::to_vec("answer 42").unwrap()).unwrap();
-    let payload = format!("\"value\":{encoded}");
-    assert!(text.contains(&payload));
-    let corrupt = text.replacen(&payload, "\"value\":[193]", 1);
-    drop(fixture);
-    let mut db = Db::default();
-    salsa::PersistenceExt::try_deserialize(
-        &mut db,
-        &mut serde_json::Deserializer::from_str(&corrupt),
-    )
-    .unwrap();
-    common::set_spill_store(None);
-    let error = read(&db).unwrap_err();
-    assert_eq!(error.kind(), SpillErrorKind::Decode);
-    assert_eq!(error.query(), "memo");
-    assert_eq!(error.key(), None);
-    assert!(error.source().unwrap().is::<rmp_serde::decode::Error>());
+    const TEST: &str = "lazy_snapshot_decode_failures_are_typed_without_a_store";
+    process::across_restart(
+        TEST,
+        || {
+            let mut fixture = Fixture::new();
+            let text = String::from_utf8(save(&mut fixture.db).unwrap()).unwrap();
+            let encoded = serde_json::to_string(&rmp_serde::to_vec("answer 42").unwrap()).unwrap();
+            let payload = format!("\"value\":{encoded}");
+            assert!(text.contains(&payload));
+
+            text.replacen(&payload, "\"value\":[193]", 1)
+        },
+        |corrupt| {
+            let mut db = Db::default();
+            salsa::PersistenceExt::try_deserialize(
+                &mut db,
+                &mut serde_json::Deserializer::from_str(&corrupt),
+            )
+            .unwrap();
+            common::set_spill_store(None);
+            let error = read(&db).unwrap_err();
+            assert_eq!(error.kind(), SpillErrorKind::Decode);
+            assert_eq!(error.query(), "memo");
+            assert_eq!(error.key(), None);
+            assert!(error.source().unwrap().is::<rmp_serde::decode::Error>());
+        },
+    );
 }
 
 #[test]

@@ -169,7 +169,6 @@ where
         session
             .detach(MyInput::new_in(session, value).key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
@@ -182,7 +181,7 @@ where
         let input = MyInput::builder(value)
             .durability(Durability::NEVER_CHANGE)
             .new_in(session);
-        session.detach(input.key()).to_db(db).unwrap()
+        session.detach(input.key()).to_db(db)
     })
     .unwrap()
 }

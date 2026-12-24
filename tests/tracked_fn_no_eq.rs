@@ -47,8 +47,7 @@ fn invoke() {
         session.detach(Input::new_in(session, 5).key())
     })
     .unwrap()
-    .to_db(&db)
-    .unwrap();
+    .to_db(&db);
     let x = run(&db, input);
     assert_eq!(x, 5);
 

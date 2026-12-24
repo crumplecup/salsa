@@ -73,23 +73,14 @@ fn main() {
     let db = TestDb::default();
     let cells: Vec<Cell> = salsa::with_session(&db, |session| {
         (0..CELLS)
-            .map(|i| {
-                session
-                    .detach(Cell::new_in(session, i).key())
-                    .to_db(&db)
-                    .unwrap()
-            })
+            .map(|i| session.detach(Cell::new_in(session, i).key()).to_db(&db))
             .collect()
     })
     .unwrap();
     let nodes: Vec<Node<'_>> = salsa::with_session(&db, |session| {
         cells
             .iter()
-            .map(|&cell| {
-                node_of::in_session(session, session.adopt(cell).unwrap())
-                    .to_db(&db)
-                    .unwrap()
-            })
+            .map(|&cell| node_of::in_session(session, session.adopt(cell).unwrap()).to_db(&db))
             .collect()
     })
     .unwrap();

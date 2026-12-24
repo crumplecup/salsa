@@ -43,8 +43,7 @@ fn execute() {
         session.detach(MyInput::new_in(session, 0).key())
     })
     .unwrap()
-    .to_db(&db)
-    .unwrap();
+    .to_db(&db);
     input_high
         .set_field(&mut db)
         .with_durability(Durability::HIGH)

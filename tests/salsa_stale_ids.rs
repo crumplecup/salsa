@@ -8,6 +8,9 @@
 //! names a slot that is another struct's now. Making it again used to update that slot as if it were the old struct: the
 //! other query's struct was overwritten, and what held its id read a struct that was gone.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -105,21 +108,27 @@ enum Slot {
 
 /// What `other`'s module holds after the owner made its module again, what the owner's module holds, and whether the two
 /// are in one slot.
-fn after(slot: Slot) -> (Option<usize>, usize, bool) {
+fn after(test: &str, slot: Slot) -> (Option<usize>, usize, bool) {
+    // The first process saves; the second restores that.
+    process::across_restart(test, save, |saved: String| restored_after(slot, &saved))
+}
+
+fn save() -> String {
     let mut db = Db::default();
     salsa::with_session(&db, |session| {
         Source::new_in(session, 1);
     })
     .unwrap();
     modules!(&db, owner);
-    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
-        .expect("the database is saved");
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+        .expect("the database is saved")
+}
 
-    drop(db);
+fn restored_after(slot: Slot, saved: &str) -> (Option<usize>, usize, bool) {
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
-        &mut serde_json::Deserializer::from_str(&saved),
+        &mut serde_json::Deserializer::from_str(saved),
     )
     .unwrap_or_else(|error| panic!("the saved database is restored: {error}"));
 
@@ -129,7 +138,6 @@ fn after(slot: Slot) -> (Option<usize>, usize, bool) {
         session
             .detach(Source::get_in(session).unwrap().key())
             .to_db(&restored)
-            .unwrap()
     })
     .unwrap();
     source.set_value(&mut restored).to(2);
@@ -156,7 +164,10 @@ fn after(slot: Slot) -> (Option<usize>, usize, bool) {
 
 #[test]
 fn a_slot_another_query_has_is_not_taken_over_by_a_memo_that_lists_the_struct_that_was_in_it() {
-    let (others_size, mine_size, in_one_slot) = after(Slot::ReusedByAnother);
+    let (others_size, mine_size, in_one_slot) = after(
+        "a_slot_another_query_has_is_not_taken_over_by_a_memo_that_lists_the_struct_that_was_in_it",
+        Slot::ReusedByAnother,
+    );
     assert_eq!(
         others_size,
         Some(7),
@@ -174,7 +185,10 @@ fn a_slot_another_query_has_is_not_taken_over_by_a_memo_that_lists_the_struct_th
 
 #[test]
 fn a_slot_nobody_took_is_made_again_for_the_memo_that_lists_the_struct_that_was_in_it() {
-    let (others_size, mine_size, in_one_slot) = after(Slot::Free);
+    let (others_size, mine_size, in_one_slot) = after(
+        "a_slot_nobody_took_is_made_again_for_the_memo_that_lists_the_struct_that_was_in_it",
+        Slot::Free,
+    );
     assert_eq!(others_size, None);
     assert_eq!(
         mine_size, 2,

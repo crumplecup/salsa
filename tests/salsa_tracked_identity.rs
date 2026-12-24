@@ -7,6 +7,9 @@
 //! every impl's id holds one) would name something else once the query that makes the structs was
 //! run again, which it must be whenever its memo is not saved.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, Storage};
 
 trait Needs:
@@ -132,39 +135,47 @@ fn mentions_of(db: &Db) -> salsa::Detached<Module<'static>, Db> {
 
 /// What a query that was not saved makes when it runs again in the process that restored the
 /// database, against what the saved memo holds.
-fn after_a_restore(naming: Naming) -> (bool, bool) {
-    let mut db = Db::default();
-    new_source(&db, 5);
-    mentions_of(&db);
-    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
-        .unwrap_or_else(|error| panic!("serializing: {error}"));
-
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut serde_json::Deserializer::from_str(&saved),
-    )
-    .unwrap_or_else(|error| panic!("deserializing: {error}"));
-    // The saved memo, as it was.
-    let kept = mentions_of(&restored);
-    if matches!(naming, Naming::TakenByAnother) {
-        asked!(&restored, the_same_modules);
-    }
-    // A query that was not saved, run with no earlier memo.
-    let again = match naming {
-        Naming::AsBefore | Naming::TakenByAnother => asked!(&restored, modules)[3],
-        Naming::Renamed => asked!(&restored, renamed_modules)[3],
-    };
-    (
-        kept == again,
-        size_of_module(&restored, kept) == size_of_module(&restored, again),
+fn after_a_restore(test: &str, naming: Naming) -> (bool, bool) {
+    process::across_restart(
+        test,
+        || {
+            let mut db = Db::default();
+            new_source(&db, 5);
+            mentions_of(&db);
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+                .unwrap_or_else(|error| panic!("serializing: {error}"))
+        },
+        |saved: String| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&saved),
+            )
+            .unwrap_or_else(|error| panic!("deserializing: {error}"));
+            // The saved memo, as it was.
+            let kept = mentions_of(&restored);
+            if matches!(naming, Naming::TakenByAnother) {
+                asked!(&restored, the_same_modules);
+            }
+            // A query that was not saved, run with no earlier memo.
+            let again = match naming {
+                Naming::AsBefore | Naming::TakenByAnother => asked!(&restored, modules)[3],
+                Naming::Renamed => asked!(&restored, renamed_modules)[3],
+            };
+            (
+                kept == again,
+                size_of_module(&restored, kept) == size_of_module(&restored, again),
+            )
+        },
     )
 }
 
 #[test]
 fn a_struct_a_query_makes_again_is_the_one_the_saved_memo_holds() {
-    let (same_id, same_fields) = after_a_restore(Naming::AsBefore);
+    let (same_id, same_fields) = after_a_restore(
+        "a_struct_a_query_makes_again_is_the_one_the_saved_memo_holds",
+        Naming::AsBefore,
+    );
     assert!(
         same_id,
         "the module the restored memo holds is the module the query makes again"
@@ -175,7 +186,10 @@ fn a_struct_a_query_makes_again_is_the_one_the_saved_memo_holds() {
 #[test]
 fn it_is_the_identity_that_finds_it_and_not_the_order_things_were_made_in() {
     // Made under other identities, nothing saved is taken: a new struct, with a new id.
-    let (same_id, _) = after_a_restore(Naming::Renamed);
+    let (same_id, _) = after_a_restore(
+        "it_is_the_identity_that_finds_it_and_not_the_order_things_were_made_in",
+        Naming::Renamed,
+    );
     assert!(
         !same_id,
         "a module with another name is not the saved module"
@@ -187,7 +201,7 @@ fn what_was_saved_is_taken_once() {
     // The first query to make a struct under a saved identity has the saved id; one that makes it
     // after has a new one, which is what a query with an earlier memo of its own would have found
     // had it made them first.
-    let (same_id, _) = after_a_restore(Naming::TakenByAnother);
+    let (same_id, _) = after_a_restore("what_was_saved_is_taken_once", Naming::TakenByAnother);
     assert!(
         !same_id,
         "the saved module was taken by the query that made it first"

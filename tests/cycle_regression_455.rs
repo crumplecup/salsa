@@ -75,8 +75,7 @@ fn cycle_memoized() {
         session.detach(MyInput::new_in(session, 2).key())
     })
     .unwrap()
-    .to_db(&db)
-    .unwrap();
+    .to_db(&db);
     let run = |db: &TestDb| {
         salsa::with_session(db, |session| {
             memoized::in_session(session, session.adopt(input).unwrap())

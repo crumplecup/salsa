@@ -10,6 +10,9 @@
 
 use salsa::Setter;
 
+#[path = "common/process.rs"]
+mod process;
+
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<choose> + salsa::Has<value> {}
 
 #[salsa::db(jars(Input, choose, value))]
@@ -65,30 +68,39 @@ fn initial_value(_db: &impl Needs, _id: salsa::Id, previous: Option<&u32>, _inpu
     previous.copied().unwrap_or(0)
 }
 
+/// What `value` is, asked in a database that went through the revisions, and in one that never saw the first: which are the same.
 #[test]
 fn initial_value_retains_previous_result_dependencies() {
-    let mut db = TestDb::default();
-    let input = new_input(&db, 0, 666);
+    let [incremental, fresh] = process::each(
+        "initial_value_retains_previous_result_dependencies",
+        &[false, true],
+        |&fresh| {
+            if fresh {
+                let db = TestDb::default();
+                let input = new_input(&db, 1, 444);
+                return run_value(&db, input);
+            }
+            let mut db = TestDb::default();
+            let input = new_input(&db, 0, 666);
 
-    // `value` first participates in `choose`'s cycle and reads `payload`.
-    // It then becomes its own cycle head, retaining that participant result.
-    assert_eq!(run_choose(&db, input), 1);
-    assert_eq!(run_value(&db, input), 666);
+            // `value` first participates in `choose`'s cycle and reads `payload`.
+            // It then becomes its own cycle head, retaining that participant result.
+            assert_eq!(run_choose(&db, input), 1);
+            assert_eq!(run_value(&db, input), 666);
 
-    input.set_initial(&mut db).to(1);
-    input.set_payload(&mut db).to(444);
+            input.set_initial(&mut db).to(1);
+            input.set_payload(&mut db).to(444);
 
-    // `choose` drops its read of `value`, but still returns 1. Backdating it
-    // must not hide changes to inputs used by `value`'s previous result.
-    assert_eq!(run_choose(&db, input), 1);
-    let incremental = run_value(&db, input);
-
-    // A storage is the only one of its type alive: the fresh one is made when the incremental one is gone.
-    drop(db);
-    let fresh_db = TestDb::default();
-    let fresh_input = new_input(&fresh_db, 1, 444);
-    assert_eq!(run_value(&fresh_db, fresh_input), 0);
-    assert_eq!(incremental, 0);
+            // `choose` drops its read of `value`, but still returns 1. Backdating it
+            // must not hide changes to inputs used by `value`'s previous result.
+            assert_eq!(run_choose(&db, input), 1);
+            run_value(&db, input)
+        },
+    )[..] else {
+        unreachable!("two cases")
+    };
+    assert_eq!(fresh, 0);
+    assert_eq!(incremental, fresh);
 }
 
 fn new_input(db: &TestDb, initial: u32, payload: u32) -> Input {
@@ -96,7 +108,6 @@ fn new_input(db: &TestDb, initial: u32, payload: u32) -> Input {
         session
             .detach(Input::new_in(session, initial, payload).key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }

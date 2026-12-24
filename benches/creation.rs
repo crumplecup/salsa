@@ -184,7 +184,6 @@ fn new_intern_input(db: &TestDb) -> InternInput {
         session
             .detach(InternInput::new_in(session, black_box(MANY), black_box(1)).key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
@@ -195,7 +194,6 @@ fn new_tracked_input(db: &TestDb) -> TrackedInput {
         session
             .detach(TrackedInput::new_in(session, black_box(MANY), black_box(1)).key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }

@@ -77,17 +77,9 @@ fn main() {
         .unwrap_or(1);
     let mut db = TestDb::default();
     let (round, cells) = salsa::with_session(&db, |session| {
-        let round = session
-            .detach(Round::new_in(session, 0).key())
-            .to_db(&db)
-            .unwrap();
+        let round = session.detach(Round::new_in(session, 0).key()).to_db(&db);
         let cells: Vec<Cell> = (0..ROOTS)
-            .map(|i| {
-                session
-                    .detach(Cell::new_in(session, i).key())
-                    .to_db(&db)
-                    .unwrap()
-            })
+            .map(|i| session.detach(Cell::new_in(session, i).key()).to_db(&db))
             .collect();
         (round, cells)
     })

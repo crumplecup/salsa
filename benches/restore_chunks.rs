@@ -332,8 +332,7 @@ fn build(db: &mut TestDb, shape: Shape, creation: Creation) -> Vec<Vec<u64>> {
             let children = plan[node].iter().map(|&child| nodes[tree][child]).collect();
             let made = session
                 .detach(Node::new_in(session, value, children).key())
-                .to_db(session.db())
-                .unwrap();
+                .to_db(session.db());
             nodes[tree].push(made);
         }
         let roots = nodes.iter().map(|tree| tree[plan.len() - 1]).collect();

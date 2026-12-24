@@ -372,7 +372,6 @@ fn interning_with_packed_handles() {
             session
                 .detach(PackedString::new_in(session, text).key())
                 .to_db(&db)
-                .unwrap()
         })
         .unwrap()
     };

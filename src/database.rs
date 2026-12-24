@@ -1910,134 +1910,50 @@ impl<Db: Database> std::fmt::Debug for Exclusive<'_, Db> {
     }
 }
 
-/// The storages that are alive, by the type of their database: at most one of each.
+/// The one storage of the process. A handle names a slot by its number and the shape of its slot, and not by the storage it is of: that is
+/// a fact of the process, since no other storage is made in it, ever. It is taken where a storage is made, the one cold place, and the
+/// storage that a restore stages does not take it (it becomes the storage's contents and never exists beside it).
+static CLAIMED: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+/// Takes the process for the storage of `Db`.
 ///
-/// What a handle names is a storage of a database *type*, which is a fact of the type only if there is not another alive: with one,
-/// a handle of `Db` is of the storage of `Db`, and nothing is compared where one is read. It is taken where a storage is made, the one cold
-/// place, and the storage that a restore stages does not take it (it becomes the storage's contents and never exists beside it).
-pub(crate) struct Lease<Db>(std::any::TypeId, std::marker::PhantomData<fn() -> Db>);
-
-/// Which storage a handle that is kept names, among the storages that a type of database has had one after the other: made once for each
-/// storage, never twice in the process. The lease says that only one storage of a type is alive; this says which one, for a handle that was
-/// kept for longer than its storage was.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Epoch(std::num::NonZeroU32);
-
-static EPOCHS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-
-impl Epoch {
-    /// The epoch of a storage that is made now.
-    ///
-    /// # Panics
-    ///
-    /// After four billion storages in one process, which is not a thing that is run into: a count that wrapped would name two storages
-    /// alike.
-    pub(crate) fn fresh() -> Self {
-        let mut next = EPOCHS.load(std::sync::atomic::Ordering::Relaxed);
-        loop {
-            let after = next.checked_add(1).expect("storage epochs are exhausted");
-            match EPOCHS.compare_exchange_weak(
-                next,
-                after,
-                std::sync::atomic::Ordering::Relaxed,
-                std::sync::atomic::Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(actual) => next = actual,
-            }
-        }
-        // `EPOCHS` starts at one and only grows, so what was read is not zero.
-        Self(std::num::NonZeroU32::new(next).unwrap_or(std::num::NonZeroU32::MIN))
-    }
-}
-
-static LEASED: std::sync::Mutex<Vec<std::any::TypeId>> = std::sync::Mutex::new(Vec::new());
-
-impl<Db: 'static> Lease<Db> {
-    /// The lease of `Db`'s storage.
-    ///
-    /// # Panics
-    ///
-    /// If a storage of `Db` is alive: a database that is made while another of its type exists names handles that the first one's do not
-    /// tell apart, so it is a type of its own (a tag in the type, for as many as are alive together).
-    #[track_caller]
-    pub(crate) fn take() -> Self {
-        let id = std::any::TypeId::of::<Db>();
-        let mut leased = LEASED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(
-            !leased.contains(&id),
-            "a storage of `{}` is alive: give each database that is alive together its own type",
+/// # Panics
+///
+/// If a storage was made in this process before, alive or not: a database is made once, and its handles are of it for as long as the process
+/// is. A restore is of a saved state into the storage of a process that has just started.
+#[track_caller]
+pub(crate) fn claim_the_process<Db: 'static>() {
+    let mut claimed = CLAIMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(first) = *claimed {
+        panic!(
+            "a second storage was made in this process (`{}`, after `{first}`): a handle names its storage by there being only one",
             std::any::type_name::<Db>()
         );
-        leased.push(id);
-        Self(id, std::marker::PhantomData)
     }
-}
-
-impl<Db> Drop for Lease<Db> {
-    fn drop(&mut self) {
-        let id = self.0;
-        let mut leased = LEASED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(at) = leased.iter().position(|it| *it == id) {
-            leased.swap_remove(at);
-        }
-    }
-}
-
-/// The databases that exist in the process, and the gate that creating one passes.
-static DATABASES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
-/// One database's place in the count of those that exist: made with its storage, and ends with it.
-pub(crate) struct Exists(());
-
-impl Exists {
-    pub(crate) fn new() -> Self {
-        // Creating a database waits while a [`Sole`] is held, and counts itself where it cannot be missed.
-        let _gate = GATE
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        DATABASES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Self(())
-    }
-}
-
-impl Drop for Exists {
-    fn drop(&mut self) {
-        DATABASES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
+    *claimed = Some(std::any::type_name::<Db>());
 }
 
 impl<Db: Database> Exclusive<'_, Db> {
-    /// The proof that this is the only database in the process, which no other can join for as long as it is held.
+    /// The proof that this is the only database in the process.
     ///
     /// [`Exclusive`] says that nothing else uses this database. It does not say that nothing else
-    /// holds what this database does not own, like a global store that every database interns into:
-    /// another database's thread could hold a value of it that is not counted, and what is freed on the
-    /// strength of exclusive access to this one would be freed under it. `None` says that there is
-    /// another database, or one is being made, and a caller that frees what is shared leaves it.
-    pub fn sole(&self) -> Option<Sole<'_>> {
-        let gate = match GATE.try_write() {
-            Ok(gate) => gate,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        };
-        (DATABASES.load(std::sync::atomic::Ordering::SeqCst) == 1).then_some(Sole {
-            _gate: gate,
+    /// holds what this database does not own, like a global store that every database interns into.
+    /// A process makes one storage, and no more (a second is refused when it is made), so there is
+    /// no other database to hold such a value, and what is freed on the strength of exclusive access
+    /// to this one is freed from no one.
+    #[inline]
+    pub fn sole(&self) -> Sole<'_> {
+        Sole {
             _borrow: std::marker::PhantomData,
-        })
+        }
     }
 }
 
 /// The proof that the database that [`Exclusive`] is of is the only one in the process, made by
-/// [`Exclusive::sole`]. While it is held, no database can be made.
+/// [`Exclusive::sole`]: a process has one storage, so it is made from nothing, and costs nothing.
 #[must_use]
 pub struct Sole<'a> {
-    /// Held for as long as the proof is: while it is, no database can be made.
-    _gate: std::sync::RwLockWriteGuard<'static, ()>,
     _borrow: std::marker::PhantomData<&'a ()>,
 }

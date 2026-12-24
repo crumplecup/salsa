@@ -61,11 +61,11 @@ fn execute() {
         )
     })
     .unwrap();
-    let (input1, input2): (Input, Input) = (input1.to_db(&db).unwrap(), input2.to_db(&db).unwrap());
+    let (input1, input2): (Input, Input) = (input1.to_db(&db), input2.to_db(&db));
 
     // Compares by ID and not by value.
     assert!(input1 <= input2);
 
-    let (t0, t1): (MyTracked, MyTracked) = (t0.to_db(&db).unwrap(), t1.to_db(&db).unwrap());
+    let (t0, t1): (MyTracked, MyTracked) = (t0.to_db(&db), t1.to_db(&db));
     assert!(t0 <= t1);
 }

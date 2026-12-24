@@ -4,6 +4,7 @@
 //! Tests that salsa doesn't get stuck after a panic in a nested cycle function.
 
 use crate::KnobsDatabase;
+use crate::process;
 use crate::sync::thread;
 use std::fmt;
 use std::panic::catch_unwind;
@@ -116,11 +117,12 @@ fn run() {
 
 #[test_log::test]
 fn the_test() {
+    // Each run is a race on a database that has not seen the others, so each is in a process of its own.
     let count = if cfg!(miri) { 1 } else { 200 };
-
-    for _ in 0..count {
+    let runs: Vec<()> = vec![(); count];
+    process::each(&process::exact(module_path!(), "the_test"), &runs, |()| {
         run()
-    }
+    });
 }
 
 #[track_caller]

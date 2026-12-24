@@ -210,12 +210,7 @@ fn main() {
         let mut db = Db::default();
         salsa::with_session(&db, |session| {
             let nodes = (0..NODES as u32)
-                .map(|n| {
-                    session
-                        .detach(Node::new_in(session, n).key())
-                        .to_db(&db)
-                        .unwrap()
-                })
+                .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
                 .collect();
             All::new_in(session, nodes);
         })

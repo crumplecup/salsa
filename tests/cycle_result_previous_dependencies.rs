@@ -53,7 +53,6 @@ fn fallback_discards_previous_result_dependencies() {
         session
             .detach(Input::new_in(session, 0, 666).key())
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
     let run = |db: &LoggerDatabase| {

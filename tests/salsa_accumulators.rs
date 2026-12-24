@@ -3,6 +3,9 @@
 //! Optimizations must preserve the native accumulator graph independently of
 //! return-value equality: appearance, removal, execution order and DAG deduplication.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Accumulator, Branded, Database, Query, Setter, Slotted, Storage};
 use std::sync::{Arc, Mutex};
 
@@ -162,7 +165,6 @@ fn state_of(db: &Db) -> State {
         session
             .detach(State::get_in(session).unwrap().key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
@@ -201,15 +203,25 @@ fn new_db(bits: u32) -> Db {
     db
 }
 
-fn restore(mut owned: Db) -> Db {
-    let db = &mut owned;
-    salsa::PersistenceExt::verify_persisted_memos(db);
-    let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap();
-    drop(owned);
+/// A database that `make` made, saved as a host saves it (every persisted memo verified first), and what `after` makes of what is restored
+/// from the save in a new process: a restart.
+fn after_a_restore(test: &str, make: impl FnOnce() -> Db, after: impl FnOnce(Db)) {
+    process::across_restart(
+        test,
+        || {
+            let mut db = make();
+            salsa::PersistenceExt::verify_persisted_memos(&db);
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
+        },
+        |text: String| after(restored_from(&text)),
+    );
+}
+
+fn restored_from(text: &str) -> Db {
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
-        &mut serde_json::Deserializer::from_str(&text),
+        &mut serde_json::Deserializer::from_str(text),
     )
     .unwrap();
     restored
@@ -236,53 +248,74 @@ fn certification_propagates_diagnostic_changes_through_backdated_values() {
 
 #[test]
 fn restore_reconstructs_diagnostics_in_native_order_without_duplicates() {
-    let db = new_db(3);
-    assert_eq!(diagnostics(&db), [0, 1]);
-    let mut db = restore(db);
-    let report = db.certify_unchanged_memos();
-    assert!(
-        report
-            .left_for
-            .iter()
-            .any(|(why, _)| why.contains("requires reexecution")),
-        "{report:?}"
+    after_a_restore(
+        "restore_reconstructs_diagnostics_in_native_order_without_duplicates",
+        || {
+            let db = new_db(3);
+            assert_eq!(diagnostics(&db), [0, 1]);
+            db
+        },
+        |mut db| {
+            let report = db.certify_unchanged_memos();
+            assert!(
+                report
+                    .left_for
+                    .iter()
+                    .any(|(why, _)| why.contains("requires reexecution")),
+                "{report:?}"
+            );
+            assert_eq!(run_root(&db), 0); // A plain value read must also restore side outputs.
+            assert_eq!(diagnostics(&db), [0, 1]);
+            state_of(&db).set_reversed(&mut db).to(true);
+            assert_eq!(diagnostics(&db), [1, 0]);
+            state_of(&db).set_diagnostics(&mut db).to(0);
+            assert!(diagnostics(&db).is_empty());
+        },
     );
-    assert_eq!(run_root(&db), 0); // A plain value read must also restore side outputs.
-    assert_eq!(diagnostics(&db), [0, 1]);
-    state_of(&db).set_reversed(&mut db).to(true);
-    assert_eq!(diagnostics(&db), [1, 0]);
-    state_of(&db).set_diagnostics(&mut db).to(0);
-    assert!(diagnostics(&db).is_empty());
 }
 
 #[test]
 fn an_initially_empty_flattened_graph_can_later_produce_diagnostics() {
-    let db = new_db(0);
-    assert!(diagnostics(&db).is_empty());
-    let mut db = restore(db);
-    assert!(diagnostics(&db).is_empty());
-    state_of(&db).set_diagnostics(&mut db).to(3);
-    // The children backdate after diagnostics appear. A flattened set of value
-    // dependencies cannot replace the original contributor links, even if it
-    // held no diagnostics at save time.
-    run_leaf(&db, 0);
-    run_leaf(&db, 1);
-    db.certify_unchanged_memos();
-    assert_eq!(diagnostics(&db), [0, 1]);
+    after_a_restore(
+        "an_initially_empty_flattened_graph_can_later_produce_diagnostics",
+        || {
+            let db = new_db(0);
+            assert!(diagnostics(&db).is_empty());
+            db
+        },
+        |mut db| {
+            assert!(diagnostics(&db).is_empty());
+            state_of(&db).set_diagnostics(&mut db).to(3);
+            // The children backdate after diagnostics appear. A flattened set of value
+            // dependencies cannot replace the original contributor links, even if it
+            // held no diagnostics at save time.
+            run_leaf(&db, 0);
+            run_leaf(&db, 1);
+            db.certify_unchanged_memos();
+            assert_eq!(diagnostics(&db), [0, 1]);
+        },
+    );
 }
 
 #[test]
 fn empty_accumulators_with_a_persisted_query_graph_reuse_their_values() {
-    let db = new_db(0);
-    run_direct(&db);
-    let mut db = restore(db);
-    assert_eq!(run_direct(&db), 0);
-    assert!(db.executed.lock().unwrap().is_empty());
-    state_of(&db).set_diagnostics(&mut db).to(1);
-    run_leaf(&db, 0);
-    let report = db.certify_unchanged_memos();
-    assert!(report.certified >= 1, "{report:?}");
-    assert_eq!(direct_diagnostics(&db), [0]);
+    after_a_restore(
+        "empty_accumulators_with_a_persisted_query_graph_reuse_their_values",
+        || {
+            let db = new_db(0);
+            run_direct(&db);
+            db
+        },
+        |mut db| {
+            assert_eq!(run_direct(&db), 0);
+            assert!(db.executed.lock().unwrap().is_empty());
+            state_of(&db).set_diagnostics(&mut db).to(1);
+            run_leaf(&db, 0);
+            let report = db.certify_unchanged_memos();
+            assert!(report.certified >= 1, "{report:?}");
+            assert_eq!(direct_diagnostics(&db), [0]);
+        },
+    );
 }
 
 #[test]
@@ -319,33 +352,51 @@ fn empty_variant_cannot_hide_later_contributions_behind_an_equal_child_value() {
 
 #[test]
 fn saving_again_before_reading_restored_memos_retains_the_replay_requirement() {
-    let db = new_db(3);
-    assert_eq!(diagnostics(&db), [0, 1]);
-    let mut db = restore(db);
-    // Serialize without verification or reads. Encoded values may be reused,
-    // but their out-of-date marker must survive this second save.
-    let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-    drop(db);
-    let mut db = Db::default();
-    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(&text))
-        .unwrap();
-    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
-    db.certify_unchanged_memos();
-    assert_eq!(diagnostics(&db), [0, 1]);
+    const TEST: &str = "saving_again_before_reading_restored_memos_retains_the_replay_requirement";
+    // The first process saves; the second restores that and saves again; the third restores that.
+    process::across_restarts::<String>(TEST, 3, |stage, text| match stage {
+        0 => {
+            let mut db = new_db(3);
+            assert_eq!(diagnostics(&db), [0, 1]);
+            salsa::PersistenceExt::verify_persisted_memos(&db);
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
+        }
+        1 => {
+            let mut db = restored_from(&text.unwrap());
+            // Serialize without verification or reads. Encoded values may be reused,
+            // but their out-of-date marker must survive this second save.
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
+        }
+        _ => {
+            let text = text.unwrap();
+            let mut db = restored_from(&text);
+            salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
+            db.certify_unchanged_memos();
+            assert_eq!(diagnostics(&db), [0, 1]);
+            text
+        }
+    });
 }
 
 #[test]
 fn bulk_verification_reconstructs_diagnostics_before_reporting_memos_current() {
-    let db = new_db(3);
-    assert_eq!(diagnostics(&db), [0, 1]);
-    let db = restore(db);
-    assert!(!salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
-    salsa::PersistenceExt::verify_persisted_memos(&db);
-    assert!(salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
-    assert!(!db.executed.lock().unwrap().is_empty());
-    db.executed.lock().unwrap().clear();
-    assert_eq!(diagnostics(&db), [0, 1]);
-    assert!(db.executed.lock().unwrap().is_empty());
+    after_a_restore(
+        "bulk_verification_reconstructs_diagnostics_before_reporting_memos_current",
+        || {
+            let db = new_db(3);
+            assert_eq!(diagnostics(&db), [0, 1]);
+            db
+        },
+        |db| {
+            assert!(!salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
+            salsa::PersistenceExt::verify_persisted_memos(&db);
+            assert!(salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
+            assert!(!db.executed.lock().unwrap().is_empty());
+            db.executed.lock().unwrap().clear();
+            assert_eq!(diagnostics(&db), [0, 1]);
+            assert!(db.executed.lock().unwrap().is_empty());
+        },
+    );
 }
 
 #[test]
@@ -353,15 +404,22 @@ fn changing_a_branch_retires_its_contributions_after_restore() {
     fn collected(db: &Db) -> Vec<u32> {
         optional_diagnostics(db)
     }
-    let db = new_db(3);
-    assert_eq!(collected(&db), [0, 1]);
-    let mut db = restore(db);
-    assert_eq!(collected(&db), [0, 1]);
-    state_of(&db).set_reversed(&mut db).to(true);
-    db.certify_unchanged_memos();
-    assert_eq!(collected(&db), [1]);
-    state_of(&db).set_reversed(&mut db).to(false);
-    assert_eq!(collected(&db), [0, 1]);
+    after_a_restore(
+        "changing_a_branch_retires_its_contributions_after_restore",
+        || {
+            let db = new_db(3);
+            assert_eq!(collected(&db), [0, 1]);
+            db
+        },
+        |mut db| {
+            assert_eq!(collected(&db), [0, 1]);
+            state_of(&db).set_reversed(&mut db).to(true);
+            db.certify_unchanged_memos();
+            assert_eq!(collected(&db), [1]);
+            state_of(&db).set_reversed(&mut db).to(false);
+            assert_eq!(collected(&db), [0, 1]);
+        },
+    );
 }
 
 #[test]
@@ -414,37 +472,38 @@ fn save_reports_distinguish_missing_payloads_from_unsaved_contributors() {
         }
     }
 
-    let reports = Reports(Arc::default(), std::thread::current().id());
-    let subscriber = tracing_subscriber::registry().with(reports.clone());
-    // Keep the subscriber registered while other tests log on their own threads.
-    // The layer records this thread only, so parallel databases don't mix counts.
-    tracing::subscriber::set_global_default(subscriber).unwrap();
-    for (bits, payloads) in [(0, 0), (3, 2)] {
-        reports.0.lock().unwrap().clear();
-        let mut db = new_db(bits);
-        run_root(&db);
-        run_unsaved_parent(&db);
-        serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-        let reports = reports.0.lock().unwrap();
-        let root = reports
-            .iter()
-            .find(|report| report.ingredient == "root")
-            .unwrap_or_else(|| panic!("no root save report: {reports:?}"));
-        assert_eq!(root.payloads, Some(0));
-        // The forwarding query has no contributions of its own. Its ordered
-        // persisted contributor links survive separately from the value sets.
-        assert_eq!(root.graph, Some(0));
-        let unsaved = reports
-            .iter()
-            .find(|report| report.ingredient == "unsaved_parent")
-            .unwrap();
-        assert_eq!(unsaved.payloads, Some(0));
-        assert_eq!(unsaved.graph, Some(u64::from(bits != 0)));
-        let leaf = reports
-            .iter()
-            .find(|report| report.ingredient == "leaf_query")
-            .unwrap();
-        assert_eq!(leaf.payloads, Some(payloads));
-        assert_eq!(leaf.graph, Some(0));
-    }
+    process::each(
+        "save_reports_distinguish_missing_payloads_from_unsaved_contributors",
+        &[(0, 0), (3, 2)],
+        |&(bits, payloads)| {
+            let reports = Reports(Arc::default(), std::thread::current().id());
+            let subscriber = tracing_subscriber::registry().with(reports.clone());
+            tracing::subscriber::set_global_default(subscriber).unwrap();
+            let mut db = new_db(bits);
+            run_root(&db);
+            run_unsaved_parent(&db);
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            let reports = reports.0.lock().unwrap();
+            let root = reports
+                .iter()
+                .find(|report| report.ingredient == "root")
+                .unwrap_or_else(|| panic!("no root save report: {reports:?}"));
+            assert_eq!(root.payloads, Some(0));
+            // The forwarding query has no contributions of its own. Its ordered
+            // persisted contributor links survive separately from the value sets.
+            assert_eq!(root.graph, Some(0));
+            let unsaved = reports
+                .iter()
+                .find(|report| report.ingredient == "unsaved_parent")
+                .unwrap();
+            assert_eq!(unsaved.payloads, Some(0));
+            assert_eq!(unsaved.graph, Some(u64::from(bits != 0)));
+            let leaf = reports
+                .iter()
+                .find(|report| report.ingredient == "leaf_query")
+                .unwrap();
+            assert_eq!(leaf.payloads, Some(payloads));
+            assert_eq!(leaf.graph, Some(0));
+        },
+    );
 }

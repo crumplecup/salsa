@@ -87,7 +87,6 @@ fn file(db: &LoggerDatabase, name: &str, dependencies: Vec<File>, issues: Vec<u3
         session
             .detach(File::new_in(session, name.to_string(), dependencies, issues).key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }

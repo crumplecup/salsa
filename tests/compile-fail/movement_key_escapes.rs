@@ -18,7 +18,7 @@ struct Cell {
 fn main() {
     let db = TestDb::default();
     let cell = salsa::with_session(&db, |session| {
-        session.detach(Cell::new_in(session, 1).key()).to_db(&db).unwrap()
+        session.detach(Cell::new_in(session, 1).key()).to_db(&db)
     })
     .unwrap();
     // A key of a movement does not outlast it, so it cannot be used in a later movement.

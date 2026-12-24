@@ -62,7 +62,6 @@ fn a_codec_panic_preserves_retained_variants_for_the_next_attempt() {
         session
             .detach(Setting::new_in(session, Value(1)).key())
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
     assert_eq!(answered(&db), "1");

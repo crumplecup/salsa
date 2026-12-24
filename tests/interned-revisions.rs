@@ -2,6 +2,8 @@
 //! compiles and executes successfully.
 
 mod common;
+#[path = "common/process.rs"]
+mod process;
 use common::LogDatabase;
 use expect_test::expect;
 use salsa::{Database, Durability, HashEqLike, Lookup, Setter};
@@ -36,7 +38,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
     }};
@@ -55,7 +57,6 @@ macro_rules! make_durable {
                         .key(),
                 )
                 .to_db(db)
-                .unwrap()
         })
         .unwrap()
     }};
@@ -386,23 +387,27 @@ fn test_non_reusable_new_value_does_not_record_dependency() {
         })
     }
 
-    for durability in [Durability::MEDIUM, Durability::HIGH] {
-        let mut db = EventLoggerDatabase::default();
-        let input = make_durable!(&db, 0, durability);
+    process::each(
+        "test_non_reusable_new_value_does_not_record_dependency",
+        &[Durability::MEDIUM, Durability::HIGH],
+        |&durability| {
+            let mut db = EventLoggerDatabase::default();
+            let input = make_durable!(&db, 0, durability);
 
-        let _ = ask!(&db, function, input);
-        db.clear_logs();
+            let _ = ask!(&db, function, input);
+            db.clear_logs();
 
-        db.synthetic_write(durability);
+            db.synthetic_write(durability);
 
-        let _ = ask!(&db, function, input);
-        db.assert_logs(expect![[r#"
+            let _ = ask!(&db, function, input);
+            db.assert_logs(expect![[r#"
             [
                 "DidSetCancellationFlag",
                 "WillCheckCancellation",
                 "DidValidateMemoizedValue { database_key: function(Id(0)) }",
             ]"#]]);
-    }
+        },
+    );
 }
 
 #[test]
@@ -434,25 +439,29 @@ fn test_non_reusable_existing_value_does_not_record_dependency() {
         })
     }
 
-    for durability in [Durability::MEDIUM, Durability::HIGH] {
-        let mut db = EventLoggerDatabase::default();
-        let input0 = make_durable!(&db, 0, durability);
-        let input1 = make_durable!(&db, 0, durability);
+    process::each(
+        "test_non_reusable_existing_value_does_not_record_dependency",
+        &[Durability::MEDIUM, Durability::HIGH],
+        |&durability| {
+            let mut db = EventLoggerDatabase::default();
+            let input0 = make_durable!(&db, 0, durability);
+            let input1 = make_durable!(&db, 0, durability);
 
-        let _ = ask!(&db, function, input0);
-        let _ = ask!(&db, function, input1);
-        db.clear_logs();
+            let _ = ask!(&db, function, input0);
+            let _ = ask!(&db, function, input1);
+            db.clear_logs();
 
-        db.synthetic_write(durability);
+            db.synthetic_write(durability);
 
-        let _ = ask!(&db, function, input1);
-        db.assert_logs(expect![[r#"
+            let _ = ask!(&db, function, input1);
+            db.assert_logs(expect![[r#"
             [
                 "DidSetCancellationFlag",
                 "WillCheckCancellation",
                 "DidValidateMemoizedValue { database_key: function(Id(1)) }",
             ]"#]]);
-    }
+        },
+    );
 }
 
 #[test]

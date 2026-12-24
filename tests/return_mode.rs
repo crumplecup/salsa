@@ -257,6 +257,10 @@ fn as_deref_test() {
         .assert_debug_eq(&x);
     })
     .unwrap();
+}
+
+#[test]
+fn as_deref_method_test() {
     salsa::with_session(&TestDb::default(), |session| {
         let input = AsDerefInput::new_in(session, Some("Test".into()));
         let x: Option<&str> = AsDerefInput_as_deref_method::in_session(session, input.key());

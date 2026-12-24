@@ -1,12 +1,14 @@
 #![cfg(feature = "persistence")]
 
 mod common;
+#[path = "common/process.rs"]
+mod process;
 
 use common::LogDatabase;
 use salsa::{Database, Durability, Setter};
 
-/// The struct that `key` names in the storage that was restored: the id is what a saved state keeps, and the storage it is read in is
-/// another one than the handle was made in.
+/// The struct that `key` names in the storage that was restored: the id is what a saved state keeps, and the storage that was
+/// restored is the one of a later process than the handle was made in.
 fn same_id<'s, 'b, Db, S>(session: &salsa::Session<'s, 'b, Db>, key: S) -> salsa::Branded<'s, 'b, S>
 where
     Db: salsa::Database,
@@ -15,6 +17,21 @@ where
     session
         .adopt_id::<S>(salsa::plumbing::AsId::as_id(&key))
         .unwrap()
+}
+
+/// The handle for the input that `bits` names in `db`, a storage that a state was restored into: a handle is not carried to another
+/// process, its number is.
+fn reseat<Db: salsa::Database>(db: &Db, bits: u64) -> MyInput
+where
+    MyInput: salsa::plumbing::InDb<Db>,
+{
+    salsa::with_session(db, |session| {
+        let key = session
+            .adopt_id::<MyInput>(salsa::Id::from_bits(bits))
+            .unwrap();
+        session.detach(key).to_db(db)
+    })
+    .unwrap()
 }
 
 use expect_test::expect;
@@ -146,7 +163,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
     }};
@@ -176,15 +193,20 @@ macro_rules! interned_field {
 
 #[test]
 fn everything() {
-    let mut db = LoggerDatabase::default();
+    const TEST: &str = "everything";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = LoggerDatabase::default();
 
-    let _input1 = make!(&db, MyInput, 1);
-    let _input2 = make!(&db, MyInput, 2);
+            let _input1 = make!(&db, MyInput, 1);
+            let _input2 = make!(&db, MyInput, 2);
 
-    let serialized =
-        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            let serialized =
+                serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
+                    .unwrap();
 
-    let expected = expect![[r#"
+            let expected = expect![[r#"
         {
           "format": 4,
           "runtime": {
@@ -225,20 +247,21 @@ fn everything() {
           }
         }"#]];
 
-    assert_serialized(expected, &serialized);
+            assert_serialized(expected, &serialized);
 
-    let input1 = make!(&db, MyInput, 1);
-    let input2 = make!(&db, MyInput, 2);
-    let _singleton = make!(&db, MySingleton, 1);
+            let input1 = make!(&db, MyInput, 1);
+            let input2 = make!(&db, MyInput, 2);
+            let _singleton = make!(&db, MySingleton, 1);
 
-    let _out = ask!(&db, unit_to_interned);
-    let _out = ask!(&db, input_to_tracked, input1);
-    let _out = ask!(&db, input_pair_to_string, input1, input2);
+            let _out = ask!(&db, unit_to_interned);
+            let _out = ask!(&db, input_to_tracked, input1);
+            let _out = ask!(&db, input_pair_to_string, input1, input2);
 
-    let serialized =
-        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            let serialized =
+                serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
+                    .unwrap();
 
-    let expected = expect![[r#"
+            let expected = expect![[r#"
         {
           "format": 4,
           "runtime": {
@@ -465,41 +488,51 @@ fn everything() {
           }
         }"#]];
 
-    assert_serialized(expected, &serialized);
+            assert_serialized(expected, &serialized);
 
-    drop(db);
-    let mut db = EventLoggerDatabase::default();
-    salsa::PersistenceExt::deserialize(
-        &mut db,
-        &mut serde_json::Deserializer::from_str(&serialized),
-    )
-    .unwrap();
+            (
+                serialized,
+                salsa::plumbing::AsId::as_id(&input1).as_bits(),
+                salsa::plumbing::AsId::as_id(&input2).as_bits(),
+            )
+        },
+        |(serialized, input1, input2)| {
+            let mut db = EventLoggerDatabase::default();
+            salsa::PersistenceExt::deserialize(
+                &mut db,
+                &mut serde_json::Deserializer::from_str(&serialized),
+            )
+            .unwrap();
 
-    assert_eq!(
-        salsa::with_session(&db, |session| MySingleton::field_in(
-            MySingleton::get_in(session).unwrap(),
-            session
-        ))
-        .unwrap(),
-        1
-    );
+            assert_eq!(
+                salsa::with_session(&db, |session| MySingleton::field_in(
+                    MySingleton::get_in(session).unwrap(),
+                    session
+                ))
+                .unwrap(),
+                1
+            );
 
-    let _out = ask!(&db, unit_to_interned);
-    let _out = ask!(&db, input_to_tracked, input1);
-    let _out = ask!(&db, input_pair_to_string, input1, input2);
+            let (input1, input2) = (reseat(&db, input1), reseat(&db, input2));
+            let _out = ask!(&db, unit_to_interned);
+            let _out = ask!(&db, input_to_tracked, input1);
+            let _out = ask!(&db, input_pair_to_string, input1, input2);
 
-    // The structs are not recreated, and the queries are not re-executed.
-    db.assert_logs(expect![[r#"
+            // The structs are not recreated, and the queries are not re-executed.
+            db.assert_logs(expect![[r#"
         [
             "DidSetCancellationFlag",
             "WillCheckCancellation",
             "WillCheckCancellation",
             "WillCheckCancellation",
         ]"#]]);
+        },
+    );
 }
 
 #[test]
 fn partial_query() {
+    const TEST: &str = "partial_query";
     trait LocalNeeds: Needs + salsa::Has<query> + salsa::Has<inner_query> {}
 
     common::event_logger_database!(
@@ -526,7 +559,6 @@ fn partial_query() {
         *inner_query::in_query(query, input) + 1
     }
 
-    // Note that the inner query is not persisted, but we should still preserve the dependency on `input.field`.
     #[salsa::tracked(returns(copy))]
     fn inner_query<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
@@ -535,16 +567,22 @@ fn partial_query() {
         MyInput::field_in(query.slotted(input), query)
     }
 
-    let mut db = EventLoggerDatabase::default();
+    process::across_restart(
+        TEST,
+        || {
+            // Note that the inner query is not persisted, but we should still preserve the dependency on `input.field`.
 
-    let input = make!(&db, MyInput, 0);
+            let mut db = EventLoggerDatabase::default();
 
-    let result = ask!(&db, query, input);
-    assert_eq!(result, 1);
+            let input = make!(&db, MyInput, 0);
 
-    let serialized =
-        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-    let expected = expect![[r#"
+            let result = ask!(&db, query, input);
+            assert_eq!(result, 1);
+
+            let serialized =
+                serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
+                    .unwrap();
+            let expected = expect![[r#"
         {
           "format": 4,
           "runtime": {
@@ -611,39 +649,41 @@ fn partial_query() {
             "1": {}
           }
         }"#]];
-    assert_serialized(expected, &serialized);
+            assert_serialized(expected, &serialized);
 
-    drop(db);
-    let mut db = EventLoggerDatabase::default();
-    salsa::PersistenceExt::deserialize(
-        &mut db,
-        &mut serde_json::Deserializer::from_str(&serialized),
-    )
-    .unwrap();
+            serialized
+        },
+        |serialized| {
+            let mut db = EventLoggerDatabase::default();
+            salsa::PersistenceExt::deserialize(
+                &mut db,
+                &mut serde_json::Deserializer::from_str(&serialized),
+            )
+            .unwrap();
 
-    let input = MyInput::ingredient(&db)
-        .entries()
-        .next()
-        .unwrap()
-        .as_struct(salsa::plumbing::ZalsaDatabase::zalsa(&db));
+            let input = MyInput::ingredient(&db)
+                .entries()
+                .next()
+                .unwrap()
+                .as_struct();
 
-    let result = ask!(&db, query, input);
-    assert_eq!(result, 1);
+            let result = ask!(&db, query, input);
+            assert_eq!(result, 1);
 
-    // The query was not re-executed.
-    db.assert_logs(expect![[r#"
+            // The query was not re-executed.
+            db.assert_logs(expect![[r#"
         [
             "DidSetCancellationFlag",
             "WillCheckCancellation",
         ]"#]]);
 
-    input.set_field(&mut db).to(1);
+            input.set_field(&mut db).to(1);
 
-    let result = ask!(&db, query, input);
-    assert_eq!(result, 2);
+            let result = ask!(&db, query, input);
+            assert_eq!(result, 2);
 
-    // The query was re-executed afer the input was updated.
-    db.assert_logs(expect![[r#"
+            // The query was re-executed afer the input was updated.
+            db.assert_logs(expect![[r#"
         [
             "DidSetCancellationFlag",
             "WillCheckCancellation",
@@ -651,10 +691,13 @@ fn partial_query() {
             "WillCheckCancellation",
             "WillExecute { database_key: inner_query(Id(0)) }",
         ]"#]]);
+        },
+    );
 }
 
 #[test]
 fn partial_query_interned() {
+    const TEST: &str = "partial_query_interned";
     trait LocalNeeds: Needs + salsa::Has<intern> + salsa::Has<do_intern> {}
 
     common::event_logger_database!(
@@ -684,7 +727,6 @@ fn partial_query_interned() {
         *do_intern::in_query(query, input, value)
     }
 
-    // Note that the inner query is not persisted, but we should still preserve the dependency on `MyInterned`.
     #[salsa::tracked(returns(copy))]
     fn do_intern<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
@@ -707,27 +749,32 @@ fn partial_query_interned() {
         }};
     }
 
-    let mut db = EventLoggerDatabase::default();
-    let input = salsa::with_session(&db, |session| {
-        session
-            .detach(
-                MyInput::builder(0)
-                    .durability(Durability::LOW)
-                    .new_in(session)
-                    .key(),
-            )
-            .to_db(&db)
-            .unwrap()
-    })
-    .unwrap();
+    process::across_restart(
+        TEST,
+        || {
+            // Note that the inner query is not persisted, but we should still preserve the dependency on `MyInterned`.
 
-    // Intern `i0`.
-    let i0 = ask_intern!(&db, input, 0);
-    assert_eq!(interned_field!(&db, i0), "0");
+            let mut db = EventLoggerDatabase::default();
+            let input = salsa::with_session(&db, |session| {
+                session
+                    .detach(
+                        MyInput::builder(0)
+                            .durability(Durability::LOW)
+                            .new_in(session)
+                            .key(),
+                    )
+                    .to_db(&db)
+            })
+            .unwrap();
 
-    let serialized =
-        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-    let expected = expect![[r#"
+            // Intern `i0`.
+            let i0 = ask_intern!(&db, input, 0);
+            assert_eq!(interned_field!(&db, i0), "0");
+
+            let serialized =
+                serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
+                    .unwrap();
+            let expected = expect![[r#"
         {
           "format": 4,
           "runtime": {
@@ -822,70 +869,74 @@ fn partial_query_interned() {
             "1": {}
           }
         }"#]];
-    assert_serialized(expected, &serialized);
+            assert_serialized(expected, &serialized);
 
-    drop(db);
-    let mut db = EventLoggerDatabase::default();
-    salsa::PersistenceExt::deserialize(
-        &mut db,
-        &mut serde_json::Deserializer::from_str(&serialized),
-    )
-    .unwrap();
+            serialized
+        },
+        |serialized| {
+            let mut db = EventLoggerDatabase::default();
+            salsa::PersistenceExt::deserialize(
+                &mut db,
+                &mut serde_json::Deserializer::from_str(&serialized),
+            )
+            .unwrap();
 
-    let input = MyInput::ingredient(&db)
-        .entries()
-        .next()
-        .unwrap()
-        .as_struct(salsa::plumbing::ZalsaDatabase::zalsa(&db));
+            let input = MyInput::ingredient(&db)
+                .entries()
+                .next()
+                .unwrap()
+                .as_struct();
 
-    // Directly re-intern the restored value to exercise the rebuilt key map.
-    let restored_i0_id = salsa::plumbing::interned::IngredientImpl::entries(
-        MyInterned::ingredient_bound(db.zalsa()),
-    )
-    .next()
-    .unwrap()
-    .key()
-    .key_index();
-    assert_eq!(
-        salsa::with_session(&db, |session| MyInterned::new_in(session, "0".to_string())
+            // Directly re-intern the restored value to exercise the rebuilt key map.
+            let restored_i0_id = salsa::plumbing::interned::IngredientImpl::entries(
+                MyInterned::ingredient_bound(db.zalsa()),
+            )
+            .next()
+            .unwrap()
             .key()
-            .id())
-        .unwrap(),
-        restored_i0_id
-    );
+            .key_index();
+            assert_eq!(
+                salsa::with_session(&db, |session| MyInterned::new_in(session, "0".to_string())
+                    .key()
+                    .id())
+                .unwrap(),
+                restored_i0_id
+            );
 
-    // Re-intern `i0`.
-    let i0 = ask_intern!(&db, input, 0);
-    let i0_id = i0;
-    assert_eq!(interned_field!(&db, i0), "0");
+            // Re-intern `i0`.
+            let i0 = ask_intern!(&db, input, 0);
+            let i0_id = i0;
+            assert_eq!(interned_field!(&db, i0), "0");
 
-    // The query was not re-executed.
-    db.assert_logs(expect![[r#"
+            // The query was not re-executed.
+            db.assert_logs(expect![[r#"
         [
             "DidSetCancellationFlag",
             "WillCheckCancellation",
         ]"#]]);
 
-    // Get the garbage collector to consider `i0` stale.
-    for x in 1.. {
-        db.synthetic_write(Durability::LOW);
+            // Get the garbage collector to consider `i0` stale.
+            for x in 1.. {
+                db.synthetic_write(Durability::LOW);
 
-        let ix = ask_intern!(&db, input, x);
-        let ix_id = ix;
+                let ix = ask_intern!(&db, input, x);
+                let ix_id = ix;
 
-        // We reused the slot of `i0`.
-        if ix_id.index() == i0_id.index() {
-            break;
-        }
-    }
+                // We reused the slot of `i0`.
+                if ix_id.index() == i0_id.index() {
+                    break;
+                }
+            }
 
-    // Re-intern `i0` after is has been garbage collected.
-    let i0 = ask_intern!(&db, input, 0);
+            // Re-intern `i0` after is has been garbage collected.
+            let i0 = ask_intern!(&db, input, 0);
 
-    // The query was re-executed due to garbage collection, even though no inputs have changed
-    // and the inner query was not persisted.
-    assert_eq!(interned_field!(&db, i0), "0");
-    assert_ne!(i0_id.index(), i0.index());
+            // The query was re-executed due to garbage collection, even though no inputs have changed
+            // and the inner query was not persisted.
+            assert_eq!(interned_field!(&db, i0), "0");
+            assert_ne!(i0_id.index(), i0.index());
+        },
+    );
 }
 
 #[test]

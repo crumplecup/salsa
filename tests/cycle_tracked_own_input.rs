@@ -147,12 +147,10 @@ fn main() {
     let (class_node, type_param_node) = salsa::with_session(&db, |session| {
         let class_node = session
             .detach(ClassNode::new_in(session, "Test".to_string(), None).key())
-            .to_db(&db)
-            .unwrap();
+            .to_db(&db);
         let type_param_node = session
             .detach(TypeParamNode::new_in(session, "T".to_string(), Some(class_node)).key())
-            .to_db(&db)
-            .unwrap();
+            .to_db(&db);
         (class_node, type_param_node)
     })
     .unwrap();

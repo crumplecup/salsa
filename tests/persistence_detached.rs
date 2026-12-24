@@ -7,17 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Detached, Storage};
 
-/// The struct that `key` names in the storage that was restored: the id is what a saved state keeps, and the storage it is read in is
-/// another one than the handle was made in.
-fn same_id<'s, 'b, Db, S>(session: &salsa::Session<'s, 'b, Db>, key: S) -> salsa::Branded<'s, 'b, S>
-where
-    Db: salsa::Database,
-    S: salsa::plumbing::InDb<Db> + salsa::plumbing::AsId,
-{
-    session
-        .adopt_id::<S>(salsa::plumbing::AsId::as_id(&key))
-        .unwrap()
-}
+#[path = "common/process.rs"]
+mod process;
 
 trait Needs:
     salsa::Database
@@ -52,7 +43,6 @@ fn number(db: &Db, value: usize) -> Number {
         session
             .detach(Number::new_in(session, value).key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
@@ -65,48 +55,54 @@ struct Db {
 
 impl Database for Db {}
 
+/// An ingredient's number, and what it saved.
+type Segment = (u32, Vec<u8>);
+
 #[test]
 fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
-    let mut db = Db::default();
-    let number = number(&db, 7);
-    let before = salsa::with_session(&db, |session| {
-        *kept::in_session(session, session.adopt(number).unwrap())
-    })
-    .unwrap();
-    assert_eq!(RUNS.load(Ordering::Relaxed), 1);
-
-    let json = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-
-    // A storage is one for each type of database, so the saved one ends before the one it is restored into begins.
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut serde_json::Deserializer::from_str(&json),
-    )
-    .unwrap();
-
-    // The memo was restored, so the query does not run again, and what it gave is the handle of the storage of its type, as it was.
-    let after = salsa::with_session(&restored, |session| {
-        *kept::in_session(session, same_id(session, number))
-    })
-    .unwrap();
-    assert_eq!(RUNS.load(Ordering::Relaxed), 1, "the memo was restored");
-    assert_eq!(after.id(), before.id());
-    // It names the same slot, as the storage it is restored into: the handle from before is of the storage that ended.
-    assert_ne!(after, before, "the handle is of the restored storage");
-    salsa::with_session(&restored, |session| {
-        assert_eq!(
-            session.attach::<Number>(before).err(),
-            Some(salsa::AttachError::OfAnotherStorage)
-        );
-    })
-    .unwrap();
-    let value = salsa::with_session(&restored, |session| {
-        let slot = session.slotted(session.attach::<Number>(after).unwrap());
-        *Number::value_in(slot, session)
-    });
-    assert_eq!(value.unwrap(), 7);
+    // A storage is one for each process: the state is restored into the storage of a process that has just started.
+    process::across_restart(
+        "a_detached_handle_in_a_memo_is_the_restored_storages_own",
+        || {
+            let mut db = Db::default();
+            let number = number(&db, 7);
+            let before = salsa::with_session(&db, |session| {
+                *kept::in_session(session, session.adopt(number).unwrap())
+            })
+            .unwrap();
+            assert_eq!(RUNS.load(Ordering::Relaxed), 1);
+            let json =
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            (json, before.id().as_bits())
+        },
+        |(json, before): (String, u64)| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&json),
+            )
+            .unwrap();
+            let number = salsa::with_session(&restored, |session| {
+                let number = session
+                    .adopt_id::<Number>(salsa::Id::from_bits(before))
+                    .unwrap();
+                session.detach(number).to_db(&restored)
+            })
+            .unwrap();
+            // The memo was restored, so the query does not run again, and what it gave is the handle it was.
+            let after = salsa::with_session(&restored, |session| {
+                *kept::in_session(session, session.adopt(number).unwrap())
+            })
+            .unwrap();
+            assert_eq!(RUNS.load(Ordering::Relaxed), 0, "the memo was restored");
+            assert_eq!(after.id().as_bits(), before);
+            let value = salsa::with_session(&restored, |session| {
+                let slot = session.slotted(session.attach::<Number>(after).unwrap());
+                *Number::value_in(slot, session)
+            });
+            assert_eq!(value.unwrap(), 7);
+        },
+    );
 }
 
 static SEGMENT_RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -123,54 +119,64 @@ fn kept_in_segments<'db, 'b>(
 /// The same when the state is restored one ingredient at a time.
 #[test]
 fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_segments() {
-    let mut db = Db::default();
-    let number = number(&db, 9);
-    let before = salsa::with_session(&db, |session| {
-        *kept_in_segments::in_session(session, session.adopt(number).unwrap())
-    })
-    .unwrap();
-
-    let mut header = Vec::new();
-    let mut segments = Vec::new();
-    salsa::PersistenceExt::save_segments(
-        &mut db,
-        &mut BytesSink {
-            header: &mut header,
-            segments: &mut segments,
+    process::across_restart(
+        "a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_segments",
+        || {
+            let mut db = Db::default();
+            let number = number(&db, 9);
+            let before = salsa::with_session(&db, |session| {
+                *kept_in_segments::in_session(session, session.adopt(number).unwrap())
+            })
+            .unwrap();
+            let mut header = Vec::new();
+            let mut segments = Vec::new();
+            salsa::PersistenceExt::save_segments(
+                &mut db,
+                &mut BytesSink {
+                    header: &mut header,
+                    segments: &mut segments,
+                },
+            )
+            .unwrap();
+            (before.id().as_bits(), header, segments)
         },
-    )
-    .unwrap();
-
-    drop(db);
-    let mut restored = Db::default();
-    let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
-    for (index, bytes) in &segments {
-        salsa::PersistenceExt::restore_segment(
-            &mut restored,
-            &header,
-            *index,
-            &mut rmp_serde::Deserializer::new(bytes.as_slice()),
-        )
-        .unwrap();
-    }
-    salsa::PersistenceExt::finish_segments(&mut restored, header);
-
-    let after = salsa::with_session(&restored, |session| {
-        *kept_in_segments::in_session(session, same_id(session, number))
-    })
-    .unwrap();
-    assert_eq!(
-        SEGMENT_RUNS.load(Ordering::Relaxed),
-        1,
-        "the memo was restored"
+        |(before, header, segments): (u64, Vec<u8>, Vec<Segment>)| {
+            let mut restored = Db::default();
+            let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
+            for (index, bytes) in &segments {
+                salsa::PersistenceExt::restore_segment(
+                    &mut restored,
+                    &header,
+                    *index,
+                    &mut rmp_serde::Deserializer::new(bytes.as_slice()),
+                )
+                .unwrap();
+            }
+            salsa::PersistenceExt::finish_segments(&mut restored, header);
+            let number = salsa::with_session(&restored, |session| {
+                let number = session
+                    .adopt_id::<Number>(salsa::Id::from_bits(before))
+                    .unwrap();
+                session.detach(number).to_db(&restored)
+            })
+            .unwrap();
+            let after = salsa::with_session(&restored, |session| {
+                *kept_in_segments::in_session(session, session.adopt(number).unwrap())
+            })
+            .unwrap();
+            assert_eq!(
+                SEGMENT_RUNS.load(Ordering::Relaxed),
+                0,
+                "the memo was restored"
+            );
+            assert_eq!(after.id().as_bits(), before);
+            let value = salsa::with_session(&restored, |session| {
+                let slot = session.slotted(session.attach::<Number>(after).unwrap());
+                *Number::value_in(slot, session)
+            });
+            assert_eq!(value.unwrap(), 9);
+        },
     );
-    assert_eq!(after.id(), before.id());
-    assert_ne!(after, before, "the handle is of the restored storage");
-    let value = salsa::with_session(&restored, |session| {
-        let slot = session.slotted(session.attach::<Number>(after).unwrap());
-        *Number::value_in(slot, session)
-    });
-    assert_eq!(value.unwrap(), 9);
 }
 
 /// A handle is of a storage, and is read only where there is one: from bytes with no state restored and no database attached it is

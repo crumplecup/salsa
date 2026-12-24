@@ -7,6 +7,9 @@
 //! and not as though the live ones were allocated one after the other, or it cannot be restored at all, and a run that
 //! flipped a cfg and put it back (which makes and deletes the modules only one cfg has) starts again from nothing.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -72,38 +75,46 @@ fn new_source(db: &Db, value: usize) -> Source {
         session
             .detach(Source::new_in(session, value).key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
 
-/// The ids `modules` gives in a database whose source goes through `values`, and in one restored from it.
-fn saved_and_restored(values: &[usize]) -> (Vec<u64>, Vec<u64>) {
-    let mut db = Db::default();
-    let source = new_source(&db, values[0]);
-    ids(&db);
-    for value in &values[1..] {
-        source.set_value(&mut db).to(*value);
-        ids(&db);
-    }
-    let before = ids(&db);
-    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
-        .expect("the database is serialized");
-
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut serde_json::Deserializer::from_str(&saved),
+/// The ids `modules` gives in a database whose source goes through `values`, and in one restored from it, which is in a process of its own.
+fn saved_and_restored(test: &str, values: &[usize]) -> (Vec<u64>, Vec<u64>) {
+    process::across_restart(
+        test,
+        || {
+            let mut db = Db::default();
+            let source = new_source(&db, values[0]);
+            ids(&db);
+            for value in &values[1..] {
+                source.set_value(&mut db).to(*value);
+                ids(&db);
+            }
+            let before = ids(&db);
+            let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+                .expect("the database is serialized");
+            (before, saved)
+        },
+        |(before, saved): (Vec<u64>, String)| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&saved),
+            )
+            .unwrap_or_else(|error| panic!("the saved database is restored: {error}"));
+            (before, ids(&restored))
+        },
     )
-    .unwrap_or_else(|error| panic!("the saved database is restored: {error}"));
-    (before, ids(&restored))
 }
 
 #[test]
 fn a_database_saved_with_a_deleted_struct_before_a_live_one_is_restored_with_the_ids_it_had() {
     // The module `1` is deleted, and `2` and `3` are in the slots after it.
-    let (saved, restored) = saved_and_restored(&[1, 2]);
+    let (saved, restored) = saved_and_restored(
+        "a_database_saved_with_a_deleted_struct_before_a_live_one_is_restored_with_the_ids_it_had",
+        &[1, 2],
+    );
     assert_eq!(saved.len(), 3);
     assert_eq!(restored, saved);
 }
@@ -111,7 +122,10 @@ fn a_database_saved_with_a_deleted_struct_before_a_live_one_is_restored_with_the
 #[test]
 fn a_database_saved_with_a_reused_slot_is_restored_with_the_ids_it_had() {
     // The module `1` is deleted and made again, in the slot it had, with the next generation.
-    let (saved, restored) = saved_and_restored(&[1, 2, 1]);
+    let (saved, restored) = saved_and_restored(
+        "a_database_saved_with_a_reused_slot_is_restored_with_the_ids_it_had",
+        &[1, 2, 1],
+    );
     assert_eq!(saved.len(), 4);
     assert_eq!(restored, saved);
 }

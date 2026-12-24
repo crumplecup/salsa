@@ -6,6 +6,9 @@
 //! of such a key is not asking for the key: salsa asserts that a slot is interned in the latest revision when a memo is put in it by a query, and the swap of a layer is not a
 //! query. Amenable had thousands of such keys after the revisions of its flips, and its first run to the end of the flips stopped on the assertion.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -37,7 +40,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
     }};
@@ -213,58 +216,8 @@ fn recorded_fields(db: &mut Db) -> (Setting, salsa::MemoLayer<Db>) {
     (setting, layer)
 }
 
-#[track_caller]
-fn try_swap_through_helper<Db: Needs>(
-    db: &mut Db,
-    layer: salsa::MemoLayer<Db>,
-) -> Result<salsa::MemoLayer<Db>, salsa::MemoLayerSwapError<Db>> {
-    db.try_swap_memo_layer(layer)
-}
-
 #[test]
-fn a_layer_of_a_storage_that_ended_is_rejected_before_mutation() {
-    let mut owner = Db::default();
-    let (_, layer) = recorded_fields(&mut owner);
-    // One storage of a type is alive at a time, so the layer's storage is gone when another is made.
-    drop(owner);
-    let mut foreign = Db::default();
-    make!(&foreign, Setting, 77);
-    assert_eq!(ask!(&foreign, tens), 7);
-    assert_eq!(ask!(&foreign, outer), 82);
-    let caller = line!() + 1;
-    let error = try_swap_through_helper(&mut foreign, layer).unwrap_err();
-    assert_eq!(error.location().file(), file!());
-    assert_eq!(error.location().line(), caller);
-    assert!(error.to_string().contains("different database storage"));
-    assert!(std::error::Error::source(&error).is_none());
-    assert_eq!(ask!(&foreign, tens), 7);
-    assert_eq!(ask!(&foreign, outer), 82);
-    assert!(
-        !error.into_layer().is_empty(),
-        "the rejected layer is given back whole"
-    );
-}
-
-#[test]
-fn infallible_layer_swap_preserves_the_typed_error_and_call_site() {
-    let mut owner = Db::default();
-    let (_, layer) = recorded_fields(&mut owner);
-    drop(owner);
-    let mut foreign = Db::default();
-    let mut caller = 0;
-    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        caller = line!() + 1;
-        foreign.swap_memo_layer(layer);
-    }))
-    .unwrap_err();
-    let error = panic.downcast::<salsa::MemoLayerSwapError<Db>>().unwrap();
-    assert_eq!(error.location().file(), file!());
-    assert_eq!(error.location().line(), caller);
-    assert!(!error.into_layer().is_empty());
-}
-
-#[test]
-fn default_layers_bind_to_storage_and_shared_handles_keep_the_same_owner() {
+fn shared_handles_keep_the_same_owner_of_a_layer() {
     let mut owner = Db::default();
     let empty = owner
         .try_swap_memo_layer(salsa::MemoLayer::<Db>::default())
@@ -273,40 +226,43 @@ fn default_layers_bind_to_storage_and_shared_handles_keep_the_same_owner() {
     let mut clone = owner.clone();
     drop(owner);
     let empty = clone.try_swap_memo_layer(empty).unwrap();
-    drop(clone);
-    let mut foreign = Db::default();
-    assert!(foreign.try_swap_memo_layer(empty).is_err());
+    assert!(empty.is_empty());
 }
 
 #[test]
 fn restored_storage_rejects_layers_from_its_previous_allocations() {
-    for atomic in [true, false] {
-        let mut owner = Db::default();
-        let layer = if atomic {
-            recorded_fields(&mut owner).1
-        } else {
-            owner
-                .try_swap_memo_layer(salsa::MemoLayer::<Db>::default())
-                .unwrap()
-        };
-        // The legacy decoder requires persisted slots to be empty. Its empty snapshot
-        // still invalidates layers because it offers no atomic rollback guarantee.
-        let marker = atomic.then(|| make!(&owner, PersistedMarker, 41));
-        let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut owner)).unwrap();
-        let mut deserializer = rmp_serde::Deserializer::new(&bytes[..]);
-        if atomic {
-            salsa::PersistenceExt::try_deserialize(&mut owner, &mut deserializer).unwrap();
-        } else {
-            salsa::PersistenceExt::deserialize(&mut owner, &mut deserializer).unwrap();
-        }
-        if let Some(marker) = marker {
-            assert_eq!(marker_value(&owner, marker), 41);
-        }
-        assert!(owner.try_swap_memo_layer(layer).is_err());
-        if let Some(marker) = marker {
-            assert_eq!(marker_value(&owner, marker), 41);
-        }
-    }
+    process::each(
+        "restored_storage_rejects_layers_from_its_previous_allocations",
+        &[true, false],
+        |&atomic| {
+            let mut owner = Db::default();
+            let layer = if atomic {
+                recorded_fields(&mut owner).1
+            } else {
+                owner
+                    .try_swap_memo_layer(salsa::MemoLayer::<Db>::default())
+                    .unwrap()
+            };
+            // The legacy decoder requires persisted slots to be empty. Its empty snapshot
+            // still invalidates layers because it offers no atomic rollback guarantee.
+            let marker = atomic.then(|| make!(&owner, PersistedMarker, 41));
+            let bytes =
+                rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut owner)).unwrap();
+            let mut deserializer = rmp_serde::Deserializer::new(&bytes[..]);
+            if atomic {
+                salsa::PersistenceExt::try_deserialize(&mut owner, &mut deserializer).unwrap();
+            } else {
+                salsa::PersistenceExt::deserialize(&mut owner, &mut deserializer).unwrap();
+            }
+            if let Some(marker) = marker {
+                assert_eq!(marker_value(&owner, marker), 41);
+            }
+            assert!(owner.try_swap_memo_layer(layer).is_err());
+            if let Some(marker) = marker {
+                assert_eq!(marker_value(&owner, marker), 41);
+            }
+        },
+    );
 }
 
 #[test]

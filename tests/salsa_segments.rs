@@ -4,6 +4,9 @@
 //! database as one saved whole, and a state saved again from the restore is the same bytes: what a
 //! save writes about an ingredient depends on the ingredient and not on the others.
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
@@ -97,9 +100,10 @@ fn populated() -> Db {
 }
 
 /// The header and each ingredient, as the bytes a file would hold.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Saved {
     header: Vec<u8>,
-    segments: Vec<(u32, &'static str, Vec<u8>)>,
+    segments: Vec<(u32, String, Vec<u8>)>,
 }
 
 fn save(mut db: Db) -> Saved {
@@ -137,65 +141,76 @@ fn restore(saved: &Saved) -> Db {
 
 #[test]
 fn a_state_restored_from_segments_reuses_what_it_saved() {
-    let db = populated();
-    let saved = save(db);
-    assert!(
-        saved.segments.len() >= 3,
-        "the input, the interned keys and the memos are each a segment: {:?}",
-        saved.segments.iter().map(|s| s.1).collect::<Vec<_>>()
-    );
+    process::across_restart(
+        "a_state_restored_from_segments_reuses_what_it_saved",
+        || save(populated()),
+        |saved: Saved| {
+            assert!(
+                saved.segments.len() >= 3,
+                "the input, the interned keys and the memos are each a segment: {:?}",
+                saved.segments.iter().map(|s| &s.1).collect::<Vec<_>>()
+            );
 
-    let restored = restore(&saved);
-    let executed = EXECUTED.load(Ordering::SeqCst);
-    populate(&restored);
-    assert_eq!(
-        EXECUTED.load(Ordering::SeqCst),
-        executed,
-        "every memo came from the segments"
+            let restored = restore(&saved);
+            let executed = EXECUTED.load(Ordering::SeqCst);
+            populate(&restored);
+            assert_eq!(
+                EXECUTED.load(Ordering::SeqCst),
+                executed,
+                "every memo came from the segments"
+            );
+            assert_eq!(derived_of(&restored, 3), "3:1");
+        },
     );
-    assert_eq!(derived_of(&restored, 3), "3:1");
 }
 
 #[test]
 fn a_state_saved_again_from_a_restore_is_the_same_bytes() {
-    let db = populated();
-    let first = save(db);
+    process::across_restart(
+        "a_state_saved_again_from_a_restore_is_the_same_bytes",
+        || save(populated()),
+        |first: Saved| {
+            let restored = restore(&first);
+            populate(&restored);
+            let second = save(restored);
 
-    let restored = restore(&first);
-    populate(&restored);
-    let second = save(restored);
-
-    assert_eq!(first.header, second.header, "the runtime is the same");
-    let names = |saved: &Saved| -> Vec<_> { saved.segments.iter().map(|s| (s.0, s.1)).collect() };
-    assert_eq!(names(&first), names(&second), "the same segments, in order");
-    for (before, after) in first.segments.iter().zip(&second.segments) {
-        assert_eq!(before.2, after.2, "the segment of {} is the same", before.1);
-    }
+            assert_eq!(first.header, second.header, "the runtime is the same");
+            let names = |saved: &Saved| -> Vec<_> {
+                saved.segments.iter().map(|s| (s.0, s.1.clone())).collect()
+            };
+            assert_eq!(names(&first), names(&second), "the same segments, in order");
+            for (before, after) in first.segments.iter().zip(&second.segments) {
+                assert_eq!(before.2, after.2, "the segment of {} is the same", before.1);
+            }
+        },
+    );
 }
 
 #[test]
 fn a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date() {
-    let db = populated();
-    let saved = save(db);
-
-    let mut restored = restore(&saved);
-    let source = salsa::with_session(&restored, |session| {
-        session
-            .detach(Source::get_in(session).unwrap().key())
-            .to_db(&restored)
-            .unwrap()
-    })
-    .unwrap();
-    source.set_value(&mut restored).to(2);
-    let executed = EXECUTED.load(Ordering::SeqCst);
-    assert_eq!(derived_of(&restored, 3), "3:2");
-    assert!(EXECUTED.load(Ordering::SeqCst) > executed, "it ran again");
+    process::across_restart(
+        "a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date",
+        || save(populated()),
+        |saved: Saved| {
+            let mut restored = restore(&saved);
+            let source = salsa::with_session(&restored, |session| {
+                session
+                    .detach(Source::get_in(session).unwrap().key())
+                    .to_db(&restored)
+            })
+            .unwrap();
+            source.set_value(&mut restored).to(2);
+            let executed = EXECUTED.load(Ordering::SeqCst);
+            assert_eq!(derived_of(&restored, 3), "3:2");
+            assert!(EXECUTED.load(Ordering::SeqCst) > executed, "it ran again");
+        },
+    );
 }
 
 /// Collects the header and each ingredient as the bytes MessagePack writes, with its name.
 struct NamedSink<'a> {
     header: &'a mut Vec<u8>,
-    segments: &'a mut Vec<(u32, &'static str, Vec<u8>)>,
+    segments: &'a mut Vec<(u32, String, Vec<u8>)>,
 }
 
 impl salsa::SegmentSink for NamedSink<'_> {
@@ -212,7 +227,8 @@ impl salsa::SegmentSink for NamedSink<'_> {
     ) -> Result<(), Self::Error> {
         let mut bytes = Vec::new();
         rmp_serde::encode::write(&mut bytes, part)?;
-        self.segments.push((segment.index, segment.name, bytes));
+        self.segments
+            .push((segment.index, segment.name.to_string(), bytes));
         Ok(())
     }
 }

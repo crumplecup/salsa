@@ -90,7 +90,6 @@ fn accumulator(bencher: divan::Bencher) {
                         session
                             .detach(Input::new_in(session, black_box(expressions)).key())
                             .to_db(&db)
-                            .unwrap()
                     })
                     .collect::<Vec<_>>()
             })

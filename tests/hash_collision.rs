@@ -52,8 +52,7 @@ fn hello() {
         session.detach(Bool::new_in(session, false).key())
     })
     .unwrap()
-    .to_db(&db)
-    .unwrap();
+    .to_db(&db);
     let run = |db: &TestDb| {
         salsa::with_session(db, |session| {
             hello::in_session(session, session.adopt(input).unwrap())

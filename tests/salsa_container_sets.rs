@@ -7,7 +7,10 @@
 //! sets as memos, each a long run shared with the others and a few edges that are not. The sets are most of what the memos
 //! save (90% of `body_fingerprint`, 80% of `trait_impl_key`).
 
-use std::path::Path;
+#[path = "common/process.rs"]
+mod process;
+
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -35,7 +38,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
     }};
@@ -97,12 +100,7 @@ fn nodes_of(db: &Db, numbers: impl IntoIterator<Item = usize>) -> Vec<Node> {
     salsa::with_session(db, |session| {
         numbers
             .into_iter()
-            .map(|n| {
-                session
-                    .detach(Node::new_in(session, n).key())
-                    .to_db(db)
-                    .unwrap()
-            })
+            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(db))
             .collect()
     })
     .unwrap()
@@ -126,7 +124,28 @@ struct Db {
 
 impl Database for Db {}
 
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+/// What a saved state keeps of structs, and what is carried to the process that restores it: a handle is not carried, its number is.
+fn bits(nodes: &[Node]) -> Vec<u64> {
+    nodes
+        .iter()
+        .map(|node| salsa::plumbing::AsId::as_id(node).as_bits())
+        .collect()
+}
+
+/// The handles of the structs that `bits` names in `db`, a storage that a state was restored into.
+fn handles(db: &Db, bits: &[u64]) -> Vec<Node> {
+    salsa::with_session(db, |session| {
+        bits.iter()
+            .map(|&bits| {
+                let key = session
+                    .adopt_id::<Node>(salsa::Id::from_bits(bits))
+                    .unwrap();
+                session.detach(key).to_db(db)
+            })
+            .collect()
+    })
+    .unwrap()
+}
 
 fn written(stats: &SaveStats) -> String {
     let it = stats
@@ -161,64 +180,66 @@ fn restored(path: &Path) -> (SavedFile, Db) {
 
 #[test]
 fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_revision() {
-    let _exclusive = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let directory =
-        std::env::temp_dir().join(format!("salsa-container-sets-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let paths: Vec<_> = (1..=4)
-        .map(|n| directory.join(format!("{n}.saved")))
-        .collect();
-
-    let mut db = Db::default();
-    let group: Vec<Node> = nodes_of(&db, 0..GROUP);
-    make!(&db, Group, group);
-    let members: Vec<Node> = nodes_of(&db, 0..MEMBERS);
-    read_all(&db, &members);
-    let made = save(&mut db, b"", None, &paths[0]).unwrap();
-    eprintln!("first save:     {}", written(&made));
-    assert!(
-        made.ingredients
-            .iter()
-            .any(|it| it.name == "member" && it.table > 100_000),
-        "the memos have sets of their own to write: {made:?}"
-    );
-
-    // Nothing changed, and every memo is read as a host reads them.
-    drop(db);
-    let (file, mut db) = restored(&paths[0]);
-    read_all(&db, &members);
-    let again = save(&mut db, b"", Some(&file), &paths[1]).unwrap();
-    eprintln!("nothing changed: {}", written(&again));
-
-    // One new memo, and so one new set.
-    drop(db);
-    let (file, mut db) = restored(&paths[1]);
-    let extra = make!(&db, Node, 7);
-    member_of(&db, extra);
-    let one_new = save(&mut db, b"", Some(&file), &paths[2]).unwrap();
-    eprintln!("one new memo:   {}", written(&one_new));
-
-    // An input that nothing reads is changed, so there is a new revision and no memo's value changes: each memo that is read
-    // is verified in it, and says what it said.
-    drop(db);
-    let (file, mut db) = restored(&paths[2]);
-    let unrelated = make!(&db, Node, 0);
-    unrelated.set_value(&mut db).to(5);
-    read_all(&db, &members);
-    let verified = save(&mut db, b"", Some(&file), &paths[3]).unwrap();
-    eprintln!(
-        "a new revision, nothing a memo reads changed: {}",
-        written(&verified)
-    );
-
-    assert!(amount_written(&again) < 100_000, "{}", written(&again));
-    assert!(amount_written(&one_new) < 100_000, "{}", written(&one_new));
-    assert!(
-        amount_written(&verified) < 100_000,
-        "{}",
-        written(&verified)
-    );
-    std::fs::remove_dir_all(directory).ok();
+    const TEST: &str =
+        "the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_revision";
+    // The first process saves; each of the next three restores the last file, does one thing, and saves onto it.
+    process::across_restarts::<(PathBuf, Vec<u64>)>(TEST, 4, |stage, carried| {
+        let path = |directory: &Path, n: usize| directory.join(format!("{n}.saved"));
+        let Some((directory, members)) = carried else {
+            let directory = std::env::temp_dir().join(format!("salsa-container-sets-{TEST}"));
+            std::fs::remove_dir_all(&directory).ok();
+            std::fs::create_dir_all(&directory).unwrap();
+            let mut db = Db::default();
+            let group: Vec<Node> = nodes_of(&db, 0..GROUP);
+            make!(&db, Group, group);
+            let members: Vec<Node> = nodes_of(&db, 0..MEMBERS);
+            read_all(&db, &members);
+            let made = save(&mut db, b"", None, &path(&directory, 1)).unwrap();
+            eprintln!("first save:     {}", written(&made));
+            assert!(
+                made.ingredients
+                    .iter()
+                    .any(|it| it.name == "member" && it.table > 100_000),
+                "the memos have sets of their own to write: {made:?}"
+            );
+            return (directory, bits(&members));
+        };
+        let (file, mut db) = restored(&path(&directory, stage));
+        let nodes = handles(&db, &members);
+        let saved = match stage {
+            1 => {
+                // Nothing changed, and every memo is read as a host reads them.
+                read_all(&db, &nodes);
+                let again = save(&mut db, b"", Some(&file), &path(&directory, 2)).unwrap();
+                eprintln!("nothing changed: {}", written(&again));
+                again
+            }
+            2 => {
+                // One new memo, and so one new set.
+                let extra = make!(&db, Node, 7);
+                member_of(&db, extra);
+                let one_new = save(&mut db, b"", Some(&file), &path(&directory, 3)).unwrap();
+                eprintln!("one new memo:   {}", written(&one_new));
+                one_new
+            }
+            _ => {
+                // An input that nothing reads is changed, so there is a new revision and no memo's value changes: each memo that is
+                // read is verified in it, and says what it said.
+                let unrelated = make!(&db, Node, 0);
+                unrelated.set_value(&mut db).to(5);
+                read_all(&db, &nodes);
+                let verified = save(&mut db, b"", Some(&file), &path(&directory, 4)).unwrap();
+                eprintln!(
+                    "a new revision, nothing a memo reads changed: {}",
+                    written(&verified)
+                );
+                std::fs::remove_dir_all(&directory).ok();
+                verified
+            }
+        };
+        assert!(amount_written(&saved) < 100_000, "{}", written(&saved));
+        (directory, members)
+    });
 }
 
 /// The events of the `salsa::save_reuse` target, as `name=value` lines.
@@ -254,135 +275,151 @@ fn saying<R>(work: impl FnOnce() -> R) -> (R, Vec<String>) {
 
 #[test]
 fn a_save_says_why_it_encodes_what_it_does() {
-    let _exclusive = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let directory =
-        std::env::temp_dir().join(format!("salsa-container-why-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let paths: Vec<_> = (1..=3)
-        .map(|n| directory.join(format!("{n}.saved")))
-        .collect();
+    const TEST: &str = "a_save_says_why_it_encodes_what_it_does";
+    // The first process saves; the next two each restore the last file, and say why they save what they do.
+    process::across_restarts::<(PathBuf, Vec<u64>)>(TEST, 3, |stage, carried| {
+        let path = |directory: &Path, n: usize| directory.join(format!("{n}.saved"));
+        let Some((directory, members)) = carried else {
+            let directory = std::env::temp_dir().join(format!("salsa-container-why-{TEST}"));
+            std::fs::remove_dir_all(&directory).ok();
+            std::fs::create_dir_all(&directory).unwrap();
+            let mut db = Db::default();
+            let group: Vec<Node> = nodes_of(&db, 0..GROUP);
+            make!(&db, Group, group);
+            let members: Vec<Node> = nodes_of(&db, 0..2_000);
+            read_all(&db, &members);
+            save(&mut db, b"", None, &path(&directory, 1)).unwrap();
+            return (directory, bits(&members));
+        };
+        let (file, mut db) = restored(&path(&directory, stage));
+        if stage == 1 {
+            // Nothing changed: every ingredient is copied whole, so there is nothing to say of why anything was encoded.
+            read_all(&db, &handles(&db, &members));
+            let (_, events) =
+                saying(|| save(&mut db, b"", Some(&file), &path(&directory, 2)).unwrap());
+            assert!(events.is_empty(), "{events:#?}");
+            return (directory, members);
+        }
+        // A node is made, and read through `member`: the ingredient of nodes is touched by the line that makes an input, and the
+        // memos are encoded, which says whether the table of sets and each memo are as they were.
+        let extra = make!(&db, Node, 7);
+        member_of(&db, extra);
+        let (_, events) = saying(|| save(&mut db, b"", Some(&file), &path(&directory, 3)).unwrap());
+        let whole = events
+            .iter()
+            .find(|e| e.contains("untouched"))
+            .unwrap_or_else(|| panic!("{events:#?}"));
+        assert!(
+            whole.contains("ingredient=\"Node\"") && whole.contains("untouched=false"),
+            "{events:#?}"
+        );
+        assert!(whole.contains("src/input.rs"), "it says where: {events:#?}");
+        let memos = events
+            .iter()
+            .find(|e| e.contains("ingredient=\"member\"") && e.contains("table="))
+            .unwrap_or_else(|| panic!("{events:#?}"));
+        assert!(memos.contains("kept=2000"), "{events:#?}");
+        // The one new set is added to the table of the last file, which is taken as it is.
+        assert!(
+            memos.contains("table=\"taken\"") && memos.contains("sets_added=1"),
+            "{events:#?}"
+        );
+        std::fs::remove_dir_all(&directory).ok();
+        (directory, members)
+    });
+}
 
-    let mut db = Db::default();
-    let group: Vec<Node> = nodes_of(&db, 0..GROUP);
-    make!(&db, Group, group);
-    let members: Vec<Node> = nodes_of(&db, 0..2_000);
-    read_all(&db, &members);
-    save(&mut db, b"", None, &paths[0]).unwrap();
-
-    // Nothing changed: every ingredient is copied whole, so there is nothing to say of why anything was encoded.
-    drop(db);
-    let (file, mut db) = restored(&paths[0]);
-    read_all(&db, &members);
-    let (_, events) = saying(|| save(&mut db, b"", Some(&file), &paths[1]).unwrap());
-    assert!(events.is_empty(), "{events:#?}");
-
-    // A node is made, and read through `member`: the ingredient of nodes is touched by the line that makes an input, and the
-    // memos are encoded, which says whether the table of sets and each memo are as they were.
-    drop(db);
-    let (file, mut db) = restored(&paths[1]);
-    let extra = make!(&db, Node, 7);
-    member_of(&db, extra);
-    let (_, events) = saying(|| save(&mut db, b"", Some(&file), &paths[2]).unwrap());
-    let whole = events
-        .iter()
-        .find(|e| e.contains("untouched"))
-        .unwrap_or_else(|| panic!("{events:#?}"));
-    assert!(
-        whole.contains("ingredient=\"Node\"") && whole.contains("untouched=false"),
-        "{events:#?}"
-    );
-    assert!(whole.contains("src/input.rs"), "it says where: {events:#?}");
-    let memos = events
-        .iter()
-        .find(|e| e.contains("ingredient=\"member\"") && e.contains("table="))
-        .unwrap_or_else(|| panic!("{events:#?}"));
-    assert!(memos.contains("kept=2000"), "{events:#?}");
-    // The one new set is added to the table of the last file, which is taken as it is.
-    assert!(
-        memos.contains("table=\"taken\"") && memos.contains("sets_added=1"),
-        "{events:#?}"
-    );
-    std::fs::remove_dir_all(directory).ok();
+/// What a member answers: the group's total, its own value, and one.
+fn answer(own: usize) -> usize {
+    (0..GROUP).sum::<usize>() + own + 1
 }
 
 #[test]
 fn a_table_that_sets_were_added_to_restores_what_was_saved_over_generations() {
-    let _exclusive = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let directory =
-        std::env::temp_dir().join(format!("salsa-container-pieces-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let group_total: usize = (0..GROUP).sum();
-    let answer = |own: usize| group_total + own + 1;
-
-    let mut db = Db::default();
-    let group: Vec<Node> = nodes_of(&db, 0..GROUP);
-    make!(&db, Group, group);
-    let mut nodes: Vec<(Node, usize)> = nodes_of(&db, 0..3_000).into_iter().zip(0..).collect();
-    for &(node, own) in &nodes {
-        assert_eq!(member_of(&db, node), answer(own));
-    }
-    let mut path = directory.join("0.saved");
-    save(&mut db, b"", None, &path).unwrap();
-
-    // Each generation restores the last file, adds nodes (so memos with sets of their own, which are added to the table as a
-    // piece), saves, and the next generation reads everything that was saved, and nothing runs again.
-    drop(db);
-    for generation in 1..=4usize {
-        let (file, mut db) = restored(&path);
-        let ran = RAN.load(Ordering::Relaxed);
-        for &(node, own) in &nodes {
-            assert_eq!(member_of(&db, node), answer(own), "generation {generation}");
-        }
-        // Nodes made in an order a restored database makes them in: `Node::new` hands out ids after the ones restored.
-        for n in 0..50 {
-            let own = 10_000 * generation + n;
-            let node = make!(&db, Node, own);
-            assert_eq!(member_of(&db, node), answer(own));
-            nodes.push((node, own));
-        }
-        assert_eq!(
-            RAN.load(Ordering::Relaxed) - ran,
-            50,
-            "only the new memos ran in generation {generation}"
-        );
-        path = directory.join(format!("{generation}.saved"));
-        let stats = save(&mut db, b"", Some(&file), &path).unwrap();
-        let made = stats
-            .ingredients
-            .iter()
-            .find(|it| it.name == "member")
-            .unwrap();
-        assert!(
-            (made.bytes - made.reused) * 10 < made.bytes,
-            "generation {generation} wrote {} of the {} bytes of `member` ({} of them its table)",
-            made.bytes - made.reused,
-            made.bytes,
-            made.table
-        );
-    }
-    // The last file has the table and four pieces added to it: all of it is read back.
-    let (_, db) = restored(&path);
-    let ran = RAN.load(Ordering::Relaxed);
-    for &(node, own) in &nodes {
-        assert_eq!(member_of(&db, node), answer(own));
-    }
-    assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
-    std::fs::remove_dir_all(directory).ok();
+    const TEST: &str = "a_table_that_sets_were_added_to_restores_what_was_saved_over_generations";
+    // The first process saves. Each of four restores the last file, adds nodes (so memos with sets of their own, which are added to the
+    // table as a piece), saves, and the next reads everything that was saved, and nothing runs again. The last reads the last file.
+    process::across_restarts::<(PathBuf, Vec<(u64, usize)>, PathBuf)>(
+        TEST,
+        6,
+        |generation, carried| {
+            let Some((directory, numbers, path)) = carried else {
+                let directory = std::env::temp_dir().join(format!("salsa-container-pieces-{TEST}"));
+                std::fs::remove_dir_all(&directory).ok();
+                std::fs::create_dir_all(&directory).unwrap();
+                let mut db = Db::default();
+                let group: Vec<Node> = nodes_of(&db, 0..GROUP);
+                make!(&db, Group, group);
+                let nodes: Vec<(Node, usize)> =
+                    nodes_of(&db, 0..3_000).into_iter().zip(0..).collect();
+                for &(node, own) in &nodes {
+                    assert_eq!(member_of(&db, node), answer(own));
+                }
+                let path = directory.join("0.saved");
+                save(&mut db, b"", None, &path).unwrap();
+                let numbers = bits(&nodes.iter().map(|&(node, _)| node).collect::<Vec<_>>())
+                    .into_iter()
+                    .zip(nodes.iter().map(|&(_, own)| own))
+                    .collect();
+                return (directory, numbers, path);
+            };
+            let (file, mut db) = restored(&path);
+            let mut nodes: Vec<(Node, usize)> = handles(
+                &db,
+                &numbers.iter().map(|&(bits, _)| bits).collect::<Vec<_>>(),
+            )
+            .into_iter()
+            .zip(numbers.iter().map(|&(_, own)| own))
+            .collect();
+            let ran = RAN.load(Ordering::Relaxed);
+            for &(node, own) in &nodes {
+                assert_eq!(member_of(&db, node), answer(own), "generation {generation}");
+            }
+            if generation == 5 {
+                // The last file has the table and four pieces added to it: all of it is read back.
+                assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
+                std::fs::remove_dir_all(&directory).ok();
+                return (directory, numbers, path);
+            }
+            // Nodes made in an order a restored database makes them in: `Node::new` hands out ids after the ones restored.
+            for n in 0..50 {
+                let own = 10_000 * generation + n;
+                let node = make!(&db, Node, own);
+                assert_eq!(member_of(&db, node), answer(own));
+                nodes.push((node, own));
+            }
+            assert_eq!(
+                RAN.load(Ordering::Relaxed) - ran,
+                50,
+                "only the new memos ran in generation {generation}"
+            );
+            let path = directory.join(format!("{generation}.saved"));
+            let stats = save(&mut db, b"", Some(&file), &path).unwrap();
+            let made = stats
+                .ingredients
+                .iter()
+                .find(|it| it.name == "member")
+                .unwrap();
+            assert!(
+                (made.bytes - made.reused) * 10 < made.bytes,
+                "generation {generation} wrote {} of the {} bytes of `member` ({} of them its table)",
+                made.bytes - made.reused,
+                made.bytes,
+                made.table
+            );
+            let numbers = bits(&nodes.iter().map(|&(node, _)| node).collect::<Vec<_>>())
+                .into_iter()
+                .zip(nodes.iter().map(|&(_, own)| own))
+                .collect();
+            (directory, numbers, path)
+        },
+    );
 }
 
 /// A database that is restored, changed in a way that no memo reads, and saved again with no memo read: `high` says whether what
 /// the memos read is of a durability that the change is not (as a library's files are, and a user's file is changed).
-fn unread_memos_are_not_written_again(high: bool) {
-    let _exclusive = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let directory =
-        std::env::temp_dir().join(format!("salsa-container-unread-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let paths: Vec<_> = (1..=2)
-        .map(|n| directory.join(format!("{n}.saved")))
-        .collect();
-
-    let mut db = Db::default();
-    let make = |db: &Db, n: usize| {
+fn unread_memos_are_not_written_again(test: &str, high: bool) {
+    let make = move |db: &Db, n: usize| {
         let durability = if high {
             salsa::Durability::HIGH
         } else {
@@ -397,138 +434,173 @@ fn unread_memos_are_not_written_again(high: bool) {
                         .key(),
                 )
                 .to_db(db)
-                .unwrap()
         })
         .unwrap()
     };
-    let group: Vec<Node> = (0..GROUP).map(|n| make(&db, n)).collect();
-    salsa::with_session(&db, |session| {
-        Group::builder(group)
-            .durability(if high {
-                salsa::Durability::HIGH
-            } else {
-                salsa::Durability::LOW
+    // Three processes: one saves; one restores that, changes what no memo reads, and saves again; one reads what that saved.
+    process::across_restarts::<(PathBuf, Vec<u64>, u64)>(test, 3, |stage, carried| match stage {
+        0 => {
+            let directory = std::env::temp_dir().join(format!("salsa-container-unread-{test}"));
+            std::fs::remove_dir_all(&directory).ok();
+            std::fs::create_dir_all(&directory).unwrap();
+            let mut db = Db::default();
+            let group: Vec<Node> = (0..GROUP).map(|n| make(&db, n)).collect();
+            salsa::with_session(&db, |session| {
+                Group::builder(group)
+                    .durability(if high {
+                        salsa::Durability::HIGH
+                    } else {
+                        salsa::Durability::LOW
+                    })
+                    .new_in(session);
             })
-            .new_in(session);
-    })
-    .unwrap();
-    let members: Vec<Node> = (0..MEMBERS).map(|n| make(&db, n)).collect();
-    let unrelated = make!(&db, Node, 0);
-    read_all(&db, &members);
-    save(&mut db, b"", None, &paths[0]).unwrap();
+            .unwrap();
+            let members: Vec<Node> = (0..MEMBERS).map(|n| make(&db, n)).collect();
+            let unrelated = make!(&db, Node, 0);
+            read_all(&db, &members);
+            save(&mut db, b"", None, &directory.join("1.saved")).unwrap();
+            (directory, bits(&members), bits(&[unrelated])[0])
+        }
+        1 => {
+            // A new revision, in which nothing is read: a host that restored a database and changed one thing it does not read
+            // through the memos, and saved again.
+            let (directory, members, unrelated) = carried.unwrap();
+            let (file, mut db) = restored(&directory.join("1.saved"));
+            handles(&db, &[unrelated])[0].set_value(&mut db).to(5);
+            let stats = save(&mut db, b"", Some(&file), &directory.join("2.saved")).unwrap();
+            assert!(
+                amount_written(&stats) < 100_000,
+                "memos nothing changed under were written again: {}",
+                written(&stats)
+            );
 
-    // A new revision, in which nothing is read: a host that restored a database and changed one thing it does not read
-    // through the memos, and saved again.
-    drop(db);
-    let (file, mut db) = restored(&paths[0]);
-    unrelated.set_value(&mut db).to(5);
-    let stats = save(&mut db, b"", Some(&file), &paths[1]).unwrap();
-    assert!(
-        amount_written(&stats) < 100_000,
-        "memos nothing changed under were written again: {}",
-        written(&stats)
-    );
-
-    // Nor were they looked at one by one to find that: the ingredient is taken from the last file whole.
-    let saved = stats
-        .ingredients
-        .iter()
-        .find(|it| it.name == "member")
-        .unwrap();
-    assert!(
-        saved.copied,
-        "the memos nothing changed under were walked, not copied whole: {saved:?}"
-    );
-
-    // And what was saved is as good: nothing runs when it is read.
-    drop(db);
-    let (_, db) = restored(&paths[1]);
-    let ran = RAN.load(Ordering::Relaxed);
-    for (n, &node) in members.iter().enumerate() {
-        assert_eq!(member_of(&db, node), (0..GROUP).sum::<usize>() + n + 1);
-    }
-    assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
-    std::fs::remove_dir_all(directory).ok();
+            // Nor were they looked at one by one to find that: the ingredient is taken from the last file whole.
+            let saved = stats
+                .ingredients
+                .iter()
+                .find(|it| it.name == "member")
+                .unwrap();
+            assert!(
+                saved.copied,
+                "the memos nothing changed under were walked, not copied whole: {saved:?}"
+            );
+            (directory, members, unrelated)
+        }
+        _ => {
+            // And what was saved is as good: nothing runs when it is read.
+            let (directory, members, unrelated) = carried.unwrap();
+            let (_, db) = restored(&directory.join("2.saved"));
+            let ran = RAN.load(Ordering::Relaxed);
+            for (n, &node) in handles(&db, &members).iter().enumerate() {
+                assert_eq!(member_of(&db, node), (0..GROUP).sum::<usize>() + n + 1);
+            }
+            assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
+            std::fs::remove_dir_all(&directory).ok();
+            (directory, members, unrelated)
+        }
+    });
 }
 
 #[test]
 fn memos_that_are_not_read_in_a_new_revision_are_not_written_again() {
-    unread_memos_are_not_written_again(false);
+    unread_memos_are_not_written_again(
+        "memos_that_are_not_read_in_a_new_revision_are_not_written_again",
+        false,
+    );
 }
 
 #[test]
 fn memos_of_a_high_durability_that_are_not_read_in_a_new_revision_are_not_written_again() {
-    unread_memos_are_not_written_again(true);
+    unread_memos_are_not_written_again(
+        "memos_of_a_high_durability_that_are_not_read_in_a_new_revision_are_not_written_again",
+        true,
+    );
 }
 
 #[test]
 fn certifying_memos_looks_at_each_edge_of_the_sets_once_and_not_once_for_each_set() {
-    let _exclusive = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let directory =
-        std::env::temp_dir().join(format!("salsa-container-certify-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("1.saved");
+    const TEST: &str =
+        "certifying_memos_looks_at_each_edge_of_the_sets_once_and_not_once_for_each_set";
+    process::across_restart(
+        TEST,
+        || {
+            let directory = std::env::temp_dir().join(format!("salsa-container-certify-{TEST}"));
+            std::fs::create_dir_all(&directory).unwrap();
+            let path = directory.join("1.saved");
 
-    let mut db = Db::default();
-    let group: Vec<Node> = nodes_of(&db, 0..GROUP);
-    make!(&db, Group, group);
-    let members: Vec<Node> = nodes_of(&db, 0..MEMBERS);
-    let unrelated = make!(&db, Node, 0);
-    read_all(&db, &members);
-    save(&mut db, b"", None, &path).unwrap();
+            let mut db = Db::default();
+            let group: Vec<Node> = nodes_of(&db, 0..GROUP);
+            make!(&db, Group, group);
+            let members: Vec<Node> = nodes_of(&db, 0..MEMBERS);
+            let unrelated = make!(&db, Node, 0);
+            read_all(&db, &members);
+            save(&mut db, b"", None, &path).unwrap();
 
-    // A new revision, and nothing read: each memo has a set of its own that is the whole group and a node, and none of them has
-    // been shown to be current.
-    drop(db);
-    let (_, mut db) = restored(&path);
-    unrelated.set_value(&mut db).to(5);
-    let report = salsa::Database::certify_unchanged_memos(&mut db);
-    assert_eq!(report.certified as usize, MEMBERS, "{report:?}");
-    // Each node of the group is looked at once, as is each node of its own, and not once for each set that has it.
-    let distinct = (GROUP + MEMBERS) as u64;
-    eprintln!(
-        "certify: {} edges looked at, {} microseconds, for {distinct} that there are",
-        report.edges, report.micros
+            // A new revision, and nothing read: each memo has a set of its own that is the whole group and a node, and none of them has
+            // been shown to be current.
+            (directory, path, bits(&[unrelated])[0])
+        },
+        |(directory, path, unrelated)| {
+            let (_, mut db) = restored(&path);
+            let unrelated = handles(&db, &[unrelated])[0];
+            unrelated.set_value(&mut db).to(5);
+            let report = salsa::Database::certify_unchanged_memos(&mut db);
+            assert_eq!(report.certified as usize, MEMBERS, "{report:?}");
+            // Each node of the group is looked at once, as is each node of its own, and not once for each set that has it.
+            let distinct = (GROUP + MEMBERS) as u64;
+            eprintln!(
+                "certify: {} edges looked at, {} microseconds, for {distinct} that there are",
+                report.edges, report.micros
+            );
+            assert!(
+                report.edges < 20 * distinct,
+                "{} edges were looked at for {distinct} that there are ({:?})",
+                report.edges,
+                report.micros
+            );
+            std::fs::remove_dir_all(directory).ok();
+        },
     );
-    assert!(
-        report.edges < 20 * distinct,
-        "{} edges were looked at for {distinct} that there are ({:?})",
-        report.edges,
-        report.micros
-    );
-    std::fs::remove_dir_all(directory).ok();
 }
 
 #[test]
 fn a_save_after_an_edit_says_where_its_time_went() {
-    let _exclusive = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let directory =
-        std::env::temp_dir().join(format!("salsa-container-phases-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let paths: Vec<_> = (1..=2)
-        .map(|n| directory.join(format!("{n}.saved")))
-        .collect();
+    const TEST: &str = "a_save_after_an_edit_says_where_its_time_went";
+    process::across_restart(
+        TEST,
+        || {
+            let directory = std::env::temp_dir().join(format!("salsa-container-phases-{TEST}"));
+            std::fs::create_dir_all(&directory).unwrap();
+            let paths: Vec<_> = (1..=2)
+                .map(|n| directory.join(format!("{n}.saved")))
+                .collect();
 
-    let mut db = Db::default();
-    let group: Vec<Node> = nodes_of(&db, 0..GROUP);
-    make!(&db, Group, group);
-    let members: Vec<Node> = nodes_of(&db, 0..MEMBERS);
-    read_all(&db, &members);
-    save(&mut db, b"", None, &paths[0]).unwrap();
+            let mut db = Db::default();
+            let group: Vec<Node> = nodes_of(&db, 0..GROUP);
+            make!(&db, Group, group);
+            let members: Vec<Node> = nodes_of(&db, 0..MEMBERS);
+            read_all(&db, &members);
+            save(&mut db, b"", None, &paths[0]).unwrap();
 
-    // One node a memo reads of its own is changed, and everything is read as a host does.
-    drop(db);
-    let (file, mut db) = restored(&paths[0]);
-    members[17].set_value(&mut db).to(5);
-    read_all(&db, &members);
-    let stats = save(&mut db, b"", Some(&file), &paths[1]).unwrap();
-    let p = &stats.phases;
-    eprintln!("save phases (microseconds): {p:?}");
-    let parts = p.certify + p.before_first + p.ingredients + p.between + p.after_last + p.finish;
-    assert!(
-        parts <= p.total && p.total - parts <= p.total / 10 + 2_000,
-        "the parts of the save do not make up its time: {p:?}"
+            // One node a memo reads of its own is changed, and everything is read as a host does.
+            (directory, paths, bits(&members))
+        },
+        |(directory, paths, members)| {
+            let (file, mut db) = restored(&paths[0]);
+            let members = handles(&db, &members);
+            members[17].set_value(&mut db).to(5);
+            read_all(&db, &members);
+            let stats = save(&mut db, b"", Some(&file), &paths[1]).unwrap();
+            let p = &stats.phases;
+            eprintln!("save phases (microseconds): {p:?}");
+            let parts =
+                p.certify + p.before_first + p.ingredients + p.between + p.after_last + p.finish;
+            assert!(
+                parts <= p.total && p.total - parts <= p.total / 10 + 2_000,
+                "the parts of the save do not make up its time: {p:?}"
+            );
+            assert!(written(&stats).contains("written"));
+            std::fs::remove_dir_all(directory).ok();
+        },
     );
-    assert!(written(&stats).contains("written"));
-    std::fs::remove_dir_all(directory).ok();
 }

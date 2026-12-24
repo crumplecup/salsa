@@ -145,7 +145,6 @@ impl<S: Detachable> Branded<'_, '_, S> {
 /// database does not take it because it does not type-check; one that finds the slot gone does not take it either.
 pub struct Detached<D: SalsaStructInDb, Db> {
     id: Id<D::Shape>,
-    epoch: crate::database::Epoch,
     _of: PhantomData<fn() -> (D, Db)>,
 }
 
@@ -183,7 +182,6 @@ impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db> serde::Deserialize<'
         };
         Ok(Self {
             id: Id::of_restored(id, evidence),
-            epoch: evidence.epoch(),
             _of: PhantomData,
         })
     }
@@ -191,7 +189,7 @@ impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db> serde::Deserialize<'
 
 impl<D: SalsaStructInDb, Db> PartialEq for Detached<D, Db> {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && self.epoch == other.epoch
+        self.id == other.id
     }
 }
 
@@ -200,7 +198,6 @@ impl<D: SalsaStructInDb, Db> Eq for Detached<D, Db> {}
 impl<D: SalsaStructInDb, Db> std::hash::Hash for Detached<D, Db> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.id.hash(state);
-        self.epoch.hash(state);
     }
 }
 
@@ -222,17 +219,8 @@ impl<D: Detachable, Is> Detached<D, Is> {
     /// body, for one). The database is the one the handle is of, which its type says, so nothing is
     /// looked at; what is at the slot is looked at when it is read, as for any key.
     #[inline]
-    pub fn to_db<'db, Db: Database + crate::Identity<Is = Is>>(
-        self,
-        db: &'db Db,
-    ) -> Result<D::At<'db>, AttachError> {
-        if self.epoch != db.zalsa().epoch() {
-            return Err(AttachError::OfAnotherStorage);
-        }
-        Ok(<D::At<'db> as crate::id::FromTagIn>::from_tag(
-            self.id,
-            db.zalsa(),
-        ))
+    pub fn to_db<'db, Db: Database + crate::Identity<Is = Is>>(self, db: &'db Db) -> D::At<'db> {
+        <D::At<'db> as crate::id::FromTagIn>::from_tag(self.id, db.zalsa())
     }
 }
 
@@ -685,8 +673,6 @@ pub enum AttachError {
     Deleted,
     /// The slot of the struct was reused for another struct.
     Replaced,
-    /// The handle was kept from a storage that is not this one: an earlier storage of the same type of database, which is gone.
-    OfAnotherStorage,
 }
 
 impl std::fmt::Display for AttachError {
@@ -694,9 +680,6 @@ impl std::fmt::Display for AttachError {
         f.write_str(match self {
             Self::Deleted => "a detached handle names a struct that was deleted",
             Self::Replaced => "a detached handle names a slot that was reused for another struct",
-            Self::OfAnotherStorage => {
-                "a detached handle was kept from another storage than this one"
-            }
         })
     }
 }
@@ -720,9 +703,6 @@ fn adopt_to<'s, 'b, S: crate::salsa_struct::InDb<Db> + AsId, Db: Database>(
     zalsa: &'s Zalsa<Db>,
     key: S,
 ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
-    if key.epoch().is_some_and(|epoch| epoch != zalsa.epoch()) {
-        return Err(UnknownStruct);
-    }
     adopt_id_to(zalsa, key.as_id())
 }
 
@@ -746,9 +726,6 @@ fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database
     zalsa: &'s Zalsa<Db>,
     detached: Detached<S::Static, <Db as crate::Identity>::Is>,
 ) -> Result<Branded<'s, 'b, S>, AttachError> {
-    if detached.epoch != zalsa.epoch() {
-        return Err(AttachError::OfAnotherStorage);
-    }
     let guard = S::open(zalsa, detached.id)?;
     Ok(Branded {
         id: detached.id,
@@ -810,7 +787,6 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     ) -> Detached<S::Static, <Db as crate::Identity>::Is> {
         Detached {
             id: key.id,
-            epoch: self.zalsa.epoch(),
             _of: PhantomData,
         }
     }
@@ -1155,7 +1131,6 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     ) -> Detached<S::Static, <Db as crate::Identity>::Is> {
         Detached {
             id: key.id,
-            epoch: self.zalsa.epoch(),
             _of: PhantomData,
         }
     }

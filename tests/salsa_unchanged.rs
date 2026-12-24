@@ -5,6 +5,9 @@
 //! until something is inserted, replaced, dropped, made, written or freed in it. The claim is checked
 //! the plain way: every ingredient that says it is unchanged encodes to the bytes the state had.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -113,15 +116,15 @@ fn source(db: &Db) -> Source {
         session
             .detach(Source::get_in(session).unwrap().key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Saved {
     header: Vec<u8>,
     /// Each ingredient: its index, name, whether it said it was unchanged, and its bytes.
-    segments: Vec<(u32, &'static str, bool, Vec<u8>)>,
+    segments: Vec<(u32, String, bool, Vec<u8>)>,
 }
 
 fn save(db: &mut Db) -> Saved {
@@ -163,7 +166,11 @@ fn unchanged(saved: &Saved, name: &str) -> bool {
         .unwrap_or_else(|| {
             panic!(
                 "no {name} among {:?}",
-                saved.segments.iter().map(|s| s.1).collect::<Vec<_>>()
+                saved
+                    .segments
+                    .iter()
+                    .map(|s| s.1.as_str())
+                    .collect::<Vec<_>>()
             )
         })
         .2
@@ -189,63 +196,85 @@ fn assert_unchanged_means_same_bytes(first: &Saved, second: &Saved) {
 
 #[test]
 fn a_restored_database_that_changed_nothing_says_every_ingredient_is_unchanged() {
-    let mut db = populated();
-    let first = save(&mut db);
+    const TEST: &str =
+        "a_restored_database_that_changed_nothing_says_every_ingredient_is_unchanged";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = populated();
 
-    drop(db);
-    let mut restored = restore(&first);
-    let second = save(&mut restored);
-    assert!(
-        second.segments.iter().all(|(_, _, said, _)| *said),
-        "nothing was done: {:?}",
-        second
-            .segments
-            .iter()
-            .map(|s| (s.1, s.2))
-            .collect::<Vec<_>>()
+            save(&mut db)
+        },
+        |first| {
+            let mut restored = restore(&first);
+            let second = save(&mut restored);
+            assert!(
+                second.segments.iter().all(|(_, _, said, _)| *said),
+                "nothing was done: {:?}",
+                second
+                    .segments
+                    .iter()
+                    .map(|s| (s.1.as_str(), s.2))
+                    .collect::<Vec<_>>()
+            );
+            assert_unchanged_means_same_bytes(&first, &second);
+        },
     );
-    assert_unchanged_means_same_bytes(&first, &second);
 }
 
 #[test]
 fn a_write_changes_the_ingredients_it_reaches_and_no_others() {
-    let mut db = populated();
-    let first = save(&mut db);
+    const TEST: &str = "a_write_changes_the_ingredients_it_reaches_and_no_others";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = populated();
 
-    drop(db);
-    let mut restored = restore(&first);
-    source(&restored).set_value(&mut restored).to(2);
-    // Run the queries again: the ones that read what was written run again, and the others are as they were.
-    populate(&restored);
-    let second = save(&mut restored);
+            save(&mut db)
+        },
+        |first| {
+            let mut restored = restore(&first);
+            source(&restored).set_value(&mut restored).to(2);
+            // Run the queries again: the ones that read what was written run again, and the others are as they were.
+            populate(&restored);
+            let second = save(&mut restored);
 
-    assert!(!unchanged(&second, "Source"), "the input was written");
-    assert!(!unchanged(&second, "derived"), "its memos ran again");
-    assert!(unchanged(&second, "Other"), "an input nothing wrote");
-    assert!(
-        unchanged(&second, "independent"),
-        "memos that read only that input are as they were"
+            assert!(!unchanged(&second, "Source"), "the input was written");
+            assert!(!unchanged(&second, "derived"), "its memos ran again");
+            assert!(unchanged(&second, "Other"), "an input nothing wrote");
+            assert!(
+                unchanged(&second, "independent"),
+                "memos that read only that input are as they were"
+            );
+            assert!(unchanged(&second, "Key"), "the keys were found, not made");
+            assert_unchanged_means_same_bytes(&first, &second);
+        },
     );
-    assert!(unchanged(&second, "Key"), "the keys were found, not made");
-    assert_unchanged_means_same_bytes(&first, &second);
 }
 
 #[test]
 fn a_new_value_in_an_interner_changes_it() {
-    let mut db = populated();
-    let first = save(&mut db);
+    const TEST: &str = "a_new_value_in_an_interner_changes_it";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = populated();
 
-    drop(db);
-    let mut restored = restore(&first);
-    populate(&restored);
-    salsa::with_session(&restored, |session| {
-        Key::new_in(session, 99);
-    })
-    .unwrap();
-    let second = save(&mut restored);
-    assert!(!unchanged(&second, "Key"));
-    assert!(unchanged(&second, "Source"));
-    assert_unchanged_means_same_bytes(&first, &second);
+            save(&mut db)
+        },
+        |first| {
+            let mut restored = restore(&first);
+            populate(&restored);
+            salsa::with_session(&restored, |session| {
+                Key::new_in(session, 99);
+            })
+            .unwrap();
+            let second = save(&mut restored);
+            assert!(!unchanged(&second, "Key"));
+            assert!(unchanged(&second, "Source"));
+            assert_unchanged_means_same_bytes(&first, &second);
+        },
+    );
 }
 
 #[test]
@@ -275,7 +304,7 @@ fn a_save_after_a_save_says_unchanged_what_nothing_was_done_in_since_the_first()
 /// Collects the header and each ingredient as the bytes MessagePack writes, with what it said of itself.
 struct NamedSink<'a> {
     header: &'a mut Vec<u8>,
-    segments: &'a mut Vec<(u32, &'static str, bool, Vec<u8>)>,
+    segments: &'a mut Vec<(u32, String, bool, Vec<u8>)>,
 }
 
 impl salsa::SegmentSink for NamedSink<'_> {
@@ -292,8 +321,12 @@ impl salsa::SegmentSink for NamedSink<'_> {
     ) -> Result<(), Self::Error> {
         let mut bytes = Vec::new();
         rmp_serde::encode::write(&mut bytes, part)?;
-        self.segments
-            .push((segment.index, segment.name, segment.unchanged, bytes));
+        self.segments.push((
+            segment.index,
+            segment.name.to_string(),
+            segment.unchanged,
+            bytes,
+        ));
         Ok(())
     }
 }

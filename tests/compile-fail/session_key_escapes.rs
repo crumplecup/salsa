@@ -26,7 +26,7 @@ fn double<'db, 'b>(
 fn main() {
     let db = TestDb::default();
     let cell = salsa::with_session(&db, |session| {
-        session.detach(Cell::new_in(session, 1).key()).to_db(&db).unwrap()
+        session.detach(Cell::new_in(session, 1).key()).to_db(&db)
     })
     .unwrap();
     // A key adopted in a session cannot be kept after it.

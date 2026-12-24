@@ -51,7 +51,6 @@ fn new_cell(db: &TestDb, value: u32, label: &str) -> Cell {
         session
             .detach(Cell::new_in(session, value, label.to_string()).key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }

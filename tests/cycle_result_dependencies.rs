@@ -40,8 +40,7 @@ fn cycle_result_dependencies_are_recorded() {
         session.detach(Input::new_in(session, 123).key())
     })
     .unwrap()
-    .to_db(&db)
-    .unwrap();
+    .to_db(&db);
     let run = |db: &TestDb| {
         salsa::with_session(db, |session| {
             has_cycle::in_session(session, session.adopt(input).unwrap())

@@ -5,6 +5,9 @@
 //! A memo that nothing asked about after its input was written is saved as it is held. The state after it must not call it current: whatever way the stamps are written, the memo
 //! has to be compared with when the input was really written. This is what a change of the saved format is held to.
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
@@ -76,10 +79,13 @@ struct Db {
 
 impl Database for Db {}
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Saved {
     header: Vec<u8>,
     segments: Vec<(u32, Vec<u8>)>,
     /// The ingredients the save said hold what the state they were restored from holds: a caller keeps their bytes and does not take these.
+    /// Only the process that saved has them.
+    #[serde(skip)]
     unchanged: Vec<&'static str>,
 }
 
@@ -129,7 +135,6 @@ fn edited(db: &Db) -> Edited {
         session
             .detach(Edited::get_in(session).unwrap().key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
@@ -137,54 +142,63 @@ fn edited(db: &Db) -> Edited {
 #[test]
 fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_after_and_the_others_run_nothing()
  {
-    let mut db = Db::default();
-    make!(&db, Edited, 1);
-    make!(&db, Untouched, 1);
-    assert_eq!(
-        (ask!(&db, of_the_edited), ask!(&db, of_the_untouched)),
-        (10, 10)
-    );
-    let first = save(&mut db);
-
-    // The process after writes one input and asks nothing before it saves.
-    drop(db);
-    let mut second = restore(&first);
-    edited(&second).set_value(&mut second).to(2);
-    let runs = RUNS.load(Ordering::Relaxed);
-    let after_the_write = save(&mut second);
-    assert_eq!(RUNS.load(Ordering::Relaxed), runs, "the save ran a query");
-    // The bytes the first state has of the memo say it is current, which it is not: they are not to be kept.
-    assert!(
-        !after_the_write.unchanged.contains(&"of_the_edited"),
-        "{:?}",
-        after_the_write.unchanged
-    );
-    assert!(
-        after_the_write.unchanged.contains(&"of_the_untouched"),
-        "not vacuous: what nothing wrote is kept: {:?}",
-        after_the_write.unchanged
-    );
-
-    // And the one after that asks nothing either, and saves what it holds.
-    drop(second);
-    let mut third = restore(&after_the_write);
-    let passed_on = save(&mut third);
-
-    drop(third);
-    let fourth = restore(&passed_on);
-    let runs = RUNS.load(Ordering::Relaxed);
-    assert_eq!(ask!(&fourth, of_the_untouched), 10);
-    assert_eq!(
-        RUNS.load(Ordering::Relaxed),
-        runs,
-        "the memo of the input nothing wrote ran again"
-    );
-    assert_eq!(
-        ask!(&fourth, of_the_edited),
-        20,
-        "the memo of the written input was called current"
-    );
-    assert_eq!(RUNS.load(Ordering::Relaxed), runs + 1);
+    const TEST: &str = "a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_after_and_the_others_run_nothing";
+    // Four processes, each of which restores what the one before saved.
+    process::across_restarts::<Saved>(TEST, 4, |stage, carried| match stage {
+        0 => {
+            let mut db = Db::default();
+            make!(&db, Edited, 1);
+            make!(&db, Untouched, 1);
+            assert_eq!(
+                (ask!(&db, of_the_edited), ask!(&db, of_the_untouched)),
+                (10, 10)
+            );
+            save(&mut db)
+        }
+        1 => {
+            // This process writes one input and asks nothing before it saves.
+            let mut second = restore(&carried.unwrap());
+            edited(&second).set_value(&mut second).to(2);
+            let runs = RUNS.load(Ordering::Relaxed);
+            let after_the_write = save(&mut second);
+            assert_eq!(RUNS.load(Ordering::Relaxed), runs, "the save ran a query");
+            // The bytes the first state has of the memo say it is current, which it is not: they are not to be kept.
+            assert!(
+                !after_the_write.unchanged.contains(&"of_the_edited"),
+                "{:?}",
+                after_the_write.unchanged
+            );
+            assert!(
+                after_the_write.unchanged.contains(&"of_the_untouched"),
+                "not vacuous: what nothing wrote is kept: {:?}",
+                after_the_write.unchanged
+            );
+            after_the_write
+        }
+        2 => {
+            // And the one after that asks nothing either, and saves what it holds.
+            let mut third = restore(&carried.unwrap());
+            save(&mut third)
+        }
+        _ => {
+            let passed_on = carried.unwrap();
+            let fourth = restore(&passed_on);
+            let runs = RUNS.load(Ordering::Relaxed);
+            assert_eq!(ask!(&fourth, of_the_untouched), 10);
+            assert_eq!(
+                RUNS.load(Ordering::Relaxed),
+                runs,
+                "the memo of the input nothing wrote ran again"
+            );
+            assert_eq!(
+                ask!(&fourth, of_the_edited),
+                20,
+                "the memo of the written input was called current"
+            );
+            assert_eq!(RUNS.load(Ordering::Relaxed), runs + 1);
+            passed_on
+        }
+    });
 }
 
 /// A struct a query makes, with a field that says what the setting says.
@@ -236,30 +250,39 @@ fn says_of_made(db: &Db) -> usize {
 /// holds the flip's field: the process after is not to read it as the ordinary state's.
 #[test]
 fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_save() {
-    let mut db = Db::default();
-    make!(&db, Edited, 1);
-    make!(&db, Untouched, 1);
-    assert_eq!(ask!(&db, what_it_says), 1);
-    salsa::Database::record_memo_layer(&mut db);
-    edited(&db).set_value(&mut db).to(2);
-    assert_eq!(
-        ask!(&db, what_it_says),
-        2,
-        "not vacuous: the flip makes the struct again"
-    );
-    edited(&db).set_value(&mut db).to(1);
-    let layer = salsa::Database::end_memo_layer(&mut db);
-    assert!(
-        format!("{layer:?}").contains("made_out_of_date: 1"),
-        "not vacuous: the maker is left to be run again: {layer:?}"
-    );
-    let saved = save(&mut db);
-    drop(db);
-    let restored = restore(&saved);
-    assert_eq!(
-        ask!(&restored, what_it_says),
-        1,
-        "the process after reads the flip's field"
+    const TEST: &str =
+        "a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_save";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = Db::default();
+            make!(&db, Edited, 1);
+            make!(&db, Untouched, 1);
+            assert_eq!(ask!(&db, what_it_says), 1);
+            salsa::Database::record_memo_layer(&mut db);
+            edited(&db).set_value(&mut db).to(2);
+            assert_eq!(
+                ask!(&db, what_it_says),
+                2,
+                "not vacuous: the flip makes the struct again"
+            );
+            edited(&db).set_value(&mut db).to(1);
+            let layer = salsa::Database::end_memo_layer(&mut db);
+            assert!(
+                format!("{layer:?}").contains("made_out_of_date: 1"),
+                "not vacuous: the maker is left to be run again: {layer:?}"
+            );
+
+            save(&mut db)
+        },
+        |saved| {
+            let restored = restore(&saved);
+            assert_eq!(
+                ask!(&restored, what_it_says),
+                1,
+                "the process after reads the flip's field"
+            );
+        },
     );
 }
 
@@ -267,51 +290,61 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
 /// nothing that is not what it was, in this process or the one after.
 #[test]
 fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
-    let mut db = Db::default();
-    salsa::PersistenceExt::keep_fields_over_layers::<Made<'static>, (usize, usize)>(&mut db);
-    make!(&db, Edited, 1);
-    make!(&db, Untouched, 1);
-    assert_eq!(ask!(&db, what_it_says), 1);
-    salsa::Database::record_memo_layer(&mut db);
-    edited(&db).set_value(&mut db).to(2);
-    assert_eq!(
-        ask!(&db, what_it_says),
-        2,
-        "not vacuous: the flip makes the struct again"
-    );
-    edited(&db).set_value(&mut db).to(1);
-    let layer = salsa::Database::end_memo_layer(&mut db);
-    assert!(
-        format!("{layer:?}").contains("made_out_of_date: 0"),
-        "the maker is put back with the fields: {layer:?}"
-    );
-    let reads = READS.load(Ordering::Relaxed);
-    assert_eq!(ask!(&db, what_it_says), 1);
-    assert_eq!(
-        READS.load(Ordering::Relaxed),
-        reads,
-        "the reader ran again in the process of the flip"
-    );
-    // The other way: the flip swapped in again holds the flip's field, and swapped out the ordinary one.
-    edited(&db).set_value(&mut db).to(2);
-    let ordinary = salsa::Database::swap_memo_layer(&mut db, layer);
-    assert_eq!(says_of_made(&db), 2, "the flip's field is swapped in");
-    edited(&db).set_value(&mut db).to(1);
-    let _flip = salsa::Database::swap_memo_layer(&mut db, ordinary);
-    assert_eq!(ask!(&db, what_it_says), 1, "and the ordinary one back");
-    assert_eq!(
-        READS.load(Ordering::Relaxed),
-        reads,
-        "the reader ran again after the swaps"
-    );
-    let saved = save(&mut db);
-    drop(db);
-    let restored = restore(&saved);
-    assert_eq!(ask!(&restored, what_it_says), 1);
-    assert_eq!(
-        READS.load(Ordering::Relaxed),
-        reads,
-        "the reader ran again in the process after"
+    const TEST: &str = "what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = Db::default();
+            salsa::PersistenceExt::keep_fields_over_layers::<Made<'static>, (usize, usize)>(
+                &mut db,
+            );
+            make!(&db, Edited, 1);
+            make!(&db, Untouched, 1);
+            assert_eq!(ask!(&db, what_it_says), 1);
+            salsa::Database::record_memo_layer(&mut db);
+            edited(&db).set_value(&mut db).to(2);
+            assert_eq!(
+                ask!(&db, what_it_says),
+                2,
+                "not vacuous: the flip makes the struct again"
+            );
+            edited(&db).set_value(&mut db).to(1);
+            let layer = salsa::Database::end_memo_layer(&mut db);
+            assert!(
+                format!("{layer:?}").contains("made_out_of_date: 0"),
+                "the maker is put back with the fields: {layer:?}"
+            );
+            let reads = READS.load(Ordering::Relaxed);
+            assert_eq!(ask!(&db, what_it_says), 1);
+            assert_eq!(
+                READS.load(Ordering::Relaxed),
+                reads,
+                "the reader ran again in the process of the flip"
+            );
+            // The other way: the flip swapped in again holds the flip's field, and swapped out the ordinary one.
+            edited(&db).set_value(&mut db).to(2);
+            let ordinary = salsa::Database::swap_memo_layer(&mut db, layer);
+            assert_eq!(says_of_made(&db), 2, "the flip's field is swapped in");
+            edited(&db).set_value(&mut db).to(1);
+            let _flip = salsa::Database::swap_memo_layer(&mut db, ordinary);
+            assert_eq!(ask!(&db, what_it_says), 1, "and the ordinary one back");
+            assert_eq!(
+                READS.load(Ordering::Relaxed),
+                reads,
+                "the reader ran again after the swaps"
+            );
+
+            save(&mut db)
+        },
+        |saved| {
+            let restored = restore(&saved);
+            assert_eq!(ask!(&restored, what_it_says), 1);
+            assert_eq!(
+                READS.load(Ordering::Relaxed),
+                0,
+                "the reader ran in the process after"
+            );
+        },
     );
 }
 

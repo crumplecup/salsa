@@ -1,5 +1,8 @@
 #![cfg(feature = "persistence")]
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, SaveError, SaveErrorKind, Setter, Storage};
 use std::cell::Cell;
 use std::error::Error;
@@ -52,7 +55,6 @@ fn setting(db: &Db) -> Setting {
         session
             .detach(Setting::get_in(session).unwrap().key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
@@ -125,36 +127,45 @@ fn memo_codec_errors_preserve_the_source_and_requesting_caller() {
 
 #[test]
 fn retained_variant_errors_keep_the_inner_memo_error() {
-    let mut db = new_db();
-    salsa::Database::record_memo_layer(&mut db);
-    setting(&db).set_value(&mut db).to(2);
-    read_of(&db);
-    salsa::PersistenceExt::keep_variants(&db);
-    setting(&db).set_value(&mut db).to(1);
-    let _layer = salsa::Database::end_memo_layer(&mut db);
-    read_of(&db);
+    const TEST: &str = "retained_variant_errors_keep_the_inner_memo_error";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = new_db();
+            salsa::Database::record_memo_layer(&mut db);
+            setting(&db).set_value(&mut db).to(2);
+            read_of(&db);
+            salsa::PersistenceExt::keep_variants(&db);
+            setting(&db).set_value(&mut db).to(1);
+            let _layer = salsa::Database::end_memo_layer(&mut db);
+            read_of(&db);
 
-    REJECT.set(Some(2));
-    let line = line!() + 1;
-    let error = save(&mut db).unwrap_err();
-    REJECT.set(None);
-    assert_eq!(error.kind(), SaveErrorKind::Memo { query: "read" });
-    assert_eq!(error.location().line(), line);
-    assert!(error.source().unwrap().is::<rmp_serde::encode::Error>());
-    assert!(
-        format!("{:?}", eyre::Report::new(error)).contains("test memo codec refused to encode")
+            REJECT.set(Some(2));
+            let line = line!() + 1;
+            let error = save(&mut db).unwrap_err();
+            REJECT.set(None);
+            assert_eq!(error.kind(), SaveErrorKind::Memo { query: "read" });
+            assert_eq!(error.location().line(), line);
+            assert!(error.source().unwrap().is::<rmp_serde::encode::Error>());
+            assert!(
+                format!("{:?}", eyre::Report::new(error))
+                    .contains("test memo codec refused to encode")
+            );
+            // A failed variant encoding must be retriable, without changing the live result.
+
+            save(&mut db).unwrap()
+        },
+        |saved| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_slice(&saved),
+            )
+            .unwrap();
+            setting(&restored).set_value(&mut restored).to(2);
+            assert_eq!(read_of(&restored).0, 2);
+        },
     );
-    // A failed variant encoding must be retriable, without changing the live result.
-    let saved = save(&mut db).unwrap();
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut serde_json::Deserializer::from_slice(&saved),
-    )
-    .unwrap();
-    setting(&restored).set_value(&mut restored).to(2);
-    assert_eq!(read_of(&restored).0, 2);
 }
 
 struct BrokenWriter {

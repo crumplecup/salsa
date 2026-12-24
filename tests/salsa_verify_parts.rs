@@ -10,6 +10,9 @@
 //! being reusable, and with it the chunk plan and all reuse. What is seen here is what that costs: a memo that was not verified
 //! runs again in the database that restores the save.
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
@@ -75,82 +78,92 @@ fn saved_key(db: &Db, n: usize) {
 
 /// How many times `saved_of` runs when a database restored from a save of the database after the two parts of a verification
 /// reads the three keys.
-fn executions_after_a_restore(second_key_has_a_memo_when_the_first_part_runs: bool) -> usize {
-    let mut db = Db::default();
-    let source = salsa::with_session(&db, |session| {
-        session
-            .detach(Source::new_in(session, 1).key())
-            .to_db(&db)
-            .unwrap()
-    })
-    .unwrap();
-    // The first of the three keys has a memo when the first part runs, or only when the second does.
-    let early: &[usize] = if second_key_has_a_memo_when_the_first_part_runs {
-        &[0, 1, 2]
-    } else {
-        &[1, 2]
-    };
-    let late: &[usize] = if second_key_has_a_memo_when_the_first_part_runs {
-        &[]
-    } else {
-        &[0]
-    };
-    for n in 0..3 {
-        saved_key(&db, n);
-    }
-    for n in early {
-        saved(&db, *n);
-    }
-    source.set_value(&mut db).to(2);
-    salsa::PersistenceExt::verify_persisted_memos_part(&db, 1, 2);
-    for n in late {
-        saved(&db, *n);
-    }
-    salsa::PersistenceExt::verify_persisted_memos_part(&db, 0, 2);
+fn executions_after_a_restore(
+    test: &str,
+    second_key_has_a_memo_when_the_first_part_runs: bool,
+) -> usize {
+    process::across_restart(
+        test,
+        || {
+            let mut db = Db::default();
+            let source = salsa::with_session(&db, |session| {
+                session.detach(Source::new_in(session, 1).key()).to_db(&db)
+            })
+            .unwrap();
+            // The first of the three keys has a memo when the first part runs, or only when the second does.
+            let early: &[usize] = if second_key_has_a_memo_when_the_first_part_runs {
+                &[0, 1, 2]
+            } else {
+                &[1, 2]
+            };
+            let late: &[usize] = if second_key_has_a_memo_when_the_first_part_runs {
+                &[]
+            } else {
+                &[0]
+            };
+            for n in 0..3 {
+                saved_key(&db, n);
+            }
+            for n in early {
+                saved(&db, *n);
+            }
+            source.set_value(&mut db).to(2);
+            salsa::PersistenceExt::verify_persisted_memos_part(&db, 1, 2);
+            for n in late {
+                saved(&db, *n);
+            }
+            salsa::PersistenceExt::verify_persisted_memos_part(&db, 0, 2);
 
-    let mut header = String::new();
-    let mut parts = Vec::new();
-    salsa::PersistenceExt::save_segments(
-        &mut db,
-        &mut JsonSink {
-            header: &mut header,
-            segments: &mut parts,
-            key: |segment| segment.index,
+            let mut header = String::new();
+            let mut parts = Vec::new();
+            salsa::PersistenceExt::save_segments(
+                &mut db,
+                &mut JsonSink {
+                    header: &mut header,
+                    segments: &mut parts,
+                    key: |segment| segment.index,
+                },
+            )
+            .expect("the database is saved");
+            (header, parts)
+        },
+        |(header, parts): (String, Vec<(u32, String)>)| {
+            let mut restored = Db::default();
+            let header: salsa::SegmentHeader =
+                serde_json::from_str(&header).expect("the header restores");
+            for (index, text) in &parts {
+                salsa::PersistenceExt::restore_segment(
+                    &mut restored,
+                    &header,
+                    *index,
+                    &mut serde_json::Deserializer::from_str(text),
+                )
+                .expect("the segment restores");
+            }
+            salsa::PersistenceExt::finish_segments(&mut restored, header);
+
+            let before = EXECUTED.load(Ordering::SeqCst);
+            for n in 0..3 {
+                assert_eq!(saved(&restored, n), format!("{n}:2"));
+            }
+            EXECUTED.load(Ordering::SeqCst) - before
         },
     )
-    .expect("the database is saved");
-
-    drop(db);
-    let mut restored = Db::default();
-    let header: salsa::SegmentHeader = serde_json::from_str(&header).expect("the header restores");
-    for (index, text) in &parts {
-        salsa::PersistenceExt::restore_segment(
-            &mut restored,
-            &header,
-            *index,
-            &mut serde_json::Deserializer::from_str(text),
-        )
-        .expect("the segment restores");
-    }
-    salsa::PersistenceExt::finish_segments(&mut restored, header);
-
-    let before = EXECUTED.load(Ordering::SeqCst);
-    for n in 0..3 {
-        assert_eq!(saved(&restored, n), format!("{n}:2"));
-    }
-    EXECUTED.load(Ordering::SeqCst) - before
 }
 
 #[test]
 fn a_memo_that_appears_for_an_earlier_key_while_the_parts_run_is_still_verified() {
+    const TEST: &str =
+        "a_memo_that_appears_for_an_earlier_key_while_the_parts_run_is_still_verified";
+    let runs = process::each(TEST, &[true, false], |&early| {
+        executions_after_a_restore(TEST, early)
+    });
     assert_eq!(
-        executions_after_a_restore(true),
-        0,
+        runs[0], 0,
         "not vacuous: with the memos there from the start, two parts verify them all, and none runs again"
     );
     assert_eq!(
-        executions_after_a_restore(false),
-        0,
+        runs[1], 0,
         "the memo of the first key appeared after the second part had counted the others, and no part verified the one \
          between: it was saved as out of date and ran again"
     );

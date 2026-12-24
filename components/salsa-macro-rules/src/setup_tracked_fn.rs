@@ -215,7 +215,7 @@ macro_rules! setup_tracked_fn {
                         type Kind = $zalsa::One<$zalsa::interned::Value<$Configuration>>;
 
                         #[inline]
-                        fn from_minted(tag: $zalsa::Id<Self::Kind>, _epoch: $zalsa::Epoch) -> Self {
+                        fn from_minted(tag: $zalsa::Id<Self::Kind>) -> Self {
                             Self(tag, ::core::marker::PhantomData)
                         }
                     }

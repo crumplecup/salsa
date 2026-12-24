@@ -241,7 +241,6 @@ fn build(db: &mut TestDb, shape: Shape) {
         session
             .detach(Node::new_in(session, *next, children).key())
             .to_db(session.db())
-            .unwrap()
     }
     salsa::with_session(&*db, |session| {
         let mut next = 0;

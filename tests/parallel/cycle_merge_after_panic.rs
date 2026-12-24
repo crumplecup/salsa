@@ -24,6 +24,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use crate::process;
+
 trait Needs:
     salsa::Database + salsa::Has<implicit_attribute_inner> + salsa::Has<analyze_non_terminal_call_range>
 {
@@ -138,8 +140,12 @@ fn attempt() {
 
 #[test]
 fn cycle_heads_from_different_iterations() {
+    // Each attempt is a race on a database that has not seen the others, so each is in a process of its own.
     let count = if cfg!(miri) { 1 } else { 100 };
-    for _ in 0..count {
-        attempt();
-    }
+    let attempts: Vec<()> = vec![(); count];
+    process::each(
+        &process::exact(module_path!(), "cycle_heads_from_different_iterations"),
+        &attempts,
+        |()| attempt(),
+    );
 }

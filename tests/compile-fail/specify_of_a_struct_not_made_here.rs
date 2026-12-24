@@ -39,7 +39,7 @@ fn made_elsewhere<'db, 'b>(
 
 fn specifies(db: &TestDb, cell: Cell) {
     let node = salsa::with_session(db, |session| {
-        made_elsewhere::in_session(session, session.adopt(cell).unwrap()).to_db(db).unwrap()
+        made_elsewhere::in_session(session, session.adopt(cell).unwrap()).to_db(db)
     })
     .unwrap();
     salsa::with_query(db, |query| {

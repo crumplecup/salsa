@@ -3,6 +3,9 @@
 //! The pages of the table of two ingredients that interleave are made, with their owners, before any slot is restored: the slots of the
 //! first ingredient are restored before the second ingredient's first page exists, and no page stands in for one that is not there yet.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, Storage};
 
 #[salsa::input(persist)]
@@ -29,35 +32,29 @@ impl Database for Db {}
 /// restored first, have a page past one that is the interned names' and not yet made.
 const PAGE_LEN: usize = 128;
 
-fn populate(db: &Db) -> Vec<Number> {
+/// The inputs, as the numbers a saved state keeps for them: a handle is not carried to another process, its number is.
+fn populate(db: &Db) -> Vec<u64> {
     salsa::with_session(db, |session| {
-        let mut numbers = vec![
-            session
-                .detach(Number::new_in(session, 0).key())
-                .to_db(db)
-                .unwrap(),
-        ];
+        let mut numbers = vec![session.detach(Number::new_in(session, 0).key()).to_db(db)];
         let _ = Name::new_in(session, 0);
         for i in 1..=PAGE_LEN {
-            numbers.push(
-                session
-                    .detach(Number::new_in(session, i).key())
-                    .to_db(db)
-                    .unwrap(),
-            );
+            numbers.push(session.detach(Number::new_in(session, i).key()).to_db(db));
         }
         let _ = Name::new_in(session, 1);
         numbers
+            .iter()
+            .map(|number| salsa::plumbing::AsId::as_id(number).as_bits())
+            .collect()
     })
     .unwrap()
 }
 
-fn check(db: &Db, numbers: &[Number]) {
+fn check(db: &Db, numbers: &[u64]) {
     salsa::with_session(db, |session| {
-        for (i, &number) in numbers.iter().enumerate() {
-            // The id is what a saved state keeps: the handle is of the storage that made it.
+        for (i, &bits) in numbers.iter().enumerate() {
+            // The number is what a saved state keeps: the storage that was restored names the same slot by it.
             let key = session
-                .adopt_id::<Number>(salsa::plumbing::AsId::as_id(&number))
+                .adopt_id::<Number>(salsa::Id::from_bits(bits))
                 .unwrap();
             let slot = session.slotted(key);
             assert_eq!(Number::value_in(slot, session), i);
@@ -79,80 +76,107 @@ fn check_new(db: &Db) {
 
 #[test]
 fn a_whole_state_whose_pages_interleave_restores_without_holes() {
-    let mut db = Db::default();
-    let numbers = populate(&db);
-    let json = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-    // Three pages, and the first and the last are the same ingredient's: the second is another's.
-    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    let pages = value["pages"].as_array().unwrap();
-    assert_eq!(pages.len(), 3);
-    assert_eq!(pages[0], pages[2]);
-    assert_ne!(pages[0], pages[1]);
+    const TEST: &str = "a_whole_state_whose_pages_interleave_restores_without_holes";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = Db::default();
+            let numbers = populate(&db);
+            let json =
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            // Three pages, and the first and the last are the same ingredient's: the second is another's.
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let pages = value["pages"].as_array().unwrap();
+            assert_eq!(pages.len(), 3);
+            assert_eq!(pages[0], pages[2]);
+            assert_ne!(pages[0], pages[1]);
 
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut serde_json::Deserializer::from_str(&json),
-    )
-    .unwrap();
-    check(&restored, &numbers);
+            (numbers, json)
+        },
+        |(numbers, json)| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&json),
+            )
+            .unwrap();
+            check(&restored, &numbers);
 
-    let again = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored)).unwrap();
-    assert!(
-        json == again,
-        "a state saved again from a restore is the same"
+            let again =
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored)).unwrap();
+            assert!(
+                json == again,
+                "a state saved again from a restore is the same"
+            );
+            check_new(&restored);
+        },
     );
-    check_new(&restored);
 }
 
 #[test]
 fn a_segmented_state_whose_pages_interleave_restores_without_holes() {
-    let mut db = Db::default();
-    let numbers = populate(&db);
-    let mut header = Vec::new();
-    let mut segments = Vec::new();
-    salsa::PersistenceExt::save_segments(
-        &mut db,
-        &mut BytesSink {
-            header: &mut header,
-            segments: &mut segments,
-        },
-    )
-    .unwrap();
+    const TEST: &str = "a_segmented_state_whose_pages_interleave_restores_without_holes";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = Db::default();
+            let numbers = populate(&db);
+            let mut header = Vec::new();
+            let mut segments = Vec::new();
+            salsa::PersistenceExt::save_segments(
+                &mut db,
+                &mut BytesSink {
+                    header: &mut header,
+                    segments: &mut segments,
+                },
+            )
+            .unwrap();
 
-    drop(db);
-    let mut restored = Db::default();
-    let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
-    for (index, bytes) in &segments {
-        salsa::PersistenceExt::restore_segment(
-            &mut restored,
-            &header,
-            *index,
-            &mut rmp_serde::Deserializer::new(bytes.as_slice()),
-        )
-        .unwrap();
-    }
-    salsa::PersistenceExt::finish_segments(&mut restored, header);
-    check(&restored, &numbers);
-    check_new(&restored);
+            (numbers, header, segments)
+        },
+        |(numbers, header, segments)| {
+            let mut restored = Db::default();
+            let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
+            for (index, bytes) in &segments {
+                salsa::PersistenceExt::restore_segment(
+                    &mut restored,
+                    &header,
+                    *index,
+                    &mut rmp_serde::Deserializer::new(bytes.as_slice()),
+                )
+                .unwrap();
+            }
+            salsa::PersistenceExt::finish_segments(&mut restored, header);
+            check(&restored, &numbers);
+            check_new(&restored);
+        },
+    );
 }
 
 #[test]
 fn a_state_that_says_an_ingredient_that_does_not_exist_owns_a_page_is_refused() {
-    let mut db = Db::default();
-    let _ = populate(&db);
-    let json = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-    let broken = json.replacen("\"pages\":[", "\"pages\":[9999,", 1);
-    drop(db);
-    let mut restored = Db::default();
-    let error = salsa::PersistenceExt::try_deserialize(
-        &mut restored,
-        &mut serde_json::Deserializer::from_str(&broken),
-    )
-    .unwrap_err();
-    let text = format!("{:?}", eyre::Report::new(error));
-    assert!(text.contains("9999"), "{text}");
+    const TEST: &str = "a_state_that_says_an_ingredient_that_does_not_exist_owns_a_page_is_refused";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = Db::default();
+            let _ = populate(&db);
+            let json =
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+
+            json.replacen("\"pages\":[", "\"pages\":[9999,", 1)
+        },
+        |broken| {
+            let mut restored = Db::default();
+            let error = salsa::PersistenceExt::try_deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&broken),
+            )
+            .unwrap_err();
+            let text = format!("{:?}", eyre::Report::new(error));
+            assert!(text.contains("9999"), "{text}");
+        },
+    );
 }
 
 /// Collects the header and each ingredient as the bytes MessagePack writes.

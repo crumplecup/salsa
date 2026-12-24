@@ -498,7 +498,6 @@ pub mod plumbing {
     pub use crate::accumulator::Accumulator;
     pub use crate::attach::{attach, attach_query, with_attached_local};
     pub use crate::cycle::CycleRecoveryStrategy;
-    pub use crate::database::Epoch;
     #[cfg(feature = "persistence")]
     pub use crate::database::live_struct_ids;
     pub use crate::database::{Database, current_revision};
@@ -608,7 +607,6 @@ pub mod plumbing {
         pub use crate::input::singleton::{NotSingleton, Singleton};
         pub use crate::input::{
             Configuration, HasBuilder, IngredientImpl, JarImpl, Resolved, Struct, Value,
-            of_another_storage,
         };
     }
 

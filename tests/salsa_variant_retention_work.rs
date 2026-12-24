@@ -8,8 +8,10 @@
 //!
 //! The work is counted in serializations of an input value, as the number that matters across builds and machines.
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
 
 use salsa::{Database, Storage};
 use serde::{Deserialize, Serialize};
@@ -27,15 +29,6 @@ trait Needs:
 impl Needs for Db {}
 
 static SERIALIZATIONS: AtomicUsize = AtomicUsize::new(0);
-
-/// The tests count serializations of one type, so they run one at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
-
-fn serial() -> MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct Value(usize);
@@ -109,7 +102,6 @@ fn keeping(count: usize, chain: bool) -> (usize, salsa::plumbing::KeepWork) {
                 session
                     .detach(Input::new_in(session, Value(1), previous).key())
                     .to_db(&db)
-                    .unwrap()
             })
             .unwrap(),
         );
@@ -132,25 +124,48 @@ fn keeping(count: usize, chain: bool) -> (usize, salsa::plumbing::KeepWork) {
     (serializations, pass.work())
 }
 
+/// What of a pass's work the tests ask about.
+struct KeepNumbers {
+    contributor_nodes: u64,
+    snapshot_headers: u64,
+    read_nodes: u64,
+}
+
+impl KeepNumbers {
+    fn of((contributor_nodes, snapshot_headers, read_nodes): (u64, u64, u64)) -> Self {
+        KeepNumbers {
+            contributor_nodes,
+            snapshot_headers,
+            read_nodes,
+        }
+    }
+}
+
 /// Two for each input: its value and the input it reads are read as two fields, and the number of an input is of the whole input.
 const PER_INPUT: usize = 2;
 
 #[test]
 fn the_values_that_keeping_reads_are_encoded_once_however_many_results_read_them() {
-    let _serial = serial();
+    const TEST: &str =
+        "the_values_that_keeping_reads_are_encoded_once_however_many_results_read_them";
+    // Each case counts on a storage of its own, so each is in a process of its own.
+    let mut cases = Vec::new();
+    for count in [16, 32, 64, 128] {
+        cases.push((count, true));
+        cases.push((count, false));
+    }
+    let counted = process::each(TEST, &cases, |&(count, chain)| {
+        serializations_keeping(count, chain)
+    });
     for count in [16, 32, 64, 128] {
         // A chain has every result read the prefix before it, and a star has every result read one leaf; each read value is encoded
         // for the pass, and so the work does not depend on how the results share it.
-        assert_eq!(
-            serializations_keeping(count, true),
-            PER_INPUT * count,
-            "a chain of {count}"
-        );
-        assert_eq!(
-            serializations_keeping(count, false),
-            PER_INPUT * count,
-            "a star of {count}"
-        );
+        let at = |chain: bool| {
+            let case = cases.iter().position(|&c| c == (count, chain)).unwrap();
+            counted[case]
+        };
+        assert_eq!(at(true), PER_INPUT * count, "a chain of {count}");
+        assert_eq!(at(false), PER_INPUT * count, "a star of {count}");
     }
 }
 
@@ -158,7 +173,6 @@ fn the_values_that_keeping_reads_are_encoded_once_however_many_results_read_them
 #[test]
 #[ignore = "a probe for a profile of one case; see docs/planning/variant-retention-sharing.md"]
 fn probe_keeping_one_case() {
-    let _serial = serial();
     let count = std::env::var("KEEP_COUNT")
         .ok()
         .and_then(|count| count.parse().ok())
@@ -172,10 +186,29 @@ fn probe_keeping_one_case() {
 
 #[test]
 fn the_queries_that_results_forward_to_are_resolved_once_however_many_results_read_them() {
-    let _serial = serial();
+    const TEST: &str =
+        "the_queries_that_results_forward_to_are_resolved_once_however_many_results_read_them";
+    // Each case counts on a storage of its own, so each is in a process of its own.
+    let mut cases = Vec::new();
     for count in [16, 32, 64, 128, 256] {
-        let (_, chain) = keeping(count, true);
-        let (_, star) = keeping(count, false);
+        cases.push((count, true));
+        cases.push((count, false));
+    }
+    let work = process::each(TEST, &cases, |&(count, chain)| {
+        let work = keeping(count, chain).1;
+        (
+            work.contributor_nodes,
+            work.snapshot_headers,
+            work.read_nodes,
+        )
+    });
+    for count in [16, 32, 64, 128, 256] {
+        let of = |chain: bool| {
+            let case = cases.iter().position(|&c| c == (count, chain)).unwrap();
+            work[case]
+        };
+        let chain = KeepNumbers::of(of(true));
+        let star = KeepNumbers::of(of(false));
         // Each query that is read through is resolved once for the pass: a chain has one for each result but the last, and in a star the one
         // leaf that every result reads is one.
         assert_eq!(

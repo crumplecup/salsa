@@ -2,6 +2,9 @@
 
 //! A value that is decoded as a memo's is given the evidence of it; anywhere else there is none.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, Restoring, Storage};
 
 trait Needs: salsa::Database + salsa::Has<Keyed<'static>> + salsa::Has<held> {}
@@ -44,28 +47,35 @@ fn held_in(db: &Db) -> Held {
 
 #[test]
 fn the_evidence_is_given_while_a_memo_is_decoded_and_not_after() {
-    assert!(Restoring::current().is_none());
+    const TEST: &str = "the_evidence_is_given_while_a_memo_is_decoded_and_not_after";
+    process::across_restart(
+        TEST,
+        || {
+            assert!(Restoring::current().is_none());
 
-    let mut db = Db::default();
-    assert_eq!(held_in(&db), Held(7));
-    let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            let mut db = Db::default();
+            assert_eq!(held_in(&db), Held(7));
 
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut serde_json::Deserializer::from_str(&serialized),
-    )
-    .unwrap();
-    // Decoding is lazy: the first read decodes, and must have been given the evidence, or it is an error.
-    assert_eq!(held_in(&restored), Held(7));
-    assert_eq!(
-        RUNS.load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "the memo was decoded, not run again"
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
+        },
+        |serialized| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&serialized),
+            )
+            .unwrap();
+            // Decoding is lazy: the first read decodes, and must have been given the evidence, or it is an error.
+            assert_eq!(held_in(&restored), Held(7));
+            assert_eq!(
+                RUNS.load(std::sync::atomic::Ordering::Relaxed),
+                0,
+                "the memo was decoded, and this process never ran it"
+            );
+
+            assert!(Restoring::current().is_none());
+        },
     );
-
-    assert!(Restoring::current().is_none());
 }
 
 #[test]
@@ -81,19 +91,26 @@ struct Keyed<'db> {
 
 #[test]
 fn the_evidence_is_given_while_the_fields_of_an_interned_value_are_decoded() {
-    let mut db = Db::default();
-    salsa::with_session(&db, |session| {
-        Keyed::new_in(session, Held(9));
-    })
-    .unwrap();
-    let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    const TEST: &str = "the_evidence_is_given_while_the_fields_of_an_interned_value_are_decoded";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = Db::default();
+            salsa::with_session(&db, |session| {
+                Keyed::new_in(session, Held(9));
+            })
+            .unwrap();
 
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut serde_json::Deserializer::from_str(&serialized),
-    )
-    .unwrap();
-    assert!(Restoring::current().is_none());
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
+        },
+        |serialized| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&serialized),
+            )
+            .unwrap();
+            assert!(Restoring::current().is_none());
+        },
+    );
 }

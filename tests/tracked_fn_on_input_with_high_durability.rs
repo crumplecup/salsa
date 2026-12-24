@@ -47,7 +47,7 @@ fn execute() {
         .map(|input| session.detach(input.key()))
     })
     .unwrap()
-    .map(|detached| detached.to_db(&db).unwrap());
+    .map(|detached| detached.to_db(&db));
 
     assert_eq!(run(&db, input_low), 44);
     assert_eq!(run(&db, input_high), 4400);

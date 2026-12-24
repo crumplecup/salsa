@@ -7,6 +7,9 @@
 //! each reach the crate's common edges and a few of their own. An incremental run that changed one constant checked 97.5 million
 //! members of sets (60 s of loading), where a verdict kept for each edge would have looked at the 374,060 once.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -93,10 +96,7 @@ struct Fixture {
 /// A new cell, as the database holds it.
 fn cell(db: &Db, value: usize) -> Cell {
     salsa::with_session(db, |session| {
-        session
-            .detach(Cell::new_in(session, value).key())
-            .to_db(db)
-            .unwrap()
+        session.detach(Cell::new_in(session, value).key()).to_db(db)
     })
     .unwrap()
 }
@@ -118,7 +118,6 @@ impl Fixture {
                     session
                         .detach(Group::new_in(session, cells).key())
                         .to_db(db)
-                        .unwrap()
                 })
                 .unwrap()
             })
@@ -142,50 +141,109 @@ impl Fixture {
     }
 }
 
-fn round_trip(mut owned: Db) -> Db {
-    let db = &mut owned;
-    let saved =
-        serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).expect("serializing");
-    drop(owned);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut serde_json::Deserializer::from_str(&saved),
-    )
-    .expect("deserializing");
-    restored
+/// What a saved state keeps of a fixture, which a handle is not: the numbers of its structs, carried to the process that restores it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FixtureIds {
+    groups: Vec<u64>,
+    unread: u64,
+}
+
+impl Fixture {
+    fn ids(&self) -> FixtureIds {
+        FixtureIds {
+            groups: self
+                .groups
+                .iter()
+                .map(|group| salsa::plumbing::AsId::as_id(group).as_bits())
+                .collect(),
+            unread: salsa::plumbing::AsId::as_id(&self.unread).as_bits(),
+        }
+    }
+
+    /// The fixture as a restored database holds it.
+    fn of(db: &Db, ids: &FixtureIds) -> Self {
+        salsa::with_session(db, |session| {
+            let adopt = |bits: u64| {
+                let id = salsa::Id::from_bits(bits);
+                (
+                    session
+                        .adopt_id::<Group>(id)
+                        .map(|key| session.detach(key).to_db(db)),
+                    session
+                        .adopt_id::<Cell>(id)
+                        .map(|key| session.detach(key).to_db(db)),
+                )
+            };
+            Self {
+                groups: ids
+                    .groups
+                    .iter()
+                    .map(|&bits| adopt(bits).0.unwrap())
+                    .collect(),
+                unread: adopt(ids.unread).1.unwrap(),
+            }
+        })
+        .unwrap()
+    }
+}
+
+/// A database that asked everything of the fixture, saved; and `after` run on what is restored from it in a new process, with the
+/// fixture in the database that was restored.
+fn after_a_round_trip(test: &str, after: impl FnOnce(Db, Fixture)) {
+    process::across_restart(
+        test,
+        || {
+            let mut db = Db::default();
+            let fixture = Fixture::new(&db);
+            fixture.ask_all(&db);
+            let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+                .expect("serializing");
+            (saved, fixture.ids())
+        },
+        |(saved, ids): (String, FixtureIds)| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&saved),
+            )
+            .expect("deserializing");
+            let fixture = Fixture::of(&restored, &ids);
+            after(restored, fixture);
+        },
+    );
 }
 
 #[test]
 fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
-    let db = Db::default();
-    let fixture = Fixture::new(&db);
-    fixture.ask_all(&db);
-    let mut restored = round_trip(db);
+    after_a_round_trip(
+        "what_overlapping_sets_share_is_looked_at_once_in_a_revision",
+        |mut restored, fixture| {
+            // A write that nothing reads is a new revision: every memo is verified through its set, and none finds anything changed.
+            fixture.unread.set_value(&mut restored).to(6);
+            let before = salsa::set_verifications();
+            fixture.ask_all(&restored);
+            let now = salsa::set_verifications();
+            let (references, checks, members) =
+                (now.0 - before.0, now.1 - before.1, now.2 - before.2);
 
-    // A write that nothing reads is a new revision: every memo is verified through its set, and none finds anything changed.
-    fixture.unread.set_value(&mut restored).to(6);
-    let before = salsa::set_verifications();
-    fixture.ask_all(&restored);
-    let now = salsa::set_verifications();
-    let (references, checks, members) = (now.0 - before.0, now.1 - before.1, now.2 - before.2);
-
-    let universe = (COMMON + GROUPS * OWN + 1) as u64;
-    assert!(
-        references >= (2 * GROUPS) as u64,
-        "every memo had its set verified: {references}"
-    );
-    assert_eq!(
-        checks, GROUPS as u64,
-        "each of the distinct sets was checked once"
-    );
-    let separately = checks * (COMMON + OWN + 1) as u64;
-    // Each edge is looked at in each of the two passes (the queries, then the rest), and each set has the library's watermark among its own.
-    assert!(
-        members <= 3 * universe,
-        "{checks} sets that overlap were checked at {members} members, where the {universe} edges they are made of are looked at at \
+            let universe = (COMMON + GROUPS * OWN + 1) as u64;
+            assert!(
+                references >= (2 * GROUPS) as u64,
+                "every memo had its set verified: {references}"
+            );
+            assert_eq!(
+                checks, GROUPS as u64,
+                "each of the distinct sets was checked once"
+            );
+            let separately = checks * (COMMON + OWN + 1) as u64;
+            // Each edge is looked at in each of the two passes (the queries, then the rest), and each set has the library's watermark among its own.
+            assert!(
+                members <= 3 * universe,
+                "{checks} sets that overlap were checked at {members} members, where the {universe} edges they are made of are looked at at \
          most {} times in all; each set separately is {separately}",
-        3 * universe
+                3 * universe
+            );
+        },
     );
 }
 
@@ -194,23 +252,23 @@ fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
 /// about 122 edges, each walked in all three passes, for a restored database that nothing had changed.
 #[test]
 fn what_is_known_of_a_list_is_stepped_over_and_not_walked() {
-    let db = Db::default();
-    let fixture = Fixture::new(&db);
-    fixture.ask_all(&db);
-    let mut restored = round_trip(db);
+    after_a_round_trip(
+        "what_is_known_of_a_list_is_stepped_over_and_not_walked",
+        |mut restored, fixture| {
+            fixture.unread.set_value(&mut restored).to(6);
+            let before = salsa::set_positions_scanned();
+            fixture.ask_all(&restored);
+            let scanned = salsa::set_positions_scanned() - before;
 
-    fixture.unread.set_value(&mut restored).to(6);
-    let before = salsa::set_positions_scanned();
-    fixture.ask_all(&restored);
-    let scanned = salsa::set_positions_scanned() - before;
-
-    let universe = (COMMON + GROUPS * OWN + 1) as u64;
-    let walked = GROUPS as u64 * (COMMON + OWN + 1) as u64 * 3;
-    // What is not known is looked at in each of the three passes, and what is known is stepped over in whole words.
-    assert!(
-        scanned <= 3 * universe,
-        "{scanned} positions were scanned, where the {universe} edges that the sets are made of are looked at at most {} times; \
+            let universe = (COMMON + GROUPS * OWN + 1) as u64;
+            let walked = GROUPS as u64 * (COMMON + OWN + 1) as u64 * 3;
+            // What is not known is looked at in each of the three passes, and what is known is stepped over in whole words.
+            assert!(
+                scanned <= 3 * universe,
+                "{scanned} positions were scanned, where the {universe} edges that the sets are made of are looked at at most {} times; \
          walking each set is {walked}",
-        3 * universe
+                3 * universe
+            );
+        },
     );
 }

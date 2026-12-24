@@ -121,7 +121,6 @@ fn thing(db: &TestDb, detailed: bool) -> Thing {
         session
             .detach(Thing::new_in(session, detailed).key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }

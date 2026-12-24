@@ -1,3 +1,6 @@
+#[path = "common/process.rs"]
+mod process;
+
 trait Needs:
     salsa::Database + salsa::Has<outer> + salsa::Has<successor> + salsa::Has<conditional>
 {
@@ -40,7 +43,8 @@ fn conditional<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u8 {
 
 #[test]
 fn every_entry_query_converges() {
-    for entry in 0..3 {
+    // Each entry is asked of a storage of its own: what is asked first is what the cycle starts from.
+    process::each("every_entry_query_converges", &[0, 1, 2], |&entry| {
         let db = TestDb::default();
         salsa::with_session(&db, |session| {
             let entry = match entry {
@@ -54,5 +58,5 @@ fn every_entry_query_converges() {
             assert_eq!(conditional::in_session(session), 2);
         })
         .unwrap();
-    }
+    });
 }

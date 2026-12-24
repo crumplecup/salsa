@@ -80,7 +80,7 @@ fn index<'db, 'b>(
     file: salsa::Branded<'db, 'b, File>,
 ) -> salsa::Detached<Index<'static>, Database> {
     let _ = File::field_in(query.slotted(file), query);
-    let plain = query.detach(file).to_db(query.db()).unwrap();
+    let plain = query.detach(file).to_db(query.db());
     let definition = query.detach(Definition::new_in(query, plain).slotted().key());
     let definitions = query.detach(Definitions::new_in(query, definition).slotted().key());
     query.detach(Index::new_in(query, definitions).slotted().key())
@@ -177,19 +177,13 @@ fn execute() {
 
     // Create a file 0 with low durability, and a file 1 with high durability.
     let file0 = salsa::with_session(&db, |session| {
-        session
-            .detach(File::new_in(session, 0).key())
-            .to_db(&db)
-            .unwrap()
+        session.detach(File::new_in(session, 0).key()).to_db(&db)
     })
     .unwrap();
     db.files.push(file0);
 
     let file1 = salsa::with_session(&db, |session| {
-        session
-            .detach(File::new_in(session, 1).key())
-            .to_db(&db)
-            .unwrap()
+        session.detach(File::new_in(session, 1).key()).to_db(&db)
     })
     .unwrap();
     file1

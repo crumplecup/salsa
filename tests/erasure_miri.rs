@@ -71,7 +71,6 @@ macro_rules! make_input {
             session
                 .detach(Input::new_in(session, $n, $text).key())
                 .to_db(db)
-                .unwrap()
         })
         .unwrap()
     }};

@@ -173,7 +173,6 @@ fn check_recovery_retains_inputs(read_previous_in_recovery: bool) {
         session
             .detach(Input::new_in(session, 1, 666, read_previous_in_recovery).key())
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
 

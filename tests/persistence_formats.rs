@@ -6,6 +6,9 @@
 //! restore does what it says: not what its deserializer says of itself. A caller that cuts a state into chunks as it saves
 //! it has a serializer of its own, which is easy to leave saying something else than what reads the chunks back.
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Storage};
@@ -74,7 +77,6 @@ fn populated() -> (Db, Source) {
         session
             .detach(Source::new_in(session, "hi".to_owned()).key())
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
     for n in 0..3 {
@@ -127,7 +129,6 @@ fn executions_after(restored: &Db) -> usize {
         session
             .detach(Source::get_in(session).unwrap().key())
             .to_db(restored)
-            .unwrap()
     })
     .unwrap();
     let before = EXECUTED.load(Ordering::SeqCst);
@@ -140,35 +141,59 @@ fn executions_after(restored: &Db) -> usize {
 /// A single serializer saves the whole state; a deserializer, as readable or not as it likes, restores it.
 #[test]
 fn a_state_restores_through_a_deserializer_of_either_kind() {
+    const TEST: &str = "a_state_restores_through_a_deserializer_of_either_kind";
+    let mut params = Vec::new();
     for saved_as in [Readable::No, Readable::Yes] {
         for read_as in [Readable::No, Readable::Yes] {
-            let (mut db, _) = populated();
-            let bytes = write(&salsa::PersistenceExt::as_serialize(&mut db), saved_as)
-                .expect("the state is saved");
-
-            drop(db);
-            let mut restored = Db::default();
-            read_as!(
-                &bytes[..],
-                read_as,
-                |de| salsa::PersistenceExt::deserialize(&mut restored, &mut de)
-            )
-            .unwrap_or_else(|error| panic!("saved as {saved_as:?}, read as {read_as:?}: {error}"));
-            assert_eq!(
-                executions_after(&restored),
-                0,
-                "saved as {saved_as:?}, read as {read_as:?}"
-            );
+            params.push((saved_as, read_as));
         }
     }
+    process::each(TEST, &params, |&(saved_as, read_as)| {
+        process::across_restart(
+            TEST,
+            || {
+                let (mut db, _) = populated();
+
+                write(&salsa::PersistenceExt::as_serialize(&mut db), saved_as)
+                    .expect("the state is saved")
+            },
+            |bytes| {
+                let mut restored = Db::default();
+                read_as!(
+                    &bytes[..],
+                    read_as,
+                    |de| salsa::PersistenceExt::deserialize(&mut restored, &mut de)
+                )
+                .unwrap_or_else(|error| {
+                    panic!("saved as {saved_as:?}, read as {read_as:?}: {error}")
+                });
+                assert_eq!(
+                    executions_after(&restored),
+                    0,
+                    "saved as {saved_as:?}, read as {read_as:?}"
+                );
+            },
+        );
+    });
 }
 
 /// The header says how the ingredients are saved, whichever serializers the segments are given.
 #[test]
 fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_says() {
+    const TEST: &str =
+        "segments_saved_by_other_serializers_than_the_header_restore_as_the_header_says";
+    let mut params = Vec::new();
     for header_as in [Readable::No, Readable::Yes] {
         for segments_as in [Readable::No, Readable::Yes] {
             for read_as in [Readable::No, Readable::Yes] {
+                params.push((header_as, segments_as, read_as));
+            }
+        }
+    }
+    process::each(TEST, &params, |&(header_as, segments_as, read_as)| {
+        process::across_restart(
+            TEST,
+            || {
                 let (mut db, _) = populated();
                 let mut header = Vec::new();
                 let mut segments = Vec::new();
@@ -183,7 +208,9 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                 )
                 .expect("the state is saved");
 
-                drop(db);
+                (header, segments)
+            },
+            |(header, segments)| {
                 let mut restored = Db::default();
                 let header: salsa::SegmentHeader =
                     rmp_serde::from_slice(&header).expect("the header restores");
@@ -204,9 +231,9 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                     0,
                     "header {header_as:?}, segments {segments_as:?}, read as {read_as:?}"
                 );
-            }
-        }
-    }
+            },
+        );
+    });
 }
 
 /// Writes the header and the ingredients with serializers that are, or are not, for people to read.

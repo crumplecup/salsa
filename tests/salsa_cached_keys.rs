@@ -2,6 +2,9 @@
 
 //! Select cached exact-key values without running queries or decoding saved payloads.
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::plumbing::AsId;
@@ -103,7 +106,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
     }};
@@ -186,37 +189,53 @@ fn cached_keys_skip_missing_dropped_stale_and_composite_memos() {
 
 #[test]
 fn cached_keys_include_encoded_values_without_decoding_them() {
-    let mut db = Db::default();
-    let source = make!(&db, Source, 7);
-    saved_of(&db, source);
-    transient_of(&db, source);
-    let encoded = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut rmp_serde::Deserializer::new(encoded.as_slice()),
-    )
-    .unwrap();
-    let before = EXECUTIONS.load(Ordering::SeqCst);
-    assert_eq!(
-        restored.cached_query_keys(&[source.as_id()], &["saved"]),
-        [source.as_id()]
+    const TEST: &str = "cached_keys_include_encoded_values_without_decoding_them";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = Db::default();
+            let source = make!(&db, Source, 7);
+            saved_of(&db, source);
+            transient_of(&db, source);
+            let encoded = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            (source.as_id().as_bits(), encoded)
+        },
+        |(bits, encoded)| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut rmp_serde::Deserializer::new(encoded.as_slice()),
+            )
+            .unwrap();
+            // A handle is not carried to another process: its number is, and the storage that was restored names the same slot by it.
+            let source = salsa::with_session(&restored, |session| {
+                let key = session
+                    .adopt_id::<Source>(salsa::Id::from_bits(bits))
+                    .unwrap();
+                session.detach(key).to_db(&restored)
+            })
+            .unwrap();
+            let before = EXECUTIONS.load(Ordering::SeqCst);
+            assert_eq!(
+                restored.cached_query_keys(&[source.as_id()], &["saved"]),
+                [source.as_id()]
+            );
+            assert!(
+                restored
+                    .cached_query_keys(&[source.as_id()], &["transient"])
+                    .is_empty()
+            );
+            let mut held = 0;
+            restored.values_in_memory(false, true, &["saved"], &mut |_, count| held += count);
+            assert_eq!(
+                held, 0,
+                "metadata inspection leaves the saved value encoded"
+            );
+            assert_eq!(EXECUTIONS.load(Ordering::SeqCst), before);
+            assert_eq!(saved_of(&restored, source), [7; 16]);
+            assert_eq!(EXECUTIONS.load(Ordering::SeqCst), before);
+        },
     );
-    assert!(
-        restored
-            .cached_query_keys(&[source.as_id()], &["transient"])
-            .is_empty()
-    );
-    let mut held = 0;
-    restored.values_in_memory(false, true, &["saved"], &mut |_, count| held += count);
-    assert_eq!(
-        held, 0,
-        "metadata inspection leaves the saved value encoded"
-    );
-    assert_eq!(EXECUTIONS.load(Ordering::SeqCst), before);
-    assert_eq!(saved_of(&restored, source), [7; 16]);
-    assert_eq!(EXECUTIONS.load(Ordering::SeqCst), before);
 }
 
 #[test]

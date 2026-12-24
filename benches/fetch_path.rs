@@ -78,10 +78,7 @@ fn root<'db, 'b>(
 /// The cell that holds `value`, as the plain handle that the benchmark keeps.
 fn new_cell(db: &TestDb, value: usize) -> Cell {
     salsa::with_session(db, |session| {
-        session
-            .detach(Cell::new_in(session, value).key())
-            .to_db(db)
-            .unwrap()
+        session.detach(Cell::new_in(session, value).key()).to_db(db)
     })
     .unwrap()
 }
@@ -150,18 +147,14 @@ fn main() {
         let list: Vec<Cell> = (0..count).map(|value| new_cell(&db, value)).collect();
         warm(&db, &list);
         let (round, cells) = salsa::with_session(&db, |session| {
-            let round = session
-                .detach(Round::new_in(session, 0).key())
-                .to_db(&db)
-                .unwrap();
+            let round = session.detach(Round::new_in(session, 0).key()).to_db(&db);
             let list = list
                 .iter()
                 .map(|&cell| session.detach(session.adopt(cell).unwrap()))
                 .collect();
             let cells = session
                 .detach(Cells::new_in(session, list).key())
-                .to_db(&db)
-                .unwrap();
+                .to_db(&db);
             (round, cells)
         })
         .unwrap();

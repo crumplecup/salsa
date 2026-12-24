@@ -7,6 +7,9 @@
 //! the rest encoded again and found to be the bytes the last state had: about 14 s of the save. A memo that was only read is the
 //! one the state held; the chunk it is in is not encoded again.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -114,9 +117,17 @@ impl<'de> serde::Deserialize<'de> for Ordered {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Saved {
     header: String,
-    segments: Vec<(salsa::Segment, String)>,
+    segments: Vec<(Part, String)>,
+}
+
+/// What of an ingredient's segment the tool keeps, so a save can be carried to another process.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Part {
+    index: u32,
+    name: String,
 }
 
 fn save(mut db: Db) -> Saved {
@@ -129,7 +140,10 @@ fn save(mut db: Db) -> Saved {
         &mut JsonSink {
             header: &mut header,
             segments: &mut segments,
-            key: |segment| segment,
+            key: |segment| Part {
+                index: segment.index,
+                name: segment.name.to_string(),
+            },
         },
     )
     .expect("the database is saved");
@@ -187,40 +201,47 @@ fn source_of(db: &Db) -> Source {
         session
             .detach(Source::get_in(session).unwrap().key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
 
 #[test]
 fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again() {
-    let db = Db::default();
-    new_source(&db, 1);
-    read_all(&db);
-    let first = save(db);
-    let (segment, text) = first
-        .segments
-        .iter()
-        .find(|(segment, _)| segment.name.contains("derived"))
-        .expect("the memos are saved");
-    let entries: Ordered = serde_json::from_str(text).expect("the entries read back");
-    // Two entries of an ingredient are not memos: the edges the memos refer to, and the sets of them.
-    assert_eq!(
-        entries.0.len() - 2,
-        KEYS,
-        "not vacuous: every key has a memo"
-    );
-    let (index, plan) = (
-        segment.index,
-        plan_of(&Ordered(entries.0.into_iter().skip(2).collect())),
-    );
+    // The first process saves; the second restores that, writes the source, and saves again; the last save is what is checked.
+    let second = process::across_restart(
+        "memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again",
+        || {
+            let db = Db::default();
+            new_source(&db, 1);
+            read_all(&db);
+            save(db)
+        },
+        |first: Saved| {
+            let (segment, text) = first
+                .segments
+                .iter()
+                .find(|(segment, _)| segment.name.contains("derived"))
+                .expect("the memos are saved");
+            let entries: Ordered = serde_json::from_str(text).expect("the entries read back");
+            // Two entries of an ingredient are not memos: the edges the memos refer to, and the sets of them.
+            assert_eq!(
+                entries.0.len() - 2,
+                KEYS,
+                "not vacuous: every key has a memo"
+            );
+            let (index, plan) = (
+                segment.index,
+                plan_of(&Ordered(entries.0.into_iter().skip(2).collect())),
+            );
 
-    // Restored, the source written, and every memo asked for: the one that reads the source runs again, and the rest are verified.
-    let mut restored = restore(&first);
-    source_of(&restored).set_value(&mut restored).to(2);
-    read_all(&restored);
-    salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
-    let second = save(restored);
+            // Restored, the source written, and every memo asked for: the one that reads the source runs again, and the rest are verified.
+            let mut restored = restore(&first);
+            source_of(&restored).set_value(&mut restored).to(2);
+            read_all(&restored);
+            salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
+            save(restored)
+        },
+    );
 
     assert_eq!(
         markers_and_written(&second),
@@ -271,28 +292,37 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
         }
     }
 
-    let counts = Counts::default();
-    let subscriber = tracing_subscriber::registry().with(counts.clone());
-    tracing::subscriber::with_default(subscriber, || {
-        let db = Db::default();
-        new_source(&db, 1);
-        read_all(&db);
-        let first = save(db);
-        let (segment, text) = first
-            .segments
-            .iter()
-            .find(|(segment, _)| segment.name.contains("derived"))
-            .expect("the memos are saved");
-        let entries: Ordered = serde_json::from_str(text).expect("the entries read back");
-        let plan = plan_of(&Ordered(entries.0.into_iter().skip(2).collect()));
-        let index = segment.index;
-        let mut restored = restore(&first);
-        source_of(&restored).set_value(&mut restored).to(2);
-        read_all(&restored);
-        salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
-        save(restored);
-    });
-    let seen = counts.0.lock().expect("a lock").clone();
+    // The first process saves; the second restores that, writes the source, and saves again, saying what the flatten of it counted.
+    let seen = process::across_restart(
+        "the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why",
+        || {
+            let db = Db::default();
+            new_source(&db, 1);
+            read_all(&db);
+            save(db)
+        },
+        |first: Saved| {
+            let counts = Counts::default();
+            let subscriber = tracing_subscriber::registry().with(counts.clone());
+            tracing::subscriber::with_default(subscriber, || {
+                let (segment, text) = first
+                    .segments
+                    .iter()
+                    .find(|(segment, _)| segment.name.contains("derived"))
+                    .expect("the memos are saved");
+                let entries: Ordered = serde_json::from_str(text).expect("the entries read back");
+                let plan = plan_of(&Ordered(entries.0.into_iter().skip(2).collect()));
+                let index = segment.index;
+                let mut restored = restore(&first);
+                source_of(&restored).set_value(&mut restored).to(2);
+                read_all(&restored);
+                salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
+                save(restored);
+            });
+
+            counts.0.lock().expect("a lock").clone()
+        },
+    );
     assert_eq!(seen.get("memos").copied(), Some(KEYS as u64), "{seen:?}");
     assert_eq!(
         seen.get("clean_memos").copied(),

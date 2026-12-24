@@ -64,7 +64,6 @@ fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
         session
             .detach(MyInput::new_in(session, field).key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }

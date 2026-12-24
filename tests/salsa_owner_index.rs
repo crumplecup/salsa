@@ -2,6 +2,9 @@
 
 //! Native reverse links follow exact memo publications and semantic argument owners.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::plumbing::AsId;
 use salsa::{Database, Id, QueryOwnership, Setter, Storage};
 
@@ -23,7 +26,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
     }};
@@ -167,15 +170,22 @@ fn replacement_detaches_the_previous_owner_set() {
 
 #[test]
 fn shared_and_unconfigured_queries_do_not_allocate_owner_buckets() {
-    let mut db = configured();
-    let source = make!(&db, Source, vec![], 1);
-    run!(&db, first, arguments_id(&db, source, 0));
-    assert_eq!(salsa::owner_index_stats(&mut db).shared, 1);
-    drop(db);
-    let mut plain = Db::default();
-    let source = make!(&plain, Source, vec![source.as_id()], 2);
-    run!(&plain, first, arguments_id(&plain, source, 0));
-    assert_eq!(salsa::owner_index_stats(&mut plain), Default::default());
+    const TEST: &str = "shared_and_unconfigured_queries_do_not_allocate_owner_buckets";
+    // With ownership configured, a query's owner is shared; with none, nothing is allocated for a root that a source names.
+    process::each(TEST, &[true, false], |&configured_db| {
+        if configured_db {
+            let mut db = configured();
+            let source = make!(&db, Source, vec![], 1);
+            run!(&db, first, arguments_id(&db, source, 0));
+            assert_eq!(salsa::owner_index_stats(&mut db).shared, 1);
+        } else {
+            let mut plain = Db::default();
+            let root = make!(&plain, Source, vec![], 0);
+            let source = make!(&plain, Source, vec![root.as_id()], 2);
+            run!(&plain, first, arguments_id(&plain, source, 0));
+            assert_eq!(salsa::owner_index_stats(&mut plain), Default::default());
+        }
+    });
 }
 
 #[test]
@@ -227,81 +237,89 @@ fn unknown_owners_fail_closed_and_are_reported() {
 
 #[test]
 fn retirement_work_is_independent_of_shared_and_completed_history() {
+    let mut params = Vec::new();
     for contexts in [1, 4, 16] {
         for shared_entries in [1, 64] {
             for historical_contexts in [0, 32] {
-                let mut db = configured();
-                let shared = make!(&db, Source, vec![], 17);
-                let shared_keys: Vec<_> = (0..shared_entries)
-                    .map(|offset| arguments_id(&db, shared, offset))
-                    .collect();
-                for &key in &shared_keys {
-                    run!(&db, first, key);
-                }
-                for _ in 0..historical_contexts {
-                    let root = make!(&db, Source, vec![], 0).as_id();
-                    salsa::activate_owner_roots(&mut db, &[root]);
-                    let source = make!(&db, Source, vec![root], 3);
-                    run!(&db, first, arguments_id(&db, source, 0));
-                    assert_eq!(salsa::retire_owned_values(&mut db, &[root]).released, 1);
-                }
-                let roots: Vec<_> = (0..contexts)
-                    .map(|_| make!(&db, Source, vec![], 0).as_id())
-                    .collect();
-                salsa::activate_owner_roots(&mut db, &roots);
-                let expected: Vec<_> = roots
-                    .iter()
-                    .enumerate()
-                    .map(|(index, &root)| {
-                        let source = make!(&db, Source, vec![root], index as u32);
-                        let key = arguments_id(&db, source, 2);
-                        run!(&db, first, key);
-                        run!(&db, second, key);
-                        (key, index as u32)
-                    })
-                    .collect();
-                assert_eq!(salsa::owner_index_stats(&mut db).memberships, contexts * 2);
-                for (retired, &root) in roots.iter().enumerate() {
-                    let report = salsa::retire_owned_values(&mut db, &[root]);
-                    assert_eq!(
-                        (
-                            report.visited,
-                            report.selected,
-                            report.owner_checks,
-                            report.released
-                        ),
-                        (2, 2, 2, 2)
-                    );
-                    let stats = salsa::owner_index_stats(&mut db);
-                    assert_eq!(
-                        (stats.memberships, stats.buckets, stats.shared),
-                        (
-                            (contexts - retired - 1) * 2,
-                            contexts - retired - 1,
-                            shared_entries as usize
-                        )
-                    );
-                    // Read the independent expected unfinished/shared populations. Hits must
-                    // neither reclassify ownership nor grow the reverse index.
-                    for &(key, value) in &expected[retired + 1..] {
-                        assert_eq!(run!(&db, first, key), &[value + 2; 16]);
-                        assert_eq!(run!(&db, second, key), &[value; 8]);
-                    }
-                    for &key in &shared_keys {
-                        run!(&db, first, key);
-                    }
-                    assert_eq!(salsa::owner_index_stats(&mut db), stats);
-                }
-                let stats = salsa::owner_index_stats(&mut db);
-                assert_eq!((stats.memberships, stats.capacity), (0, 0));
-                assert_eq!(stats.roots, contexts + historical_contexts);
-                let (key, value) = expected[0];
-                salsa::activate_owner_roots(&mut db, &roots[..1]);
-                assert_eq!(run!(&db, first, key), &[value + 2; 16]);
-                assert_eq!(salsa::retire_owned_values(&mut db, &roots[..1]).released, 1);
+                params.push((contexts, shared_entries, historical_contexts));
             }
         }
     }
+    process::each(
+        "retirement_work_is_independent_of_shared_and_completed_history",
+        &params,
+        |&(contexts, shared_entries, historical_contexts)| {
+            let mut db = configured();
+            let shared = make!(&db, Source, vec![], 17);
+            let shared_keys: Vec<_> = (0..shared_entries)
+                .map(|offset| arguments_id(&db, shared, offset))
+                .collect();
+            for &key in &shared_keys {
+                run!(&db, first, key);
+            }
+            for _ in 0..historical_contexts {
+                let root = make!(&db, Source, vec![], 0).as_id();
+                salsa::activate_owner_roots(&mut db, &[root]);
+                let source = make!(&db, Source, vec![root], 3);
+                run!(&db, first, arguments_id(&db, source, 0));
+                assert_eq!(salsa::retire_owned_values(&mut db, &[root]).released, 1);
+            }
+            let roots: Vec<_> = (0..contexts)
+                .map(|_| make!(&db, Source, vec![], 0).as_id())
+                .collect();
+            salsa::activate_owner_roots(&mut db, &roots);
+            let expected: Vec<_> = roots
+                .iter()
+                .enumerate()
+                .map(|(index, &root)| {
+                    let source = make!(&db, Source, vec![root], index as u32);
+                    let key = arguments_id(&db, source, 2);
+                    run!(&db, first, key);
+                    run!(&db, second, key);
+                    (key, index as u32)
+                })
+                .collect();
+            assert_eq!(salsa::owner_index_stats(&mut db).memberships, contexts * 2);
+            for (retired, &root) in roots.iter().enumerate() {
+                let report = salsa::retire_owned_values(&mut db, &[root]);
+                assert_eq!(
+                    (
+                        report.visited,
+                        report.selected,
+                        report.owner_checks,
+                        report.released
+                    ),
+                    (2, 2, 2, 2)
+                );
+                let stats = salsa::owner_index_stats(&mut db);
+                assert_eq!(
+                    (stats.memberships, stats.buckets, stats.shared),
+                    (
+                        (contexts - retired - 1) * 2,
+                        contexts - retired - 1,
+                        shared_entries as usize
+                    )
+                );
+                // Read the independent expected unfinished/shared populations. Hits must
+                // neither reclassify ownership nor grow the reverse index.
+                for &(key, value) in &expected[retired + 1..] {
+                    assert_eq!(run!(&db, first, key), &[value + 2; 16]);
+                    assert_eq!(run!(&db, second, key), &[value; 8]);
+                }
+                for &key in &shared_keys {
+                    run!(&db, first, key);
+                }
+                assert_eq!(salsa::owner_index_stats(&mut db), stats);
+            }
+            let stats = salsa::owner_index_stats(&mut db);
+            assert_eq!((stats.memberships, stats.capacity), (0, 0));
+            assert_eq!(stats.roots, contexts + historical_contexts);
+            let (key, value) = expected[0];
+            salsa::activate_owner_roots(&mut db, &roots[..1]);
+            assert_eq!(run!(&db, first, key), &[value + 2; 16]);
+            assert_eq!(salsa::retire_owned_values(&mut db, &roots[..1]).released, 1);
+        },
+    );
 }
 
 #[salsa::tracked(returns(ref))]
@@ -334,10 +352,14 @@ fn metadata_cost_uses_actual_records_and_owner_arrays() {
         assert_eq!(info.count(), 1);
         info.size_of_metadata()
     }
-    let plain = metadata(false, 0);
-    let shared = metadata(true, 0);
-    let single = metadata(true, 1);
-    let pair = metadata(true, 2);
+    // Each measurement is of a storage of its own, so each is made in a process of its own.
+    const TEST: &str = "metadata_cost_uses_actual_records_and_owner_arrays";
+    let sizes = process::each(
+        TEST,
+        &[(false, 0), (true, 0), (true, 1), (true, 2)],
+        |&(registered, owners)| metadata(registered, owners),
+    );
+    let (plain, shared, single, pair) = (sizes[0], sizes[1], sizes[2], sizes[3]);
     let layout = salsa::owner_index_layout();
     assert!(shared >= plain + layout.canonical_record);
     assert_eq!(single - shared, layout.root_id);

@@ -6,6 +6,9 @@
 //! so that they do not, every save differs from the one before in every entry, and a save cannot
 //! tell what changed (or write only that).
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -248,7 +251,6 @@ fn right_of(db: &Db) -> Right {
         session
             .detach(Right::get_in(session).unwrap().key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
@@ -259,31 +261,38 @@ fn left_of(db: &Db) -> Left {
         session
             .detach(Left::get_in(session).unwrap().key())
             .to_db(db)
-            .unwrap()
     })
     .unwrap()
 }
 
 #[test]
 fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
-    let mut db = Db::default();
-    make!(&db, Left, 1);
-    make!(&db, Right, 1);
-    populate(&db);
-    let (first_text, first) = saved(&mut db);
+    const TEST: &str = "a_save_after_an_unrelated_write_differs_only_where_something_changed";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = Db::default();
+            make!(&db, Left, 1);
+            make!(&db, Right, 1);
+            populate(&db);
+            let (first_text, first) = saved(&mut db);
 
-    drop(db);
-    let mut restored = restore_text(&first_text);
-    right_of(&restored).set_value(&mut restored).to(2);
-    populate(&restored);
-    let (_, second) = saved(&mut restored);
+            (first_text, first)
+        },
+        |(first_text, first)| {
+            let mut restored = restore_text(&first_text);
+            right_of(&restored).set_value(&mut restored).to(2);
+            populate(&restored);
+            let (_, second) = saved(&mut restored);
 
-    // The right input's slot, and the memo of each `from_right`: nothing else.
-    let changed = differing(&first, &second);
-    assert_eq!(
-        changed.len(),
-        1 + KEYS,
-        "only the right input and what read it differ: {changed:?}"
+            // The right input's slot, and the memo of each `from_right`: nothing else.
+            let changed = differing(&first, &second);
+            assert_eq!(
+                changed.len(),
+                1 + KEYS,
+                "only the right input and what read it differ: {changed:?}"
+            );
+        },
     );
 }
 
@@ -291,28 +300,36 @@ fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
 /// input changed under is not taken to be current by the run that restores it.
 #[test]
 fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
-    let mut db = Db::default();
-    make!(&db, Left, 1);
-    make!(&db, Right, 1);
-    populate(&db);
-    let (first_text, _) = saved(&mut db);
-
-    drop(db);
-    let mut restored = restore_text(&first_text);
-    left_of(&restored).set_value(&mut restored).to(2);
-    // Saved without verifying: the memos that read the left input are out of date.
-    let stale_text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored))
-        .expect("serializing");
-
-    drop(restored);
-    let again = restore_text(&stale_text);
-    let executed = EXECUTED.load(Ordering::SeqCst);
-    let value = from_key!(&again, from_left, 3);
-    assert_eq!(value, "3:2", "the memo is out of date, and runs again");
-    assert!(
-        EXECUTED.load(Ordering::SeqCst) > executed,
-        "it ran again, and was not taken as it was saved"
-    );
+    const TEST: &str = "a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it";
+    // Three processes: one saves; one restores that, changes an input, and saves without verifying; one restores that.
+    process::across_restarts::<String>(TEST, 3, |stage, carried| match stage {
+        0 => {
+            let mut db = Db::default();
+            make!(&db, Left, 1);
+            make!(&db, Right, 1);
+            populate(&db);
+            saved(&mut db).0
+        }
+        1 => {
+            let mut restored = restore_text(&carried.unwrap());
+            left_of(&restored).set_value(&mut restored).to(2);
+            // Saved without verifying: the memos that read the left input are out of date.
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored))
+                .expect("serializing")
+        }
+        _ => {
+            let stale_text = carried.unwrap();
+            let again = restore_text(&stale_text);
+            let executed = EXECUTED.load(Ordering::SeqCst);
+            let value = from_key!(&again, from_left, 3);
+            assert_eq!(value, "3:2", "the memo is out of date, and runs again");
+            assert!(
+                EXECUTED.load(Ordering::SeqCst) > executed,
+                "it ran again, and was not taken as it was saved"
+            );
+            stale_text
+        }
+    });
 }
 
 /// A restored state is as sensitive to a change as the database it was saved from:
@@ -320,35 +337,43 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
 /// found out of date by the run that restored it, and runs again.
 #[test]
 fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
-    let mut db = Db::default();
-    make!(&db, Left, 1);
-    make!(&db, Right, 1);
-    populate(&db);
-    let expected_before = ask!(&db, sized);
-    let (text, _) = saved(&mut db);
+    const TEST: &str = "a_change_after_a_restore_finds_what_depends_on_it_out_of_date";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = Db::default();
+            make!(&db, Left, 1);
+            make!(&db, Right, 1);
+            populate(&db);
+            let expected_before = ask!(&db, sized);
+            let (text, _) = saved(&mut db);
 
-    drop(db);
-    let mut restored = restore_text(&text);
-    left_of(&restored).set_value(&mut restored).to(2);
-    let executed = EXECUTED.load(Ordering::SeqCst);
-    assert_eq!(
-        from_key!(&restored, from_left, 3),
-        "3:2",
-        "read through the input directly and an interned key"
-    );
-    assert!(
-        EXECUTED.load(Ordering::SeqCst) > executed,
-        "the memo was found out of date and ran again"
-    );
-    assert_eq!(
-        from_key!(&restored, from_right, 3),
-        "3:1",
-        "what did not read the left input is as it was"
-    );
-    // Through a tracked struct's field: the parts are made again from the new left input.
-    assert_eq!(
-        ask!(&restored, sized),
-        expected_before + 4,
-        "read through a field of a tracked struct that the query made again"
+            (expected_before, text)
+        },
+        |(expected_before, text)| {
+            let mut restored = restore_text(&text);
+            left_of(&restored).set_value(&mut restored).to(2);
+            let executed = EXECUTED.load(Ordering::SeqCst);
+            assert_eq!(
+                from_key!(&restored, from_left, 3),
+                "3:2",
+                "read through the input directly and an interned key"
+            );
+            assert!(
+                EXECUTED.load(Ordering::SeqCst) > executed,
+                "the memo was found out of date and ran again"
+            );
+            assert_eq!(
+                from_key!(&restored, from_right, 3),
+                "3:1",
+                "what did not read the left input is as it was"
+            );
+            // Through a tracked struct's field: the parts are made again from the new left input.
+            assert_eq!(
+                ask!(&restored, sized),
+                expected_before + 4,
+                "read through a field of a tracked struct that the query made again"
+            );
+        },
     );
 }

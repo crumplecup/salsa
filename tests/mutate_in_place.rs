@@ -25,8 +25,7 @@ fn execute() {
         session.detach(MyInput::new_in(session, "Hello".to_string()).key())
     })
     .unwrap()
-    .to_db(&db)
-    .unwrap();
+    .to_db(&db);
 
     // Overwrite field with an empty String
     // and store the old value in my_string

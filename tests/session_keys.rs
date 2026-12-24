@@ -104,9 +104,9 @@ fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
         let name = Name::new_in(session, "hello".to_string());
 
         // Handles that name the same things, which a supertype is made of.
-        let plain_cell = session.detach(cell.key()).to_db(&db).unwrap();
-        let plain_node = node.to_db(&db).unwrap();
-        let plain_name = session.detach(name.key()).to_db(&db).unwrap();
+        let plain_cell = session.detach(cell.key()).to_db(&db);
+        let plain_node = node.to_db(&db);
+        let plain_name = session.detach(name.key()).to_db(&db);
 
         let answers = (
             weight_of::in_session(session, session.attach::<Node<'static>>(node).unwrap()),
@@ -127,7 +127,7 @@ fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept(
         let cell = Cell::new_in(session, 5);
         let node = make::in_session(session, cell.key());
         let made_name = Name::new_in(session, "hello".to_string());
-        let name = session.detach(made_name.key()).to_db(&db).unwrap();
+        let name = session.detach(made_name.key()).to_db(&db);
 
         // An interned struct that was made elsewhere is adopted, and one made in the session is not.
         let adopted = session.adopt_slot(name).unwrap();
@@ -142,7 +142,7 @@ fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept(
         assert_ne!(other.id(), made.id());
 
         // A tracked struct's fields, tracked and not.
-        let slot = session.adopt_slot(node.to_db(&db).unwrap()).unwrap();
+        let slot = session.adopt_slot(node.to_db(&db)).unwrap();
         assert_eq!(*Node::weight_in(slot, session), 105);
         assert_eq!(weight_of::in_session(session, slot.key()), 210);
     })

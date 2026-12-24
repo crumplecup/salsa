@@ -110,15 +110,10 @@ fn execute() {
 
     let (inputs, inner) = salsa::with_session(&db, |session| {
         let inner: Vec<MyInput> = (0..64)
-            .map(|i| {
-                session
-                    .detach(MyInput::new_in(session, i).key())
-                    .to_db(&db)
-                    .unwrap()
-            })
+            .map(|i| session.detach(MyInput::new_in(session, i).key()).to_db(&db))
             .collect();
         let inputs = MyInputs::new_in(session, inner.clone()).key();
-        (session.detach(inputs).to_db(&db).unwrap(), inner)
+        (session.detach(inputs).to_db(&db), inner)
     })
     .unwrap();
     let run = |db: &TestDb| {

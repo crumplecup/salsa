@@ -52,10 +52,7 @@ fn execute() {
     let mut db = TestDb::default();
 
     let input = salsa::with_session(&db, |session| {
-        session
-            .detach(MyInput::new_in(session, 1).key())
-            .to_db(&db)
-            .unwrap()
+        session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
     })
     .unwrap();
     let run = |db: &TestDb| {

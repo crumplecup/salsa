@@ -9,6 +9,9 @@ use salsa::Accumulator;
 use salsa::{Database, Setter, Storage};
 use std::sync::{Arc, Mutex};
 
+#[path = "common/process.rs"]
+mod process;
+
 #[cfg(feature = "accumulator")]
 trait Needs:
     salsa::Database
@@ -189,7 +192,6 @@ macro_rules! singleton {
             session
                 .detach($Struct::get_in(session).unwrap().key())
                 .to_db(db)
-                .unwrap()
         })
         .unwrap()
     }};
@@ -234,22 +236,11 @@ macro_rules! accumulated {
     }};
 }
 
-/// What the state input holds.
-fn bits_of(db: &Db) -> u32 {
-    salsa::with_session(db, |session| {
-        *State::bits_in(State::get_in(session).unwrap(), session)
-    })
-    .unwrap()
-}
-
 /// The interned key of a number, as the database holds it.
 fn new_key(db: &Db, n: u32) -> Key<'_> {
     let db_ref = db;
     salsa::with_session(db, |session| {
-        session
-            .detach(Key::new_in(session, n).key())
-            .to_db(db_ref)
-            .unwrap()
+        session.detach(Key::new_in(session, n).key()).to_db(db_ref)
     })
     .unwrap()
 }
@@ -353,31 +344,137 @@ fn root<'db, 'b>(
     *forwarding::in_query(query, key) + *leaf::in_query(query, Key::new_in(query, 1).key())
 }
 
-/// Saves a database and ends it, then restores what was saved into a new one: a storage is the only one of its type alive.
-fn roundtrip(mut db: Db, binary: bool) -> Db {
-    let bytes = if binary {
-        rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
-    } else {
-        serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
-            .unwrap()
-            .into_bytes()
-    };
-    drop(db);
+/// The ways a database is saved and restored: two monolithic encodings, and every segmented or typed restore entry. A format at or
+/// past `FORMATS` is no restart at all: the database goes on in the process that has it.
+const FORMATS: usize = 6;
+
+/// A saved database, in whichever of the formats it was saved.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Saved {
+    whole: Vec<u8>,
+    header: String,
+    parts: Vec<(u32, String)>,
+}
+
+fn save_as(db: &mut Db, format: usize) -> Saved {
+    let mut saved = Saved::default();
+    match format {
+        0 => {
+            saved.whole = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db))
+                .unwrap()
+                .into_bytes()
+        }
+        1 => saved.whole = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(db)).unwrap(),
+        _ => {
+            let mut parts = Vec::new();
+            salsa::PersistenceExt::try_save_segments(
+                db,
+                &mut JsonSink {
+                    header: &mut saved.header,
+                    parts: &mut parts,
+                },
+            )
+            .unwrap();
+            saved.parts = parts
+                .into_iter()
+                .map(|(segment, text)| (segment.index, text))
+                .collect();
+        }
+    }
+    saved
+}
+
+fn restore_as(saved: &Saved, format: usize) -> Db {
     let mut restored = Db::default();
-    if binary {
-        salsa::PersistenceExt::deserialize(
+    match format {
+        0 => salsa::PersistenceExt::deserialize(
             &mut restored,
-            &mut rmp_serde::Deserializer::new(&bytes[..]),
+            &mut serde_json::Deserializer::from_slice(&saved.whole),
         )
-        .unwrap();
-    } else {
-        salsa::PersistenceExt::deserialize(
+        .unwrap(),
+        1 => salsa::PersistenceExt::deserialize(
             &mut restored,
-            &mut serde_json::Deserializer::from_slice(&bytes),
+            &mut rmp_serde::Deserializer::new(&saved.whole[..]),
         )
-        .unwrap();
+        .unwrap(),
+        2 => {
+            let mut txn = salsa::PersistenceExt::begin_restore(
+                &mut restored,
+                serde_json::from_str(&saved.header).unwrap(),
+            )
+            .unwrap();
+            for (index, text) in &saved.parts {
+                txn.restore_segment(*index, &mut serde_json::Deserializer::from_str(text))
+                    .unwrap();
+            }
+            txn.commit().unwrap();
+        }
+        3 => {
+            let header = serde_json::from_str(&saved.header).unwrap();
+            for (index, text) in &saved.parts {
+                salsa::PersistenceExt::restore_segment(
+                    &mut restored,
+                    &header,
+                    *index,
+                    &mut serde_json::Deserializer::from_str(text),
+                )
+                .unwrap();
+            }
+            salsa::PersistenceExt::finish_segments(&mut restored, header);
+        }
+        _ => {
+            let header: serde_json::Value = serde_json::from_str(&saved.header).unwrap();
+            let parts = saved
+                .parts
+                .iter()
+                .map(|(index, text)| format!("\"{index}\":{text}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let text = format!(
+                r#"{{"format":{},"runtime":{},"pages":{},"ingredients":{{{parts}}}}}"#,
+                header["format"], header["runtime"], header["pages"]
+            );
+            if format == 4 {
+                salsa::PersistenceExt::deserialize(
+                    &mut restored,
+                    &mut serde_json::Deserializer::from_str(&text),
+                )
+                .unwrap();
+            } else {
+                salsa::PersistenceExt::try_deserialize(
+                    &mut restored,
+                    &mut serde_json::Deserializer::from_str(&text),
+                )
+                .unwrap();
+            }
+        }
     }
     restored
+}
+
+/// A chain of `stages` steps over one database. Each runs in a process of its own, on a new database restored from what the one before
+/// saved (the first on a new one), because a process has one storage ever and a restart is a new process. A format that is no format
+/// runs them one after another on the same database instead.
+fn restarts(test: &str, format: usize, stages: usize, step: impl Fn(usize, &mut Db)) {
+    if format >= FORMATS {
+        let mut db = Db::default();
+        for n in 0..stages {
+            step(n, &mut db);
+        }
+        return;
+    }
+    process::across_restarts::<Saved>(test, stages, |n, carried| {
+        let mut db = match carried {
+            None => Db::default(),
+            Some(saved) => restore_as(&saved, format),
+        };
+        step(n, &mut db);
+        if n + 1 == stages {
+            Saved::default()
+        } else {
+            save_as(&mut db, format)
+        }
+    });
 }
 
 fn read(db: &Db, outputs: u32, expected: &[u32]) {
@@ -415,59 +512,67 @@ fn assert_executed(db: &Db, expected: &[&str]) {
 
 #[test]
 fn persisted_reuse_is_independent_of_accumulator_instrumentation() {
+    const TEST: &str = "persisted_reuse_is_independent_of_accumulator_instrumentation";
+    let mut cases = Vec::new();
     for binary in [false, true] {
         for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
             for outputs in 0..=3 {
-                // Plain forwarding, unsaved tracked outputs, specified results,
-                // and persisted outputs observed by a persisted descendant.
-                let mut db = Db::default();
-                salsa::with_session(&db, |session| {
+                cases.push((binary, durability, outputs));
+            }
+        }
+    }
+    process::each(TEST, &cases, |&(binary, durability, outputs)| {
+        // Plain forwarding, unsaved tracked outputs, specified results,
+        // and persisted outputs observed by a persisted descendant.
+        restarts(TEST, binary as usize, 4, |n, db| match n {
+            0 => {
+                salsa::with_session(db, |session| {
                     State::builder(3).durability(durability).new_in(session);
                 })
                 .unwrap();
-                make!(&db, Order, false);
-                read(&db, outputs, &[0, 1]);
+                make!(db, Order, false);
+                read(db, outputs, &[0, 1]);
                 let mut expected = vec!["root", "forwarding"];
                 if outputs == 3 {
                     expected.push("output_leaf");
                 }
                 expected.extend(["leaf_0", "leaf_1"]);
-                assert_executed(&db, &expected);
-
-                for _ in 0..2 {
-                    db = roundtrip(db, binary);
-                    read(&db, outputs, &[0, 1]);
-                    assert!(
-                        db.executed.lock().unwrap().is_empty(),
-                        "unchanged restore (binary={binary}, durability={durability:?}, outputs={outputs}): {:?}",
-                        *db.executed.lock().unwrap()
-                    );
-                }
+                assert_executed(db, &expected);
+            }
+            1 | 3 => {
+                let expected: &[u32] = if n == 1 { &[0, 1] } else { &[1, 0] };
+                read(db, outputs, expected);
+                assert!(
+                    db.executed.lock().unwrap().is_empty(),
+                    "unchanged restore (binary={binary}, durability={durability:?}, outputs={outputs}): {:?}",
+                    *db.executed.lock().unwrap()
+                );
+            }
+            _ => {
+                read(db, outputs, &[0, 1]);
+                assert!(db.executed.lock().unwrap().is_empty());
 
                 // The production read refreshes the changed children. Their
                 // scalar results backdate; observing new diagnostics must not
                 // execute their cached caller or the forwarding query.
-                singleton!(&db, State).set_bits(&mut db).to(1);
+                singleton!(db, State).set_bits(db).to(1);
                 db.executed.lock().unwrap().clear();
-                read(&db, outputs, &[0]);
-                assert_executed(&db, &["leaf_0", "leaf_1"]);
+                read(db, outputs, &[0]);
+                assert_executed(db, &["leaf_0", "leaf_1"]);
 
-                singleton!(&db, Order).set_reversed(&mut db).to(true);
+                singleton!(db, Order).set_reversed(db).to(true);
                 db.executed.lock().unwrap().clear();
-                read(&db, outputs, &[0]);
-                assert_executed(&db, &["root", "forwarding"]);
+                read(db, outputs, &[0]);
+                assert_executed(db, &["root", "forwarding"]);
                 for (bits, expected) in [(0, vec![]), (2, vec![1]), (3, vec![1, 0])] {
-                    singleton!(&db, State).set_bits(&mut db).to(bits);
+                    singleton!(db, State).set_bits(db).to(bits);
                     db.executed.lock().unwrap().clear();
-                    read(&db, outputs, &expected);
-                    assert_executed(&db, &["leaf_0", "leaf_1"]);
+                    read(db, outputs, &expected);
+                    assert_executed(db, &["leaf_0", "leaf_1"]);
                 }
-                db = roundtrip(db, binary);
-                read(&db, outputs, &[1, 0]);
-                assert!(db.executed.lock().unwrap().is_empty());
             }
-        }
-    }
+        });
+    });
 }
 
 // There is deliberately no return-value codec on this native producer.
@@ -541,111 +646,50 @@ fn read_native(db: &Db, expected: &[u32]) {
     let _ = expected;
 }
 
-// Exercise both monolithic encodings and every segmented/typed restore entry.
-fn native_roundtrip(mut db: Db, format: usize) -> Db {
-    if format < 2 {
-        return roundtrip(db, format == 1);
-    }
-    let mut header = String::new();
-    let mut parts = Vec::new();
-    salsa::PersistenceExt::try_save_segments(
-        &mut db,
-        &mut JsonSink {
-            header: &mut header,
-            parts: &mut parts,
-        },
-    )
-    .unwrap();
-    drop(db);
-    let mut restored = Db::default();
-    if format == 2 {
-        let mut txn = salsa::PersistenceExt::begin_restore(
-            &mut restored,
-            serde_json::from_str(&header).unwrap(),
-        )
-        .unwrap();
-        for (segment, text) in parts {
-            txn.restore_segment(
-                segment.index,
-                &mut serde_json::Deserializer::from_str(&text),
-            )
-            .unwrap();
-        }
-        txn.commit().unwrap();
-    } else if format == 3 {
-        let header = serde_json::from_str(&header).unwrap();
-        for (segment, text) in parts {
-            salsa::PersistenceExt::restore_segment(
-                &mut restored,
-                &header,
-                segment.index,
-                &mut serde_json::Deserializer::from_str(&text),
-            )
-            .unwrap();
-        }
-        salsa::PersistenceExt::finish_segments(&mut restored, header);
-    } else {
-        let header: serde_json::Value = serde_json::from_str(&header).unwrap();
-        let parts = parts
-            .into_iter()
-            .map(|(segment, text)| format!("\"{}\":{text}", segment.index))
-            .collect::<Vec<_>>()
-            .join(",");
-        let text = format!(
-            r#"{{"format":{},"runtime":{},"pages":{},"ingredients":{{{parts}}}}}"#,
-            header["format"], header["runtime"], header["pages"]
-        );
-        if format == 4 {
-            salsa::PersistenceExt::deserialize(
-                &mut restored,
-                &mut serde_json::Deserializer::from_str(&text),
-            )
-            .unwrap();
-        } else {
-            salsa::PersistenceExt::try_deserialize(
-                &mut restored,
-                &mut serde_json::Deserializer::from_str(&text),
-            )
-            .unwrap();
-        }
-    }
-    restored
-}
-
 #[test]
 fn native_payloads_reuse_without_persisting_return_values() {
-    for format in 0..6 {
+    const TEST: &str = "native_payloads_reuse_without_persisting_return_values";
+    let mut cases = Vec::new();
+    for format in 0..FORMATS {
         for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
-            let mut db = Db::default();
-            salsa::with_session(&db, |session| {
-                State::builder(1).durability(durability).new_in(session);
-            })
-            .unwrap();
-            make!(&db, Order, false);
-            read_native(&db, &[20, 30]);
-            assert_executed(
-                &db,
-                &[
-                    "native_root",
-                    "native_left",
-                    "native_right",
-                    "native_producer",
-                    "native_constant",
-                ],
-            );
-            for _ in 0..2 {
-                db = native_roundtrip(db, format);
-                read_native(&db, &[20, 30]);
-                assert_executed(&db, &[]);
+            cases.push((format, durability));
+        }
+    }
+    let changes = [0, 1, 0, 1];
+    let expected = |bits: u32| -> &'static [u32] { if bits == 0 { &[] } else { &[20, 30] } };
+    process::each(TEST, &cases, |&(format, durability)| {
+        restarts(TEST, format, 7, |n, db| {
+            if n == 0 {
+                salsa::with_session(db, |session| {
+                    State::builder(1).durability(durability).new_in(session);
+                })
+                .unwrap();
+                make!(db, Order, false);
+                read_native(db, &[20, 30]);
+                assert_executed(
+                    db,
+                    &[
+                        "native_root",
+                        "native_left",
+                        "native_right",
+                        "native_producer",
+                        "native_constant",
+                    ],
+                );
+            } else {
+                // What the one before left is read again, after a restart.
+                read_native(db, expected(if n < 3 { 1 } else { changes[n - 3] }));
+                assert_executed(db, &[]);
             }
             // The two saved parents share one native producer. Keep its own
             // contributions in its original slot, so the DAG emits it once.
-            for bits in [0, 1, 0, 1] {
-                singleton!(&db, State).set_bits(&mut db).to(bits);
+            if (2..6).contains(&n) {
+                let bits = changes[n - 2];
+                singleton!(db, State).set_bits(db).to(bits);
                 db.executed.lock().unwrap().clear();
-                read_native(&db, if bits == 0 { &[] } else { &[20, 30] });
+                read_native(db, expected(bits));
                 assert_executed(
-                    &db,
+                    db,
                     &[
                         "native_left",
                         "native_right",
@@ -653,53 +697,61 @@ fn native_payloads_reuse_without_persisting_return_values() {
                         "native_constant",
                     ],
                 );
-                db = native_roundtrip(db, format);
-                read_native(&db, if bits == 0 { &[] } else { &[20, 30] });
-                assert_executed(&db, &[]);
             }
-            singleton!(&db, Order).set_reversed(&mut db).to(true);
-            db.executed.lock().unwrap().clear();
-            read_native(&db, &[20, 30]);
-            assert_executed(&db, &["native_root"]);
-        }
-    }
+            if n == 6 {
+                singleton!(db, Order).set_reversed(db).to(true);
+                db.executed.lock().unwrap().clear();
+                read_native(db, &[20, 30]);
+                assert_executed(db, &["native_root"]);
+            }
+        });
+    });
 }
 
 #[test]
 fn retained_native_contributors_reuse_across_restarts() {
-    for format in 0..6 {
+    const TEST: &str = "retained_native_contributors_reuse_across_restarts";
+    let mut cases = Vec::new();
+    for format in 0..FORMATS {
         for bits in [0, 1] {
-            let mut db = Db::default();
-            make!(&db, State, bits);
-            make!(&db, Order, false);
-            let expected: &[u32] = if bits == 0 { &[] } else { &[20, 30] };
-            read_native(&db, expected);
-            salsa::Database::record_memo_layer(&mut db);
-            singleton!(&db, Order).set_reversed(&mut db).to(true);
-            read_native(&db, expected);
-            salsa::PersistenceExt::keep_variants(&db);
-            singleton!(&db, Order).set_reversed(&mut db).to(false);
-            let _layer = salsa::Database::end_memo_layer(&mut db);
-            // Resave the retained variant unread as well as after publication.
-            for _ in 0..2 {
-                db = native_roundtrip(db, format);
-                assert_executed(&db, &[]);
-            }
-            singleton!(&db, Order).set_reversed(&mut db).to(true);
-            read_native(&db, expected);
-            assert_executed(&db, &[]);
-            db = native_roundtrip(db, format);
-            read_native(&db, expected);
-            assert_executed(&db, &[]);
-            // A real value read reconstructs only that value, while keeping the
-            // producer in the same memo slot and preserving DAG deduplication.
-            assert_eq!(ask!(&db, native_producer, new_key(&db, 0)).0, 0);
-            assert_executed(&db, &["native_producer"]);
-            db.executed.lock().unwrap().clear();
-            read_native(&db, expected);
-            assert_executed(&db, &[]);
+            cases.push((format, bits));
         }
     }
+    process::each(TEST, &cases, |&(format, bits)| {
+        let expected: &[u32] = if bits == 0 { &[] } else { &[20, 30] };
+        restarts(TEST, format, 4, |n, db| match n {
+            0 => {
+                make!(db, State, bits);
+                make!(db, Order, false);
+                read_native(db, expected);
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, Order).set_reversed(db).to(true);
+                read_native(db, expected);
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, Order).set_reversed(db).to(false);
+                let _layer = salsa::Database::end_memo_layer(db);
+            }
+            // Resave the retained variant unread as well as after publication.
+            1 => assert_executed(db, &[]),
+            2 => {
+                assert_executed(db, &[]);
+                singleton!(db, Order).set_reversed(db).to(true);
+                read_native(db, expected);
+                assert_executed(db, &[]);
+            }
+            _ => {
+                read_native(db, expected);
+                assert_executed(db, &[]);
+                // A real value read reconstructs only that value, while keeping the
+                // producer in the same memo slot and preserving DAG deduplication.
+                assert_eq!(ask!(db, native_producer, new_key(db, 0)).0, 0);
+                assert_executed(db, &["native_producer"]);
+                db.executed.lock().unwrap().clear();
+                read_native(db, expected);
+                assert_executed(db, &[]);
+            }
+        });
+    });
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -726,45 +778,54 @@ fn read_native_changing(db: &Db, bits: u32, expected: &[u32]) {
 
 #[test]
 fn retained_native_payloads_reuse_after_input_changes() {
-    for format in 0..6 {
+    const TEST: &str = "retained_native_payloads_reuse_after_input_changes";
+    let mut cases = Vec::new();
+    for format in 0..FORMATS {
         for restart in [false, true] {
-            let mut db = Db::default();
-            make!(&db, State, 0);
-            make!(&db, Order, false);
-            read_native_changing(&db, 0, &[]);
-            salsa::Database::record_memo_layer(&mut db);
-            singleton!(&db, State).set_bits(&mut db).to(1);
-            read_native_changing(&db, 1, &[20, 30]);
-            salsa::PersistenceExt::keep_variants(&db);
-            singleton!(&db, State).set_bits(&mut db).to(0);
-            let _layer = salsa::Database::end_memo_layer(&mut db);
-            read_native_changing(&db, 0, &[]);
-            if restart {
-                db = native_roundtrip(db, format);
-                db = native_roundtrip(db, format);
-            }
-            singleton!(&db, State).set_bits(&mut db).to(1);
-            db.executed.lock().unwrap().clear();
-            read_native_changing(&db, 1, &[20, 30]);
-            assert_executed(&db, &[]);
-            // Live header reuse must discard the old native return value too.
-            assert_eq!(ask!(&db, native_producer, new_key(&db, 0)).0, 0);
-            assert_executed(&db, &["native_producer"]);
-            db.executed.lock().unwrap().clear();
-            read_native_changing(&db, 1, &[20, 30]);
-            assert_executed(&db, &[]);
-            db = native_roundtrip(db, format);
-            read_native_changing(&db, 1, &[20, 30]);
-            assert_executed(&db, &[]);
-            // Reusing a native header never publishes an unguarded old return
-            // value. A real value read still reconstructs that value once.
-            assert_eq!(ask!(&db, native_producer, new_key(&db, 0)).0, 0);
-            assert_executed(&db, &["native_producer"]);
-            db.executed.lock().unwrap().clear();
-            read_native_changing(&db, 1, &[20, 30]);
-            assert_executed(&db, &[]);
+            cases.push((format, restart));
         }
     }
+    process::each(TEST, &cases, |&(format, restart)| {
+        // With a restart, two restores come before the edits; without, the edits follow the build in its own process.
+        let middle = if restart { 2 } else { 0 };
+        restarts(TEST, format, middle + 2, |n, db| {
+            if n == 0 {
+                make!(db, State, 0);
+                make!(db, Order, false);
+                read_native_changing(db, 0, &[]);
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, State).set_bits(db).to(1);
+                read_native_changing(db, 1, &[20, 30]);
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, State).set_bits(db).to(0);
+                let _layer = salsa::Database::end_memo_layer(db);
+                read_native_changing(db, 0, &[]);
+            }
+            if n == middle {
+                singleton!(db, State).set_bits(db).to(1);
+                db.executed.lock().unwrap().clear();
+                read_native_changing(db, 1, &[20, 30]);
+                assert_executed(db, &[]);
+                // Live header reuse must discard the old native return value too.
+                assert_eq!(ask!(db, native_producer, new_key(db, 0)).0, 0);
+                assert_executed(db, &["native_producer"]);
+                db.executed.lock().unwrap().clear();
+                read_native_changing(db, 1, &[20, 30]);
+                assert_executed(db, &[]);
+            }
+            if n == middle + 1 {
+                read_native_changing(db, 1, &[20, 30]);
+                assert_executed(db, &[]);
+                // Reusing a native header never publishes an unguarded old return
+                // value. A real value read still reconstructs that value once.
+                assert_eq!(ask!(db, native_producer, new_key(db, 0)).0, 0);
+                assert_executed(db, &["native_producer"]);
+                db.executed.lock().unwrap().clear();
+                read_native_changing(db, 1, &[20, 30]);
+                assert_executed(db, &[]);
+            }
+        });
+    });
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -785,64 +846,78 @@ fn native_cutoff_root<'db, 'b>(
     native_producer::in_query(query, key).0
 }
 
-fn cutoff_roundtrip(db: Db, format: usize) -> Db {
-    let restored = native_roundtrip(db, format);
-    // Cutoffs are host policy, so install them on each fresh database too.
+/// Cutoffs are host policy, so they are installed on each fresh database too.
+fn register_cutoffs(db: &Db) {
     assert!(salsa::PersistenceExt::register_cutoff(
-        &restored,
+        db,
         "native_producer",
         "native_fingerprint"
     ));
-    restored
 }
 
 #[test]
 fn native_cutoffs_preserve_reuse_through_stale_saves() {
-    for format in 0..6 {
+    const TEST: &str = "native_cutoffs_preserve_reuse_through_stale_saves";
+    let mut cases = Vec::new();
+    for format in 0..FORMATS {
         for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
             for initially in [0, 1] {
-                let mut db = Db::default();
-                salsa::with_session(&db, |session| {
+                cases.push((format, durability, initially));
+            }
+        }
+    }
+    process::each(TEST, &cases, |&(format, durability, initially)| {
+        // What is said of the diagnostics once the root has been asked for.
+        let accumulated = |db: &Db, bits: u32| {
+            db.executed.lock().unwrap().clear();
+            #[cfg(feature = "accumulator")]
+            assert_eq!(
+                accumulated!(db, native_cutoff_root, Diagnostic, new_key(db, 0))
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                if bits == 0 { vec![] } else { vec![20] }
+            );
+            #[cfg(not(feature = "accumulator"))]
+            let _ = bits;
+            assert_executed(db, &[]);
+        };
+        // The input goes through `initially`, the other, and `initially` again. Each change is saved without bringing scalar values or
+        // diagnostics current, and restore must still see the changed input.
+        let other = 1 - initially;
+        restarts(TEST, format, 6, |n, db| {
+            if n == 0 {
+                salsa::with_session(db, |session| {
                     State::builder(initially)
                         .durability(durability)
                         .new_in(session);
                 })
                 .unwrap();
-                assert!(salsa::PersistenceExt::register_cutoff(
-                    &db,
-                    "native_producer",
-                    "native_fingerprint"
-                ));
-                assert_eq!(ask!(&db, native_cutoff_root, new_key(&db, 0)), 0);
-                ask!(&db, native_fingerprint, new_key(&db, 0));
-                db = cutoff_roundtrip(db, format);
-                for bits in [initially, 1 - initially, initially] {
-                    if bits_of(&db) != bits {
-                        singleton!(&db, State).set_bits(&mut db).to(bits);
-                        // Save without bringing scalar values or diagnostics
-                        // current; restore must still see the changed input.
-                        db = cutoff_roundtrip(db, format);
-                        assert_eq!(ask!(&db, native_cutoff_root, new_key(&db, 0)), 0);
-                        assert_executed(&db, &["native_fingerprint", "native_producer"]);
-                    } else {
-                        assert_eq!(ask!(&db, native_cutoff_root, new_key(&db, 0)), 0);
-                        assert_executed(&db, &[]);
-                    }
-                    db.executed.lock().unwrap().clear();
-                    #[cfg(feature = "accumulator")]
-                    assert_eq!(
-                        accumulated!(&db, native_cutoff_root, Diagnostic, new_key(&db, 0))
-                            .iter()
-                            .map(|d| d.0)
-                            .collect::<Vec<_>>(),
-                        if bits == 0 { vec![] } else { vec![20] }
-                    );
-                    assert_executed(&db, &[]);
-                    db = cutoff_roundtrip(db, format);
+                register_cutoffs(db);
+                assert_eq!(ask!(db, native_cutoff_root, new_key(db, 0)), 0);
+                ask!(db, native_fingerprint, new_key(db, 0));
+                return;
+            }
+            register_cutoffs(db);
+            match n {
+                1 => {
+                    assert_eq!(ask!(db, native_cutoff_root, new_key(db, 0)), 0);
+                    assert_executed(db, &[]);
+                    accumulated(db, initially);
+                }
+                2 | 4 => {
+                    let bits = if n == 2 { other } else { initially };
+                    singleton!(db, State).set_bits(db).to(bits);
+                }
+                _ => {
+                    let bits = if n == 3 { other } else { initially };
+                    assert_eq!(ask!(db, native_cutoff_root, new_key(db, 0)), 0);
+                    assert_executed(db, &["native_fingerprint", "native_producer"]);
+                    accumulated(db, bits);
                 }
             }
-        }
-    }
+        });
+    });
 }
 
 #[salsa::tracked(returns(clone))]
@@ -892,25 +967,34 @@ fn read_native_output(db: &Db, bits: u32) {
 
 #[test]
 fn native_persisted_output_owners_preserve_snapshot_reuse() {
-    for format in 0..6 {
+    const TEST: &str = "native_persisted_output_owners_preserve_snapshot_reuse";
+    let mut cases = Vec::new();
+    for format in 0..FORMATS {
         for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
-            let mut db = Db::default();
-            salsa::with_session(&db, |session| {
-                State::builder(1).durability(durability).new_in(session);
-            })
-            .unwrap();
-            read_native_output(&db, 1);
-            for _ in 0..2 {
-                db = native_roundtrip(db, format);
-                read_native_output(&db, 1);
-                assert_executed(&db, &[]);
+            cases.push((format, durability));
+        }
+    }
+    let changes = [0, 2, 1];
+    process::each(TEST, &cases, |&(format, durability)| {
+        // After the first two restores, each change is saved, read changed in its own process, and saved and read again in the next.
+        restarts(TEST, format, 9, |n, db| {
+            if n == 0 {
+                salsa::with_session(db, |session| {
+                    State::builder(1).durability(durability).new_in(session);
+                })
+                .unwrap();
+                read_native_output(db, 1);
+                return;
             }
-            for bits in [0, 2, 1] {
-                singleton!(&db, State).set_bits(&mut db).to(bits);
-                db = native_roundtrip(db, format);
-                read_native_output(&db, bits);
+            let (bits, changed) = if n < 3 {
+                (1, false)
+            } else {
+                (changes[(n - 3) / 2], n % 2 == 1)
+            };
+            read_native_output(db, bits);
+            if changed {
                 assert_executed(
-                    &db,
+                    db,
                     &[
                         "native_output_root",
                         "native_output",
@@ -918,12 +1002,15 @@ fn native_persisted_output_owners_preserve_snapshot_reuse() {
                         "native_output_consumer",
                     ],
                 );
-                db = native_roundtrip(db, format);
-                read_native_output(&db, bits);
-                assert_executed(&db, &[]);
+            } else {
+                assert_executed(db, &[]);
             }
-        }
-    }
+            // The next change is written once the unchanged read is made.
+            if n % 2 == 0 && n < 8 {
+                singleton!(db, State).set_bits(db).to(changes[n / 2 - 1]);
+            }
+        });
+    });
 }
 
 #[salsa::tracked(returns(clone))]
@@ -964,30 +1051,42 @@ fn read_persisted_output(db: &Db, bits: u32) {
 
 #[test]
 fn native_tracked_arguments_preserve_snapshot_reuse() {
-    for format in 0..6 {
+    const TEST: &str = "native_tracked_arguments_preserve_snapshot_reuse";
+    let mut cases = Vec::new();
+    for format in 0..FORMATS {
         for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
-            let mut db = Db::default();
-            salsa::with_session(&db, |session| {
-                State::builder(1).durability(durability).new_in(session);
-            })
-            .unwrap();
-            read_persisted_output(&db, 1);
-            for _ in 0..2 {
-                db = native_roundtrip(db, format);
-                read_persisted_output(&db, 1);
-                assert_executed(&db, &[]);
-            }
-            for bits in [0, 2, 1] {
-                singleton!(&db, State).set_bits(&mut db).to(bits);
-                db = native_roundtrip(db, format);
-                read_persisted_output(&db, bits);
-                assert_executed(&db, &["persisted_output_root", "native_output_consumer"]);
-                db = native_roundtrip(db, format);
-                read_persisted_output(&db, bits);
-                assert_executed(&db, &[]);
-            }
+            cases.push((format, durability));
         }
     }
+    let changes = [0, 2, 1];
+    process::each(TEST, &cases, |&(format, durability)| {
+        // After the first two restores, each change is saved, read changed in its own process, and saved and read again in the next.
+        restarts(TEST, format, 9, |n, db| {
+            if n == 0 {
+                salsa::with_session(db, |session| {
+                    State::builder(1).durability(durability).new_in(session);
+                })
+                .unwrap();
+                read_persisted_output(db, 1);
+                return;
+            }
+            let (bits, changed) = if n < 3 {
+                (1, false)
+            } else {
+                (changes[(n - 3) / 2], n % 2 == 1)
+            };
+            read_persisted_output(db, bits);
+            if changed {
+                assert_executed(db, &["persisted_output_root", "native_output_consumer"]);
+            } else {
+                assert_executed(db, &[]);
+            }
+            // The next change is written once the unchanged read is made.
+            if n % 2 == 0 && n < 8 {
+                singleton!(db, State).set_bits(db).to(changes[n / 2 - 1]);
+            }
+        });
+    });
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -1021,33 +1120,43 @@ fn read_native_output_variant(db: &Db, mode: u32, reversed: bool, bits: u32) {
 
 #[test]
 fn retained_native_output_contributors_preserve_snapshot_reuse() {
-    for format in 0..6 {
+    const TEST: &str = "retained_native_output_contributors_preserve_snapshot_reuse";
+    let mut cases = Vec::new();
+    for format in 0..FORMATS {
         for mode in [0, 1] {
-            let mut db = Db::default();
-            make!(&db, State, 0);
-            make!(&db, Order, false);
-            read_native_output_variant(&db, mode, false, 0);
-            salsa::Database::record_memo_layer(&mut db);
-            singleton!(&db, Order).set_reversed(&mut db).to(true);
-            read_native_output_variant(&db, mode, true, 0);
-            salsa::PersistenceExt::keep_variants(&db);
-            singleton!(&db, Order).set_reversed(&mut db).to(false);
-            let _layer = salsa::Database::end_memo_layer(&mut db);
-            read_native_output_variant(&db, mode, false, 0);
-            db = native_roundtrip(db, format);
-            db = native_roundtrip(db, format);
-            singleton!(&db, Order).set_reversed(&mut db).to(true);
-            db.executed.lock().unwrap().clear();
-            read_native_output_variant(&db, mode, true, 0);
-            assert_executed(&db, &[]);
-            db = native_roundtrip(db, format);
-            read_native_output_variant(&db, mode, true, 0);
-            assert_executed(&db, &[]);
-            // The reused graph still observes changed fields in later revisions.
-            singleton!(&db, State).set_bits(&mut db).to(2);
-            read_native_output_variant(&db, mode, true, 2);
+            cases.push((format, mode));
         }
     }
+    process::each(TEST, &cases, |&(format, mode)| {
+        restarts(TEST, format, 4, |n, db| match n {
+            0 => {
+                make!(db, State, 0);
+                make!(db, Order, false);
+                read_native_output_variant(db, mode, false, 0);
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, Order).set_reversed(db).to(true);
+                read_native_output_variant(db, mode, true, 0);
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, Order).set_reversed(db).to(false);
+                let _layer = salsa::Database::end_memo_layer(db);
+                read_native_output_variant(db, mode, false, 0);
+            }
+            1 => {}
+            2 => {
+                singleton!(db, Order).set_reversed(db).to(true);
+                db.executed.lock().unwrap().clear();
+                read_native_output_variant(db, mode, true, 0);
+                assert_executed(db, &[]);
+            }
+            _ => {
+                read_native_output_variant(db, mode, true, 0);
+                assert_executed(db, &[]);
+                // The reused graph still observes changed fields in later revisions.
+                singleton!(db, State).set_bits(db).to(2);
+                read_native_output_variant(db, mode, true, 2);
+            }
+        });
+    });
 }
 
 #[salsa::tracked(returns(clone))]
@@ -1157,41 +1266,45 @@ fn live_native_payload_variants_do_not_require_an_argument_codec() {
 
 #[test]
 fn native_argument_variants_reject_reused_slots_and_restart() {
-    for restart in [false, true] {
-        let mut db = Db::default();
-        make!(&db, State, 0);
-        let original = transient_key_of(&db, 7).id();
-        assert_eq!(ask!(&db, transient_key_root), 0);
-        salsa::Database::record_memo_layer(&mut db);
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        assert_eq!(ask!(&db, transient_key_root), 1);
-        salsa::PersistenceExt::keep_variants(&db);
-        singleton!(&db, State).set_bits(&mut db).to(0);
-        let _layer = salsa::Database::end_memo_layer(&mut db);
-        assert_eq!(ask!(&db, transient_key_root), 0);
-        if restart {
-            // Native identity guards must never be written into disk variants.
-            db = native_roundtrip(db, 1);
-        } else {
-            for n in 10..30 {
-                singleton!(&db, State).set_bits(&mut db).to(n);
-                transient_key_of(&db, n);
+    const TEST: &str = "native_argument_variants_reject_reused_slots_and_restart";
+    process::each(TEST, &[false, true], |&restart| {
+        // Native identity guards must never be written into disk variants, so a restart is a format of its own; without one the keys
+        // are reused by the same database.
+        restarts(TEST, if restart { 1 } else { FORMATS }, 2, |n, db| {
+            if n == 0 {
+                make!(db, State, 0);
+                let original = transient_key_of(db, 7).id();
+                assert_eq!(ask!(db, transient_key_root), 0);
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, State).set_bits(db).to(1);
+                assert_eq!(ask!(db, transient_key_root), 1);
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, State).set_bits(db).to(0);
+                let _layer = salsa::Database::end_memo_layer(db);
+                assert_eq!(ask!(db, transient_key_root), 0);
+                if !restart {
+                    for n in 10..30 {
+                        singleton!(db, State).set_bits(db).to(n);
+                        transient_key_of(db, n);
+                    }
+                    assert_ne!(transient_key_of(db, 7).id(), original);
+                }
+            } else {
+                singleton!(db, State).set_bits(db).to(1);
+                db.executed.lock().unwrap().clear();
+                assert_eq!(ask!(db, transient_key_root), 1);
+                #[cfg(feature = "accumulator")]
+                assert_eq!(
+                    accumulated!(db, transient_key_root, Diagnostic)
+                        .iter()
+                        .map(|d| d.0)
+                        .collect::<Vec<_>>(),
+                    [8]
+                );
+                assert_executed(db, &["transient_key_root", "transient_key_producer"]);
             }
-            assert_ne!(transient_key_of(&db, 7).id(), original);
-        }
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        db.executed.lock().unwrap().clear();
-        assert_eq!(ask!(&db, transient_key_root), 1);
-        #[cfg(feature = "accumulator")]
-        assert_eq!(
-            accumulated!(&db, transient_key_root, Diagnostic)
-                .iter()
-                .map(|d| d.0)
-                .collect::<Vec<_>>(),
-            [8]
-        );
-        assert_executed(&db, &["transient_key_root", "transient_key_producer"]);
-    }
+        });
+    });
 }
 
 #[salsa::tracked(returns(clone))]
@@ -1224,28 +1337,30 @@ fn read_output_only(db: &Db, bits: u32) {
 
 #[test]
 fn retained_diagnostics_reuse_despite_changed_unobserved_fields() {
-    for format in 0..7 {
-        let mut db = Db::default();
-        make!(&db, State, 0);
-        salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
-        read_output_only(&db, 0);
-        salsa::Database::record_memo_layer(&mut db);
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        read_output_only(&db, 1);
-        salsa::PersistenceExt::keep_variants(&db);
-        singleton!(&db, State).set_bits(&mut db).to(0);
-        let _layer = salsa::Database::end_memo_layer(&mut db);
-        read_output_only(&db, 0);
-        singleton!(&db, State).set_bits(&mut db).to(2);
-        read_output_only(&db, 2);
-        if format < 6 {
-            db = native_roundtrip(db, format);
-        }
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        db.executed.lock().unwrap().clear();
-        read_output_only(&db, 1);
-        assert_executed(&db, &[]);
-    }
+    const TEST: &str = "retained_diagnostics_reuse_despite_changed_unobserved_fields";
+    process::each(TEST, &(0..=FORMATS).collect::<Vec<_>>(), |&format| {
+        restarts(TEST, format, 2, |n, db| {
+            if n == 0 {
+                make!(db, State, 0);
+                salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(db);
+                read_output_only(db, 0);
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, State).set_bits(db).to(1);
+                read_output_only(db, 1);
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, State).set_bits(db).to(0);
+                let _layer = salsa::Database::end_memo_layer(db);
+                read_output_only(db, 0);
+                singleton!(db, State).set_bits(db).to(2);
+                read_output_only(db, 2);
+            } else {
+                singleton!(db, State).set_bits(db).to(1);
+                db.executed.lock().unwrap().clear();
+                read_output_only(db, 1);
+                assert_executed(db, &[]);
+            }
+        });
+    });
 }
 
 #[test]
@@ -1273,33 +1388,38 @@ fn native_output_variants_reuse_equal_fields_with_new_revision_stamps() {
 
 #[test]
 fn native_output_variants_reuse_equal_fields_after_restart() {
-    for format in 0..6 {
-        let mut db = Db::default();
-        make!(&db, State, 0);
-        salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
-        read_output_only(&db, 0);
-        salsa::Database::record_memo_layer(&mut db);
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        read_output_only(&db, 1);
-        salsa::PersistenceExt::keep_variants(&db);
-        singleton!(&db, State).set_bits(&mut db).to(0);
-        let _layer = salsa::Database::end_memo_layer(&mut db);
-        read_output_only(&db, 0);
-        for bits in [2, 3] {
-            singleton!(&db, State).set_bits(&mut db).to(bits);
-            read_output_only(&db, bits);
-        }
-        // Re-saving an unread variant must retain the guards as well.
-        for _ in 0..2 {
-            db = native_roundtrip(db, format);
-        }
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        read_output_only(&db, 1);
-        assert_executed(&db, &[]);
-        db = native_roundtrip(db, format);
-        read_output_only(&db, 1);
-        assert_executed(&db, &[]);
-    }
+    const TEST: &str = "native_output_variants_reuse_equal_fields_after_restart";
+    process::each(TEST, &(0..FORMATS).collect::<Vec<_>>(), |&format| {
+        restarts(TEST, format, 4, |n, db| match n {
+            0 => {
+                make!(db, State, 0);
+                salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(db);
+                read_output_only(db, 0);
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, State).set_bits(db).to(1);
+                read_output_only(db, 1);
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, State).set_bits(db).to(0);
+                let _layer = salsa::Database::end_memo_layer(db);
+                read_output_only(db, 0);
+                for bits in [2, 3] {
+                    singleton!(db, State).set_bits(db).to(bits);
+                    read_output_only(db, bits);
+                }
+            }
+            // Re-saving an unread variant must retain the guards as well.
+            1 => {}
+            2 => {
+                singleton!(db, State).set_bits(db).to(1);
+                read_output_only(db, 1);
+                assert_executed(db, &[]);
+            }
+            _ => {
+                read_output_only(db, 1);
+                assert_executed(db, &[]);
+            }
+        });
+    });
 }
 
 #[cfg(feature = "accumulator")]
@@ -1330,62 +1450,74 @@ fn damaged_creator_guards_preserve_independent_diagnostics() {
         }
     }
 
-    for damage in 0..5 {
-        let mut db = Db::default();
-        make!(&db, State, 0);
-        salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
-        read_output_only(&db, 0);
-        salsa::Database::record_memo_layer(&mut db);
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        read_output_only(&db, 1);
-        salsa::PersistenceExt::keep_variants(&db);
-        singleton!(&db, State).set_bits(&mut db).to(0);
-        let _layer = salsa::Database::end_memo_layer(&mut db);
-        read_output_only(&db, 0);
-        singleton!(&db, State).set_bits(&mut db).to(3);
-        read_output_only(&db, 3);
+    const TEST: &str = "damaged_creator_guards_preserve_independent_diagnostics";
+    process::each(TEST, &[0, 1, 2, 3, 4], |&damage| {
+        // The first process saves the state with its guards damaged; the second restores that.
+        process::across_restart(
+            TEST,
+            || {
+                let mut db = Db::default();
+                make!(&db, State, 0);
+                salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(
+                    &mut db,
+                );
+                read_output_only(&db, 0);
+                salsa::Database::record_memo_layer(&mut db);
+                singleton!(&db, State).set_bits(&mut db).to(1);
+                read_output_only(&db, 1);
+                salsa::PersistenceExt::keep_variants(&db);
+                singleton!(&db, State).set_bits(&mut db).to(0);
+                let _layer = salsa::Database::end_memo_layer(&mut db);
+                read_output_only(&db, 0);
+                singleton!(&db, State).set_bits(&mut db).to(3);
+                read_output_only(&db, 3);
 
-        let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-        let (original, fingerprints) =
-            guarded_variant(&serde_json::from_str(&text).unwrap()).expect("saved output guards");
-        assert_eq!(fingerprints.len(), 1);
-        let suffix = rmp_serde::to_vec(&fingerprints).unwrap();
-        assert!(original.ends_with(&suffix));
-        let damaged = match damage {
-            0 => vec![],
-            1 => vec![fingerprints[0]; 2],
-            _ => vec![fingerprints[0] ^ 1],
-        };
-        let mut bytes = original[..original.len() - suffix.len()].to_vec();
-        match damage {
-            3 => bytes.push(0xc0), // Explicitly absent guards.
-            4 => {
-                // An old two-element variant cannot prove creator ownership.
-                assert_eq!(bytes[0], 0x93);
-                bytes[0] = 0x92;
-            }
-            _ => bytes.extend(rmp_serde::to_vec(&damaged).unwrap()),
-        }
-        // Replace only the payload, preserving ingredient entry order and all
-        // other snapshot metadata.
-        let text = text.replace(
-            &serde_json::to_string(&original).unwrap(),
-            &serde_json::to_string(&bytes).unwrap(),
+                let text =
+                    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                let (original, fingerprints) =
+                    guarded_variant(&serde_json::from_str(&text).unwrap())
+                        .expect("saved output guards");
+                assert_eq!(fingerprints.len(), 1);
+                let suffix = rmp_serde::to_vec(&fingerprints).unwrap();
+                assert!(original.ends_with(&suffix));
+                let damaged = match damage {
+                    0 => vec![],
+                    1 => vec![fingerprints[0]; 2],
+                    _ => vec![fingerprints[0] ^ 1],
+                };
+                let mut bytes = original[..original.len() - suffix.len()].to_vec();
+                match damage {
+                    3 => bytes.push(0xc0), // Explicitly absent guards.
+                    4 => {
+                        // An old two-element variant cannot prove creator ownership.
+                        assert_eq!(bytes[0], 0x93);
+                        bytes[0] = 0x92;
+                    }
+                    _ => bytes.extend(rmp_serde::to_vec(&damaged).unwrap()),
+                }
+                // Replace only the payload, preserving ingredient entry order and all
+                // other snapshot metadata.
+                text.replace(
+                    &serde_json::to_string(&original).unwrap(),
+                    &serde_json::to_string(&bytes).unwrap(),
+                )
+            },
+            |text: String| {
+                let mut restored = Db::default();
+                salsa::PersistenceExt::deserialize(
+                    &mut restored,
+                    &mut serde_json::Deserializer::from_str(&text),
+                )
+                .unwrap();
+                singleton!(&restored, State).set_bits(&mut restored).to(1);
+                read_output_only(&restored, 1);
+                assert_executed(&restored, &[]);
+                // The historical diagnostics did not validate the creator's scalar memo.
+                assert_eq!(ask!(&restored, native_output_only).0, 0);
+                assert_executed(&restored, &["native_output_only"]);
+            },
         );
-        drop(db);
-        let mut restored = Db::default();
-        salsa::PersistenceExt::deserialize(
-            &mut restored,
-            &mut serde_json::Deserializer::from_str(&text),
-        )
-        .unwrap();
-        singleton!(&restored, State).set_bits(&mut restored).to(1);
-        read_output_only(&restored, 1);
-        assert_executed(&restored, &[]);
-        // The historical diagnostics did not validate the creator's scalar memo.
-        assert_eq!(ask!(&restored, native_output_only).0, 0);
-        assert_executed(&restored, &["native_output_only"]);
-    }
+    });
 }
 
 #[salsa::tracked(returns(clone))]
@@ -1409,7 +1541,8 @@ fn native_output_with_reader_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Ne
 #[cfg(feature = "accumulator")]
 #[test]
 fn tracing_rejected_output_variants_does_not_refresh_stale_fields() {
-    fn run() -> Vec<&'static str> {
+    const TEST: &str = "tracing_rejected_output_variants_does_not_refresh_stale_fields";
+    fn run() -> Vec<String> {
         let mut db = Db::default();
         make!(&db, State, 0);
         salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
@@ -1434,59 +1567,74 @@ fn tracing_rejected_output_variants_does_not_refresh_stale_fields() {
                 .collect::<Vec<_>>(),
             [81, 11]
         );
-        db.executed.lock().unwrap().clone()
+        db.executed
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|name| name.to_string())
+            .collect()
     }
 
-    let expected = run();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer(std::io::sink)
-        .finish();
-    let traced = tracing::subscriber::with_default(subscriber, run);
-    assert_eq!(traced, expected, "debug tracing must preserve execution");
+    // Each run has a process of its own, as it has a database of its own.
+    let ran = process::each(TEST, &[false, true], |&traced| {
+        if traced {
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(std::io::sink)
+                .finish();
+            tracing::subscriber::with_default(subscriber, run)
+        } else {
+            run()
+        }
+    });
+    assert_eq!(ran[1], ran[0], "debug tracing must preserve execution");
 }
 
 #[test]
 fn retained_descendant_diagnostics_do_not_require_live_fields() {
-    for format in 0..6 {
-        let mut db = Db::default();
-        make!(&db, State, 0);
-        salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
-        assert_eq!(ask!(&db, native_output_with_reader_root), 0);
-        salsa::Database::record_memo_layer(&mut db);
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        assert_eq!(ask!(&db, native_output_with_reader_root), 1);
-        salsa::PersistenceExt::keep_variants(&db);
-        singleton!(&db, State).set_bits(&mut db).to(0);
-        let _layer = salsa::Database::end_memo_layer(&mut db);
-        assert_eq!(ask!(&db, native_output_with_reader_root), 0);
-        singleton!(&db, State).set_bits(&mut db).to(2);
-        assert_eq!(ask!(&db, native_output_with_reader_root), 2);
-        db = native_roundtrip(db, format);
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        assert_eq!(ask!(&db, native_output_with_reader_root), 1);
-        #[cfg(feature = "accumulator")]
-        assert_eq!(
-            accumulated!(&db, native_output_with_reader_root, Diagnostic)
-                .iter()
-                .map(|d| d.0)
-                .collect::<Vec<_>>(),
-            [81, 11]
-        );
-        assert_executed(&db, &[]);
-        // A scalar fetch must still reconstruct the native creator. This also
-        // checks that diagnostic validation never read-locked its stale fields.
-        assert_eq!(ask!(&db, native_output_with_reader).0, 0);
-        assert_executed(&db, &["native_output_with_reader"]);
-        #[cfg(feature = "accumulator")]
-        assert_eq!(
-            accumulated!(&db, native_output_with_reader, Diagnostic)
-                .iter()
-                .map(|d| d.0)
-                .collect::<Vec<_>>(),
-            [81, 11]
-        );
-    }
+    const TEST: &str = "retained_descendant_diagnostics_do_not_require_live_fields";
+    process::each(TEST, &(0..FORMATS).collect::<Vec<_>>(), |&format| {
+        restarts(TEST, format, 2, |n, db| {
+            if n == 0 {
+                make!(db, State, 0);
+                salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(db);
+                assert_eq!(ask!(db, native_output_with_reader_root), 0);
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, State).set_bits(db).to(1);
+                assert_eq!(ask!(db, native_output_with_reader_root), 1);
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, State).set_bits(db).to(0);
+                let _layer = salsa::Database::end_memo_layer(db);
+                assert_eq!(ask!(db, native_output_with_reader_root), 0);
+                singleton!(db, State).set_bits(db).to(2);
+                assert_eq!(ask!(db, native_output_with_reader_root), 2);
+            } else {
+                singleton!(db, State).set_bits(db).to(1);
+                assert_eq!(ask!(db, native_output_with_reader_root), 1);
+                #[cfg(feature = "accumulator")]
+                assert_eq!(
+                    accumulated!(db, native_output_with_reader_root, Diagnostic)
+                        .iter()
+                        .map(|d| d.0)
+                        .collect::<Vec<_>>(),
+                    [81, 11]
+                );
+                assert_executed(db, &[]);
+                // A scalar fetch must still reconstruct the native creator. This also
+                // checks that diagnostic validation never read-locked its stale fields.
+                assert_eq!(ask!(db, native_output_with_reader).0, 0);
+                assert_executed(db, &["native_output_with_reader"]);
+                #[cfg(feature = "accumulator")]
+                assert_eq!(
+                    accumulated!(db, native_output_with_reader, Diagnostic)
+                        .iter()
+                        .map(|d| d.0)
+                        .collect::<Vec<_>>(),
+                    [81, 11]
+                );
+            }
+        });
+    });
 }
 
 #[salsa::tracked(persist)]
@@ -1581,36 +1729,43 @@ fn historical_value_parent<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -
 
 #[test_log::test]
 fn changed_historical_diagnostics_preserve_scalar_parent_reuse() {
+    const TEST: &str = "changed_historical_diagnostics_preserve_scalar_parent_reuse";
+    let mut cases = Vec::new();
     for adopt_first in [false, true] {
-        for format in 0..7 {
-            let mut db = Db::default();
-            make!(&db, State, 0);
-            make!(&db, Order, false);
-            assert!(!ask!(&db, historical_value_parent));
-            salsa::Database::record_memo_layer(&mut db);
-            singleton!(&db, State).set_bits(&mut db).to(1);
-            singleton!(&db, Order).set_reversed(&mut db).to(true);
-            assert!(ask!(&db, historical_value_parent));
-            salsa::PersistenceExt::keep_variants(&db);
-            singleton!(&db, State).set_bits(&mut db).to(0);
-            singleton!(&db, Order).set_reversed(&mut db).to(false);
-            let _layer = salsa::Database::end_memo_layer(&mut db);
-            assert!(!ask!(&db, historical_value_parent));
-            singleton!(&db, State).set_bits(&mut db).to(2);
-            assert!(!ask!(&db, historical_value_parent));
-            if format < 6 {
-                db = native_roundtrip(db, format);
+        for format in 0..=FORMATS {
+            cases.push((adopt_first, format));
+        }
+    }
+    process::each(TEST, &cases, |&(adopt_first, format)| {
+        // The graph is built; with `adopt_first` the exact historical graph is adopted first, then it is changed; each is a restart.
+        let stages = 2 + adopt_first as usize;
+        restarts(TEST, format, stages, |n, db| {
+            if n == 0 {
+                make!(db, State, 0);
+                make!(db, Order, false);
+                assert!(!ask!(db, historical_value_parent));
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, State).set_bits(db).to(1);
+                singleton!(db, Order).set_reversed(db).to(true);
+                assert!(ask!(db, historical_value_parent));
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, State).set_bits(db).to(0);
+                singleton!(db, Order).set_reversed(db).to(false);
+                let _layer = salsa::Database::end_memo_layer(db);
+                assert!(!ask!(db, historical_value_parent));
+                singleton!(db, State).set_bits(db).to(2);
+                assert!(!ask!(db, historical_value_parent));
             }
             // First adopt the exact historical graph. Its scalar dependency on the
             // equal-valued child must survive adoption and another restart.
-            if adopt_first {
-                singleton!(&db, State).set_bits(&mut db).to(1);
-                singleton!(&db, Order).set_reversed(&mut db).to(true);
+            if adopt_first && n == 1 {
+                singleton!(db, State).set_bits(db).to(1);
+                singleton!(db, Order).set_reversed(db).to(true);
                 db.executed.lock().unwrap().clear();
-                assert!(ask!(&db, historical_value_parent));
+                assert!(ask!(db, historical_value_parent));
                 #[cfg(feature = "accumulator")]
                 assert_eq!(
-                    accumulated!(&db, historical_value_parent, Diagnostic)
+                    accumulated!(db, historical_value_parent, Diagnostic)
                         .iter()
                         .map(|d| d.0)
                         .collect::<Vec<_>>(),
@@ -1622,159 +1777,168 @@ fn changed_historical_diagnostics_preserve_scalar_parent_reuse() {
                         .unwrap()
                         .contains(&"historical_value_parent")
                 );
-                if format < 6 {
-                    db = native_roundtrip(db, format);
+            }
+            if n + 1 == stages {
+                singleton!(db, State).set_bits(db).to(3);
+                if !adopt_first {
+                    singleton!(db, Order).set_reversed(db).to(true);
                 }
-            }
-            singleton!(&db, State).set_bits(&mut db).to(3);
-            if !adopt_first {
-                singleton!(&db, Order).set_reversed(&mut db).to(true);
-            }
-            db.executed.lock().unwrap().clear();
-            assert!(ask!(&db, historical_value_parent));
-            #[cfg(feature = "accumulator")]
-            assert_eq!(
-                accumulated!(&db, historical_value_parent, Diagnostic)
-                    .iter()
-                    .map(|d| d.0)
-                    .collect::<Vec<_>>(),
-                [103, 203, 403, 303]
-            );
-            {
-                let mut executed = db.executed.lock().unwrap();
-                assert!(
-                    !executed.contains(&"historical_value_parent"),
-                    "format={format}, adopt_first={adopt_first}, executed={executed:?}"
-                );
-                // Refreshing the native child's equal value may itself prove
-                // the persisted child current. Either route must spare the parent.
-                assert!(
-                    executed
+                db.executed.lock().unwrap().clear();
+                assert!(ask!(db, historical_value_parent));
+                #[cfg(feature = "accumulator")]
+                assert_eq!(
+                    accumulated!(db, historical_value_parent, Diagnostic)
                         .iter()
-                        .filter(|&&name| name == "historical_value_child")
-                        .count()
-                        <= 1
+                        .map(|d| d.0)
+                        .collect::<Vec<_>>(),
+                    [103, 203, 403, 303]
                 );
-                executed.retain(|&name| name != "historical_value_child");
+                {
+                    let mut executed = db.executed.lock().unwrap();
+                    assert!(
+                        !executed.contains(&"historical_value_parent"),
+                        "format={format}, adopt_first={adopt_first}, executed={executed:?}"
+                    );
+                    // Refreshing the native child's equal value may itself prove
+                    // the persisted child current. Either route must spare the parent.
+                    assert!(
+                        executed
+                            .iter()
+                            .filter(|&&name| name == "historical_value_child")
+                            .count()
+                            <= 1
+                    );
+                    executed.retain(|&name| name != "historical_value_child");
+                }
+                assert_executed(
+                    db,
+                    &[
+                        "historical_creator",
+                        "historical_left",
+                        "historical_shared",
+                        "historical_right",
+                    ],
+                );
             }
-            assert_executed(
-                &db,
-                &[
-                    "historical_creator",
-                    "historical_left",
-                    "historical_shared",
-                    "historical_right",
-                ],
-            );
-        }
-    }
+        });
+    });
 }
 
 #[test]
 fn historical_diagnostics_survive_replaced_outputs_and_shared_descendants() {
-    for format in 0..7 {
-        let mut db = Db::default();
-        make!(&db, State, 0);
-        assert_eq!(ask!(&db, historical_root), 0);
-        salsa::Database::record_memo_layer(&mut db);
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        assert_eq!(ask!(&db, historical_root), 1);
-        salsa::PersistenceExt::keep_variants(&db);
-        singleton!(&db, State).set_bits(&mut db).to(0);
-        let _layer = salsa::Database::end_memo_layer(&mut db);
-        assert_eq!(ask!(&db, historical_root), 0);
-        singleton!(&db, State).set_bits(&mut db).to(2);
-        assert_eq!(ask!(&db, historical_root), 2);
-        if format < 6 {
-            // Preserve unread snapshots without looking up deleted node keys.
-            for _ in 0..2 {
-                db = native_roundtrip(db, format);
+    const TEST: &str = "historical_diagnostics_survive_replaced_outputs_and_shared_descendants";
+    process::each(TEST, &(0..=FORMATS).collect::<Vec<_>>(), |&format| {
+        // Preserve unread snapshots without looking up deleted node keys: two restarts come before anything is asked.
+        restarts(TEST, format, 3, |n, db| {
+            if n == 0 {
+                make!(db, State, 0);
+                assert_eq!(ask!(db, historical_root), 0);
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, State).set_bits(db).to(1);
+                assert_eq!(ask!(db, historical_root), 1);
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, State).set_bits(db).to(0);
+                let _layer = salsa::Database::end_memo_layer(db);
+                assert_eq!(ask!(db, historical_root), 0);
+                singleton!(db, State).set_bits(db).to(2);
+                assert_eq!(ask!(db, historical_root), 2);
             }
-        }
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        db.executed.lock().unwrap().clear();
-        #[cfg(feature = "accumulator")]
-        {
-            // Contributions alone do not need to resurrect their tracked keys.
-            let retained = accumulated!(&db, historical_creator, Diagnostic);
+            if n < 2 {
+                return;
+            }
+            singleton!(db, State).set_bits(db).to(1);
+            db.executed.lock().unwrap().clear();
+            #[cfg(feature = "accumulator")]
+            {
+                // Contributions alone do not need to resurrect their tracked keys.
+                let retained = accumulated!(db, historical_creator, Diagnostic);
+                assert_eq!(
+                    retained.iter().map(|d| d.0).collect::<Vec<_>>(),
+                    [101, 201, 401, 301]
+                );
+                assert_executed(db, &[]);
+                assert_eq!(ask!(db, historical_root), 1);
+                assert_executed(db, &[]);
+                assert_eq!(
+                    accumulated!(db, historical_root, Diagnostic)
+                        .iter()
+                        .map(|d| d.0)
+                        .collect::<Vec<_>>(),
+                    [101, 201, 401, 301]
+                );
+                // Replacing a creator memo must not invalidate borrowed diagnostics.
+                ask!(db, historical_creator);
+                assert_eq!(
+                    retained.iter().map(|d| d.0).collect::<Vec<_>>(),
+                    [101, 201, 401, 301]
+                );
+            }
+            #[cfg(not(feature = "accumulator"))]
+            {
+                assert_eq!(ask!(db, historical_root), 1);
+                // Without historical contributions, the native creator must
+                // rebuild its replaced outputs before scalar reuse is possible.
+                assert_executed(db, &["historical_creator", "historical_root"]);
+            }
+            // Invalidating external reads must invalidate the historical graph too.
+            singleton!(db, State).set_bits(db).to(4);
+            assert_eq!(ask!(db, historical_root), 4);
+            #[cfg(feature = "accumulator")]
             assert_eq!(
-                retained.iter().map(|d| d.0).collect::<Vec<_>>(),
-                [101, 201, 401, 301]
-            );
-            assert_executed(&db, &[]);
-            assert_eq!(ask!(&db, historical_root), 1);
-            assert_executed(&db, &[]);
-            assert_eq!(
-                accumulated!(&db, historical_root, Diagnostic)
+                accumulated!(db, historical_root, Diagnostic)
                     .iter()
                     .map(|d| d.0)
                     .collect::<Vec<_>>(),
-                [101, 201, 401, 301]
+                [104, 304, 404, 204]
             );
-            // Replacing a creator memo must not invalidate borrowed diagnostics.
-            ask!(&db, historical_creator);
-            assert_eq!(
-                retained.iter().map(|d| d.0).collect::<Vec<_>>(),
-                [101, 201, 401, 301]
-            );
-        }
-        #[cfg(not(feature = "accumulator"))]
-        {
-            assert_eq!(ask!(&db, historical_root), 1);
-            // Without historical contributions, the native creator must
-            // rebuild its replaced outputs before scalar reuse is possible.
-            assert_executed(&db, &["historical_creator", "historical_root"]);
-        }
-        // Invalidating external reads must invalidate the historical graph too.
-        singleton!(&db, State).set_bits(&mut db).to(4);
-        assert_eq!(ask!(&db, historical_root), 4);
-        #[cfg(feature = "accumulator")]
-        assert_eq!(
-            accumulated!(&db, historical_root, Diagnostic)
-                .iter()
-                .map(|d| d.0)
-                .collect::<Vec<_>>(),
-            [104, 304, 404, 204]
-        );
-    }
+        });
+    });
 }
 
 #[test]
 fn retained_snapshots_can_be_captured_by_new_callers() {
-    let mut db = Db::default();
-    make!(&db, State, 0);
-    ask!(&db, historical_root);
-    salsa::Database::record_memo_layer(&mut db);
-    singleton!(&db, State).set_bits(&mut db).to(1);
-    ask!(&db, historical_root);
-    salsa::PersistenceExt::keep_variants(&db);
-    singleton!(&db, State).set_bits(&mut db).to(0);
-    let _layer = salsa::Database::end_memo_layer(&mut db);
-    ask!(&db, historical_root);
-    singleton!(&db, State).set_bits(&mut db).to(2);
-    ask!(&db, historical_root);
-    salsa::Database::record_memo_layer(&mut db);
-    singleton!(&db, State).set_bits(&mut db).to(1);
-    assert_eq!(ask!(&db, historical_wrapper), 1);
-    salsa::PersistenceExt::keep_variants(&db);
-    singleton!(&db, State).set_bits(&mut db).to(2);
-    let _layer = salsa::Database::end_memo_layer(&mut db);
-    ask!(&db, historical_root);
-    db = native_roundtrip(db, 1);
-    singleton!(&db, State).set_bits(&mut db).to(1);
-    assert_eq!(ask!(&db, historical_wrapper), 1);
-    #[cfg(feature = "accumulator")]
-    assert_eq!(
-        accumulated!(&db, historical_wrapper, Diagnostic)
-            .iter()
-            .map(|d| d.0)
-            .collect::<Vec<_>>(),
-        [101, 201, 401, 301]
+    restarts(
+        "retained_snapshots_can_be_captured_by_new_callers",
+        1,
+        2,
+        |n, db| {
+            if n == 0 {
+                make!(db, State, 0);
+                ask!(db, historical_root);
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, State).set_bits(db).to(1);
+                ask!(db, historical_root);
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, State).set_bits(db).to(0);
+                let _layer = salsa::Database::end_memo_layer(db);
+                ask!(db, historical_root);
+                singleton!(db, State).set_bits(db).to(2);
+                ask!(db, historical_root);
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, State).set_bits(db).to(1);
+                assert_eq!(ask!(db, historical_wrapper), 1);
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, State).set_bits(db).to(2);
+                let _layer = salsa::Database::end_memo_layer(db);
+                ask!(db, historical_root);
+            } else {
+                singleton!(db, State).set_bits(db).to(1);
+                assert_eq!(ask!(db, historical_wrapper), 1);
+                #[cfg(feature = "accumulator")]
+                assert_eq!(
+                    accumulated!(db, historical_wrapper, Diagnostic)
+                        .iter()
+                        .map(|d| d.0)
+                        .collect::<Vec<_>>(),
+                    [101, 201, 401, 301]
+                );
+                #[cfg(feature = "accumulator")]
+                assert_executed(db, &[]);
+                #[cfg(not(feature = "accumulator"))]
+                assert_executed(db, &["historical_creator", "historical_root"]);
+            }
+        },
     );
-    #[cfg(feature = "accumulator")]
-    assert_executed(&db, &[]);
-    #[cfg(not(feature = "accumulator"))]
-    assert_executed(&db, &["historical_creator", "historical_root"]);
 }
 
 #[salsa::tracked(returns(clone))]
@@ -1796,55 +1960,57 @@ fn historical_transient_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>)
 
 #[test]
 fn historical_diagnostics_without_codecs_reuse_live_and_replay_after_restart() {
-    for restart in [false, true] {
-        let mut db = Db::default();
-        make!(&db, State, 0);
-        ask!(&db, historical_transient_root);
-        salsa::Database::record_memo_layer(&mut db);
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        ask!(&db, historical_transient_root);
-        salsa::PersistenceExt::keep_variants(&db);
-        singleton!(&db, State).set_bits(&mut db).to(0);
-        let _layer = salsa::Database::end_memo_layer(&mut db);
-        ask!(&db, historical_transient_root);
-        singleton!(&db, State).set_bits(&mut db).to(2);
-        ask!(&db, historical_transient_root);
-        if restart {
-            db = native_roundtrip(db, 1);
-        }
-        singleton!(&db, State).set_bits(&mut db).to(1);
-        db.executed.lock().unwrap().clear();
-        assert_eq!(ask!(&db, historical_transient_root), 1);
-        #[cfg(feature = "accumulator")]
-        {
-            assert_eq!(
-                accumulated!(&db, historical_transient_root, TransientDiagnostic)
-                    .iter()
-                    .map(|d| d.0)
-                    .collect::<Vec<_>>(),
-                [601]
-            );
-            assert_eq!(
-                accumulated!(&db, historical_transient_root, Diagnostic)
-                    .iter()
-                    .map(|d| d.0)
-                    .collect::<Vec<_>>(),
-                [101, 201, 401, 301]
-            );
-        }
-        if restart || !cfg!(feature = "accumulator") {
-            assert_executed(
-                &db,
-                &[
-                    "historical_transient_root",
-                    "historical_transient",
-                    "historical_creator",
-                ],
-            );
-        } else {
-            assert_executed(&db, &[]);
-        }
-    }
+    const TEST: &str = "historical_diagnostics_without_codecs_reuse_live_and_replay_after_restart";
+    process::each(TEST, &[false, true], |&restart| {
+        restarts(TEST, if restart { 1 } else { FORMATS }, 2, |n, db| {
+            if n == 0 {
+                make!(db, State, 0);
+                ask!(db, historical_transient_root);
+                salsa::Database::record_memo_layer(db);
+                singleton!(db, State).set_bits(db).to(1);
+                ask!(db, historical_transient_root);
+                salsa::PersistenceExt::keep_variants(db);
+                singleton!(db, State).set_bits(db).to(0);
+                let _layer = salsa::Database::end_memo_layer(db);
+                ask!(db, historical_transient_root);
+                singleton!(db, State).set_bits(db).to(2);
+                ask!(db, historical_transient_root);
+            } else {
+                singleton!(db, State).set_bits(db).to(1);
+                db.executed.lock().unwrap().clear();
+                assert_eq!(ask!(db, historical_transient_root), 1);
+                #[cfg(feature = "accumulator")]
+                {
+                    assert_eq!(
+                        accumulated!(db, historical_transient_root, TransientDiagnostic)
+                            .iter()
+                            .map(|d| d.0)
+                            .collect::<Vec<_>>(),
+                        [601]
+                    );
+                    assert_eq!(
+                        accumulated!(db, historical_transient_root, Diagnostic)
+                            .iter()
+                            .map(|d| d.0)
+                            .collect::<Vec<_>>(),
+                        [101, 201, 401, 301]
+                    );
+                }
+                if restart || !cfg!(feature = "accumulator") {
+                    assert_executed(
+                        db,
+                        &[
+                            "historical_transient_root",
+                            "historical_transient",
+                            "historical_creator",
+                        ],
+                    );
+                } else {
+                    assert_executed(db, &[]);
+                }
+            }
+        });
+    });
 }
 
 /// Collects the header and each ingredient as JSON text.

@@ -3,6 +3,9 @@
 //! Query-value eviction preserves other caches and persisted state. These small Salsa
 //! fixtures check cache behavior; memo counts are not measurements of heap ownership.
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Storage};
@@ -196,53 +199,61 @@ fn one_query_is_dropped_at_a_time_and_computed_again_when_read() {
 /// computes nothing, since the bytes are still held.
 #[test]
 fn a_restored_memo_decodes_again_after_a_drop_and_computes_nothing() {
-    let _fixture = FIXTURE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut db = Db::default();
-    new_source(&db, 1);
-    read(&db);
-    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
-        .unwrap_or_else(|error| panic!("serializing: {error}"));
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut serde_json::Deserializer::from_str(&saved),
-    )
-    .unwrap_or_else(|error| panic!("deserializing: {error}"));
+    const TEST: &str = "a_restored_memo_decodes_again_after_a_drop_and_computes_nothing";
+    process::across_restart(
+        TEST,
+        || {
+            let _fixture = FIXTURE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut db = Db::default();
+            new_source(&db, 1);
+            read(&db);
 
-    assert_eq!(
-        count(&held(&mut restored, false, &[]), "described"),
-        0,
-        "nothing restored has been decoded"
-    );
-    let (described_before, decoded_before) = (
-        DESCRIBED.load(Ordering::SeqCst),
-        DECODED.load(Ordering::SeqCst),
-    );
-    read(&restored);
-    assert_eq!(
-        DECODED.load(Ordering::SeqCst) - decoded_before,
-        DESCRIBED_KEYS
-    );
-    assert_eq!(
-        count(&held(&mut restored, false, &[]), "described"),
-        DESCRIBED_KEYS as u64
-    );
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+                .unwrap_or_else(|error| panic!("serializing: {error}"))
+        },
+        |saved| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&saved),
+            )
+            .unwrap_or_else(|error| panic!("deserializing: {error}"));
 
-    held(&mut restored, true, &["described"]);
-    assert_eq!(count(&held(&mut restored, false, &[]), "described"), 0);
-    read(&restored);
-    assert_eq!(
-        DECODED.load(Ordering::SeqCst) - decoded_before,
-        2 * DESCRIBED_KEYS,
-        "decoded again"
-    );
-    assert_eq!(
-        DESCRIBED.load(Ordering::SeqCst) - described_before,
-        0,
-        "and nothing was computed"
+            assert_eq!(
+                count(&held(&mut restored, false, &[]), "described"),
+                0,
+                "nothing restored has been decoded"
+            );
+            let (described_before, decoded_before) = (
+                DESCRIBED.load(Ordering::SeqCst),
+                DECODED.load(Ordering::SeqCst),
+            );
+            read(&restored);
+            assert_eq!(
+                DECODED.load(Ordering::SeqCst) - decoded_before,
+                DESCRIBED_KEYS
+            );
+            assert_eq!(
+                count(&held(&mut restored, false, &[]), "described"),
+                DESCRIBED_KEYS as u64
+            );
+
+            held(&mut restored, true, &["described"]);
+            assert_eq!(count(&held(&mut restored, false, &[]), "described"), 0);
+            read(&restored);
+            assert_eq!(
+                DECODED.load(Ordering::SeqCst) - decoded_before,
+                2 * DESCRIBED_KEYS,
+                "decoded again"
+            );
+            assert_eq!(
+                DESCRIBED.load(Ordering::SeqCst) - described_before,
+                0,
+                "and nothing was computed"
+            );
+        },
     );
 }
 
@@ -250,43 +261,52 @@ fn a_restored_memo_decodes_again_after_a_drop_and_computes_nothing() {
 /// not hold: a persisted memo with no value would be missing from the state the run saves.
 #[test]
 fn the_regenerable_values_are_dropped_and_the_persisted_ones_are_kept_for_the_saved_state() {
-    let _fixture = FIXTURE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut db = Db::default();
-    new_source(&db, 1);
-    read(&db);
+    const TEST: &str =
+        "the_regenerable_values_are_dropped_and_the_persisted_ones_are_kept_for_the_saved_state";
+    process::across_restart(
+        TEST,
+        || {
+            let _fixture = FIXTURE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut db = Db::default();
+            new_source(&db, 1);
+            read(&db);
 
-    assert_eq!(
-        db.drop_regenerable_values(),
-        PLAIN_KEYS as u64,
-        "only the query that is not persisted was dropped"
-    );
-    let left = held(&mut db, false, &[]);
-    assert_eq!(count(&left, "plain"), 0);
-    assert_eq!(
-        count(&left, "described"),
-        DESCRIBED_KEYS as u64,
-        "the persisted values stay"
-    );
+            assert_eq!(
+                db.drop_regenerable_values(),
+                PLAIN_KEYS as u64,
+                "only the query that is not persisted was dropped"
+            );
+            let left = held(&mut db, false, &[]);
+            assert_eq!(count(&left, "plain"), 0);
+            assert_eq!(
+                count(&left, "described"),
+                DESCRIBED_KEYS as u64,
+                "the persisted values stay"
+            );
 
-    // The state saved now has every persisted memo, and a restore computes none of them again.
-    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
-        .unwrap_or_else(|error| panic!("serializing: {error}"));
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut serde_json::Deserializer::from_str(&saved),
-    )
-    .unwrap_or_else(|error| panic!("deserializing: {error}"));
-    let before = DESCRIBED.load(Ordering::SeqCst);
-    for n in 0..DESCRIBED_KEYS {
-        described_of(&restored, n);
-    }
-    assert_eq!(
-        DESCRIBED.load(Ordering::SeqCst) - before,
-        0,
-        "the persisted memos were in the state"
+            // The state saved now has every persisted memo, and a restore computes none of them again.
+
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+                .unwrap_or_else(|error| panic!("serializing: {error}"))
+        },
+        |saved| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&saved),
+            )
+            .unwrap_or_else(|error| panic!("deserializing: {error}"));
+            let before = DESCRIBED.load(Ordering::SeqCst);
+            for n in 0..DESCRIBED_KEYS {
+                described_of(&restored, n);
+            }
+            assert_eq!(
+                DESCRIBED.load(Ordering::SeqCst) - before,
+                0,
+                "the persisted memos were in the state"
+            );
+        },
     );
 }

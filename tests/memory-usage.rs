@@ -176,7 +176,6 @@ macro_rules! make_input {
             session
                 .detach(MyInput::new_in(session, $field).key())
                 .to_db(db)
-                .unwrap()
         })
         .unwrap()
     }};
@@ -473,8 +472,8 @@ fn test() {
                 IngredientInfo {
                     debug_name: "salsa::session::Detached<memory_usage::MyInterned<'_>, memory_usage::TestDb>",
                     count: 3,
-                    size_of_metadata: 180,
-                    size_of_fields: 36,
+                    size_of_metadata: 168,
+                    size_of_fields: 24,
                     heap_size_of_fields: None,
                     page_info: None,
                 },
@@ -508,8 +507,8 @@ fn test() {
                 IngredientInfo {
                     debug_name: "salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>",
                     count: 2,
-                    size_of_metadata: 280,
-                    size_of_fields: 24,
+                    size_of_metadata: 272,
+                    size_of_fields: 16,
                     heap_size_of_fields: None,
                     page_info: None,
                 },
@@ -520,7 +519,7 @@ fn test() {
                     debug_name: "(salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>, salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>)",
                     count: 1,
                     size_of_metadata: 160,
-                    size_of_fields: 24,
+                    size_of_fields: 16,
                     heap_size_of_fields: None,
                     page_info: None,
                 },
@@ -624,7 +623,6 @@ fn never_change_query_discards_edges() {
                     .key(),
             )
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
     let mutable = make_input!(&db, "a".repeat(150));
@@ -654,7 +652,6 @@ fn never_change_cycle_query_discards_edges_after_converging() {
                     .key(),
             )
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
     let mutable = make_input!(&db, "a".repeat(150));

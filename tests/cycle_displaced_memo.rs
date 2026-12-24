@@ -78,7 +78,6 @@ fn displaced_memo() -> (TestDb, Input) {
         session
             .detach(Input::new_in(session, false).key())
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
     let run = |db: &TestDb| {

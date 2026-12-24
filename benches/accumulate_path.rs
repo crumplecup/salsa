@@ -77,10 +77,7 @@ fn main() {
         .unwrap_or(1);
     let mut db = TestDb::default();
     let seed = salsa::with_session(&db, |session| {
-        session
-            .detach(Seed::new_in(session, 0).key())
-            .to_db(&db)
-            .unwrap()
+        session.detach(Seed::new_in(session, 0).key()).to_db(&db)
     })
     .unwrap();
     // Every `noting` is run once first, so that the rounds that are counted run again a memo that holds values.

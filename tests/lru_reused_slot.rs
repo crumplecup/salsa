@@ -68,10 +68,7 @@ fn run(db: &LoggerDatabase, input: MyInput) -> u32 {
 fn lru_does_not_evict_live_value_through_stale_generation() {
     let mut db = LoggerDatabase::default();
     let input = salsa::with_session(&db, |session| {
-        session
-            .detach(MyInput::new_in(session, 1).key())
-            .to_db(&db)
-            .unwrap()
+        session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
     })
     .unwrap();
 

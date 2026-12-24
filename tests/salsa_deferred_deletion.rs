@@ -6,6 +6,9 @@
 //! modules the first has read in the same revision. A struct that was read in a revision cannot be deleted in it (what read
 //! it may still hold it), so the deletion is left for a later revision.
 
+#[path = "common/process.rs"]
+mod process;
+
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -78,10 +81,7 @@ fn count(db: &Db) -> usize {
 fn modules_after_a_change(read: Read) -> (usize, usize) {
     let mut db = Db::default();
     let source = salsa::with_session(&db, |session| {
-        session
-            .detach(Source::new_in(session, 1).key())
-            .to_db(&db)
-            .unwrap()
+        session.detach(Source::new_in(session, 1).key()).to_db(&db)
     })
     .unwrap();
     let doomed = salsa::with_session(&db, |session| modules::in_session(session)[1]).unwrap();
@@ -105,6 +105,14 @@ fn modules_after_a_change(read: Read) -> (usize, usize) {
 
 #[test]
 fn a_module_that_was_read_is_deleted_in_a_later_revision_and_not_in_the_one_that_read_it() {
-    assert_eq!(modules_after_a_change(Read::NothingToSee), (3, 4));
-    assert_eq!(modules_after_a_change(Read::SomethingToCatch), (3, 4));
+    const TEST: &str =
+        "a_module_that_was_read_is_deleted_in_a_later_revision_and_not_in_the_one_that_read_it";
+    let counts = process::each(TEST, &[false, true], |&catch| {
+        modules_after_a_change(if catch {
+            Read::SomethingToCatch
+        } else {
+            Read::NothingToSee
+        })
+    });
+    assert_eq!(counts, [(3, 4), (3, 4)]);
 }

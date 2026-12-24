@@ -66,10 +66,7 @@ fn the_test() {
     let mut db = EventLoggerDatabase::default();
 
     let input = salsa::with_session(&db, |session| {
-        session
-            .detach(Input::new_in(session, 1).key())
-            .to_db(&db)
-            .unwrap()
+        session.detach(Input::new_in(session, 1).key()).to_db(&db)
     })
     .unwrap();
     let run = |db: &EventLoggerDatabase| {

@@ -32,7 +32,7 @@ fn the_test() {
         (session.detach(input.key()), session.detach(interned.key()))
     })
     .unwrap();
-    let (input, interned) = (input.to_db(&db).unwrap(), interned.to_db(&db).unwrap());
+    let (input, interned) = (input.to_db(&db), interned.to_db(&db));
     // Trigger a new revision.
     input
         .set_field(&mut db)

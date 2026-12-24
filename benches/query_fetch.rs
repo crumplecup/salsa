@@ -83,15 +83,13 @@ fn cached_same_revision_supertype(bencher: divan::Bencher) {
                             SupertypeInput::A(
                                 session
                                     .detach(QueryInput::new_in(session, value).key())
-                                    .to_db(&db)
-                                    .unwrap(),
+                                    .to_db(&db),
                             )
                         } else {
                             SupertypeInput::B(
                                 session
                                     .detach(OtherQueryInput::new_in(session, value).key())
-                                    .to_db(&db)
-                                    .unwrap(),
+                                    .to_db(&db),
                             )
                         }
                     })
@@ -200,7 +198,6 @@ fn inputs(db: &TestDb, durability: Durability) -> Vec<QueryInput> {
                             .key(),
                     )
                     .to_db(db)
-                    .unwrap()
             })
             .collect()
     })

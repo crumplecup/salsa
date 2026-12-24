@@ -848,7 +848,6 @@ where
                 Some(StructEntry {
                     key: bound.database_key_index(slot.id()),
                     tag: value.lru.id.load(),
-                    epoch: bound.zalsa().epoch(),
                     slot,
                 })
             })
@@ -1211,7 +1210,6 @@ where
     slot: ValidatedSlot<'db, C>,
     key: DatabaseKeyIndex,
     tag: Id<crate::table::column::One<Value<C>>>,
-    epoch: crate::database::Epoch,
 }
 
 impl<'db, C> StructEntry<'db, C>
@@ -1225,7 +1223,7 @@ where
 
     /// Returns the interned struct.
     pub fn as_struct(&self) -> C::Struct<'_> {
-        crate::id::FromMinted::from_minted(self.tag, self.epoch)
+        crate::id::FromMinted::from_minted(self.tag)
     }
 
     #[cfg(feature = "salsa_unstable")]
@@ -2117,7 +2115,7 @@ mod persistence {
                 blobs,
             } = self;
             // The fields of an interned value are held by its slot, which the walk of the database says.
-            let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps(zalsa.epoch());
+            let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps();
 
             while let Some(id) = access.next_key::<String>()? {
                 let value: DeserializeValue<C> = crate::blob::next_value(&mut access, blobs)?;
@@ -2232,7 +2230,7 @@ mod _static_assertions {
     impl plumbing::FromMinted for DummyStruct {
         type Kind = plumbing::One<Value<DummyConfiguration>>;
 
-        fn from_minted(tag: Id<Self::Kind>, _epoch: crate::database::Epoch) -> Self {
+        fn from_minted(tag: Id<Self::Kind>) -> Self {
             Self(tag)
         }
     }
@@ -2289,7 +2287,7 @@ mod tests {
     impl plumbing::FromMinted for TestStruct {
         type Kind = plumbing::One<Value<TestConfiguration>>;
 
-        fn from_minted(tag: Id<Self::Kind>, _epoch: crate::database::Epoch) -> Self {
+        fn from_minted(tag: Id<Self::Kind>) -> Self {
             Self(tag)
         }
     }

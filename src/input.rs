@@ -205,7 +205,7 @@ impl<C: Configuration> IngredientImpl<C> {
             )
         });
 
-        (crate::id::FromMinted::from_minted(id, zalsa.epoch()), value)
+        (crate::id::FromMinted::from_minted(id), value)
     }
 
     /// Change the value of the field `field_index` to a new value.
@@ -269,14 +269,14 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// Get the singleton input previously created (if any).
     #[doc(hidden)]
-    pub fn get_singleton_input<Db: Database>(&self, zalsa: &Zalsa<Db>) -> Option<C::Struct>
+    pub fn get_singleton_input(&self) -> Option<C::Struct>
     where
         C: Configuration<Singleton = Singleton>,
     {
         self.singleton
             .index()
             .and_then(|id| self.pages.get_tagged(id))
-            .map(|(tag, _)| crate::id::FromMinted::from_minted(tag, zalsa.epoch()))
+            .map(|(tag, _)| crate::id::FromMinted::from_minted(tag))
     }
 
     /// Finds the slot of `id` and the ingredient it belongs to, for a session to keep.
@@ -361,25 +361,10 @@ impl<C: Configuration> IngredientImpl<C> {
         self.pages.at_guarded(tag).1
     }
 
-    /// Peek at the field values without recording any read dependency, if the handle is of this storage: a handle kept from another
-    /// is told by its epoch. Used for debug printouts.
-    pub fn leak_fields<'db, Db: Database>(
-        &'db self,
-        zalsa: &'db Zalsa<Db>,
-        s: C::Struct,
-    ) -> Option<&'db C::Fields> {
-        (s.epoch() == Some(zalsa.epoch())).then(|| &self.pages.at(crate::id::Tagged::tag(s)).fields)
+    /// Peek at the field values without recording any read dependency. Used for debug printouts.
+    pub fn leak_fields(&self, s: C::Struct) -> &C::Fields {
+        &self.pages.at(crate::id::Tagged::tag(s)).fields
     }
-}
-
-/// A setter was given the handle of another storage than the one it writes: a handle that was kept for longer than its storage was.
-#[cold]
-#[inline(never)]
-#[track_caller]
-pub fn of_another_storage() -> ! {
-    panic!(
-        "an input handle of another storage was given to a setter: it was kept for longer than its storage was"
-    )
 }
 
 /// An input struct entry.
@@ -402,9 +387,9 @@ where
         self.key
     }
 
-    /// Returns the input struct, as a handle of the storage `zalsa` is of.
-    pub fn as_struct<Db: Database>(&self, zalsa: &Zalsa<Db>) -> C::Struct {
-        crate::id::FromMinted::from_minted(self.tag, zalsa.epoch())
+    /// Returns the input struct.
+    pub fn as_struct(&self) -> C::Struct {
+        crate::id::FromMinted::from_minted(self.tag)
     }
 
     #[cfg(feature = "salsa_unstable")]
@@ -852,8 +837,7 @@ mod persistence {
                 ingredient,
                 blobs,
             } = self;
-            let _decoding =
-                crate::restoring::Decoding::of_the_slots_of_a_saved_state(zalsa.epoch());
+            let _decoding = crate::restoring::Decoding::of_the_slots_of_a_saved_state();
 
             while let Some(id) = access.next_key::<u64>()? {
                 let value: DeserializeValue<C> = crate::blob::next_value(&mut access, blobs)?;

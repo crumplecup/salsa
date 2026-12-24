@@ -111,10 +111,7 @@ fn initial<D: Needs>(
 
 fn new_input(db: &TestDb) -> Input {
     salsa::with_session(db, |session| {
-        session
-            .detach(Input::new_in(session, 0, 0).key())
-            .to_db(db)
-            .unwrap()
+        session.detach(Input::new_in(session, 0, 0).key()).to_db(db)
     })
     .unwrap()
 }

@@ -64,10 +64,9 @@ fn accumulated_values_not_lost_after_partial_reuse() {
     let l1 = salsa::with_session(&db, |session| {
         let l0 = session
             .detach(List::new_in(session, 1, None).key())
-            .to_db(session.db())
-            .unwrap();
+            .to_db(session.db());
         let l1 = List::new_in(session, 10, Some(l0));
-        session.detach(l1.key()).to_db(session.db()).unwrap()
+        session.detach(l1.key()).to_db(session.db())
     })
     .unwrap();
     let accumulated = |db: &TestDb| {

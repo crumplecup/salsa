@@ -142,7 +142,6 @@ fn main() {
                 session
                     .detach(Cell::new_in(session, value).key())
                     .to_db(&db)
-                    .unwrap()
             })
             .collect()
     })
@@ -160,7 +159,6 @@ fn main() {
         session
             .detach(Cells::new_in(session, list, 0, kept).key())
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
     assert_eq!(

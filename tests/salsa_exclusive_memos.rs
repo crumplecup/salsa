@@ -1,5 +1,8 @@
 #![cfg(feature = "persistence")]
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::sync::{Arc, Mutex};
 
 use salsa::plumbing::{AsId, DatabaseKeyIndex, ZalsaDatabase, current_revision};
@@ -131,7 +134,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
     }};
@@ -177,82 +180,100 @@ fn guard_inspects_idle_keys_without_executing_or_extending_the_revision() {
 
 #[test]
 fn guard_inspection_keeps_restored_payloads_encoded() {
-    let mut original = Db::default();
-    make!(&original, Setting, 1);
-    let key = make!(&original, Key, 5);
-    assert_eq!(payload_of(&original, key), [6; 8]);
-    let memo_key = original.execution_key("payload");
-    let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut original)).unwrap();
-    drop(original);
-    let mut db = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut db,
-        &mut rmp_serde::Deserializer::new(saved.as_slice()),
-    )
-    .unwrap();
-    let current = current_revision(&db);
-    {
-        let memos = db.zalsa_mut_for_inspection().exclusive_memos();
-        assert!(memos.get(memo_key).unwrap().is_verified_at(current));
-    }
-    let mut resident = 0;
-    db.values_in_memory(false, true, &["payload"], &mut |_, count| resident += count);
-    assert_eq!(resident, 0);
-    assert_eq!(db.execution_count(), 0);
-    assert_eq!(payload_of(&db, make!(&db, Key, 5)), [6; 8]);
-    assert_eq!(db.execution_count(), 0);
+    const TEST: &str = "guard_inspection_keeps_restored_payloads_encoded";
+    process::across_restart(
+        TEST,
+        || {
+            let mut original = Db::default();
+            make!(&original, Setting, 1);
+            let key = make!(&original, Key, 5);
+            assert_eq!(payload_of(&original, key), [6; 8]);
+            let memo_key = original.execution_key("payload");
+            let saved =
+                rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut original)).unwrap();
+            (memo_key, saved)
+        },
+        |(memo_key, saved)| {
+            let mut db = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut db,
+                &mut rmp_serde::Deserializer::new(saved.as_slice()),
+            )
+            .unwrap();
+            let current = current_revision(&db);
+            {
+                let memos = db.zalsa_mut_for_inspection().exclusive_memos();
+                assert!(memos.get(memo_key).unwrap().is_verified_at(current));
+            }
+            let mut resident = 0;
+            db.values_in_memory(false, true, &["payload"], &mut |_, count| resident += count);
+            assert_eq!(resident, 0);
+            assert_eq!(db.execution_count(), 0);
+            assert_eq!(payload_of(&db, make!(&db, Key, 5)), [6; 8]);
+            assert_eq!(db.execution_count(), 0);
+        },
+    );
 }
 
 #[test]
 fn invalidation_retains_output_identity_but_requires_replay_after_save_and_restore() {
-    let mut db = Db::default();
-    let setting = make!(&db, Setting, 1);
-    assert_eq!(ask!(&db, observed), 0);
-    let output = ask!(&db, maker).id();
-    db.record_memo_layer();
-    setting.set_value(&mut db).to(20);
-    assert_eq!(ask!(&db, observed), 2);
-    ask!(&db, maker);
-    let memo_key = db.execution_key("maker");
-    setting.set_value(&mut db).to(1);
-    let layer = db.end_memo_layer();
-    assert!(!layer.is_empty());
-    let current = current_revision(&db);
-    {
-        let memos = db.zalsa_mut_for_inspection().exclusive_memos();
-        let memo = memos.get(memo_key).unwrap();
-        assert!(!memo.is_verified_at(current));
-        assert_eq!(memo.tracked_output_ids().collect::<Vec<_>>(), [output]);
-    }
-    assert!(
-        db.cached_query_keys(&[memo_key.key_index()], &["maker"])
-            .is_empty()
-    );
-    db.certify_unchanged_memos();
-    assert!(
-        db.cached_query_keys(&[memo_key.key_index()], &["maker"])
-            .is_empty()
-    );
+    const TEST: &str =
+        "invalidation_retains_output_identity_but_requires_replay_after_save_and_restore";
+    process::across_restart(
+        TEST,
+        || {
+            let mut db = Db::default();
+            let setting = make!(&db, Setting, 1);
+            assert_eq!(ask!(&db, observed), 0);
+            let output = ask!(&db, maker).id();
+            db.record_memo_layer();
+            setting.set_value(&mut db).to(20);
+            assert_eq!(ask!(&db, observed), 2);
+            ask!(&db, maker);
+            let memo_key = db.execution_key("maker");
+            setting.set_value(&mut db).to(1);
+            let layer = db.end_memo_layer();
+            assert!(!layer.is_empty());
+            let current = current_revision(&db);
+            {
+                let memos = db.zalsa_mut_for_inspection().exclusive_memos();
+                let memo = memos.get(memo_key).unwrap();
+                assert!(!memo.is_verified_at(current));
+                assert_eq!(memo.tracked_output_ids().collect::<Vec<_>>(), [output]);
+            }
+            assert!(
+                db.cached_query_keys(&[memo_key.key_index()], &["maker"])
+                    .is_empty()
+            );
+            db.certify_unchanged_memos();
+            assert!(
+                db.cached_query_keys(&[memo_key.key_index()], &["maker"])
+                    .is_empty()
+            );
 
-    let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-    drop(db);
-    let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(
-        &mut restored,
-        &mut rmp_serde::Deserializer::new(saved.as_slice()),
-    )
-    .unwrap();
-    assert_eq!(restored.execution_count(), 0);
-    assert!(
-        restored
-            .cached_query_keys(&[memo_key.key_index()], &["maker"])
-            .is_empty()
-    );
-    assert_eq!(ask!(&restored, observed), 0);
-    assert_eq!(ask!(&restored, maker).id(), output);
-    assert!(
-        restored.execution_count() > 0,
-        "the invalidated maker must replay"
+            let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            (output, memo_key, saved)
+        },
+        |(output, memo_key, saved)| {
+            let mut restored = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut rmp_serde::Deserializer::new(saved.as_slice()),
+            )
+            .unwrap();
+            assert_eq!(restored.execution_count(), 0);
+            assert!(
+                restored
+                    .cached_query_keys(&[memo_key.key_index()], &["maker"])
+                    .is_empty()
+            );
+            assert_eq!(ask!(&restored, observed), 0);
+            assert_eq!(ask!(&restored, maker).id(), output);
+            assert!(
+                restored.execution_count() > 0,
+                "the invalidated maker must replay"
+            );
+        },
     );
 }
 
@@ -291,7 +312,7 @@ fn inspection_covers_each_supertype_leaf_and_rejects_mismatched_memo_keys() {
     let ids = [key.as_id(), setting.as_id(), cell.id()];
     assert_eq!(mixed_of(&db, MixedKey::Key(key)), 7);
     assert_eq!(mixed_of(&db, MixedKey::Setting(setting)), 10);
-    assert_eq!(mixed_of(&db, MixedKey::Cell(cell.to_db(&db).unwrap())), 1);
+    assert_eq!(mixed_of(&db, MixedKey::Cell(cell.to_db(&db))), 1);
     payload_of(&db, key);
     let query = db.execution_key("mixed_value").ingredient_index();
     let memo_keys: Vec<_> = db
@@ -378,7 +399,8 @@ fn key_number_of(db: &Db, key: salsa::Detached<ReusableKey<'static>, Db>) -> u32
 
 #[test]
 fn certification_retains_interned_dependencies_like_ordinary_verification() {
-    for certify in [false, true] {
+    const TEST: &str = "certification_retains_interned_dependencies_like_ordinary_verification";
+    process::each(TEST, &[false, true], |&certify| {
         let mut db = Db::default();
         make!(&db, Setting, 0);
         assert_eq!(ask!(&db, read_reusable_number), 0);
@@ -393,7 +415,7 @@ fn certification_retains_interned_dependencies_like_ordinary_verification() {
         let next = make!(&db, ReusableKey, ReusableNumber(1));
         assert_ne!(next.as_id(), first_id.next_generation().unwrap());
         assert_eq!(ask!(&db, read_reusable_number), 0);
-    }
+    });
 }
 
 #[test]
@@ -434,7 +456,9 @@ fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_a
 
 #[test]
 fn bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations() {
-    for drop in [false, true] {
+    const TEST: &str =
+        "bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations";
+    process::each(TEST, &[false, true], |&drop| {
         let mut db = Db::default();
         let setting = make!(&db, Setting, 0);
         let first = ask!(&db, reusable_key);
@@ -486,7 +510,7 @@ fn bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations()
         assert_eq!(db.execution_count(), executions);
         assert_eq!(key_number_of(&db, ask!(&db, reusable_key)), 1);
         assert_eq!(db.execution_count(), executions + 1);
-    }
+    });
 }
 
 #[salsa::tracked(returns(copy))]
@@ -516,7 +540,7 @@ fn bulk_payload_access_covers_supertype_leaves_and_generated_argument_keys() {
     let inputs = [setting.as_id(), key.as_id(), cell.id(), setting.as_id()];
     assert_eq!(mixed_of(&db, MixedKey::Setting(setting)), 10);
     assert_eq!(mixed_of(&db, MixedKey::Key(key)), 7);
-    assert_eq!(mixed_of(&db, MixedKey::Cell(cell.to_db(&db).unwrap())), 1);
+    assert_eq!(mixed_of(&db, MixedKey::Cell(cell.to_db(&db))), 1);
     assert_eq!(paired_of(&db, setting, key), 17);
     let executions = db.execution_count();
     let queries = &["mixed_value", "paired_value"];
@@ -634,7 +658,9 @@ fn persisted_reusable_number<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>)
 
 #[test]
 fn closure_verification_retains_idle_dependency_keys_like_ordinary_verification() {
-    for by_closure in [false, true] {
+    const TEST: &str =
+        "closure_verification_retains_idle_dependency_keys_like_ordinary_verification";
+    process::each(TEST, &[false, true], |&by_closure| {
         let mut db = Db::default();
         make!(&db, Setting, 0);
         assert_eq!(ask!(&db, persisted_reusable_number), 0);
@@ -648,7 +674,7 @@ fn closure_verification_retains_idle_dependency_keys_like_ordinary_verification(
         let next = make!(&db, ReusableKey, ReusableNumber(1));
         assert_ne!(next.as_id(), first_id.next_generation().unwrap());
         assert_eq!(ask!(&db, persisted_reusable_number), 0);
-    }
+    });
 }
 
 #[salsa::tracked(returns(copy))]

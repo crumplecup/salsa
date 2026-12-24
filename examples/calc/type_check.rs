@@ -164,7 +164,6 @@ fn check_string(
         session
             .detach(SourceProgram::new_in(session, source_text.to_string()).key())
             .to_db(&db)
-            .unwrap()
     })
     .unwrap();
 

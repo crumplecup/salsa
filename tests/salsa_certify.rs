@@ -16,6 +16,9 @@
 //! to give equal values often so that queries backdate, and each query is persisted or not. A failure prints the seed, the program and the
 //! operations that replay it.
 
+#[path = "common/process.rs"]
+mod process;
+
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
@@ -69,7 +72,7 @@ struct Made<'db> {
 }
 
 /// One thing a node reads.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 enum Read {
     Cell(usize),
     /// Another node, a lower one, and whether it is the persisted query.
@@ -83,7 +86,7 @@ enum Read {
 }
 
 /// What each node reads, and whether it is asked for as the persisted query.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Program(Vec<(bool, Vec<Read>)>);
 
 thread_local! {
@@ -124,7 +127,7 @@ impl<Db> salsa::EventSink<Db> for Watch {
     }
 }
 
-/// The database of a subject, made twice: a storage is the only one of its type alive, and the subject and its oracle are alive together.
+/// The database of a subject. The subject and its oracle are of a type, and each is made in a process of its own: a process has one storage.
 macro_rules! database_and_subject {
     ($Db:ident, $Subject:ident, $queries:ident) => {
     /// The queries of the program, of this database: what a query makes is named by the database that it is made in.
@@ -252,7 +255,7 @@ macro_rules! database_and_subject {
                     .map(|n| {
                         session
                             .detach(Cell::new_in(session, n % MODULUS).key())
-                            .to_db(&db).unwrap()
+                            .to_db(&db)
                     })
                     .collect();
                 World::new_in(session, cells.clone());
@@ -274,7 +277,7 @@ macro_rules! database_and_subject {
             let library = salsa::with_session(&self.db, |session| {
                 session
                     .detach(Library::get_in(session).unwrap().key())
-                    .to_db(&self.db).unwrap()
+                    .to_db(&self.db)
             })
             .unwrap();
             library
@@ -283,31 +286,33 @@ macro_rules! database_and_subject {
                 .to(value);
         }
 
-        /// Save the database and restore it, as a run that is saved and a run that restores it do: what is persisted comes back as the
-        /// memos a state held, with their dependencies as shared sets, and what is not comes back as nothing.
-        fn round_trip(self) -> Self {
-            let Self {
-                mut db,
-                ran,
-                reused,
-                cells,
-            } = self;
+        /// Save the database, as a run that is saved does: what is persisted comes back, in the process that restores it, as the memos a
+        /// state held, with their dependencies as shared sets, and what is not comes back as nothing.
+        fn save(&mut self) -> String {
             // Every persisted memo is verified before a save, as cordial does: a memo saved out of date would be restored with its dependencies
             // flattened to what they read, and would run again for a change that its own dependencies backdated.
-            salsa::PersistenceExt::verify_persisted_memos(&db);
-            let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
-                .expect("serializing");
-            // A storage is the only one of its type alive, so the saved one ends before the restored one begins.
-            drop(db);
-            let mut restored = Self::empty(&ran, &reused);
+            salsa::PersistenceExt::verify_persisted_memos(&self.db);
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut self.db))
+                .expect("serializing")
+        }
+
+        /// The database that a save is restored to, in a new process, with `reused` slots already given to new values.
+        fn restored(saved: &str, reused: u64) -> Self {
+            let ran = Ran::default();
+            let reused = Arc::new(std::sync::atomic::AtomicU64::new(reused));
+            let mut db = Self::empty(&ran, &reused);
             salsa::PersistenceExt::deserialize(
-                &mut restored,
-                &mut serde_json::Deserializer::from_str(&saved),
+                &mut db,
+                &mut serde_json::Deserializer::from_str(saved),
             )
             .expect("deserializing");
-            // A tracked function is set up the first time it is called, and a restored memo is verified before anything has called it.
+            // The cells are the ones that the restored world holds.
+            let cells = salsa::with_session(&db, |session| {
+                World::cells_in(World::get_in(session).unwrap(), session).clone()
+            })
+            .unwrap();
             Self {
-                db: restored,
+                db,
                 ran,
                 reused,
                 cells,
@@ -355,7 +360,6 @@ macro_rules! database_and_subject {
 }
 
 database_and_subject!(Db, Subject, subject_queries);
-database_and_subject!(OracleDb, Oracle, oracle_queries);
 
 /// A repeatable sequence of numbers.
 struct Sequence(u64);
@@ -395,7 +399,7 @@ fn program(random: &mut Sequence, nodes: usize, saved: bool) -> Program {
     program
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 enum Op {
     Write(usize, usize),
     Touch(usize, usize),
@@ -427,136 +431,203 @@ struct Saved {
     verified_without: u64,
 }
 
-/// Run one program and sequence on a subject and an oracle, and say where they differ.
-fn differ(
-    seed: u64,
-    nodes: usize,
-    count: usize,
-    kept: bool,
-    saved: &mut Saved,
-) -> Result<(), String> {
+/// Which of the two databases that are given a program a run is of.
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+enum Role {
+    /// The database that is never certified.
+    Oracle,
+    /// The database that is certified where the operations say.
+    Subject,
+}
+
+/// What a run of a program saw: what each read gave, what ran for it, and how many memos it verified by walking.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Observed {
+    reads: Vec<(usize, Vec<String>, u64)>,
+    certified: u64,
+    reused: u64,
+}
+
+/// What a run carries to the process that restores its save: where it is in the operations, and what it has seen.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Carry {
+    saved: String,
+    observed: Observed,
+    keyed: [usize; KEYS],
+    at: usize,
+}
+
+/// Run a program and a sequence of operations on a database, as the role says: a save and restore is a restart, so the run is a chain of
+/// processes, one for each stretch of operations between them. What the run saw comes back to the process that began it.
+fn observe(test: &str, role: Role, program: &Program, ops: &[Op]) -> Observed {
+    let stretches = 1 + ops.iter().filter(|op| matches!(op, Op::RoundTrip)).count();
+    process::across_restarts::<Carry>(test, stretches, |_, carried| {
+        PROGRAM.with(|held| *held.borrow_mut() = program.clone());
+        let (mut subject, mut observed, mut at) = match carried {
+            None => {
+                KEYED.with(|keyed| *keyed.borrow_mut() = [0; KEYS]);
+                (Subject::new(), Observed::default(), 0)
+            }
+            Some(carry) => {
+                KEYED.with(|keyed| *keyed.borrow_mut() = carry.keyed);
+                (
+                    Subject::restored(&carry.saved, carry.observed.reused),
+                    carry.observed,
+                    carry.at,
+                )
+            }
+        };
+        let base = observed.reused;
+        while let Some(op) = ops.get(at) {
+            at += 1;
+            match op {
+                Op::Write(cell, value) => subject.write(*cell, *value),
+                Op::Touch(key, value) => {
+                    KEYED.with(|keyed| keyed.borrow_mut()[*key % KEYS] = *value);
+                    subject.touch(*key);
+                }
+                Op::WriteLibrary(value) => subject.write_library(*value),
+                Op::RoundTrip => {
+                    observed.reused =
+                        base + subject.reused.load(std::sync::atomic::Ordering::Relaxed);
+                    return Carry {
+                        saved: subject.save(),
+                        observed,
+                        keyed: KEYED.with(|keyed| *keyed.borrow()),
+                        at,
+                    };
+                }
+                Op::Certify => {
+                    if role == Role::Subject {
+                        let report = salsa::Database::certify_unchanged_memos(&mut subject.db);
+                        observed.certified += report.certified;
+                    }
+                }
+                Op::Read(node) => observed.reads.push(subject.read(*node, program.0[*node].0)),
+            }
+        }
+        observed.reused = base + subject.reused.load(std::sync::atomic::Ordering::Relaxed);
+        Carry {
+            saved: String::new(),
+            observed,
+            keyed: [0; KEYS],
+            at,
+        }
+    })
+    .observed
+}
+
+/// The program and the operations that a seed makes.
+fn generate(seed: u64, nodes: usize, count: usize, kept: bool) -> (Program, Vec<Op>) {
     let mut random = Sequence(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let program = program(&mut random, nodes, kept);
     let ops = operations(&mut random, nodes, count, kept);
-    match run_case(
-        &format!("seed {seed}"),
-        &program,
-        &ops,
-        &mut Saved::default(),
-    ) {
-        Ok(()) => run_case(&format!("seed {seed}"), &program, &ops, saved),
-        Err(_) => {
-            // The smallest replay: each operation that is not needed to fail is dropped.
-            let mut minimal = ops.clone();
-            let mut at = 0;
-            while at < minimal.len() {
-                let mut without = minimal.clone();
-                without.remove(at);
-                if run_case("shrinking", &program, &without, &mut Saved::default()).is_err() {
-                    minimal = without;
-                } else {
-                    at += 1;
-                }
-            }
-            run_case(
-                &format!("seed {seed} (shrunk from {} operations)", ops.len()),
-                &program,
-                &minimal,
-                &mut Saved::default(),
-            )
-        }
-    }
+    (program, ops)
 }
 
-/// Run a program and a sequence of operations on a subject and an oracle, and say where they differ.
-fn run_case(name: &str, program: &Program, ops: &[Op], saved: &mut Saved) -> Result<(), String> {
-    PROGRAM.with(|held| *held.borrow_mut() = program.clone());
-    KEYED.with(|keyed| *keyed.borrow_mut() = [0; KEYS]);
-    let (mut subject, mut oracle) = (Subject::new(), Oracle::new());
+/// What each seed's program and operations give to an oracle and to a subject, each in processes of its own, compared at every read; and
+/// what the subjects saw in all.
+fn differ_all(
+    test: &str,
+    seeds: std::ops::RangeInclusive<u64>,
+    nodes: usize,
+    count: usize,
+    kept: bool,
+) -> Saved {
+    let cases: Vec<(u64, Role)> = seeds
+        .clone()
+        .flat_map(|seed| [(seed, Role::Oracle), (seed, Role::Subject)])
+        .collect();
+    let observed = process::each_at_once(test, &cases, |&(seed, role)| {
+        let (program, ops) = generate(seed, nodes, count, kept);
+        observe(test, role, &program, &ops)
+    });
+    let mut saved = Saved::default();
+    for (seed, pair) in seeds.zip(observed.chunks(2)) {
+        let (program, ops) = generate(seed, nodes, count, kept);
+        if let Err(failure) = compare(
+            &format!("seed {seed}"),
+            &program,
+            &ops,
+            &pair[0],
+            &pair[1],
+            &mut saved,
+        ) {
+            panic!("{failure}");
+        }
+    }
+    saved
+}
+
+/// Say where what a subject saw differs from what its oracle did.
+fn compare(
+    name: &str,
+    program: &Program,
+    ops: &[Op],
+    oracle: &Observed,
+    subject: &Observed,
+    saved: &mut Saved,
+) -> Result<(), String> {
     let replay = |at: usize, what: &str| {
         format!(
             "{name}: {what} at operation {at}\n  program: {program:?}\n  operations: {:?}",
             &ops[..=at]
         )
     };
+    let mut reads = 0;
     for (at, op) in ops.iter().enumerate() {
-        match op {
-            Op::Write(cell, value) => {
-                subject.write(*cell, *value);
-                oracle.write(*cell, *value);
-            }
-            Op::Touch(key, value) => {
-                KEYED.with(|keyed| keyed.borrow_mut()[*key % KEYS] = *value);
-                subject.touch(*key);
-                oracle.touch(*key);
-            }
-            Op::WriteLibrary(value) => {
-                subject.write_library(*value);
-                oracle.write_library(*value);
-            }
-            Op::RoundTrip => {
-                subject = subject.round_trip();
-                oracle = oracle.round_trip();
-            }
-            Op::Certify => {
-                let report = salsa::Database::certify_unchanged_memos(&mut subject.db);
-                saved.certified += report.certified;
-            }
-            Op::Read(node) => {
-                let persisted = program.0[*node].0;
-                let (answer, ran, verified) = subject.read(*node, persisted);
-                let (expected, expected_ran, expected_verified) = oracle.read(*node, persisted);
-                if answer != expected {
-                    return Err(replay(
-                        at,
-                        &format!("a query gave {answer} where it gives {expected}"),
-                    ));
-                }
-                if ran != expected_ran {
-                    return Err(replay(
-                        at,
-                        &format!("ran {ran:?} where it runs {expected_ran:?}"),
-                    ));
-                }
-                if verified > expected_verified {
-                    return Err(replay(
-                        at,
-                        &format!("verified {verified} memos where it verifies {expected_verified}"),
-                    ));
-                }
-                if name.starts_with("the reuse") && at + 1 == ops.len() {
-                    // Not vacuous: slots were given to new values, and the memo that read one of them ran again.
-                    let reused = oracle.reused.load(std::sync::atomic::Ordering::Relaxed);
-                    if reused == 0 || expected_ran.is_empty() {
-                        return Err(replay(
-                            at,
-                            &format!(
-                                "an interned slot was reused {reused} times, and the last read ran {expected_ran:?}"
-                            ),
-                        ));
-                    }
-                }
-                saved.verified_with += verified;
-                saved.verified_without += expected_verified;
+        if !matches!(op, Op::Read(_)) {
+            continue;
+        }
+        let (answer, ran, verified) = &subject.reads[reads];
+        let (expected, expected_ran, expected_verified) = &oracle.reads[reads];
+        reads += 1;
+        if answer != expected {
+            return Err(replay(
+                at,
+                &format!("a query gave {answer} where it gives {expected}"),
+            ));
+        }
+        if ran != expected_ran {
+            return Err(replay(
+                at,
+                &format!("ran {ran:?} where it runs {expected_ran:?}"),
+            ));
+        }
+        if verified > expected_verified {
+            return Err(replay(
+                at,
+                &format!("verified {verified} memos where it verifies {expected_verified}"),
+            ));
+        }
+        if name.starts_with("the reuse") && at + 1 == ops.len() {
+            // Not vacuous: slots were given to new values, and the memo that read one of them ran again.
+            let reused = oracle.reused;
+            if reused == 0 || expected_ran.is_empty() {
+                return Err(replay(
+                    at,
+                    &format!(
+                        "an interned slot was reused {reused} times, and the last read ran {expected_ran:?}"
+                    ),
+                ));
             }
         }
+        saved.verified_with += verified;
+        saved.verified_without += expected_verified;
     }
+    saved.certified += subject.certified;
     Ok(())
 }
 
-// These tests compare deltas of process-wide verification counters. Keep their
-// database operations from contributing to another test's measurements.
-static VERIFICATION_COUNTER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn certification_changes_no_answer_no_query_that_runs_and_verifies_no_more() {
-    let _measurement = VERIFICATION_COUNTER_LOCK.lock().unwrap();
-    let mut saved = Saved::default();
-    for seed in 1..=600 {
-        if let Err(failure) = differ(seed, 14, 60, false, &mut saved) {
-            panic!("{failure}");
-        }
-    }
+    let saved = differ_all(
+        "certification_changes_no_answer_no_query_that_runs_and_verifies_no_more",
+        1..=600,
+        14,
+        60,
+        false,
+    );
     assert!(
         saved.certified > 0,
         "not vacuous: certification showed memos valid: {saved:?}"
@@ -572,7 +643,7 @@ fn certification_changes_no_answer_no_query_that_runs_and_verifies_no_more() {
 /// of date though nothing else it read changed. Certification asks the interned value, as verification does, and leaves such a memo.
 #[test]
 fn a_memo_that_read_an_interned_value_whose_slot_was_reused_is_not_certified() {
-    let _measurement = VERIFICATION_COUNTER_LOCK.lock().unwrap();
+    const TEST: &str = "a_memo_that_read_an_interned_value_whose_slot_was_reused_is_not_certified";
     let program = Program(vec![
         (false, vec![Read::Cell(0), Read::Interned(1)]),
         (false, vec![Read::InternedByCell(1)]),
@@ -584,8 +655,17 @@ fn a_memo_that_read_an_interned_value_whose_slot_was_reused_is_not_certified() {
         ops.push(Op::Read(1));
     }
     ops.extend([Op::Certify, Op::Read(0)]);
-    let mut saved = Saved::default();
-    if let Err(failure) = run_case("the reuse of an interned slot", &program, &ops, &mut saved) {
+    let observed = process::each(TEST, &[Role::Oracle, Role::Subject], |&role| {
+        observe(TEST, role, &program, &ops)
+    });
+    if let Err(failure) = compare(
+        "the reuse of an interned slot",
+        &program,
+        &ops,
+        &observed[0],
+        &observed[1],
+        &mut Saved::default(),
+    ) {
         panic!("{failure}");
     }
 }
@@ -594,13 +674,13 @@ fn a_memo_that_read_an_interned_value_whose_slot_was_reused_is_not_certified() {
 /// what a restored run of cordial verifies, and what certification is for.
 #[test]
 fn certification_over_restored_memos_changes_no_answer_and_no_query_that_runs() {
-    let _measurement = VERIFICATION_COUNTER_LOCK.lock().unwrap();
-    let mut saved = Saved::default();
-    for seed in 1..=600 {
-        if let Err(failure) = differ(seed, 14, 70, true, &mut saved) {
-            panic!("{failure}");
-        }
-    }
+    let saved = differ_all(
+        "certification_over_restored_memos_changes_no_answer_and_no_query_that_runs",
+        1..=600,
+        14,
+        70,
+        true,
+    );
     assert!(
         saved.certified > 0,
         "not vacuous: certification showed memos valid: {saved:?}"
@@ -615,7 +695,7 @@ fn certification_over_restored_memos_changes_no_answer_and_no_query_that_runs() 
 /// What certification costs a memo: the pass is linear in the memos. It replaces a walk of every memo after a write, which is what the walk costs; a
 /// pass whose cost for each memo grows with how many there are would be no use. A graph of many queries over a few inputs, one unrelated write, and
 /// one pass, at two sizes: the cost of a memo is about the same for four times as many, whatever else the machine is doing.
-fn pass_over(nodes: usize) -> salsa::CertifyReport {
+fn pass_over(nodes: usize) -> (u64, u64, u64) {
     let mut random = Sequence(7);
     let mut program = Program::default();
     for node in 0..nodes {
@@ -641,23 +721,29 @@ fn pass_over(nodes: usize) -> salsa::CertifyReport {
     }
     // A write nothing reads: every memo is out of date by durability, and none by what it read.
     subject.db.synthetic_write(Durability::LOW);
-    salsa::Database::certify_unchanged_memos(&mut subject.db)
+    let report = salsa::Database::certify_unchanged_memos(&mut subject.db);
+    (report.certified, report.micros, report.memos)
 }
 
 #[test]
 fn a_pass_over_many_memos_costs_about_the_same_for_each_whatever_their_number() {
-    let _measurement = VERIFICATION_COUNTER_LOCK.lock().unwrap();
+    const TEST: &str = "a_pass_over_many_memos_costs_about_the_same_for_each_whatever_their_number";
     let (few, many) = (5_000, 20_000);
-    // Best of three at each size, so that a moment of a busy machine does not decide it.
+    // Best of three at each size, so that a moment of a busy machine does not decide it; each pass is on a storage of its own, so in a
+    // process of its own, and they run one after another so that they do not slow each other.
+    let sizes = [few, few, few, many, many, many];
+    let reports = process::each(TEST, &sizes, |&nodes| pass_over(nodes));
     let cost = |nodes: usize| {
-        (0..3)
-            .map(|_| {
-                let report = pass_over(nodes);
+        sizes
+            .iter()
+            .zip(&reports)
+            .filter(|(size, _)| **size == nodes)
+            .map(|(_, &(certified, micros, memos))| {
                 assert!(
-                    report.certified as usize >= nodes,
-                    "every memo is shown valid: {report:?}"
+                    certified as usize >= nodes,
+                    "every memo is shown valid: {certified} of {nodes}"
                 );
-                report.micros as f64 * 1000.0 / report.memos.max(1) as f64
+                micros as f64 * 1000.0 / memos.max(1) as f64
             })
             .fold(f64::INFINITY, f64::min)
     };
