@@ -8,8 +8,7 @@
 //! cheap the workload could be without eviction bookkeeping or capacity-driven
 //! recomputation.
 //!
-//! Database-owning benchmarks use single-iteration samples to avoid batching
-//! multiple databases, and 20 samples to keep their setup cost bounded.
+//! A plain `main` and one case to a process (a storage is one to a process).
 
 use std::hint::black_box;
 
@@ -18,10 +17,20 @@ use salsa::Database as _;
 #[path = "eviction/support.rs"]
 mod support;
 
-use support::{Benchmark, Item, POLICIES, Policy, access_all, prewarm, setup};
+use support::{Benchmark, Item, Policy, access_all, prewarm, setup, timed};
 
+/// One case to a process, as a storage is one to a process: the case, and the policy (`no_eviction`, `lru` or `sieve`). The whole
+/// process is counted, the set-up with it; `support::timed` is what a profiler can toggle on to count the timed part alone.
 fn main() {
-    divan::main();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let policy = Policy::named(args.get(1).expect("a policy"));
+    match args.first().map(String::as_str).expect("a case") {
+        "fast_path" => fast_path(policy),
+        "disabled_eviction" => disabled_eviction(policy),
+        "fast_path_and_sweep" => fast_path_and_sweep(policy),
+        "fill_and_evict" => fill_and_evict(policy),
+        other => panic!("unknown case {other}"),
+    }
 }
 
 /// Measures the overhead each eviction policy adds to repeated cache hits.
@@ -35,9 +44,8 @@ fn main() {
 /// small per-hit costs can add up. Every result remains resident, which isolates
 /// hit-path bookkeeping. `NoEviction` shows the tracked-query cost without an
 /// eviction policy.
-#[divan::bench(args = POLICIES)]
-fn fast_path(bencher: divan::Bencher, policy: Policy) {
-    policy.bench(bencher, Hits { capacity: 1_024 });
+fn fast_path(policy: Policy) {
+    policy.bench(Hits { capacity: 1_024 });
 }
 
 /// Measures cache-hit overhead after disabling eviction at runtime.
@@ -52,9 +60,8 @@ fn fast_path(bencher: divan::Bencher, policy: Policy) {
 /// tracked function. This measures the remaining disabled-policy branch on the
 /// hit path. `NoEviction` is the policy-free reference for how cheap this path
 /// could be.
-#[divan::bench(args = POLICIES)]
-fn disabled_eviction(bencher: divan::Bencher, policy: Policy) {
-    policy.bench(bencher, Hits { capacity: 0 });
+fn disabled_eviction(policy: Policy) {
+    policy.bench(Hits { capacity: 0 });
 }
 
 /// Measures the cost of enforcing capacity when the working set already fits.
@@ -67,9 +74,8 @@ fn disabled_eviction(bencher: divan::Bencher, policy: Policy) {
 /// A capacity check should be cheap when no victim is needed. The benchmark
 /// reads a fully resident working set and then triggers a sweep, separating
 /// steady-state sweep bookkeeping from victim selection and destruction.
-#[divan::bench(args = POLICIES, sample_count = 20, sample_size = 1)]
-fn fast_path_and_sweep(bencher: divan::Bencher, policy: Policy) {
-    policy.bench(bencher, Sweep::Prewarmed);
+fn fast_path_and_sweep(policy: Policy) {
+    policy.bench(Sweep::Prewarmed);
 }
 
 /// Measures the cost of exceeding capacity and evicting the excess entries.
@@ -83,9 +89,8 @@ fn fast_path_and_sweep(bencher: divan::Bencher, policy: Policy) {
 /// enforces that capacity. This includes admission, eager or lazy victim
 /// selection, and value destruction. `NoEviction` provides the computation
 /// baseline; setup and final database destruction remain outside timing.
-#[divan::bench(args = POLICIES, sample_count = 20, sample_size = 1)]
-fn fill_and_evict(bencher: divan::Bencher, policy: Policy) {
-    policy.bench(bencher, Sweep::Cold);
+fn fill_and_evict(policy: Policy) {
+    policy.bench(Sweep::Cold);
 }
 
 struct Hits {
@@ -93,10 +98,10 @@ struct Hits {
 }
 
 impl Benchmark for Hits {
-    fn run<I: Item>(self, bencher: divan::Bencher) {
+    fn run<I: Item>(self) {
         let (db, items) = setup::<I>(self.capacity, 1_024);
         prewarm(&db, &items);
-        bencher.bench_local(|| black_box(access_all(&db, items.iter().copied())));
+        timed(|| black_box(access_all(&db, items.iter().copied())));
     }
 }
 
@@ -106,20 +111,19 @@ enum Sweep {
 }
 
 impl Benchmark for Sweep {
-    fn run<I: Item>(self, bencher: divan::Bencher) {
-        bencher
-            .with_inputs(|| match self {
-                Self::Cold => setup::<I>(256, 320),
-                Self::Prewarmed => {
-                    let (db, items) = setup::<I>(1_024, 1_024);
-                    prewarm(&db, &items);
-                    (db, items)
-                }
-            })
-            .bench_local_refs(|(db, items)| {
-                let result = access_all(&*db, items.iter().copied());
-                db.trigger_lru_eviction();
-                black_box(result)
-            });
+    fn run<I: Item>(self) {
+        let (mut db, items) = match self {
+            Self::Cold => setup::<I>(256, 320),
+            Self::Prewarmed => {
+                let (db, items) = setup::<I>(1_024, 1_024);
+                prewarm(&db, &items);
+                (db, items)
+            }
+        };
+        timed(|| {
+            let result = access_all(&db, items.iter().copied());
+            db.trigger_lru_eviction();
+            black_box(result)
+        });
     }
 }

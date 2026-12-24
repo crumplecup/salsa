@@ -20,16 +20,15 @@
 //! number of queries that ran is asserted to be none, so that what is measured is restoring and
 //! verifying, never computing. `scratch` is the same database built and computed from nothing.
 //!
-//! Before the timed benchmarks, the allocations of restoring and of reading everything after it
-//! are counted and printed to stderr. They are exact, where times are not.
+//! `allocations` counts the allocations of restoring and of reading everything after it, and prints them to stderr. They are exact, where
+//! times are not.
 //!
 //! It uses the session forms, which upstream salsa does not have: it measures this fork only.
 //!
-//! Database-owning benchmarks use single-iteration samples to avoid batching multiple databases.
+//! A plain `main` and one case to a process (a storage is one to a process).
 
 use salsa::PersistenceExt;
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -53,7 +52,6 @@ impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
 const TREES: usize = 512;
-const SAMPLES: u32 = 10;
 
 #[derive(Clone, Copy)]
 struct Shape {
@@ -86,104 +84,71 @@ const SHAPES: [Shape; 4] = [
     },
 ];
 
-impl fmt::Display for Shape {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Case {
-    shape: Shape,
-    /// Of every thousand trees, how many are read.
-    read: usize,
-    /// Whether the trees read are spread evenly, and not the first ones.
-    spread: bool,
-}
-
-impl fmt::Debug for Case {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} read {}%", self.shape.name, self.read as f64 / 10.0)?;
-        if self.spread {
-            write!(f, " spread")?;
-        }
-        Ok(())
-    }
-}
-
-const fn cases() -> [Case; 24] {
-    let mut cases = [Case {
-        shape: SHAPES[0],
-        read: 0,
-        spread: false,
-    }; 24];
-    let reads = [0, 10, 100, 500, 1000];
-    let mut shape = 0;
-    while shape < 4 {
-        let mut read = 0;
-        while read < 5 {
-            cases[shape * 6 + read] = Case {
-                shape: SHAPES[shape],
-                read: reads[read],
-                spread: false,
-            };
-            read += 1;
-        }
-        cases[shape * 6 + 5] = Case {
-            shape: SHAPES[shape],
-            read: 100,
-            spread: true,
-        };
-        shape += 1;
-    }
-    cases
-}
-
-const CASES: [Case; 24] = cases();
-
+/// One case to a process, as a storage is one to a process: the case, the shape's name, and what the case takes. `READ` is of every
+/// thousand trees, how many are read, `SPREAD` is `spread` or `first`, and `FILE` is what `snapshot` wrote in a process before. The
+/// whole process is counted, the set-up with it; `timed_scratch` and `timed_restored` are what a profiler can toggle on.
+///
+/// * `snapshot SHAPE FILE`, `scratch SHAPE`, `restore_read SHAPE READ SPREAD FILE`;
+/// * `allocations SHAPE FILE`: counts the allocations of restoring and of reading everything after it, and prints them.
 fn main() {
-    for shape in SHAPES {
-        let snapshot = snapshot(shape);
-        let mut db = TestDb::default();
-        let restoring = counting(|| restore(&mut db, &snapshot));
-        let reading = counting(|| {
-            black_box(read_trees(&db, TREES, false));
-        });
-        eprintln!(
-            "{:>7}: snapshot {:>8} bytes; restoring {:>7} allocations {:>9} bytes (peak {:>9}); \
-             then reading everything {:>7} allocations {:>9} bytes",
-            shape.name,
-            snapshot.len(),
-            restoring.allocations,
-            restoring.bytes,
-            restoring.peak,
-            reading.allocations,
-            reading.bytes,
-        );
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let shape = || {
+        let name = args.get(1).expect("a shape").as_str();
+        *SHAPES
+            .iter()
+            .find(|shape| shape.name == name)
+            .unwrap_or_else(|| panic!("unknown shape {name}"))
+    };
+    match args.first().map(String::as_str).expect("a case") {
+        "snapshot" => {
+            let bytes = snapshot(shape());
+            eprintln!("{}: snapshot {} bytes", shape().name, bytes.len());
+            std::fs::write(args.get(2).expect("a file"), bytes).expect("written");
+        }
+        "scratch" => {
+            let shape = shape();
+            let mut db = TestDb::default();
+            let ran = RAN.load(Ordering::Relaxed);
+            black_box(timed_scratch(&mut db, shape));
+            assert_eq!(RAN.load(Ordering::Relaxed) - ran, TREES * nodes(shape));
+        }
+        "restore_read" => {
+            let trees = TREES
+                * args
+                    .get(2)
+                    .expect("a read")
+                    .parse::<usize>()
+                    .expect("a number")
+                / 1000;
+            let spread = args.get(3).map(String::as_str) == Some("spread");
+            let snapshot = std::fs::read(args.get(4).expect("a file")).expect("read");
+            let mut db = TestDb::default();
+            let ran = RAN.load(Ordering::Relaxed);
+            black_box(timed_restored(&mut db, &snapshot, trees, spread));
+            assert_eq!(RAN.load(Ordering::Relaxed), ran);
+        }
+        "allocations" => {
+            let shape = shape();
+            let snapshot = std::fs::read(args.get(2).expect("a file")).expect("read");
+            let mut db = TestDb::default();
+            let restoring = counting(|| restore(&mut db, &snapshot));
+            let reading = counting(|| {
+                black_box(read_trees(&db, TREES, false));
+            });
+            eprintln!(
+                "{:>7}: snapshot {:>8} bytes; restoring {:>7} allocations {:>9} bytes (peak {:>9}); \
+                 then reading everything {:>7} allocations {:>9} bytes",
+                shape.name,
+                snapshot.len(),
+                restoring.allocations,
+                restoring.bytes,
+                restoring.peak,
+                reading.allocations,
+                reading.bytes,
+            );
+        }
+        other => panic!("unknown case {other}"),
     }
-    divan::main();
-}
-
-/// Everything computed from nothing: the baseline.
-#[divan::bench(args = SHAPES, sample_count = SAMPLES, sample_size = 1)]
-fn scratch(bencher: divan::Bencher, shape: &Shape) {
-    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
-        let ran = RAN.load(Ordering::Relaxed);
-        black_box(timed_scratch(db, *shape));
-        assert_eq!(RAN.load(Ordering::Relaxed) - ran, TREES * nodes(*shape));
-    });
-}
-
-/// Restored, and some of the trees read.
-#[divan::bench(args = CASES, sample_count = SAMPLES, sample_size = 1)]
-fn restore_read(bencher: divan::Bencher, case: &Case) {
-    let snapshot = snapshot(case.shape);
-    let trees = TREES * case.read / 1000;
-    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
-        let ran = RAN.load(Ordering::Relaxed);
-        black_box(timed_restored(db, &snapshot, trees, case.spread));
-        assert_eq!(RAN.load(Ordering::Relaxed), ran);
-    });
 }
 
 #[salsa::input(persist)]

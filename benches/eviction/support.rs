@@ -151,25 +151,37 @@ pub(crate) enum Policy {
     Sieve,
 }
 
-pub(crate) const POLICIES: &[Policy] = &[
-    Policy::NoEviction,
-    Policy::Lru,
-    #[cfg(feature = "salsa_unstable")]
-    Policy::Sieve,
-];
+impl Policy {
+    /// The policy a command line names.
+    pub(crate) fn named(name: &str) -> Self {
+        match name {
+            "no_eviction" => Self::NoEviction,
+            "lru" => Self::Lru,
+            #[cfg(feature = "salsa_unstable")]
+            "sieve" => Self::Sieve,
+            other => panic!("unknown policy {other}"),
+        }
+    }
+}
+
+/// What is counted of a case: its set-up is not.
+#[inline(never)]
+pub(crate) fn timed<R>(run: impl FnOnce() -> R) -> R {
+    run()
+}
 
 // Dispatch once per benchmark so the timed loop calls the tracked function directly.
 pub(crate) trait Benchmark {
-    fn run<I: Item>(self, bencher: divan::Bencher);
+    fn run<I: Item>(self);
 }
 
 impl Policy {
-    pub(crate) fn bench(self, bencher: divan::Bencher, workload: impl Benchmark) {
+    pub(crate) fn bench(self, workload: impl Benchmark) {
         match self {
-            Self::NoEviction => workload.run::<NoEviction>(bencher),
-            Self::Lru => workload.run::<Lru>(bencher),
+            Self::NoEviction => workload.run::<NoEviction>(),
+            Self::Lru => workload.run::<Lru>(),
             #[cfg(feature = "salsa_unstable")]
-            Self::Sieve => workload.run::<Sieve>(bencher),
+            Self::Sieve => workload.run::<Sieve>(),
         }
     }
 }

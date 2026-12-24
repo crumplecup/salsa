@@ -3,7 +3,7 @@
 //! where a row is built where it is named, +0.8% where it is cached, of 48.8k instructions a memo.)
 //!
 //! A plain `main`, for callgrind: the mode is the first argument (`read`, or `cached` where a row is built once and cloned after) and `read_all` is the function to `--toggle-collect`. The database is
-//! saved and restored before it, and what is counted is the reading of every memo: each is decoded, and names a row of a big subtree that
+//! saved by `snapshot` in a process before it, and what is counted is the reading of every memo: each is decoded, and names a row of a big subtree that
 //! most memos share.
 
 use std::hint::black_box;
@@ -199,29 +199,34 @@ fn read_all(db: &Db) -> usize {
     .unwrap()
 }
 
+/// One case to a process, as a storage is one to a process: `snapshot FILE [cached]` saves the database, and `read FILE` or
+/// `cached FILE` restores it in a process of its own and reads every memo.
 fn main() {
-    let mode = std::env::args().nth(1).unwrap_or_else(|| "read".into());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mode = args.first().map(String::as_str).expect("a case");
+    let path = std::path::PathBuf::from(args.get(1).expect("a file"));
     // `cached` builds a row once and clones it after.
-    CACHED.store(mode == "cached", std::sync::atomic::Ordering::Relaxed);
-    let directory = std::env::temp_dir().join(format!("salsa-rows-restore-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("db.saved");
-    {
-        let mut db = Db::default();
-        salsa::with_session(&db, |session| {
-            let nodes = (0..NODES as u32)
-                .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
-                .collect();
-            All::new_in(session, nodes);
-        })
-        .unwrap();
-        read_all(&db);
-        save(&mut db, b"", None, &path).expect("the database saves");
-    }
-    let file = SavedFile::open(&path).expect("the file opens");
+    let cached = mode == "cached" || args.get(2).map(String::as_str) == Some("cached");
+    CACHED.store(cached, std::sync::atomic::Ordering::Relaxed);
     let mut db = Db::default();
-    file.restore(&mut db, &|_| true).expect("the file restores");
-    let size = black_box(read_all(&db));
-    assert_eq!(size, NODES);
-    std::fs::remove_dir_all(directory).ok();
+    match mode {
+        "snapshot" => {
+            salsa::with_session(&db, |session| {
+                let nodes = (0..NODES as u32)
+                    .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
+                    .collect();
+                All::new_in(session, nodes);
+            })
+            .unwrap();
+            read_all(&db);
+            save(&mut db, b"", None, &path).expect("the database saves");
+        }
+        "read" | "cached" => {
+            let file = SavedFile::open(&path).expect("the file opens");
+            file.restore(&mut db, &|_| true).expect("the file restores");
+            let size = black_box(read_all(&db));
+            assert_eq!(size, NODES);
+        }
+        other => panic!("unknown case {other}"),
+    }
 }

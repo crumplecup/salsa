@@ -5,8 +5,8 @@
 //! reads a scatter of inputs through such a query, so each memo's set is many runs and the table is most of what the ingredient
 //! saves.
 //!
-//! Run each case under callgrind and read instructions, not time (`--toggle-collect='*restore_sets::timed_*'`, then
-//! `--bench "<case>" --sample-count 1 --sample-size 1`); the machine this is developed on does not resolve small times.
+//! Run each case under callgrind and read instructions, not time (`--toggle-collect='*restore_sets::timed_*'`); the machine this is
+//! developed on does not resolve small times. A plain `main` and one case to a process (a storage is one to a process).
 //!
 //! * `restore`: building the database from the file.
 //! * `certify_current`: showing memos valid that are already so.
@@ -43,7 +43,6 @@ const CURRENT: usize = 100_000;
 /// a run or two, as the sets of the memos of a crate are the files of the crate.
 const GROUP: usize = 4_000;
 const WIDE: usize = 2_000;
-const SAMPLES: u32 = 3;
 
 #[salsa::input(persist)]
 struct Node {
@@ -166,13 +165,6 @@ struct Db {
 
 impl Database for Db {}
 
-fn directory(case: &str) -> PathBuf {
-    let directory =
-        std::env::temp_dir().join(format!("salsa-restore-sets-{}-{case}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    directory
-}
-
 /// A database with every `member` made.
 fn built() -> (Db, Nodes) {
     let db = Db::default();
@@ -183,23 +175,6 @@ fn built() -> (Db, Nodes) {
     (db, nodes)
 }
 
-/// A database with every `member` made, and the file it is saved to.
-fn saved(case: &str) -> (Db, Nodes, PathBuf) {
-    let path = directory(case).join("db.saved");
-    let (mut db, nodes) = built();
-    let stats = save(&mut db, b"", None, &path).unwrap();
-    let it = stats
-        .ingredients
-        .iter()
-        .find(|it| it.name == "member")
-        .unwrap();
-    eprintln!(
-        "{case}: `member` is {} bytes, {} of them sets",
-        it.bytes, it.table
-    );
-    (db, nodes, path)
-}
-
 /// The input at `at` of the set that the database holds.
 fn node_at(db: &Db, at: usize) -> Node {
     salsa::with_session(db, |session| {
@@ -208,6 +183,17 @@ fn node_at(db: &Db, at: usize) -> Node {
     .unwrap()
 }
 
+/// The set of inputs that a restored database holds, as the plain handle that `each` takes.
+fn nodes_of(db: &Db) -> Nodes {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Nodes::get_in(session).unwrap().key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+/// What a host opens: the state file, and the database restored from it.
 fn restored(path: &Path) -> (SavedFile, Db) {
     let file = SavedFile::open(path).unwrap();
     let mut db = Db::default();
@@ -215,8 +201,131 @@ fn restored(path: &Path) -> (SavedFile, Db) {
     (file, db)
 }
 
+/// One case to a process, as a storage is one to a process; the case, and the state file it takes, which `snapshot_members` or
+/// `snapshot_wide` wrote in a process before it (a case that saves works on a copy of it). The whole process is counted, the set-up
+/// with it; the `timed_*` functions are what a profiler toggles on to count the case alone.
+///
+/// * `snapshot_members FILE [unpacked]`, `snapshot_wide FILE`: build a database and save it;
+/// * `restore FILE`, `restore_unpacked FILE`, `resave_unchanged FILE`, `resave_one_edit FILE`, `wide_edit FILE`;
+/// * `certify_current`, `save_members`, `save_members_unpacked`, `save_cold`, `save_cold_unpacked`: build and save, or certify.
 fn main() {
-    divan::main();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let file = || PathBuf::from(args.get(1).expect("a file"));
+    match args.first().map(String::as_str).expect("a case") {
+        "snapshot_members" => {
+            let (mut db, _) = built();
+            let packed = args.get(2).map(String::as_str) != Some("unpacked");
+            salsa::set_packing(packed);
+            let stats = save(&mut db, b"", None, &file()).unwrap();
+            let it = stats
+                .ingredients
+                .iter()
+                .find(|it| it.name == "member")
+                .unwrap();
+            eprintln!("`member` is {} bytes, {} of them sets", it.bytes, it.table);
+        }
+        "snapshot_wide" => {
+            let (mut db, _) = wide_built();
+            save(&mut db, b"", None, &file()).unwrap();
+        }
+        "restore" => {
+            let file = SavedFile::open(&file()).unwrap();
+            black_box(timed_restore(&file));
+        }
+        "restore_unpacked" => {
+            salsa::set_packing(false);
+            let file = SavedFile::open(&file()).unwrap();
+            salsa::set_packing(true);
+            black_box(timed_restore(&file));
+        }
+        "certify_current" => {
+            let db = Db::default();
+            let nodes = new_nodes(&db, NODES);
+            each(&db, nodes, CURRENT, |session, nodes, own| {
+                plain::in_session(session, nodes, own);
+            });
+            let mut db = db;
+            assert!(timed_certify(&mut db) as usize >= CURRENT);
+        }
+        "save_members" => {
+            let (mut db, _) = built();
+            black_box(timed_save_cold(&mut db, &scratch_file()));
+        }
+        "save_members_unpacked" => {
+            let (mut db, _) = built();
+            salsa::set_packing(false);
+            black_box(timed_save_cold_unpacked(&mut db, &scratch_file()));
+        }
+        "save_cold" => {
+            let (mut db, _) = wide_built();
+            black_box(timed_save_cold(&mut db, &scratch_file()));
+        }
+        "save_cold_unpacked" => {
+            let (mut db, _) = wide_built();
+            salsa::set_packing(false);
+            black_box(timed_save_cold_unpacked(&mut db, &scratch_file()));
+        }
+        "wide_edit" => {
+            // A save after an input that every memo reaches was written (with the value it had): every memo is verified again and
+            // none is computed again, and each is saved with the wide set it was restored with.
+            let path = copy_of(&file());
+            let (saved, mut db) = restored(&path);
+            let nodes = nodes_of(&db);
+            node_at(&db, 1).set_value(&mut db).to(1);
+            each(&db, nodes, WIDE, |session, nodes, own| {
+                wide::in_session(session, nodes, own);
+            });
+            black_box(timed_save(&mut db, &saved, &path));
+        }
+        "resave_unchanged" => resave(&file(), false),
+        "resave_one_edit" => resave(&file(), true),
+        other => panic!("unknown case {other}"),
+    }
+}
+
+/// A database with every `wide` made.
+fn wide_built() -> (Db, Nodes) {
+    let db = Db::default();
+    let nodes = new_nodes(&db, GROUP + WIDE);
+    each(&db, nodes, WIDE, |session, nodes, own| {
+        wide::in_session(session, nodes, own);
+    });
+    (db, nodes)
+}
+
+/// Where a case that builds a database saves it.
+fn scratch_file() -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("salsa-restore-sets-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    directory.join("db.saved")
+}
+
+/// A copy of the state file, which a case that saves onto it can have, so that every run starts from the same file.
+fn copy_of(file: &Path) -> PathBuf {
+    let copy = scratch_file();
+    std::fs::copy(file, &copy).unwrap();
+    copy
+}
+
+/// What a host does: restore, read what it reads, and save onto the file.
+fn resave(file: &Path, edit: bool) {
+    let path = copy_of(file);
+    let (saved, mut db) = restored(&path);
+    let nodes = nodes_of(&db);
+    if edit {
+        node_at(&db, NODES + 17).set_value(&mut db).to(5);
+    }
+    each(&db, nodes, MEMOS, |session, nodes, own| {
+        member::in_session(session, nodes, own);
+    });
+    let stats = timed_save(&mut db, &saved, &path);
+    let it = stats
+        .ingredients
+        .iter()
+        .find(|it| it.name == "member")
+        .unwrap();
+    eprintln!("saved `member`: {it:?}");
+    black_box(stats);
 }
 
 #[inline(never)]
@@ -241,173 +350,7 @@ fn timed_save_cold(db: &mut Db, path: &Path) -> SaveStats {
     save(db, b"", None, path).unwrap()
 }
 
-#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
-fn restore(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| SavedFile::open(&saved("restore").2).unwrap())
-        .bench_local_refs(|file| {
-            black_box(timed_restore(file));
-        });
-}
-
-#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
-fn certify_current(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = Db::default();
-            let nodes = new_nodes(&db, NODES);
-            each(&db, nodes, CURRENT, |session, nodes, own| {
-                plain::in_session(session, nodes, own);
-            });
-            db
-        })
-        .bench_local_refs(|db| {
-            assert!(timed_certify(db) as usize >= CURRENT);
-        });
-}
-
-/// The same, from a file whose tables of sets are lists, as every state was that was saved before they were packed.
-#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
-fn restore_unpacked(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            salsa::set_packing(false);
-            let file = SavedFile::open(&saved("restore_unpacked").2).unwrap();
-            salsa::set_packing(true);
-            file
-        })
-        .bench_local_refs(|file| {
-            black_box(timed_restore(file));
-        });
-}
-
-/// A save of every `member`, whose sets are the table that is most of the file: what packing the table costs a save.
-#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
-fn save_members(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| (built().0, directory("save_members").join("db.saved")))
-        .bench_local_refs(|(db, path)| {
-            black_box(timed_save_cold(db, path));
-        });
-}
-
-/// The same, with the tables of sets as lists.
-#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
-fn save_members_unpacked(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            (
-                built().0,
-                directory("save_members_unpacked").join("db.saved"),
-            )
-        })
-        .bench_local_refs(|(db, path)| {
-            salsa::set_packing(false);
-            black_box(timed_save_cold_unpacked(db, path));
-            salsa::set_packing(true);
-        });
-}
-
-/// The same save as `save_cold`, with the tables of sets as lists.
-#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
-fn save_cold_unpacked(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = Db::default();
-            let nodes = new_nodes(&db, GROUP + WIDE);
-            each(&db, nodes, WIDE, |session, nodes, own| {
-                wide::in_session(session, nodes, own);
-            });
-            (db, directory("save_cold_unpacked").join("db.saved"))
-        })
-        .bench_local_refs(|(db, path)| {
-            salsa::set_packing(false);
-            black_box(timed_save_cold_unpacked(db, path));
-            salsa::set_packing(true);
-        });
-}
-
 #[inline(never)]
 fn timed_save_cold_unpacked(db: &mut Db, path: &Path) -> SaveStats {
     save(db, b"", None, path).unwrap()
-}
-
-/// A save of what was made from nothing: every memo's dependencies are made into sets.
-#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
-fn save_cold(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = Db::default();
-            let nodes = new_nodes(&db, GROUP + WIDE);
-            each(&db, nodes, WIDE, |session, nodes, own| {
-                wide::in_session(session, nodes, own);
-            });
-            (db, directory("save_cold").join("db.saved"))
-        })
-        .bench_local_refs(|(db, path)| {
-            black_box(timed_save_cold(db, path));
-        });
-}
-
-/// A save after an input that every memo reaches was written (with the value it had): every memo is verified again and none is
-/// computed again, and each is saved with the wide set it was restored with.
-#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
-fn wide_edit(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let path = directory("wide_edit").join("db.saved");
-            let mut db = Db::default();
-            let nodes = new_nodes(&db, GROUP + WIDE);
-            each(&db, nodes, WIDE, |session, nodes, own| {
-                wide::in_session(session, nodes, own);
-            });
-            save(&mut db, b"", None, &path).unwrap();
-            // Only one storage of a type is alive: the database that was saved ends before the one that is restored.
-            drop(db);
-            let (file, mut db) = restored(&path);
-            node_at(&db, 1).set_value(&mut db).to(1);
-            each(&db, nodes, WIDE, |session, nodes, own| {
-                wide::in_session(session, nodes, own);
-            });
-            (db, file, path)
-        })
-        .bench_local_refs(|(db, file, path)| {
-            black_box(timed_save(db, file, path));
-        });
-}
-
-/// What a host does: restore, read what it reads, and save onto the file.
-fn resave(bencher: divan::Bencher, case: &str, edit: bool) {
-    bencher
-        .with_inputs(|| {
-            let (_, nodes, path) = saved(case);
-            let (file, mut db) = restored(&path);
-            if edit {
-                node_at(&db, NODES + 17).set_value(&mut db).to(5);
-            }
-            each(&db, nodes, MEMOS, |session, nodes, own| {
-                member::in_session(session, nodes, own);
-            });
-            (db, file, path)
-        })
-        .bench_local_refs(|(db, file, path)| {
-            let stats = timed_save(db, file, path);
-            let it = stats
-                .ingredients
-                .iter()
-                .find(|it| it.name == "member")
-                .unwrap();
-            eprintln!("saved `member`: {it:?}");
-            black_box(stats);
-        });
-}
-
-#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
-fn resave_unchanged(bencher: divan::Bencher) {
-    resave(bencher, "resave_unchanged", false);
-}
-
-#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
-fn resave_one_edit(bencher: divan::Bencher) {
-    resave(bencher, "resave_one_edit", true);
 }

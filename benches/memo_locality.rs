@@ -16,7 +16,7 @@
 //!
 //! The change of `ordered` to `shuffled` is how much the order of allocation is worth.
 //!
-//! Database-owning benchmarks use single-iteration samples to avoid batching multiple databases.
+//! A plain `main` and one case to a process (a storage is one to a process): `restored` reads a file that `snapshot` wrote.
 
 use salsa::PersistenceExt;
 use std::hint::black_box;
@@ -45,34 +45,29 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 
-const ROWS: &[usize] = &[2_000, 20_000];
 const WIDTH: usize = 8;
 /// Changes of the input nothing reads, each followed by reading every row.
 const PASSES: usize = 4;
 
+/// One case to a process, as a storage is one to a process: the case, the rows, and for `restored` the file that `snapshot` wrote in a
+/// process before it. The whole process is counted, the set-up with it; `timed_passes` is what a profiler can toggle on to count the
+/// passes alone.
 fn main() {
-    divan::main();
-}
-
-#[divan::bench(args = ROWS, sample_count = 20, sample_size = 1)]
-fn ordered(bencher: divan::Bencher, rows: usize) {
-    bencher
-        .with_inputs(|| computed(rows, false))
-        .bench_local_refs(|db| passes(db, rows));
-}
-
-#[divan::bench(args = ROWS, sample_count = 20, sample_size = 1)]
-fn shuffled(bencher: divan::Bencher, rows: usize) {
-    bencher
-        .with_inputs(|| computed(rows, true))
-        .bench_local_refs(|db| passes(db, rows));
-}
-
-#[divan::bench(args = ROWS, sample_count = 20, sample_size = 1)]
-fn restored(bencher: divan::Bencher, rows: usize) {
-    let saved = save(&mut computed(rows, false));
-    bencher
-        .with_inputs(|| {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let rows: usize = args
+        .get(1)
+        .expect("a number of rows")
+        .parse()
+        .expect("rows is a number");
+    let file = || args.get(2).expect("a file").as_str();
+    match args.first().map(String::as_str).expect("a case") {
+        "ordered" => timed_passes(&mut computed(rows, false), rows),
+        "shuffled" => timed_passes(&mut computed(rows, true), rows),
+        "snapshot" => {
+            std::fs::write(file(), save(&mut computed(rows, false))).expect("written");
+        }
+        "restored" => {
+            let saved = std::fs::read(file()).expect("the state is read");
             let mut db = TestDb::default();
             salsa::PersistenceExt::try_deserialize(
                 &mut db,
@@ -81,9 +76,15 @@ fn restored(bencher: divan::Bencher, rows: usize) {
             .expect("the snapshot restores");
             // What is read once is decoded, and verified.
             read_rows(&db, rows);
-            db
-        })
-        .bench_local_refs(|db| passes(db, rows));
+            timed_passes(&mut db, rows);
+        }
+        other => panic!("unknown case {other}"),
+    }
+}
+
+#[inline(never)]
+fn timed_passes(db: &mut TestDb, rows: usize) {
+    passes(db, rows);
 }
 
 #[salsa::input(persist)]

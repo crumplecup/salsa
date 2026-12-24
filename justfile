@@ -37,7 +37,7 @@ miri-memos:
 
 # Run the persistence benchmarks locally; CodSpeed runs them only on salsa-rs/salsa.
 bench-persistence:
-    cargo bench --features persistence --bench persistence --bench memo_layers --bench spill --bench accumulator_persistence
+    benches/run_persistence.sh
 
 shuttle:
     RUSTFLAGS="--cfg shuttle" cargo nextest run --test parallel --target-dir target/shuttle

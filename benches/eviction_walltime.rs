@@ -9,27 +9,40 @@
 //! cheap the workload could be without eviction bookkeeping or capacity-driven
 //! recomputation.
 //!
-//! Revision-changing benchmarks use single-iteration samples to avoid batching
-//! multiple databases, and 20 samples to keep their setup cost bounded. The
-//! concurrent benchmark uses four synchronized workers.
+//! A plain `main` and one case to a process (a storage is one to a process). The concurrent case uses four workers.
 
 use std::hint::black_box;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
 
 use salsa::Database as _;
 
 #[path = "eviction/support.rs"]
 mod support;
 
-use support::{Benchmark, Db, Item, POLICIES, Policy, Value, access_all, prewarm, setup};
+use support::{Benchmark, Db, Item, Policy, Value, access_all, prewarm, setup, timed};
 
 const PARALLEL_WORKERS: usize = 4;
 
+/// One case to a process, as a storage is one to a process: the case, and the policy (`no_eviction`, `lru` or `sieve`); the mixed
+/// cases also take the capacity (64 or 256) and the seed of the trace (17, 42 or 99). The whole process is counted, the set-up with
+/// it; `support::timed` is what a profiler can toggle on to count the timed part alone.
 fn main() {
-    divan::main();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let policy = Policy::named(args.get(1).expect("a policy"));
+    let number = |at: usize| -> u64 {
+        args.get(at)
+            .expect("a number")
+            .parse()
+            .expect("an argument is not a number")
+    };
+    match args.first().map(String::as_str).expect("a case") {
+        "project_check_then_incremental" => project_check_then_incremental(policy),
+        "scan_resistance" => scan_resistance(policy),
+        "one_hit_wonders" => one_hit_wonders(policy),
+        "mixed_access" => mixed_access(policy, number(2) as usize, number(3)),
+        "phase_change" => phase_change(policy, number(2) as usize, number(3)),
+        "parallel_fast_path" => parallel_fast_path(policy),
+        other => panic!("unknown case {other}"),
+    }
 }
 
 /// Measures a large initial working set followed by small incremental working sets.
@@ -61,42 +74,37 @@ fn main() {
 /// the current entry. The incremental phases then measure the cost of loading
 /// active entries that did not survive and how quickly the policy stabilizes
 /// around the smaller working set.
-#[divan::bench(args = POLICIES, sample_count = 20, sample_size = 1)]
-fn project_check_then_incremental(bencher: divan::Bencher, policy: Policy) {
-    policy.bench(bencher, Project);
+fn project_check_then_incremental(policy: Policy) {
+    policy.bench(Project);
 }
 
 struct Project;
 
 impl Benchmark for Project {
-    fn run<I: Item>(self, bencher: divan::Bencher) {
+    fn run<I: Item>(self) {
         const CAPACITY: usize = 256;
         const PROJECT_FILES: usize = 1_024;
         const ACTIVE_FILES: usize = 8;
         const CALLS_PER_FILE: usize = 64;
         const INCREMENTAL_REVISIONS: usize = 3;
 
-        bencher
-            .with_inputs(|| {
-                let (db, files) = setup::<I>(CAPACITY, PROJECT_FILES);
-                let active_files = files
-                    .iter()
-                    .step_by(PROJECT_FILES / ACTIVE_FILES)
-                    .copied()
-                    .collect::<Vec<_>>();
-                (db, files, active_files)
-            })
-            .bench_local_refs(|(db, files, active_files)| {
-                let mut sum = access_each_repeatedly(&*db, files, CALLS_PER_FILE).0;
+        let (mut db, files) = setup::<I>(CAPACITY, PROJECT_FILES);
+        let active_files = files
+            .iter()
+            .step_by(PROJECT_FILES / ACTIVE_FILES)
+            .copied()
+            .collect::<Vec<_>>();
+        timed(|| {
+            let mut sum = access_each_repeatedly(&db, &files, CALLS_PER_FILE).0;
 
-                for _ in 0..INCREMENTAL_REVISIONS {
-                    db.synthetic_write(salsa::Durability::LOW);
-                    sum = sum
-                        .wrapping_add(access_each_repeatedly(&*db, active_files, CALLS_PER_FILE).0);
-                }
+            for _ in 0..INCREMENTAL_REVISIONS {
+                db.synthetic_write(salsa::Durability::LOW);
+                sum =
+                    sum.wrapping_add(access_each_repeatedly(&db, &active_files, CALLS_PER_FILE).0);
+            }
 
-                black_box(Value(sum))
-            });
+            black_box(Value(sum))
+        });
     }
 }
 
@@ -123,9 +131,8 @@ impl Benchmark for Project {
 /// measured rounds test which recurring entries survive the scans. A final
 /// recurring-only round charges for entries displaced by the last scan.
 /// `NoEviction` shows the cost when recurring values are never displaced.
-#[divan::bench(args = POLICIES, sample_count = 20, sample_size = 1)]
-fn scan_resistance(bencher: divan::Bencher, policy: Policy) {
-    policy.bench(bencher, Recurring::Scan);
+fn scan_resistance(policy: Policy) {
+    policy.bench(Recurring::Scan);
 }
 
 /// Measures whether a policy retains popular queries over one-hit wonders.
@@ -160,9 +167,8 @@ fn scan_resistance(bencher: divan::Bencher, policy: Policy) {
 /// for popular entries displaced by the last one-hit-wonder batch. `NoEviction`
 /// provides the computation baseline; retaining cold entries cannot create hits
 /// because they are never accessed again.
-#[divan::bench(args = POLICIES, sample_count = 20, sample_size = 1)]
-fn one_hit_wonders(bencher: divan::Bencher, policy: Policy) {
-    policy.bench(bencher, Recurring::OneHitWonders);
+fn one_hit_wonders(policy: Policy) {
+    policy.bench(Recurring::OneHitWonders);
 }
 
 enum Recurring {
@@ -192,79 +198,57 @@ impl Recurring {
 }
 
 impl Benchmark for Recurring {
-    fn run<I: Item>(self, bencher: divan::Bencher) {
+    fn run<I: Item>(self) {
         let (capacity, hot_count, cold_per_round) = match self {
             Self::Scan => (256, 192, 128),
             Self::OneHitWonders => (128, 64, 192),
         };
-        bencher
-            .with_inputs(|| {
-                let (db, items) = setup::<I>(capacity, hot_count + 5 * cold_per_round);
-                let (hot, cold) = items.split_at(hot_count);
-                let mut rounds = cold
-                    .chunks_exact(cold_per_round)
-                    .map(|cold| self.round(hot, cold));
-                prewarm(&db, &rounds.next().unwrap());
-                // The final probe charges for hot entries displaced by the last round.
-                (db, rounds.chain([hot.to_vec()]).collect::<Vec<_>>())
-            })
-            .bench_local_refs(|(db, rounds)| {
-                let mut sum = 0u64;
-                for round in rounds {
-                    db.synthetic_write(salsa::Durability::LOW);
-                    sum = sum.wrapping_add(access_all(db, round.iter().copied()).0);
-                }
-                black_box(Value(sum))
-            });
+        let (mut db, items) = setup::<I>(capacity, hot_count + 5 * cold_per_round);
+        let (hot, cold) = items.split_at(hot_count);
+        let mut rounds = cold
+            .chunks_exact(cold_per_round)
+            .map(|cold| self.round(hot, cold));
+        prewarm(&db, &rounds.next().unwrap());
+        // The final probe charges for hot entries displaced by the last round.
+        let rounds = rounds.chain([hot.to_vec()]).collect::<Vec<_>>();
+        timed(|| {
+            let mut sum = 0u64;
+            for round in &rounds {
+                db.synthetic_write(salsa::Durability::LOW);
+                sum = sum.wrapping_add(access_all(&db, round.iter().copied()).0);
+            }
+            black_box(Value(sum))
+        });
     }
 }
 
-// Each case replays one of three traces, which is the same for every policy. Only one database of a type is alive at once, so the
-// traces are cases of their own and not three databases of one sample.
-const SEEDS: [u64; 3] = [17, 42, 99];
 const REVISIONS: usize = 8;
 const KEYS: usize = 1_024;
 const POPULAR: usize = 128;
 const READS: usize = 2_048;
 
-fn mixed_cases() -> impl Iterator<Item = (Policy, usize, u64)> {
-    POLICIES.iter().flat_map(|&policy| {
-        [64, 256]
-            .into_iter()
-            .flat_map(move |capacity| SEEDS.map(|seed| (policy, capacity, seed)))
-    })
-}
-
 /// Each revision performs 2,048 reads. Each read has an 80% chance of choosing
 /// one of the 128 popular keys and a 20% chance of choosing one of the other
 /// 896 keys. Keys can repeat, even on consecutive reads. The popular set fits
 /// at capacity 256 but exceeds capacity 64.
-#[divan::bench(args = mixed_cases(), sample_count = 20, sample_size = 1)]
-fn mixed_access(bencher: divan::Bencher, (policy, capacity, seed): (Policy, usize, u64)) {
-    policy.bench(
-        bencher,
-        Mixed {
-            capacity,
-            seed,
-            switch: false,
-        },
-    );
+fn mixed_access(policy: Policy, capacity: usize, seed: u64) {
+    policy.bench(Mixed {
+        capacity,
+        seed,
+        switch: false,
+    });
 }
 
 /// The first four revisions read the same keys in the same order as
 /// `mixed_access`. Starting in revision 5, 128 previously uncommon keys become
 /// the popular set. The old popular keys join the group of 896 keys chosen with
 /// 20% probability.
-#[divan::bench(args = mixed_cases(), sample_count = 20, sample_size = 1)]
-fn phase_change(bencher: divan::Bencher, (policy, capacity, seed): (Policy, usize, u64)) {
-    policy.bench(
-        bencher,
-        Mixed {
-            capacity,
-            seed,
-            switch: true,
-        },
-    );
+fn phase_change(policy: Policy, capacity: usize, seed: u64) {
+    policy.bench(Mixed {
+        capacity,
+        seed,
+        switch: true,
+    });
 }
 
 struct Mixed {
@@ -299,21 +283,17 @@ impl Mixed {
 }
 
 impl Benchmark for Mixed {
-    fn run<I: Item>(self, bencher: divan::Bencher) {
+    fn run<I: Item>(self) {
         // Start the trace with a fresh database. Charge each revision for
         // its sweep, including the last. Sequence generation is untimed.
-        bencher
-            .with_inputs(|| {
-                let (db, items) = setup::<I>(self.capacity, KEYS);
-                let rounds = self.rounds(items, self.seed);
-                (db, rounds)
-            })
-            .bench_local_refs(|(db, rounds)| {
-                for round in rounds {
-                    black_box(access_all(db, round.iter().copied()));
-                    db.synthetic_write(salsa::Durability::LOW);
-                }
-            });
+        let (mut db, items) = setup::<I>(self.capacity, KEYS);
+        let rounds = self.rounds(items, self.seed);
+        timed(|| {
+            for round in &rounds {
+                black_box(access_all(&db, round.iter().copied()));
+                db.synthetic_write(salsa::Durability::LOW);
+            }
+        });
     }
 }
 
@@ -331,34 +311,35 @@ impl Benchmark for Mixed {
 /// eviction policy's hit bookkeeping; `NoEviction` provides the baseline.
 /// Divan synchronizes the workers before each timed sample, avoiding variance
 /// from Rayon task dispatch and workers joining the workload at different times.
-#[divan::bench(args = POLICIES, threads = PARALLEL_WORKERS, sample_count = 20, sample_size = 1)]
-fn parallel_fast_path(bencher: divan::Bencher, policy: Policy) {
-    policy.bench(bencher, Parallel);
+fn parallel_fast_path(policy: Policy) {
+    policy.bench(Parallel);
 }
 
 struct Parallel;
 
 impl Benchmark for Parallel {
-    fn run<I: Item>(self, bencher: divan::Bencher) {
+    fn run<I: Item>(self) {
         const ACCESSES_PER_WORKER: usize = 4_096;
 
         let (db, items) = setup::<I>(PARALLEL_WORKERS, PARALLEL_WORKERS);
         prewarm(&db, &items);
 
-        let db = Mutex::new(db);
-        let next_worker = AtomicUsize::new(0);
-
-        bencher
-            .with_inputs(|| {
-                let worker = next_worker.fetch_add(1, Ordering::Relaxed);
-                (db.lock().unwrap().clone(), items[worker % items.len()])
-            })
-            .bench_refs(|(db, item)| {
-                black_box(access_all(
-                    db,
-                    std::iter::repeat_n(*item, ACCESSES_PER_WORKER),
-                ))
+        // Each worker has a handle of the one storage, and its own item.
+        let workers: Vec<_> = (0..PARALLEL_WORKERS)
+            .map(|worker| (db.clone(), items[worker % items.len()]))
+            .collect();
+        timed(|| {
+            std::thread::scope(|scope| {
+                for (db, item) in workers {
+                    scope.spawn(move || {
+                        black_box(access_all(
+                            &db,
+                            std::iter::repeat_n(item, ACCESSES_PER_WORKER),
+                        ))
+                    });
+                }
             });
+        });
     }
 }
 

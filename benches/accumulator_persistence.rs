@@ -7,8 +7,7 @@
 //! baseline for collecting the same diagnostics from a database that computed
 //! them.
 //!
-//! Database-owning benchmarks use single-iteration samples to avoid batching
-//! multiple databases, and 20 samples to keep their setup cost bounded.
+//! A plain `main` and one case to a process (a storage is one to a process): a case that restores reads a file that `snapshot` wrote.
 
 use salsa::PersistenceExt;
 use std::hint::black_box;
@@ -37,10 +36,33 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 
-const CELLS: &[usize] = &[256, 2_048];
-
+/// One case to a process, as a storage is one to a process: the case, the number of cells, and for a case that restores the file that
+/// `snapshot` wrote in a process before it. The whole process is counted, the set-up with it; `timed` is what a profiler can toggle on
+/// to count the timed part alone.
 fn main() {
-    divan::main();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cells = || -> usize {
+        args.get(1)
+            .expect("a number of cells")
+            .parse()
+            .expect("cells is a number")
+    };
+    let file = || args.get(2).expect("a file").as_str();
+    let read = || std::fs::read(file()).expect("the state is read");
+    match args.first().map(String::as_str).expect("a case") {
+        "snapshot" => std::fs::write(file(), save_whole(&mut computed(cells()))).expect("written"),
+        "save" => save(cells()),
+        "restore" => restore(&read()),
+        "collect_live" => collect_live(cells()),
+        "collect_after_restore" => collect_after_restore(cells(), &read()),
+        other => panic!("unknown case {other}"),
+    }
+}
+
+/// What is counted of a case: its set-up is not.
+#[inline(never)]
+fn timed<R>(run: impl FnOnce() -> R) -> R {
+    run()
 }
 
 /// Serializes a computed database with its accumulated diagnostics.
@@ -49,29 +71,23 @@ fn main() {
 /// setup: run every check
 /// timed: snapshot (memos, contributions, diagnostics) -> MessagePack bytes
 /// ```
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn save(bencher: divan::Bencher, cells: usize) {
-    bencher
-        .with_inputs(|| computed(cells))
-        .bench_local_refs(|db| {
-            let bytes = save_whole(db);
-            black_box(bytes);
-        });
+fn save(cells: usize) {
+    let mut db = computed(cells);
+    timed(|| black_box(save_whole(&mut db)));
 }
 
 /// Restores a snapshot with accumulated diagnostics into an empty database.
 ///
 /// ```text
-/// setup: run every check -> save
+/// setup: read the snapshot
 /// timed: MessagePack bytes -> empty database
 /// ```
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn restore(bencher: divan::Bencher, cells: usize) {
-    let saved = save_whole(&mut computed(cells));
-    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+fn restore(saved: &[u8]) {
+    let mut db = TestDb::default();
+    timed(|| {
         salsa::PersistenceExt::try_deserialize(
-            db,
-            &mut rmp_serde::Deserializer::new(black_box(saved.as_slice())),
+            &mut db,
+            &mut rmp_serde::Deserializer::new(black_box(saved)),
         )
         .expect("the snapshot restores");
     });
@@ -85,36 +101,28 @@ fn restore(bencher: divan::Bencher, cells: usize) {
 /// ```
 ///
 /// The baseline for `collect_after_restore`.
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn collect_live(bencher: divan::Bencher, cells: usize) {
-    bencher
-        .with_inputs(|| computed(cells))
-        .bench_local_refs(|db| {
-            let diagnostics = collect(db);
-            assert_eq!(diagnostics, cells.div_ceil(4));
-        });
+fn collect_live(cells: usize) {
+    let db = computed(cells);
+    timed(|| assert_eq!(collect(&db), cells.div_ceil(4)));
 }
 
 /// Collects the diagnostics of a restored database for the first time.
 ///
 /// ```text
-/// setup: run every check -> save -> restore
+/// setup: restore
 /// timed: collect root's diagnostics (verify and decode)
 /// ```
 ///
 /// The restored contributions are walked and their diagnostics decoded. No
 /// check runs again.
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn collect_after_restore(bencher: divan::Bencher, cells: usize) {
-    let saved = save_whole(&mut computed(cells));
-    bencher
-        .with_inputs(|| restore_whole(&saved))
-        .bench_local_refs(|db| {
-            let checked = CHECKED.load(Ordering::Relaxed);
-            let diagnostics = collect(db);
-            assert_eq!(diagnostics, cells.div_ceil(4));
-            assert_eq!(CHECKED.load(Ordering::Relaxed), checked);
-        });
+fn collect_after_restore(cells: usize, saved: &[u8]) {
+    let db = restore_whole(saved);
+    timed(|| {
+        let checked = CHECKED.load(Ordering::Relaxed);
+        let diagnostics = collect(&db);
+        assert_eq!(diagnostics, cells.div_ceil(4));
+        assert_eq!(CHECKED.load(Ordering::Relaxed), checked);
+    });
 }
 
 #[salsa::input(persist)]

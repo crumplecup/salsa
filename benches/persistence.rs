@@ -11,8 +11,8 @@
 //! separately. `read_live` is the baseline for reading the same memos from a
 //! database that computed them.
 //!
-//! Database-owning benchmarks use single-iteration samples to avoid batching
-//! multiple databases, and 20 samples to keep their setup cost bounded.
+//! A plain `main` and one case to a process (a storage is one to a process): a case that restores reads a file that `snapshot`
+//! (or `snapshot_segments`) wrote in a process before it.
 
 use salsa::PersistenceExt;
 use std::hint::black_box;
@@ -41,10 +41,53 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 
-const CELLS: &[usize] = &[256, 2_048];
-
+/// One case to a process, as a storage is one to a process: the case, the number of cells, and for a case that restores the file that
+/// `snapshot` or `snapshot_segments` wrote. The whole process is counted, the set-up with it; `timed` is what a profiler can toggle on to
+/// count the timed part alone.
 fn main() {
-    divan::main();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cells = || -> usize {
+        args.get(1)
+            .expect("a number of cells")
+            .parse()
+            .expect("cells is a number")
+    };
+    let file = || args.get(2).expect("a file").as_str();
+    match args.first().map(String::as_str).expect("a case") {
+        "snapshot" => std::fs::write(file(), save_whole(&mut computed(cells()))).expect("written"),
+        "snapshot_segments" => {
+            let saved = save_segmented(&mut computed(cells()));
+            let bytes = rmp_serde::to_vec(&(saved.header, saved.segments)).expect("encoded");
+            std::fs::write(file(), bytes).expect("written");
+        }
+        "save" => save(cells()),
+        "save_segments" => save_segments(cells()),
+        "save_restored_unread" => save_restored_unread(&read_file(file())),
+        "restore" => restore(&read_file(file())),
+        "restore_segments" => restore_segments(&read_segments(file())),
+        "read_live" => read_live(cells()),
+        "first_read_after_restore" => first_read_after_restore(&read_file(file())),
+        "verify_after_restore" => verify_after_restore(&read_file(file())),
+        "verify_after_edit" => verify_after_edit(&read_file(file())),
+        "verify_by_closure_after_edit" => verify_by_closure_after_edit(&read_file(file())),
+        other => panic!("unknown case {other}"),
+    }
+}
+
+/// What is counted of a case: its set-up is not.
+#[inline(never)]
+fn timed<R>(run: impl FnOnce() -> R) -> R {
+    run()
+}
+
+fn read_file(file: &str) -> Vec<u8> {
+    std::fs::read(file).expect("the state is read")
+}
+
+fn read_segments(file: &str) -> Segments {
+    let (header, segments): (Vec<u8>, Vec<(u32, Vec<u8>)>) =
+        rmp_serde::from_slice(&read_file(file)).expect("the segments decode");
+    Segments { header, segments }
 }
 
 /// Serializes a fully computed database as one snapshot.
@@ -53,14 +96,9 @@ fn main() {
 /// setup: compute every memo
 /// timed: snapshot -> MessagePack bytes
 /// ```
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn save(bencher: divan::Bencher, cells: usize) {
-    bencher
-        .with_inputs(|| computed(cells))
-        .bench_local_refs(|db| {
-            let bytes = save_whole(db);
-            black_box(bytes);
-        });
+fn save(cells: usize) {
+    let mut db = computed(cells);
+    timed(|| black_box(save_whole(&mut db)));
 }
 
 /// Serializes a fully computed database as a header and one segment per
@@ -68,54 +106,40 @@ fn save(bencher: divan::Bencher, cells: usize) {
 ///
 /// ```text
 /// setup: compute every memo
-/// timed: header, segment, segment, ... -> MessagePack bytes
+/// timed: snapshot -> header and segments
 /// ```
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn save_segments(bencher: divan::Bencher, cells: usize) {
-    bencher
-        .with_inputs(|| computed(cells))
-        .bench_local_refs(|db| {
-            let saved = save_segmented(db);
-            black_box(saved);
-        });
+fn save_segments(cells: usize) {
+    let mut db = computed(cells);
+    timed(|| black_box(save_segmented(&mut db)));
 }
 
 /// Saves a restored database again without reading any of its memos.
 ///
 /// ```text
-/// setup: compute -> save -> restore
+/// setup: restore
 /// timed: snapshot -> MessagePack bytes (values still encoded)
 /// ```
-///
-/// Values that were never decoded are written back as the bytes they were
-/// read from, so this measures the snapshot structure without value encoding.
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn save_restored_unread(bencher: divan::Bencher, cells: usize) {
-    let saved = save_whole(&mut computed(cells));
-    bencher
-        .with_inputs(|| restore_whole(&saved))
-        .bench_local_refs(|db| {
-            let bytes = save_whole(db);
-            assert_eq!(bytes.len(), saved.len());
-            black_box(bytes);
-        });
+fn save_restored_unread(saved: &[u8]) {
+    let mut db = restore_whole(saved);
+    timed(|| {
+        let bytes = save_whole(&mut db);
+        assert_eq!(bytes.len(), saved.len());
+        black_box(bytes);
+    });
 }
 
 /// Restores a whole snapshot into an empty database.
 ///
 /// ```text
-/// setup: compute -> save
-/// timed: MessagePack bytes -> empty database
+/// setup: read the snapshot
+/// timed: MessagePack bytes -> database
 /// ```
-///
-/// Restoring decodes keys, dependencies and revisions, but not memo values.
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn restore(bencher: divan::Bencher, cells: usize) {
-    let saved = save_whole(&mut computed(cells));
-    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+fn restore(saved: &[u8]) {
+    let mut db = TestDb::default();
+    timed(|| {
         salsa::PersistenceExt::try_deserialize(
-            db,
-            &mut rmp_serde::Deserializer::new(black_box(saved.as_slice())),
+            &mut db,
+            &mut rmp_serde::Deserializer::new(black_box(saved)),
         )
         .expect("the snapshot restores");
     });
@@ -124,15 +148,12 @@ fn restore(bencher: divan::Bencher, cells: usize) {
 /// Restores a segmented snapshot transactionally into an empty database.
 ///
 /// ```text
-/// setup: compute -> save segments
-/// timed: begin -> segment, segment, ... -> commit
+/// setup: read the segments
+/// timed: header -> begin restore -> each segment -> commit
 /// ```
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn restore_segments(bencher: divan::Bencher, cells: usize) {
-    let saved = save_segmented(&mut computed(cells));
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| restore_segmented_into(db, black_box(&saved)));
+fn restore_segments(saved: &Segments) {
+    let mut db = TestDb::default();
+    timed(|| restore_segmented_into(&mut db, black_box(saved)));
 }
 
 /// Reads every rendered cell of a database that computed them.
@@ -141,102 +162,78 @@ fn restore_segments(bencher: divan::Bencher, cells: usize) {
 /// setup: compute every memo
 /// timed: read render(0) render(1) ... (cached)
 /// ```
-///
-/// The baseline for `first_read_after_restore`.
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn read_live(bencher: divan::Bencher, cells: usize) {
-    bencher
-        .with_inputs(|| computed(cells))
-        .bench_local_refs(|db| {
-            let total = read_all(db);
-            black_box(total);
-        });
+fn read_live(cells: usize) {
+    let db = computed(cells);
+    timed(|| black_box(read_all(&db)));
 }
 
 /// Reads every rendered cell of a restored database for the first time.
 ///
 /// ```text
-/// setup: compute -> save -> restore
+/// setup: restore
 /// timed: read render(0) render(1) ... (verify and decode each)
 /// ```
-///
-/// Each read verifies the restored memo against the restored inputs and
-/// decodes its value. No query runs again.
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn first_read_after_restore(bencher: divan::Bencher, cells: usize) {
-    let saved = save_whole(&mut computed(cells));
-    bencher
-        .with_inputs(|| restore_whole(&saved))
-        .bench_local_refs(|db| {
-            let rendered = RENDERED.load(Ordering::Relaxed);
-            let total = read_all(db);
-            assert_eq!(RENDERED.load(Ordering::Relaxed), rendered);
-            black_box(total);
-        });
+fn first_read_after_restore(saved: &[u8]) {
+    let db = restore_whole(saved);
+    timed(|| {
+        let rendered = RENDERED.load(Ordering::Relaxed);
+        let total = read_all(&db);
+        assert_eq!(RENDERED.load(Ordering::Relaxed), rendered);
+        black_box(total);
+    });
 }
 
 /// Verifies every persisted memo of a restored database whose inputs are
 /// unchanged.
 ///
 /// ```text
-/// setup: compute -> save -> restore
-/// timed: verify every persisted memo (all unchanged)
+/// setup: restore
+/// timed: verify every persisted memo (none runs)
 /// ```
-///
-/// A host runs this before saving again. Nothing is decoded and no query runs.
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn verify_after_restore(bencher: divan::Bencher, cells: usize) {
-    let saved = save_whole(&mut computed(cells));
-    bencher
-        .with_inputs(|| restore_whole(&saved))
-        .bench_local_refs(|db| {
-            let rendered = RENDERED.load(Ordering::Relaxed);
-            salsa::PersistenceExt::verify_persisted_memos(black_box(db));
-            assert_eq!(RENDERED.load(Ordering::Relaxed), rendered);
-        });
+fn verify_after_restore(saved: &[u8]) {
+    let db = restore_whole(saved);
+    timed(|| {
+        let rendered = RENDERED.load(Ordering::Relaxed);
+        salsa::PersistenceExt::verify_persisted_memos(black_box(&db));
+        assert_eq!(RENDERED.load(Ordering::Relaxed), rendered);
+    });
 }
 
 /// Verifies every persisted memo of a restored database after one input
 /// changed.
 ///
 /// ```text
-/// setup: compute -> save -> restore -> edit cell 0
+/// setup: restore -> edit cell 0
 /// timed: verify every persisted memo (render(0) and the summary run again)
 /// ```
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn verify_after_edit(bencher: divan::Bencher, cells: usize) {
-    let saved = save_whole(&mut computed(cells));
-    bencher
-        .with_inputs(|| restored_with_edit(&saved))
-        .bench_local_refs(|db| {
-            let rendered = RENDERED.load(Ordering::Relaxed);
-            salsa::PersistenceExt::verify_persisted_memos(black_box(db));
-            assert_eq!(RENDERED.load(Ordering::Relaxed), rendered + 1);
-        });
+fn verify_after_edit(saved: &[u8]) {
+    let db = restored_with_edit(saved);
+    timed(|| {
+        let rendered = RENDERED.load(Ordering::Relaxed);
+        salsa::PersistenceExt::verify_persisted_memos(black_box(&db));
+        assert_eq!(RENDERED.load(Ordering::Relaxed), rendered + 1);
+    });
 }
 
 /// Verifies the same edited database by flattening what each memo read
 /// first, then verifying the rest.
 ///
 /// ```text
-/// setup: compute -> save -> restore -> edit cell 0
+/// setup: restore -> edit cell 0
 /// timed: verify by closure -> verify the rest
 /// ```
 ///
 /// Flattened verification compares each memo against the inputs it reads,
 /// without walking the queries in between.
-#[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
-fn verify_by_closure_after_edit(bencher: divan::Bencher, cells: usize) {
-    let saved = save_whole(&mut computed(cells));
-    bencher
-        .with_inputs(|| restored_with_edit(&saved))
-        .bench_local_refs(|db| {
-            let rendered = RENDERED.load(Ordering::Relaxed);
-            let db = black_box(db);
-            db.verify_persisted_memos_by_closure_part(0, 1);
-            db.verify_persisted_memos();
-            assert_eq!(RENDERED.load(Ordering::Relaxed), rendered + 1);
-        });
+fn verify_by_closure_after_edit(saved: &[u8]) {
+    let db = restored_with_edit(saved);
+    timed(|| {
+        let rendered = RENDERED.load(Ordering::Relaxed);
+        let db = black_box(&db);
+        db.verify_persisted_memos_by_closure_part(0, 1);
+        db.verify_persisted_memos();
+        assert_eq!(RENDERED.load(Ordering::Relaxed), rendered + 1);
+    });
 }
 
 #[salsa::input(persist)]
