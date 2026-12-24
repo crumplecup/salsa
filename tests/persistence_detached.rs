@@ -26,9 +26,22 @@ struct Number {
 static RUNS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(persist)]
-fn kept(db: &impl Needs, number: Number) -> Detached<Number, _> {
+fn kept<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    number: salsa::Branded<'db, 'b, Number>,
+) -> Detached<Number, Db> {
     RUNS.fetch_add(1, Ordering::Relaxed);
-    salsa::with_session(db, |session| session.detach(session.adopt(number).unwrap())).unwrap()
+    query.detach(number)
+}
+
+/// A new number, as the database holds it.
+fn number(db: &Db, value: usize) -> Number {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Number::new_in(session, value).key())
+            .to_db(db)
+    })
+    .unwrap()
 }
 
 #[salsa::db(jars(Number, kept, kept_in_segments))]
@@ -42,8 +55,11 @@ impl Database for Db {}
 #[test]
 fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
     let mut db = Db::default();
-    let number = Number::new(&db, 7);
-    let before = *kept(&db, number);
+    let number = number(&db, 7);
+    let before = salsa::with_session(&db, |session| {
+        *kept::in_session(session, session.adopt(number).unwrap())
+    })
+    .unwrap();
     assert_eq!(RUNS.load(Ordering::Relaxed), 1);
 
     let json = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
@@ -58,7 +74,10 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
     .unwrap();
 
     // The memo was restored, so the query does not run again, and what it gave is the handle of the storage of its type, as it was.
-    let after = *kept(&restored, number);
+    let after = salsa::with_session(&restored, |session| {
+        *kept::in_session(session, session.adopt(number).unwrap())
+    })
+    .unwrap();
     assert_eq!(RUNS.load(Ordering::Relaxed), 1, "the memo was restored");
     assert_eq!(after.id(), before.id());
     assert_eq!(after, before, "the handle is of the type's storage");
@@ -72,17 +91,23 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
 static SEGMENT_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(persist)]
-fn kept_in_segments(db: &impl Needs, number: Number) -> Detached<Number, _> {
+fn kept_in_segments<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    number: salsa::Branded<'db, 'b, Number>,
+) -> Detached<Number, Db> {
     SEGMENT_RUNS.fetch_add(1, Ordering::Relaxed);
-    salsa::with_session(db, |session| session.detach(session.adopt(number).unwrap())).unwrap()
+    query.detach(number)
 }
 
 /// The same when the state is restored one ingredient at a time.
 #[test]
 fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_segments() {
     let mut db = Db::default();
-    let number = Number::new(&db, 9);
-    let before = *kept_in_segments(&db, number);
+    let number = number(&db, 9);
+    let before = salsa::with_session(&db, |session| {
+        *kept_in_segments::in_session(session, session.adopt(number).unwrap())
+    })
+    .unwrap();
 
     let mut header = Vec::new();
     let mut segments = Vec::new();
@@ -109,7 +134,10 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
     }
     salsa::PersistenceExt::finish_segments(&mut restored, header);
 
-    let after = *kept_in_segments(&restored, number);
+    let after = salsa::with_session(&restored, |session| {
+        *kept_in_segments::in_session(session, session.adopt(number).unwrap())
+    })
+    .unwrap();
     assert_eq!(
         SEGMENT_RUNS.load(Ordering::Relaxed),
         1,

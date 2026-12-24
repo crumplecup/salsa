@@ -5,7 +5,10 @@ use std::cell::Cell;
 use std::error::Error;
 use std::io::{self, Write};
 
-trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<read> {}
+trait Needs:
+    salsa::Database + salsa::Identity<Is = Db> + salsa::Has<Setting> + salsa::Has<read>
+{
+}
 
 impl Needs for Db {}
 
@@ -34,8 +37,23 @@ impl serde::Serialize for Value {
 }
 
 #[salsa::tracked(persist, returns(clone))]
-fn read(db: &impl Needs) -> Value {
-    Value(Setting::get(db).value(db))
+fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Value {
+    Value(Setting::value_in(Setting::get_in(query).unwrap(), query))
+}
+
+/// What `read` gives, asked of the database.
+fn read_of(db: &Db) -> Value {
+    salsa::with_session(db, |session| read::in_session(session)).unwrap()
+}
+
+/// The setting, as the database holds it.
+fn setting(db: &Db) -> Setting {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Setting::get_in(session).unwrap().key())
+            .to_db(db)
+    })
+    .unwrap()
 }
 
 #[salsa::db(jars(Setting, read))]
@@ -48,8 +66,11 @@ impl Database for Db {}
 
 fn new_db() -> Db {
     let db = Db::default();
-    Setting::new(&db, 1);
-    read(&db);
+    salsa::with_session(&db, |session| {
+        Setting::new_in(session, 1);
+    })
+    .unwrap();
+    read_of(&db);
     db
 }
 
@@ -98,19 +119,19 @@ fn memo_codec_errors_preserve_the_source_and_requesting_caller() {
         assert!(rendered.contains(&format!("{}:{line}:", file!())));
     }
     assert_eq!(save(&mut db).unwrap(), expected);
-    assert_eq!(read(&db).0, 1);
+    assert_eq!(read_of(&db).0, 1);
 }
 
 #[test]
 fn retained_variant_errors_keep_the_inner_memo_error() {
     let mut db = new_db();
     salsa::Database::record_memo_layer(&mut db);
-    Setting::get(&db).set_value(&mut db).to(2);
-    read(&db);
+    setting(&db).set_value(&mut db).to(2);
+    read_of(&db);
     salsa::PersistenceExt::keep_variants(&db);
-    Setting::get(&db).set_value(&mut db).to(1);
+    setting(&db).set_value(&mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
-    read(&db);
+    read_of(&db);
 
     REJECT.set(Some(2));
     let line = line!() + 1;
@@ -131,8 +152,8 @@ fn retained_variant_errors_keep_the_inner_memo_error() {
         &mut serde_json::Deserializer::from_slice(&saved),
     )
     .unwrap();
-    Setting::get(&restored).set_value(&mut restored).to(2);
-    assert_eq!(read(&restored).0, 2);
+    setting(&restored).set_value(&mut restored).to(2);
+    assert_eq!(read_of(&restored).0, 2);
 }
 
 struct BrokenWriter {

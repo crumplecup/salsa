@@ -10,7 +10,14 @@ use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<memo> + salsa::Has<outer> {}
+trait Needs:
+    salsa::Database
+    + salsa::Identity<Is = Db>
+    + salsa::Has<Setting>
+    + salsa::Has<memo>
+    + salsa::Has<outer>
+{
+}
 
 impl Needs for Db {}
 
@@ -23,14 +30,27 @@ struct Setting {
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(persist, returns(ref))]
-fn memo(db: &impl Needs) -> String {
+fn memo<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> String {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    format!("answer {}", Setting::get(db).value(db))
+    format!(
+        "answer {}",
+        Setting::value_in(Setting::get_in(query).unwrap(), query)
+    )
 }
 
 #[salsa::tracked]
-fn outer(db: &impl Needs) -> String {
-    memo(db).clone()
+fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> String {
+    (*memo::in_query(query)).clone()
+}
+
+/// What `memo` gives, asked of the database.
+fn memo_of(db: &Db) -> String {
+    salsa::with_session(db, |session| memo::in_session(session).clone()).unwrap()
+}
+
+/// What `outer` gives, asked of the database.
+fn outer_of(db: &Db) -> String {
+    salsa::with_session(db, |session| outer::in_session(session).clone()).unwrap()
 }
 
 #[salsa::db(jars(Setting, memo, outer), spill(common::GlobalSpill))]
@@ -124,8 +144,11 @@ impl Fixture {
         common::set_spill_store(Some(store.clone()));
         EXECUTED.store(0, Ordering::SeqCst);
         let mut db = Db::default();
-        Setting::new(&db, 42);
-        assert_eq!(memo(&db), "answer 42");
+        salsa::with_session(&db, |session| {
+            Setting::new_in(session, 42);
+        })
+        .unwrap();
+        assert_eq!(memo_of(&db), "answer 42");
         assert_eq!(db.spill_persisted().written, 1);
         Self {
             db,
@@ -150,8 +173,8 @@ impl Drop for Fixture {
 }
 
 #[track_caller]
-fn read(db: &Db) -> Result<&String, SpillError> {
-    SpillError::catch(AssertUnwindSafe(|| memo(db)))
+fn read(db: &Db) -> Result<String, SpillError> {
+    SpillError::catch(AssertUnwindSafe(|| memo_of(db)))
 }
 
 #[test]
@@ -243,12 +266,12 @@ fn a_nested_query_can_be_retried_after_a_read_failure() {
     let fixture = Fixture::new();
     fixture.mode(Mode::Io);
     let line = line!() + 1;
-    let error = SpillError::catch(AssertUnwindSafe(|| outer(&fixture.db))).unwrap_err();
+    let error = SpillError::catch(AssertUnwindSafe(|| outer_of(&fixture.db))).unwrap_err();
     assert_eq!(error.kind(), SpillErrorKind::Read);
     assert_eq!(error.location().line(), line);
     assert_eq!(error.query(), "memo");
     fixture.mode(Mode::Normal);
-    assert_eq!(outer(&fixture.db), "answer 42");
+    assert_eq!(outer_of(&fixture.db), "answer 42");
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
 }
 
@@ -320,7 +343,7 @@ fn simultaneous_initializers_retry_after_one_foreign_failure() {
         let mut workers = Vec::new();
         for _ in 0..2 {
             let db = fixture.db.clone();
-            workers.push(scope.spawn(move || read(&db).cloned()));
+            workers.push(scope.spawn(move || read(&db)));
         }
         workers
             .into_iter()

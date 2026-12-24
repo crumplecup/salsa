@@ -43,26 +43,41 @@ impl Database for Db {}
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(ref), persist)]
-fn shout(db: &impl Needs, source: Source, key: salsa::Detached<Key<'static>, Db>) -> String {
-    let key = key.to_db(db);
+fn shout<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    source: salsa::Branded<'db, 'b, Source>,
+    key: salsa::Detached<Key<'static>, Db>,
+) -> String {
+    let key = query.attach::<Key<'static>>(key).unwrap();
 
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    format!("{}{}", source.text(db).to_uppercase(), key.n(db))
+    format!(
+        "{}{}",
+        Source::text_in(query.slotted(source), query).to_uppercase(),
+        Key::n_in(query.slotted(key), query)
+    )
+}
+
+/// What `shout` gives for the source and the key of the number, which is interned if it is not.
+fn shouted(db: &Db, source: Source, n: usize) -> String {
+    salsa::with_session(db, |session| {
+        let key = session.detach(Key::new_in(session, n).key());
+        shout::in_session(session, session.adopt(source).unwrap(), key).clone()
+    })
+    .unwrap()
 }
 
 /// A database that has computed `shout` of three keys.
 fn populated() -> (Db, Source) {
     let db = Db::default();
-    let source = Source::new(&db, "hi".to_owned());
+    let source = salsa::with_session(&db, |session| {
+        session
+            .detach(Source::new_in(session, "hi".to_owned()).key())
+            .to_db(&db)
+    })
+    .unwrap();
     for n in 0..3 {
-        shout(
-            &db,
-            source,
-            salsa::with_session(&db, |session| {
-                session.detach(session.adopt(Key::new(&db, n)).unwrap())
-            })
-            .unwrap(),
-        );
+        shouted(&db, source, n);
     }
     (db, source)
 }
@@ -107,19 +122,15 @@ macro_rules! read_as {
 
 /// What a restored database does when it is asked for the three keys again: nothing ran if its memos were restored.
 fn executions_after(restored: &Db) -> usize {
-    let source = Source::get(restored);
+    let source = salsa::with_session(restored, |session| {
+        session
+            .detach(Source::get_in(session).unwrap().key())
+            .to_db(restored)
+    })
+    .unwrap();
     let before = EXECUTED.load(Ordering::SeqCst);
     for n in 0..3 {
-        assert_eq!(
-            shout(
-                restored,
-                source,
-                salsa::with_session(restored, |session| session
-                    .detach(session.adopt(Key::new(restored, n)).unwrap()))
-                .unwrap()
-            ),
-            &format!("HI{n}")
-        );
+        assert_eq!(shouted(restored, source, n), format!("HI{n}"));
     }
     EXECUTED.load(Ordering::SeqCst) - before
 }

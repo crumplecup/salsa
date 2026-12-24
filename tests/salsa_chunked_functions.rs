@@ -11,6 +11,7 @@ use salsa::{Database, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Source>
     + salsa::Has<Key<'static>>
     + salsa::Has<derived>
@@ -45,31 +46,46 @@ struct Db {
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref), persist)]
-fn derived<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
-    let n = *key.n(db);
+fn derived<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> String {
+    let n = *Key::n_in(query.slotted(key), query);
     if n == CHANGING {
-        format!("{n}:{}", Source::get(db).value(db))
+        format!(
+            "{n}:{}",
+            Source::value_in(Source::get_in(query).unwrap(), query)
+        )
     } else {
         format!("{n}:fixed")
     }
 }
 
 #[salsa::tracked(returns(ref))]
-fn keys(db: &impl Needs) -> Vec<salsa::Detached<Key<'static>, _>> {
-    salsa::with_query(db, |query| {
-        { (0..KEYS).map(|n| Key::new(db, n)).collect::<Vec<_>>() }
-            .into_iter()
-            .map(|made| query.detach(query.adopt(made).unwrap()))
-            .collect()
-    })
-    .unwrap()
+fn keys<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Key<'static>, Db>> {
+    (0..KEYS)
+        .map(|n| query.detach(Key::new_in(query, n).key()))
+        .collect()
 }
 
 /// Every memo asked for, as the queries of a run that uses what it restored do.
 fn read_all(db: &Db) {
-    for key in keys(db) {
-        derived(db, key.to_db(db));
-    }
+    salsa::with_session(db, |session| {
+        for &key in keys::in_session(session) {
+            derived::in_session(session, session.attach::<Key<'static>>(key).unwrap());
+        }
+    })
+    .unwrap();
+}
+
+/// A source, as the database holds it.
+fn new_source(db: &Db, value: usize) {
+    salsa::with_session(db, |session| {
+        Source::new_in(session, value);
+    })
+    .unwrap();
 }
 
 /// The entries of a map in the order they were written: what a chunk is cut from.
@@ -168,7 +184,7 @@ fn markers_and_written(saved: &Saved) -> (usize, usize) {
 #[test]
 fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again() {
     let db = Db::default();
-    Source::new(&db, 1);
+    new_source(&db, 1);
     read_all(&db);
     let first = save(db);
     let (segment, text) = first
@@ -248,7 +264,7 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
     let subscriber = tracing_subscriber::registry().with(counts.clone());
     tracing::subscriber::with_default(subscriber, || {
         let db = Db::default();
-        Source::new(&db, 1);
+        new_source(&db, 1);
         read_all(&db);
         let first = save(db);
         let (segment, text) = first

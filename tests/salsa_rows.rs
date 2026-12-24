@@ -14,7 +14,10 @@ use salsa::rows::{self, RowId, RowReader, RowWriter};
 use salsa::{Database, Persist, Setter, Storage};
 use serde::{Deserialize as _, Serialize as _};
 
-trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<All> + salsa::Has<shape> {}
+trait Needs:
+    salsa::Database + salsa::Identity<Is = Db> + salsa::Has<Node> + salsa::Has<All> + salsa::Has<shape>
+{
+}
 
 impl Needs for Db {}
 
@@ -135,9 +138,12 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 
 /// A big subtree that is one of a few, and a leaf that is the node's own.
 #[salsa::tracked(returns(clone), persist)]
-fn shape(db: &impl Needs, node: Node) -> Tree {
+fn shape<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node>,
+) -> Tree {
     RAN.fetch_add(1, Ordering::Relaxed);
-    let value = node.value(db);
+    let value = Node::value_in(query.slotted(node), query);
     Tree::Pair(Arc::new((
         BIG[value as usize % SHAPES].clone(),
         Tree::Leaf(value),
@@ -173,17 +179,40 @@ fn directory(test: &str) -> PathBuf {
 
 fn live() -> Db {
     let db = Db::default();
-    let nodes = (0..NODES as u32).map(|n| Node::new(&db, n)).collect();
-    All::new(&db, nodes);
+    salsa::with_session(&db, |session| {
+        let nodes = (0..NODES as u32)
+            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
+            .collect();
+        All::new_in(session, nodes);
+    })
+    .unwrap();
     db
 }
 
-fn answers(db: &impl Needs) -> Vec<Tree> {
-    All::get(db)
-        .nodes(db)
-        .iter()
-        .map(|&node| shape(db, node))
-        .collect()
+fn answers(db: &Db) -> Vec<Tree> {
+    salsa::with_session(db, |session| {
+        All::nodes_in(All::get_in(session).unwrap(), session)
+            .iter()
+            .map(|&node| shape::in_session(session, session.adopt(node).unwrap()))
+            .collect()
+    })
+    .unwrap()
+}
+
+/// The nodes, as the database holds them.
+fn nodes(db: &Db) -> Vec<Node> {
+    salsa::with_session(db, |session| {
+        All::nodes_in(All::get_in(session).unwrap(), session).clone()
+    })
+    .unwrap()
+}
+
+/// What `shape` gives for the node.
+fn shape_of(db: &Db, node: Node) -> Tree {
+    salsa::with_session(db, |session| {
+        shape::in_session(session, session.adopt(node).unwrap())
+    })
+    .unwrap()
 }
 
 fn expected() -> Vec<Tree> {
@@ -294,7 +323,7 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
     drop(db);
     let file = SavedFile::open(&first).unwrap();
     let mut db = restored(&file);
-    let node = All::get(&db).nodes(&db)[NODES / 2];
+    let node = nodes(&db)[NODES / 2];
     // A value no other has, so its subtree is a row that is new.
     node.set_value(&mut db).to(1_000_000);
     let mut want = expected();
@@ -320,7 +349,7 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
     assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
 
     // And a save after it, which has rows of three saves, restores as well.
-    let node = All::get(&db).nodes(&db)[3];
+    let node = nodes(&db)[3];
     node.set_value(&mut db).to(2_000_000);
     want[3] = Tree::Pair(Arc::new((
         grow(5, 2_000_000 % SHAPES as u32),
@@ -369,9 +398,9 @@ fn memos_that_are_decoded_on_many_threads_at_once_read_the_same_rows() {
             let db = db.clone();
             let want = &want;
             scope.spawn(move || {
-                let nodes = All::get(&db).nodes(&db).clone();
+                let nodes = nodes(&db);
                 for (at, node) in nodes.iter().enumerate().skip(thread).step_by(6) {
-                    assert_eq!(shape(&db, *node), want[at], "node {at}");
+                    assert_eq!(shape_of(&db, *node), want[at], "node {at}");
                 }
             });
         }
