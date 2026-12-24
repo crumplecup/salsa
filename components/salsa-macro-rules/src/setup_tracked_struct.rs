@@ -263,6 +263,15 @@ macro_rules! setup_tracked_struct {
                 }
             }
 
+            impl<$db_lt> $zalsa::FromMinted for $Struct<$db_lt> {
+                type Kind = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
+
+                #[inline]
+                fn from_minted(tag: $zalsa::Id<Self::Kind>) -> Self {
+                    $Struct(tag.erase(), ::std::marker::PhantomData)
+                }
+            }
+
             impl<$db_lt> $zalsa::FromId for $Struct<$db_lt> {
                 #[inline]
                 fn from_id(id: ::salsa::Id) -> Self {

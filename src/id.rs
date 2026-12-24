@@ -324,6 +324,17 @@ impl FromId for Id {
     }
 }
 
+/// A handle that is made from the tag of the slot it names, and from nothing else: a tag is made only by the allocation of the slot, so
+/// a handle that was made from one names a slot that has a value, whatever else is known of it. [`FromId`] is the other way, from a
+/// number, and needs a check by whoever uses it.
+pub trait FromMinted: Sized {
+    /// The shape of the slot it names.
+    type Kind;
+
+    /// The handle for the slot that `tag` was made for.
+    fn from_minted(tag: Id<Self::Kind>) -> Self;
+}
+
 /// Enums cannot use [`FromId`] because they need access to the DB to tell the `TypeId` of the variant,
 /// so they use this trait instead, that has a blanket implementation for `FromId`.
 pub trait FromIdWithDb {

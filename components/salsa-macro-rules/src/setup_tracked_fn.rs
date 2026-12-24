@@ -202,6 +202,15 @@ macro_rules! setup_tracked_fn {
                         }
                     }
 
+                    impl $zalsa::FromMinted for $InternedData<'_> {
+                        type Kind = $zalsa::One<$zalsa::interned::Value<$Configuration>>;
+
+                        #[inline]
+                        fn from_minted(tag: $zalsa::Id<Self::Kind>) -> Self {
+                            Self(tag.erase(), ::core::marker::PhantomData)
+                        }
+                    }
+
                     impl $zalsa::FromId for $InternedData<'_> {
                         #[inline]
                         fn from_id(id: ::salsa::Id) -> Self {

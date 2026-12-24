@@ -71,7 +71,10 @@ pub trait Configuration: Sized + 'static {
     #[cfg(not(feature = "persistence"))]
     type Revisions: Send + Sync + Index<usize, Output = AtomicRevision>;
 
-    type Struct<'db>: Copy + FromId + AsId;
+    type Struct<'db>: Copy
+        + FromId
+        + crate::id::FromMinted<Kind = crate::table::column::One<Value<Self>>>
+        + AsId;
 
     fn untracked_fields(fields: &Self::Fields) -> impl Hash;
 

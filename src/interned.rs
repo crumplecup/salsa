@@ -54,7 +54,10 @@ pub trait Configuration: Sized + 'static {
     type Fields: InternedData + 'static;
 
     /// The end user struct
-    type Struct<'db>: Copy + FromId + AsId;
+    type Struct<'db>: Copy
+        + FromId
+        + crate::id::FromMinted<Kind = crate::table::column::One<Value<Self>>>
+        + AsId;
 
     /// Returns the size of any heap allocations in the output value, in bytes.
     fn heap_size(_value: &Self::Fields) -> Option<usize> {
@@ -2190,6 +2193,29 @@ mod _static_assertions {
 
     const _: [(); mem::size_of::<Value<DummyConfiguration>>()] = [(); mem::size_of::<[usize; 5]>()];
 
+    #[derive(Clone, Copy)]
+    struct DummyStruct(Id);
+
+    impl plumbing::AsId for DummyStruct {
+        fn as_id(&self) -> Id {
+            self.0
+        }
+    }
+
+    impl plumbing::FromId for DummyStruct {
+        fn from_id(id: Id) -> Self {
+            Self(id)
+        }
+    }
+
+    impl plumbing::FromMinted for DummyStruct {
+        type Kind = plumbing::One<Value<DummyConfiguration>>;
+
+        fn from_minted(tag: Id<Self::Kind>) -> Self {
+            Self(tag.erase())
+        }
+    }
+
     struct DummyConfiguration;
 
     impl Configuration for DummyConfiguration {
@@ -2200,7 +2226,7 @@ mod _static_assertions {
 
         type Fields = [u8; 1];
 
-        type Struct<'db> = Id;
+        type Struct<'db> = DummyStruct;
 
         fn serialize<S>(_: &Self::Fields, _: S) -> Result<S::Ok, S::Error>
         where
@@ -2222,6 +2248,29 @@ mod _static_assertions {
 mod tests {
     use super::*;
 
+    #[derive(Clone, Copy)]
+    struct TestStruct(Id);
+
+    impl plumbing::AsId for TestStruct {
+        fn as_id(&self) -> Id {
+            self.0
+        }
+    }
+
+    impl plumbing::FromId for TestStruct {
+        fn from_id(id: Id) -> Self {
+            Self(id)
+        }
+    }
+
+    impl plumbing::FromMinted for TestStruct {
+        type Kind = plumbing::One<Value<TestConfiguration>>;
+
+        fn from_minted(tag: Id<Self::Kind>) -> Self {
+            Self(tag.erase())
+        }
+    }
+
     struct TestConfiguration;
 
     impl Configuration for TestConfiguration {
@@ -2234,7 +2283,7 @@ mod tests {
         const REVISIONS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
         type Fields = ();
-        type Struct<'db> = Id;
+        type Struct<'db> = TestStruct;
 
         fn serialize<S>(_value: &Self::Fields, _serializer: S) -> Result<S::Ok, S::Error>
         where

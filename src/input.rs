@@ -26,7 +26,7 @@ pub trait Struct: AsId + Sized + 'static {
     type Configuration: Configuration<Struct = Self>;
 }
 
-pub trait Configuration: Any {
+pub trait Configuration: Any + Sized {
     const DEBUG_NAME: &'static str;
     const FIELD_DEBUG_NAMES: &'static [&'static str];
     const LOCATION: crate::ingredient::Location;
@@ -38,7 +38,12 @@ pub trait Configuration: Any {
     type Singleton: SingletonChoice + Send + Sync;
 
     /// The input struct (which wraps an `Id`)
-    type Struct: FromId + AsId + 'static + Send + Sync;
+    type Struct: FromId
+        + crate::id::FromMinted<Kind = crate::table::column::One<Value<Self>>>
+        + AsId
+        + 'static
+        + Send
+        + Sync;
 
     /// A (possibly empty) tuple of the fields for this struct.
     type Fields: 'static + Send + Sync;
@@ -198,7 +203,7 @@ impl<C: Configuration> IngredientImpl<C> {
             )
         });
 
-        (FromIdWithDb::from_id(id.erase(), zalsa), value)
+        (crate::id::FromMinted::from_minted(id), value)
     }
 
     /// Change the value of the field `field_index` to a new value.

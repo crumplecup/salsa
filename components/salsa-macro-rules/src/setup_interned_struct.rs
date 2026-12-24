@@ -231,6 +231,14 @@ macro_rules! setup_interned_struct {
                 }
             }
 
+            impl< $($db_lt_arg)? > $zalsa::FromMinted for $Struct< $($db_lt_arg)? > {
+                type Kind = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
+
+                fn from_minted(tag: $zalsa::Id<Self::Kind>) -> Self {
+                    Self(<$Id as $zalsa::FromId>::from_id(tag.erase()), ::std::marker::PhantomData)
+                }
+            }
+
             impl< $($db_lt_arg)? > $zalsa::FromId for $Struct< $($db_lt_arg)? > {
                 fn from_id(id: ::salsa::Id) -> Self {
                     Self(<$Id>::from_id(id), ::std::marker::PhantomData)

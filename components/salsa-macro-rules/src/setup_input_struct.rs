@@ -186,6 +186,14 @@ macro_rules! setup_input_struct {
                 }
             }
 
+            impl $zalsa::FromMinted for $Struct {
+                type Kind = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
+
+                fn from_minted(tag: $zalsa::Id<Self::Kind>) -> Self {
+                    Self(tag.erase())
+                }
+            }
+
             impl $zalsa::AsId for $Struct {
                 fn as_id(&self) -> salsa::Id {
                     self.0
