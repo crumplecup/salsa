@@ -63,6 +63,14 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
         }
     };
 
+    let (Some((last_name, init_names)), Some((last_type, init_types))) =
+        (variant_names.split_last(), variant_types.split_last())
+    else {
+        return Err(syn::Error::new_spanned(
+            &enum_item,
+            "a supertype has at least one variant",
+        ));
+    };
     let from_tag = quote! {
         impl #impl_generics zalsa::FromTagIn for #enum_name #type_generics
         #where_clause {
@@ -70,13 +78,14 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
 
             #[inline]
             fn from_tag<__SalsaDb: zalsa::Database>(__tag: zalsa::Id<zalsa::Many>, zalsa: &zalsa::Zalsa<__SalsaDb>) -> Self {
-                // The variant whose slot it is: each is asked for the guard of it, which makes the tag of the variant's own shape.
+                // The variant whose slot it is: each is asked, by the type of the slot, for the tag of its own shape. A `Many` tag was made
+                // from the slot of one of them, so the last is the one that none of the others said it was.
                 #(
-                    if let ::core::option::Option::Some(__variant_tag) = zalsa.tag_if_a::<#variant_types>(__tag.erase()) {
-                        return Self::#variant_names(<#variant_types as zalsa::FromTagIn>::from_tag(__variant_tag, zalsa));
+                    if let ::core::option::Option::Some(__variant_tag) = zalsa.tag_if_a::<#init_types>(__tag.erase()) {
+                        return Self::#init_names(<#init_types as zalsa::FromTagIn>::from_tag(__variant_tag, zalsa));
                     }
                 )*
-                zalsa.foreign_struct(__tag.erase())
+                Self::#last_name(<#last_type as zalsa::FromTagIn>::from_tag(zalsa.tag_of_the_rest::<#last_type>(__tag), zalsa))
             }
         }
     };

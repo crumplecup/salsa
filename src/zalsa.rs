@@ -796,6 +796,18 @@ impl<Db: Database> Zalsa<Db> {
         self.names_a::<T>(id).then(|| id.of_kind())
     }
 
+    /// The tag of the struct `T` for a tag that was made from the slot of one of several structs, none of the others of which it is: the
+    /// struct it is of, which a [`Many`](crate::table::column::Many) tag says is one of them.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn tag_of_the_rest<T: SalsaStructInDb>(
+        &self,
+        many: Id<crate::table::column::Many>,
+    ) -> Id<T::Shape> {
+        debug_assert!(self.names_a::<T>(many.erase()));
+        many.erase().of_kind()
+    }
+
     /// Says that `id` names no slot of this storage, for the one who was given it as a handle of a struct of it: it is a handle of another
     /// database, or one that was made up.
     #[cold]
