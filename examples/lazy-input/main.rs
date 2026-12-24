@@ -107,7 +107,7 @@ fn reload(
     })
     .unwrap();
     if changed {
-        file.to_db(db).set_contents(db).to(contents);
+        file.to_db(db).unwrap().set_contents(db).to(contents);
     }
     Ok(())
 }

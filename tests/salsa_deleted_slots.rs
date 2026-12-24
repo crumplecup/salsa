@@ -72,6 +72,7 @@ fn new_source(db: &Db, value: usize) -> Source {
         session
             .detach(Source::new_in(session, value).key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

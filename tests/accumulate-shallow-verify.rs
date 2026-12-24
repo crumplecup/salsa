@@ -48,10 +48,10 @@ fn shallow_verification_preserves_accumulated_values() {
     let mut db = LoggerDatabase::default();
     let (tail, head) = salsa::with_session(&db, |session| {
         let tail = session.detach(List::new_in(session, 1, None).key());
-        let head = List::new_in(session, 10, Some(tail.to_db(session.db())));
+        let head = List::new_in(session, 10, Some(tail.to_db(session.db()).unwrap()));
         (
-            tail.to_db(session.db()),
-            session.detach(head.key()).to_db(session.db()),
+            tail.to_db(session.db()).unwrap(),
+            session.detach(head.key()).to_db(session.db()).unwrap(),
         )
     })
     .unwrap();

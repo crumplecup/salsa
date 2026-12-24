@@ -78,6 +78,7 @@ fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
         session
             .detach(MyInput::new_in(session, field).key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }
@@ -206,6 +207,7 @@ fn eviction_defaults_to_lru() {
             session
                 .detach(MyInput::new_in(session, field).key())
                 .to_db(&db)
+                .unwrap()
         })
     })
     .unwrap();

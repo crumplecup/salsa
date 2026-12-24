@@ -131,7 +131,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
         })
         .unwrap()
     }};
@@ -291,7 +291,7 @@ fn inspection_covers_each_supertype_leaf_and_rejects_mismatched_memo_keys() {
     let ids = [key.as_id(), setting.as_id(), cell.id()];
     assert_eq!(mixed_of(&db, MixedKey::Key(key)), 7);
     assert_eq!(mixed_of(&db, MixedKey::Setting(setting)), 10);
-    assert_eq!(mixed_of(&db, MixedKey::Cell(cell.to_db(&db))), 1);
+    assert_eq!(mixed_of(&db, MixedKey::Cell(cell.to_db(&db).unwrap())), 1);
     payload_of(&db, key);
     let query = db.execution_key("mixed_value").ingredient_index();
     let memo_keys: Vec<_> = db
@@ -516,7 +516,7 @@ fn bulk_payload_access_covers_supertype_leaves_and_generated_argument_keys() {
     let inputs = [setting.as_id(), key.as_id(), cell.id(), setting.as_id()];
     assert_eq!(mixed_of(&db, MixedKey::Setting(setting)), 10);
     assert_eq!(mixed_of(&db, MixedKey::Key(key)), 7);
-    assert_eq!(mixed_of(&db, MixedKey::Cell(cell.to_db(&db))), 1);
+    assert_eq!(mixed_of(&db, MixedKey::Cell(cell.to_db(&db).unwrap())), 1);
     assert_eq!(paired_of(&db, setting, key), 17);
     let executions = db.execution_count();
     let queries = &["mixed_value", "paired_value"];

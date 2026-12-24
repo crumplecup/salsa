@@ -161,6 +161,7 @@ fn computed(keys: usize) -> (TestDb, Vec<Item>) {
                 session
                     .detach(Item::new_in(session, value).key())
                     .to_db(&db)
+                    .unwrap()
             })
             .collect()
     })

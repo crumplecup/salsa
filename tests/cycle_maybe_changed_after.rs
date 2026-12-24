@@ -110,6 +110,7 @@ fn first_iteration_input_only() {
                     .key(),
             )
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let run = |db: &EventLoggerDatabase| {
@@ -312,6 +313,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
                     .key(),
             )
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let run = |db: &EventLoggerDatabase| {

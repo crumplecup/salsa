@@ -96,6 +96,7 @@ fn new_input(db: &TestDb, initial: u32, payload: u32) -> Input {
         session
             .detach(Input::new_in(session, initial, payload).key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

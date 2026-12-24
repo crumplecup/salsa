@@ -58,7 +58,7 @@ fn input() {
         let not_salsa = NotSalsa {
             field: "it's salsa time".to_string(),
         };
-        let input_plain = session.detach(input.key()).to_db(&db);
+        let input_plain = session.detach(input.key()).to_db(&db).unwrap();
         let complex_struct = ComplexStruct::new_in(session, input_plain, not_salsa);
 
         // debug includes all fields of the struct (a salsa struct inside one is shown by its id)
@@ -82,6 +82,7 @@ fn new_input(db: &TestDb, field: u32) -> MyInput {
         session
             .detach(MyInput::new_in(session, field).key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

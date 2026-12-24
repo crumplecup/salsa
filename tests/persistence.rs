@@ -5,6 +5,18 @@ mod common;
 use common::LogDatabase;
 use salsa::{Database, Durability, Setter};
 
+/// The struct that `key` names in the storage that was restored: the id is what a saved state keeps, and the storage it is read in is
+/// another one than the handle was made in.
+fn same_id<'s, 'b, Db, S>(session: &salsa::Session<'s, 'b, Db>, key: S) -> salsa::Branded<'s, 'b, S>
+where
+    Db: salsa::Database,
+    S: salsa::plumbing::InDb<Db> + salsa::plumbing::AsId,
+{
+    session
+        .adopt_id::<S>(salsa::plumbing::AsId::as_id(&key))
+        .unwrap()
+}
+
 use expect_test::expect;
 
 trait Needs:
@@ -134,7 +146,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
         })
         .unwrap()
     }};
@@ -144,7 +156,7 @@ macro_rules! make {
 macro_rules! ask {
     ($db:expr, $query:ident $(, $key:expr)*) => {
         salsa::with_session($db, |session| {
-            $query::in_session(session $(, session.adopt($key).unwrap())*)
+            $query::in_session(session $(, same_id(session, $key))*)
         })
         .unwrap()
     };
@@ -613,7 +625,7 @@ fn partial_query() {
         .entries()
         .next()
         .unwrap()
-        .as_struct();
+        .as_struct(salsa::plumbing::ZalsaDatabase::zalsa(&db));
 
     let result = ask!(&db, query, input);
     assert_eq!(result, 1);
@@ -689,7 +701,7 @@ fn partial_query_interned() {
         ($db:expr, $input:expr, $value:expr) => {{
             let input = $input;
             salsa::with_session($db, |session| {
-                intern::in_session(session, session.adopt(input).unwrap(), $value)
+                intern::in_session(session, same_id(session, input), $value)
             })
             .unwrap()
         }};
@@ -705,6 +717,7 @@ fn partial_query_interned() {
                     .key(),
             )
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
 
@@ -823,7 +836,7 @@ fn partial_query_interned() {
         .entries()
         .next()
         .unwrap()
-        .as_struct();
+        .as_struct(salsa::plumbing::ZalsaDatabase::zalsa(&db));
 
     // Directly re-intern the restored value to exercise the rebuilt key map.
     let restored_i0_id = salsa::plumbing::interned::IngredientImpl::entries(

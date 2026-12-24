@@ -642,8 +642,9 @@ impl<Db: Database> Zalsa<Db> {
         staged
     }
 
+    #[doc(hidden)]
     #[inline(always)]
-    pub(crate) fn epoch(&self) -> crate::database::Epoch {
+    pub fn epoch(&self) -> crate::database::Epoch {
         self.epoch
     }
 

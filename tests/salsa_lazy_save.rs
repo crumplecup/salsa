@@ -129,6 +129,7 @@ fn edited(db: &Db) -> Edited {
         session
             .detach(Edited::get_in(session).unwrap().key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

@@ -189,6 +189,7 @@ macro_rules! singleton {
             session
                 .detach($Struct::get_in(session).unwrap().key())
                 .to_db(db)
+                .unwrap()
         })
         .unwrap()
     }};
@@ -245,7 +246,10 @@ fn bits_of(db: &Db) -> u32 {
 fn new_key(db: &Db, n: u32) -> Key<'_> {
     let db_ref = db;
     salsa::with_session(db, |session| {
-        session.detach(Key::new_in(session, n).key()).to_db(db_ref)
+        session
+            .detach(Key::new_in(session, n).key())
+            .to_db(db_ref)
+            .unwrap()
     })
     .unwrap()
 }

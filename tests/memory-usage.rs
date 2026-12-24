@@ -176,6 +176,7 @@ macro_rules! make_input {
             session
                 .detach(MyInput::new_in(session, $field).key())
                 .to_db(db)
+                .unwrap()
         })
         .unwrap()
     }};
@@ -623,6 +624,7 @@ fn never_change_query_discards_edges() {
                     .key(),
             )
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let mutable = make_input!(&db, "a".repeat(150));
@@ -652,6 +654,7 @@ fn never_change_cycle_query_discards_edges_after_converging() {
                     .key(),
             )
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let mutable = make_input!(&db, "a".repeat(150));

@@ -35,7 +35,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
         })
         .unwrap()
     }};
@@ -97,7 +97,12 @@ fn nodes_of(db: &Db, numbers: impl IntoIterator<Item = usize>) -> Vec<Node> {
     salsa::with_session(db, |session| {
         numbers
             .into_iter()
-            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(db))
+            .map(|n| {
+                session
+                    .detach(Node::new_in(session, n).key())
+                    .to_db(db)
+                    .unwrap()
+            })
             .collect()
     })
     .unwrap()
@@ -392,6 +397,7 @@ fn unread_memos_are_not_written_again(high: bool) {
                         .key(),
                 )
                 .to_db(db)
+                .unwrap()
         })
         .unwrap()
     };

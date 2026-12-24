@@ -92,7 +92,10 @@ fn basic() {
 
     // Creates 3 tracked structs
     let input = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 3).key()).to_db(&db)
+        session
+            .detach(MyInput::new_in(session, 3).key())
+            .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let run = |db: &DiscardLoggerDatabase| {

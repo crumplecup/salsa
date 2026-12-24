@@ -131,6 +131,7 @@ fn cancellation_token() {
         session
             .detach(MyInput::new_in(session, 22).key())
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let res = thread::scope(|s| {

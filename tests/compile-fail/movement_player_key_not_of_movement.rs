@@ -26,7 +26,7 @@ fn double<'db, 'b>(
 fn main() {
     let db = TestDb::default();
     let cell = salsa::with_session(&db, |session| {
-        session.detach(Cell::new_in(session, 1).key()).to_db(&db)
+        session.detach(Cell::new_in(session, 1).key()).to_db(&db).unwrap()
     })
     .unwrap();
     // A key admitted by a plain session is of that session, and a player of a movement does not take it.

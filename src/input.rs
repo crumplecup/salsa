@@ -202,7 +202,7 @@ impl<C: Configuration> IngredientImpl<C> {
             )
         });
 
-        (crate::id::FromMinted::from_minted(id), value)
+        (crate::id::FromMinted::from_minted(id, zalsa.epoch()), value)
     }
 
     /// Change the value of the field `field_index` to a new value.
@@ -265,14 +265,14 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// Get the singleton input previously created (if any).
     #[doc(hidden)]
-    pub fn get_singleton_input(&self) -> Option<C::Struct>
+    pub fn get_singleton_input<Db: Database>(&self, zalsa: &Zalsa<Db>) -> Option<C::Struct>
     where
         C: Configuration<Singleton = Singleton>,
     {
         self.singleton
             .index()
             .and_then(|id| self.pages.get_tagged(id))
-            .map(|(tag, _)| crate::id::FromMinted::from_minted(tag))
+            .map(|(tag, _)| crate::id::FromMinted::from_minted(tag, zalsa.epoch()))
     }
 
     /// Finds the slot of `id` and the ingredient it belongs to, for a session to keep.
@@ -361,6 +361,16 @@ impl<C: Configuration> IngredientImpl<C> {
     }
 }
 
+/// A setter was given the handle of another storage than the one it writes: a handle that was kept for longer than its storage was.
+#[cold]
+#[inline(never)]
+#[track_caller]
+pub fn of_another_storage() -> ! {
+    panic!(
+        "an input handle of another storage was given to a setter: it was kept for longer than its storage was"
+    )
+}
+
 /// An input struct entry.
 pub struct StructEntry<'db, C>
 where
@@ -381,9 +391,9 @@ where
         self.key
     }
 
-    /// Returns the input struct.
-    pub fn as_struct(&self) -> C::Struct {
-        crate::id::FromMinted::from_minted(self.tag)
+    /// Returns the input struct, as a handle of the storage `zalsa` is of.
+    pub fn as_struct<Db: Database>(&self, zalsa: &Zalsa<Db>) -> C::Struct {
+        crate::id::FromMinted::from_minted(self.tag, zalsa.epoch())
     }
 
     #[cfg(feature = "salsa_unstable")]

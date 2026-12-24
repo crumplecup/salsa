@@ -267,7 +267,7 @@ macro_rules! setup_tracked_struct {
                 type Kind = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
 
                 #[inline]
-                fn from_minted(tag: $zalsa::Id<Self::Kind>) -> Self {
+                fn from_minted(tag: $zalsa::Id<Self::Kind>, _epoch: $zalsa::Epoch) -> Self {
                     $Struct(tag, ::std::marker::PhantomData)
                 }
             }
@@ -377,7 +377,7 @@ macro_rules! setup_tracked_struct {
                         let ::std::option::Option::Some(evidence) = ::salsa::Restoring::current() else {
                             return ::std::result::Result::Err(<D::Error as $zalsa::serde::de::Error>::custom("a handle is read only as part of a restored value"));
                         };
-                        Ok($zalsa::FromMinted::from_minted($zalsa::Id::of_restored(id, evidence)))
+                        Ok($zalsa::FromMinted::from_minted($zalsa::Id::of_restored(id, evidence), evidence.epoch()))
                     }
                 }
             }
@@ -487,7 +487,7 @@ macro_rules! setup_tracked_struct {
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     $(for<$db_lt> $field_ty: ::std::fmt::Debug),*
                 {
-                    Self::debug(<Self as $zalsa::FromMinted>::from_minted(slot.key().tag()), session.db())
+                    Self::debug(<Self as $zalsa::FromMinted>::from_minted(slot.key().tag(), session.zalsa().epoch()), session.db())
                 }
 
                 /// This struct with the values of its fields, which are read from `db`, as something that is `Debug`.

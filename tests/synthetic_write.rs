@@ -53,7 +53,8 @@ fn execute() {
         session.detach(MyInput::new_in(session, 22).key())
     })
     .unwrap()
-    .to_db(&db);
+    .to_db(&db)
+    .unwrap();
     assert_eq!(run(&db, input), 44);
 
     db.assert_logs(expect![[r#"

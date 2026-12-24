@@ -31,10 +31,20 @@ const PAGE_LEN: usize = 128;
 
 fn populate(db: &Db) -> Vec<Number> {
     salsa::with_session(db, |session| {
-        let mut numbers = vec![session.detach(Number::new_in(session, 0).key()).to_db(db)];
+        let mut numbers = vec![
+            session
+                .detach(Number::new_in(session, 0).key())
+                .to_db(db)
+                .unwrap(),
+        ];
         let _ = Name::new_in(session, 0);
         for i in 1..=PAGE_LEN {
-            numbers.push(session.detach(Number::new_in(session, i).key()).to_db(db));
+            numbers.push(
+                session
+                    .detach(Number::new_in(session, i).key())
+                    .to_db(db)
+                    .unwrap(),
+            );
         }
         let _ = Name::new_in(session, 1);
         numbers

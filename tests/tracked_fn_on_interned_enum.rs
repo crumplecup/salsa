@@ -87,14 +87,20 @@ fn execute() {
     salsa::with_session(&db, |session| {
         let name = session
             .detach(Name::new_in(session, "Salsa".to_string()).key())
-            .to_db(&db);
+            .to_db(&db)
+            .unwrap();
         let name_and_age = session
             .detach(NameAndAge::new_in(session, "Salsa 3".to_string()).key())
-            .to_db(&db);
-        let age = session.detach(Age::new_in(session, 123).key()).to_db(&db);
+            .to_db(&db)
+            .unwrap();
+        let age = session
+            .detach(Age::new_in(session, 123).key())
+            .to_db(&db)
+            .unwrap();
         let input = session
             .detach(Input::new_in(session, "Hello world!".to_string()).key())
-            .to_db(&db);
+            .to_db(&db)
+            .unwrap();
 
         let ask = |key: Enum<'_>| tracked_fn::in_session(session, session.adopt(key).unwrap());
         let ask2 =

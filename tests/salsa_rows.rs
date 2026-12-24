@@ -181,7 +181,12 @@ fn live() -> Db {
     let db = Db::default();
     salsa::with_session(&db, |session| {
         let nodes = (0..NODES as u32)
-            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
+            .map(|n| {
+                session
+                    .detach(Node::new_in(session, n).key())
+                    .to_db(&db)
+                    .unwrap()
+            })
             .collect();
         All::new_in(session, nodes);
     })

@@ -65,6 +65,7 @@ fn deleted_tracked_structs_are_not_persisted() {
         session
             .detach(Input::new_in(session, true).key())
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let is_some = |db: &TestDb| {

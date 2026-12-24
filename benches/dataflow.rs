@@ -112,6 +112,7 @@ fn new_definition(db: &TestDb, base: Option<Use>, increment: usize) -> Definitio
         session
             .detach(Definition::new_in(session, base, increment).key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }
@@ -122,6 +123,7 @@ fn new_use(db: &TestDb, definitions: Vec<Definition>) -> Use {
         session
             .detach(Use::new_in(session, definitions).key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

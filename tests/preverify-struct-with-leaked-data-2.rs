@@ -90,6 +90,7 @@ fn test_leaked_inputs_ignored() {
         session
             .detach(MyInput::new_in(session, 10, 20).key())
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let run = |db: &EventLoggerDatabase| {

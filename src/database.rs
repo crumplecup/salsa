@@ -1920,7 +1920,7 @@ pub(crate) struct Lease<Db>(std::any::TypeId, std::marker::PhantomData<fn() -> D
 /// Which storage a handle that is kept names, among the storages that a type of database has had one after the other: made once for each
 /// storage, never twice in the process. The lease says that only one storage of a type is alive; this says which one, for a handle that was
 /// kept for longer than its storage was.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Epoch(std::num::NonZeroU32);
 
 static EPOCHS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);

@@ -57,7 +57,8 @@ fn debug() {
             session.detach(MyInput::new_in(session, 3, 4).key())
         })
         .unwrap()
-        .to_db(db);
+        .to_db(db)
+        .unwrap();
         let actual = format!("{input:?}");
         let expected = expect!["MyInput { [salsa id]: Id(0) }"];
         expected.assert_eq(&actual);

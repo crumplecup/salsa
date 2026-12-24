@@ -252,7 +252,7 @@ macro_rules! database_and_subject {
                     .map(|n| {
                         session
                             .detach(Cell::new_in(session, n % MODULUS).key())
-                            .to_db(&db)
+                            .to_db(&db).unwrap()
                     })
                     .collect();
                 World::new_in(session, cells.clone());
@@ -274,7 +274,7 @@ macro_rules! database_and_subject {
             let library = salsa::with_session(&self.db, |session| {
                 session
                     .detach(Library::get_in(session).unwrap().key())
-                    .to_db(&self.db)
+                    .to_db(&self.db).unwrap()
             })
             .unwrap();
             library

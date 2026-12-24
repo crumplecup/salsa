@@ -11,7 +11,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
         })
         .unwrap()
     }};
@@ -174,7 +174,7 @@ fn a_handle_goes_to_another_thread_and_is_attached_by_a_player() {
 fn a_handle_of_a_tracked_and_an_interned_struct_is_found_again() {
     let db = TestDb::default();
     let cell = make!(&db, Cell, 5);
-    let node = node_for(&db, cell).unwrap().to_db(&db);
+    let node = node_for(&db, cell).unwrap().to_db(&db).unwrap();
     let name = make!(&db, Name, "hello".to_string());
     let (node_kept, name_kept): (
         Detached<Node<'static>, TestDb>,
@@ -218,7 +218,7 @@ fn the_same_struct_is_the_same_handle() {
 fn a_handle_of_a_tracked_struct_that_no_longer_exists_is_not_attached() {
     let mut db = TestDb::default();
     let cell = make!(&db, Cell, 5);
-    let node = node_for(&db, cell).unwrap().to_db(&db);
+    let node = node_for(&db, cell).unwrap().to_db(&db).unwrap();
     let kept =
         salsa::with_session(&db, |session| session.detach(session.adopt(node).unwrap())).unwrap();
 
@@ -239,7 +239,7 @@ fn a_handle_given_back_as_a_plain_one_is_adopted_as_the_same_key() {
     let name = make!(&db, Name, "hello".to_string());
     let (node_kept, name_kept, cell_kept) = salsa::with_session(&db, |session| {
         (
-            session.detach(session.adopt(node.to_db(&db)).unwrap()),
+            session.detach(session.adopt(node.to_db(&db).unwrap()).unwrap()),
             session.detach(session.adopt(name).unwrap()),
             session.detach(session.adopt(cell).unwrap()),
         )
@@ -249,11 +249,11 @@ fn a_handle_given_back_as_a_plain_one_is_adopted_as_the_same_key() {
 
     // As a plain handle, which is of the database and no session: it is adopted as the key it names.
     salsa::with_session(&db, |session| {
-        let node = session.slotted(session.adopt(node_kept.to_db(&db)).unwrap());
+        let node = session.slotted(session.adopt(node_kept.to_db(&db).unwrap()).unwrap());
         assert_eq!(*Node::weight_in(node, session), 105);
-        let name = session.slotted(session.adopt(name_kept.to_db(&db)).unwrap());
+        let name = session.slotted(session.adopt(name_kept.to_db(&db).unwrap()).unwrap());
         assert_eq!(Name::text_in(name, session), "hello");
-        let cell = session.slotted(session.adopt(cell_kept.to_db(&db)).unwrap());
+        let cell = session.slotted(session.adopt(cell_kept.to_db(&db).unwrap()).unwrap());
         assert_eq!(*Cell::value_in(cell, session), 5);
     })
     .unwrap();

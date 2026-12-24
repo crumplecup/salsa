@@ -162,6 +162,7 @@ fn state_of(db: &Db) -> State {
         session
             .detach(State::get_in(session).unwrap().key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

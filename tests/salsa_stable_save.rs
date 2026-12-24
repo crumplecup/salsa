@@ -248,6 +248,7 @@ fn right_of(db: &Db) -> Right {
         session
             .detach(Right::get_in(session).unwrap().key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }
@@ -258,6 +259,7 @@ fn left_of(db: &Db) -> Left {
         session
             .detach(Left::get_in(session).unwrap().key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

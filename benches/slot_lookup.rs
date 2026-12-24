@@ -42,6 +42,7 @@ fn main() {
                 session
                     .detach(Cell::new_in(session, value).key())
                     .to_db(&db)
+                    .unwrap()
             })
             .collect();
         let names: Vec<salsa::Detached<Name<'static>, TestDb>> = (0..COUNT)
@@ -113,7 +114,7 @@ fn run_interned_adopt_slot(db: &TestDb, names: &[salsa::Detached<Name<'static>, 
     salsa::with_session(black_box(db), |session| {
         let mut sum = 0;
         for &name in names {
-            let plain = black_box(name).to_db(db);
+            let plain = black_box(name).to_db(db).unwrap();
             sum += Name::value_in(session.adopt_slot(plain).unwrap(), session);
         }
         sum

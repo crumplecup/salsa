@@ -74,9 +74,10 @@ fn test1() {
     let [l1, l2] = salsa::with_session(&db, |session| {
         let l1 = session
             .detach(List::new_in(session, 1, None).key())
-            .to_db(session.db());
+            .to_db(session.db())
+            .unwrap();
         let l2 = List::new_in(session, 2, Some(l1));
-        [l1, session.detach(l2.key()).to_db(session.db())]
+        [l1, session.detach(l2.key()).to_db(session.db()).unwrap()]
     })
     .unwrap();
     let run = |db: &LoggerDatabase| {

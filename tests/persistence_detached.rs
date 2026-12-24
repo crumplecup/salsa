@@ -7,6 +7,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Detached, Storage};
 
+/// The struct that `key` names in the storage that was restored: the id is what a saved state keeps, and the storage it is read in is
+/// another one than the handle was made in.
+fn same_id<'s, 'b, Db, S>(session: &salsa::Session<'s, 'b, Db>, key: S) -> salsa::Branded<'s, 'b, S>
+where
+    Db: salsa::Database,
+    S: salsa::plumbing::InDb<Db> + salsa::plumbing::AsId,
+{
+    session
+        .adopt_id::<S>(salsa::plumbing::AsId::as_id(&key))
+        .unwrap()
+}
+
 trait Needs:
     salsa::Database
     + salsa::Identity<Is = Db>
@@ -40,6 +52,7 @@ fn number(db: &Db, value: usize) -> Number {
         session
             .detach(Number::new_in(session, value).key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }
@@ -75,7 +88,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
 
     // The memo was restored, so the query does not run again, and what it gave is the handle of the storage of its type, as it was.
     let after = salsa::with_session(&restored, |session| {
-        *kept::in_session(session, session.adopt(number).unwrap())
+        *kept::in_session(session, same_id(session, number))
     })
     .unwrap();
     assert_eq!(RUNS.load(Ordering::Relaxed), 1, "the memo was restored");
@@ -143,7 +156,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
     salsa::PersistenceExt::finish_segments(&mut restored, header);
 
     let after = salsa::with_session(&restored, |session| {
-        *kept_in_segments::in_session(session, session.adopt(number).unwrap())
+        *kept_in_segments::in_session(session, same_id(session, number))
     })
     .unwrap();
     assert_eq!(

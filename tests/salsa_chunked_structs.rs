@@ -175,6 +175,7 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
         session
             .detach(Source::get_in(session).unwrap().key())
             .to_db(&restored)
+            .unwrap()
     })
     .unwrap();
     source.set_value(&mut restored).to(2);

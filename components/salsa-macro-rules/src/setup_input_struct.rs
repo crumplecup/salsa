@@ -82,12 +82,16 @@ macro_rules! setup_input_struct {
         #[derive(Copy, Clone, PartialEq, Eq, Hash)]
         $vis struct $Struct(
             ::salsa::Id<::salsa::plumbing::One<::salsa::plumbing::input::Value<$Struct>>>,
+            ::salsa::plumbing::Epoch,
         );
 
         // An id: nothing is written through a shared reference to it.
         impl ::salsa::frozen::Immutable for $Struct {
             fn immutable() -> ::salsa::frozen::NoInteriorMutability<Self> {
-                let _ = ::salsa::frozen::plain::<::salsa::Id<::salsa::plumbing::One<::salsa::plumbing::input::Value<$Struct>>>>();
+                let _ = ::salsa::frozen::pair(
+                    ::salsa::frozen::plain::<::salsa::Id<::salsa::plumbing::One<::salsa::plumbing::input::Value<$Struct>>>>(),
+                    ::salsa::frozen::plain::<::salsa::plumbing::Epoch>(),
+                );
                 ::salsa::frozen::NoInteriorMutability::__of_every_field()
             }
         }
@@ -185,8 +189,8 @@ macro_rules! setup_input_struct {
             impl $zalsa::FromMinted for $Struct {
                 type Kind = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
 
-                fn from_minted(tag: $zalsa::Id<Self::Kind>) -> Self {
-                    Self(tag)
+                fn from_minted(tag: $zalsa::Id<Self::Kind>, epoch: $zalsa::Epoch) -> Self {
+                    Self(tag, epoch)
                 }
             }
 
@@ -202,6 +206,11 @@ macro_rules! setup_input_struct {
             impl $zalsa::AsId for $Struct {
                 fn as_id(&self) -> salsa::Id {
                     self.0.erase()
+                }
+
+                #[inline(always)]
+                fn epoch(&self) -> ::std::option::Option<$zalsa::Epoch> {
+                    ::std::option::Option::Some(self.1)
                 }
             }
 
@@ -297,7 +306,7 @@ macro_rules! setup_input_struct {
                         let ::std::option::Option::Some(evidence) = ::salsa::Restoring::current() else {
                             return ::std::result::Result::Err(<D::Error as $zalsa::serde::de::Error>::custom("a handle is read only as part of a restored value"));
                         };
-                        Ok($zalsa::FromMinted::from_minted($zalsa::Id::of_restored(id, evidence)))
+                        Ok($zalsa::FromMinted::from_minted($zalsa::Id::of_restored(id, evidence), evidence.epoch()))
                     }
                 }
             }
@@ -346,6 +355,9 @@ macro_rules! setup_input_struct {
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     {
                         let zalsa = db.zalsa_mut();
+                        if self.1 != zalsa.epoch() {
+                            $zalsa::input::of_another_storage();
+                        }
                         let (ingredient, revision) = $Configuration::ingredient_mut(zalsa);
                         $zalsa::input::SetterImpl::new(
                             revision,
@@ -363,7 +375,7 @@ macro_rules! setup_input_struct {
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     {
                         let zalsa = db.zalsa();
-                        $Configuration::ingredient_(zalsa).get_singleton_input()
+                        $Configuration::ingredient_(zalsa).get_singleton_input(zalsa)
                     }
 
                     /// The singleton in a session, if it was made: found live there, so what is read of it is read with no look.
@@ -405,7 +417,7 @@ macro_rules! setup_input_struct {
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     $(for<'__trivial_bounds> $field_ty: ::std::fmt::Debug),*
                 {
-                    Self::debug(<Self as $zalsa::FromMinted>::from_minted(slot.key().tag()), session.db())
+                    Self::debug(<Self as $zalsa::FromMinted>::from_minted(slot.key().tag(), session.zalsa().epoch()), session.db())
                 }
 
                 /// This struct with the values of its fields, which are read from `db`, as something that is `Debug`.

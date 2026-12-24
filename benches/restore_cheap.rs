@@ -291,12 +291,14 @@ fn build(db: &mut TestDb) {
                         session
                             .detach(Node::new_in(session, next, Vec::new()).key())
                             .to_db(session.db())
+                            .unwrap()
                     })
                     .collect();
                 next += 1;
                 session
                     .detach(Node::new_in(session, next, children).key())
                     .to_db(session.db())
+                    .unwrap()
             })
             .collect();
         Forest::new_in(session, roots);

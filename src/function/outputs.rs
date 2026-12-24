@@ -160,6 +160,7 @@ mod tests {
             session
                 .detach(Source::new_in(session, value.into()).key())
                 .to_db(db)
+                .unwrap()
         })
         .unwrap()
     }

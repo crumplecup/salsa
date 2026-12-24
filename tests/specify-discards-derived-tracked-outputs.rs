@@ -113,6 +113,7 @@ fn specify_discards_tracked_outputs_of_derived_memo() {
         session
             .detach(Input::new_in(session, false).key())
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let value = |db: &EventDatabase| {

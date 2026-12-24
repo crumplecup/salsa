@@ -174,6 +174,7 @@ fn new_input(db: &Database, value: u32) -> InputValue {
         session
             .detach(InputValue::new_in(session, value).key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

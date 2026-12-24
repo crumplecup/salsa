@@ -69,7 +69,10 @@ fn producer<'db, 'b>(
 fn bad_equality_cannot_expose_unvalidated_interned_data() {
     let mut db = TestDb::default();
     let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 0).key()).to_db(&db)
+        session
+            .detach(Input::new_in(session, 0).key())
+            .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let consumed = |db: &TestDb| {

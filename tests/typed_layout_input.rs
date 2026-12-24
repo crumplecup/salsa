@@ -24,7 +24,7 @@ fn reads_what_was_set() {
     let input = salsa::with_session(&db, |session| {
         let input = Input::new_in(session, 1);
         assert_eq!(*Input::x_in(input, session), 1);
-        session.detach(input.key()).to_db(&db)
+        session.detach(input.key()).to_db(&db).unwrap()
     })
     .unwrap();
 
@@ -86,7 +86,10 @@ fn queries_recompute_after_writes() {
     let (a, b) = salsa::with_session(&db, |session| {
         let a = Input::new_in(session, 1).key();
         let b = Input::new_in(session, 2).key();
-        (session.detach(a).to_db(&db), session.detach(b).to_db(&db))
+        (
+            session.detach(a).to_db(&db).unwrap(),
+            session.detach(b).to_db(&db).unwrap(),
+        )
     })
     .unwrap();
     let run = |db: &TestDb| {
@@ -125,7 +128,10 @@ fn make_out<'db, 'b>(
 fn tracked_structs_are_made_in_queries() {
     let mut db = TestDb::default();
     let a = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 5).key()).to_db(&db)
+        session
+            .detach(Input::new_in(session, 5).key())
+            .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let run = |db: &TestDb| {

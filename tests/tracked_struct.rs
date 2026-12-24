@@ -91,6 +91,7 @@ fn execute() {
         session
             .detach(MyInput::new_in(session, 1, 1).key())
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let run = |db: &TestDb| {

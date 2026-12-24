@@ -119,6 +119,7 @@ fn specify_preserves_current_derived_memo() {
         session
             .detach(Input::new_in(session, false).key())
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     // The values of what the query returned and what it stored.
@@ -152,6 +153,7 @@ fn unconditional_specify_retains_output_ownership() {
         session
             .detach(AssignInput::new_in(session, 0).key())
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     // Whether what `overridable` reads for the owner is the child that was specified.

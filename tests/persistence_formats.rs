@@ -74,6 +74,7 @@ fn populated() -> (Db, Source) {
         session
             .detach(Source::new_in(session, "hi".to_owned()).key())
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     for n in 0..3 {
@@ -126,6 +127,7 @@ fn executions_after(restored: &Db) -> usize {
         session
             .detach(Source::get_in(session).unwrap().key())
             .to_db(restored)
+            .unwrap()
     })
     .unwrap();
     let before = EXECUTED.load(Ordering::SeqCst);

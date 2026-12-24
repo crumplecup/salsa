@@ -45,7 +45,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
         })
         .unwrap()
     }};
@@ -541,7 +541,7 @@ fn keys<'db, 'b>(
     source: salsa::Branded<'db, 'b, Source>,
 ) -> Vec<salsa::Detached<Reusable<'static>, Db>> {
     let revision = u32::from(Source::value_in(query.slotted(source), query));
-    let plain: Source = query.detach(source).to_db(query.db());
+    let plain: Source = query.detach(source).to_db(query.db()).unwrap();
     (0..1024)
         .map(|number| query.detach(Reusable::new_in(query, plain, revision * 1024 + number).key()))
         .collect()
@@ -623,7 +623,7 @@ fn assign<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
 ) -> salsa::Detached<Assigned<'static>, Db> {
-    let plain: Source = query.detach(source).to_db(query.db());
+    let plain: Source = query.detach(source).to_db(query.db()).unwrap();
     let key = Assigned::new_in(query, plain);
     assigned::specify_in(
         query,

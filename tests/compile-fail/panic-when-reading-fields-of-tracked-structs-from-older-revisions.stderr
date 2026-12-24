@@ -3,7 +3,7 @@ error[E0502]: cannot borrow `db` as mutable because it is also borrowed as immut
    |
 40 |     let tracked = salsa::with_session(&db, |session| {
    |                                            --------- immutable borrow occurs here
-41 |         tracked_fn::in_session(session, session.adopt(input).unwrap()).to_db(&db)
+41 |         tracked_fn::in_session(session, session.adopt(input).unwrap()).to_db(&db).unwrap()
    |                                                                               -- first borrow occurs due to use of `db` in closure
 ...
 44 |     input.set_field(&mut db).to(24);

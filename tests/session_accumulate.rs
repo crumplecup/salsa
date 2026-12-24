@@ -67,7 +67,8 @@ fn a_query_that_runs_again_replaces_what_it_accumulated_by_the_token() {
         session.detach(input)
     })
     .unwrap()
-    .to_db(&db);
+    .to_db(&db)
+    .unwrap();
     input.set_count(&mut db).to(1);
     salsa::with_session(&db, |session| {
         assert_eq!(accumulated(session, session.adopt(input).unwrap()), [0]);

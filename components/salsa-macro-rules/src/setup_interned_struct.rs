@@ -234,7 +234,7 @@ macro_rules! setup_interned_struct {
             impl< $($db_lt_arg)? > $zalsa::FromMinted for $Struct< $($db_lt_arg)? > {
                 type Kind = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
 
-                fn from_minted(tag: $zalsa::Id<Self::Kind>) -> Self {
+                fn from_minted(tag: $zalsa::Id<Self::Kind>, _epoch: $zalsa::Epoch) -> Self {
                     Self(<$Id as $zalsa::FromId>::from_id(tag.erase()), ::std::marker::PhantomData)
                 }
             }
@@ -336,7 +336,7 @@ macro_rules! setup_interned_struct {
                         let ::std::option::Option::Some(evidence) = ::salsa::Restoring::current() else {
                             return ::std::result::Result::Err(<D::Error as $zalsa::serde::de::Error>::custom("a handle is read only as part of a restored value"));
                         };
-                        Ok($zalsa::FromMinted::from_minted($zalsa::Id::of_restored(id, evidence)))
+                        Ok($zalsa::FromMinted::from_minted($zalsa::Id::of_restored(id, evidence), evidence.epoch()))
                     }
                 }
             }
@@ -391,7 +391,7 @@ macro_rules! setup_interned_struct {
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     $(for<'__trivial_bounds> $field_ty: ::std::fmt::Debug),*
                 {
-                    Self::debug(<Self as $zalsa::FromMinted>::from_minted(slot.key().tag()), session.db())
+                    Self::debug(<Self as $zalsa::FromMinted>::from_minted(slot.key().tag(), session.zalsa().epoch()), session.db())
                 }
             }
 

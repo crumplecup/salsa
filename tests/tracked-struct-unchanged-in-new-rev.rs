@@ -50,7 +50,7 @@ fn execute() {
         [22, 44].map(|field| session.detach(MyInput::new_in(session, field).key()))
     })
     .unwrap()
-    .map(|input| input.to_db(&db));
+    .map(|input| input.to_db(&db).unwrap());
     let run = |db: &TestDb, input: MyInput| {
         salsa::with_session(db, |session| {
             tracked_fn::in_session(session, session.adopt(input).unwrap())

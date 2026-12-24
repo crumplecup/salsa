@@ -1365,7 +1365,10 @@ mod publication_tests {
     fn publication_retires_displaced_allocations_on_unwinding_and_normal_drop() {
         let db = TestDb::default();
         let key = crate::with_session(&db, |session| {
-            session.detach(Key::new_in(session).key()).to_db(&db)
+            session
+                .detach(Key::new_in(session).key())
+                .to_db(&db)
+                .unwrap()
         })
         .unwrap();
         let original = crate::with_session(&db, |session| {

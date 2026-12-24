@@ -19,7 +19,7 @@ fn main() {
     let input = salsa::with_session(&db, |session| {
         let input = MyInput::new_in(session, 22);
         MyInput::field_in(input, session);
-        session.detach(input.key()).to_db(&db)
+        session.detach(input.key()).to_db(&db).unwrap()
     })
     .unwrap();
     input.set_field(22);

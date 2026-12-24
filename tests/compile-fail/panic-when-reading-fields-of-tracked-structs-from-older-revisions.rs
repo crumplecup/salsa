@@ -34,11 +34,11 @@ fn tracked_fn<'db, 'b>(
 fn main() {
     let mut db = TestDb::default();
     let input = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 22).key()).to_db(&db)
+        session.detach(MyInput::new_in(session, 22).key()).to_db(&db).unwrap()
     })
     .unwrap();
     let tracked = salsa::with_session(&db, |session| {
-        tracked_fn::in_session(session, session.adopt(input).unwrap()).to_db(&db)
+        tracked_fn::in_session(session, session.adopt(input).unwrap()).to_db(&db).unwrap()
     })
     .unwrap();
     input.set_field(&mut db).to(24);

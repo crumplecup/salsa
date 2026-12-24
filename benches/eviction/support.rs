@@ -81,6 +81,7 @@ impl Item for NoEviction {
         session
             .detach(NoEviction::new_in(session, value).key())
             .to_db(session.db())
+            .unwrap()
     }
 
     fn set_capacity(_db: &mut Db, _capacity: usize) {}
@@ -96,6 +97,7 @@ impl Item for Lru {
         session
             .detach(Lru::new_in(session, value).key())
             .to_db(session.db())
+            .unwrap()
     }
 
     fn set_capacity(db: &mut Db, capacity: usize) {
@@ -131,6 +133,7 @@ impl Item for Sieve {
         session
             .detach(Sieve::new_in(session, value).key())
             .to_db(session.db())
+            .unwrap()
     }
 
     fn set_capacity(db: &mut Db, capacity: usize) {

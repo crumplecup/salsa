@@ -78,7 +78,10 @@ fn count(db: &Db) -> usize {
 fn modules_after_a_change(read: Read) -> (usize, usize) {
     let mut db = Db::default();
     let source = salsa::with_session(&db, |session| {
-        session.detach(Source::new_in(session, 1).key()).to_db(&db)
+        session
+            .detach(Source::new_in(session, 1).key())
+            .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let doomed = salsa::with_session(&db, |session| modules::in_session(session)[1]).unwrap();

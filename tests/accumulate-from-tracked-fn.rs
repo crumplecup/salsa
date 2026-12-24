@@ -58,9 +58,10 @@ fn test1() {
     let [l0, l1] = salsa::with_session(&db, |session| {
         let l0 = session
             .detach(List::new_in(session, 1, None).key())
-            .to_db(session.db());
+            .to_db(session.db())
+            .unwrap();
         let l1 = List::new_in(session, 10, Some(l0));
-        [l0, session.detach(l1.key()).to_db(session.db())]
+        [l0, session.detach(l1.key()).to_db(session.db()).unwrap()]
     })
     .unwrap();
     let accumulated = |db: &TestDb| {

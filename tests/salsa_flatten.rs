@@ -108,7 +108,7 @@ macro_rules! make_handle {
     ($db:expr, $Struct:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($Struct::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($Struct::new_in(session $(, $arg)*).key()).to_db(db).unwrap()
         })
         .unwrap()
     }};
@@ -122,6 +122,7 @@ macro_rules! singleton {
             session
                 .detach($Struct::get_in(session).unwrap().key())
                 .to_db(db)
+                .unwrap()
         })
         .unwrap()
     }};

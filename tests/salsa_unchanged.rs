@@ -113,6 +113,7 @@ fn source(db: &Db) -> Source {
         session
             .detach(Source::get_in(session).unwrap().key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

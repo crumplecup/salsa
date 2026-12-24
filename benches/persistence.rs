@@ -291,6 +291,7 @@ fn computed(cells: usize) -> TestDb {
                 session
                     .detach(Cell::new_in(session, value).key())
                     .to_db(&db)
+                    .unwrap()
             })
             .collect();
         Sheet::new_in(session, cells);

@@ -63,7 +63,10 @@ fn execute() {
     let mut db = TestDb::default();
 
     let input = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
+        session
+            .detach(MyInput::new_in(session, 1).key())
+            .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let joined = |db: &TestDb| {

@@ -48,7 +48,7 @@ fn create_tracked_list<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> salsa::Detached<MyTracked<'static>, TestDb> {
-    let input = query.detach(input).to_db(query.db());
+    let input = query.detach(input).to_db(query.db()).unwrap();
     let t0 = MyTracked::new_in(query, input, MyList::None);
     let t1 = MyTracked::new_in(query, input, MyList::Next(query.detach(t0.slotted().key())));
     query.detach(t1.slotted().key())
@@ -61,7 +61,7 @@ fn execute() {
         let input = MyInput::new_in(session, "foo".to_string()).key();
         let t0 = create_tracked_list::in_session(session, input);
         let t1 = create_tracked_list::in_session(session, input);
-        (t0.to_db(&db), t1.to_db(&db))
+        (t0.to_db(&db).unwrap(), t1.to_db(&db).unwrap())
     })
     .unwrap();
     // Printing needs the database attached.

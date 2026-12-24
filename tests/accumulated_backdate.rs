@@ -64,6 +64,7 @@ fn file(db: &LoggerDatabase, content: &str) -> File {
         session
             .detach(File::new_in(session, content.to_string()).key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

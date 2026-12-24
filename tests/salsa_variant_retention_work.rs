@@ -109,6 +109,7 @@ fn keeping(count: usize, chain: bool) -> (usize, salsa::plumbing::KeepWork) {
                 session
                     .detach(Input::new_in(session, Value(1), previous).key())
                     .to_db(&db)
+                    .unwrap()
             })
             .unwrap(),
         );

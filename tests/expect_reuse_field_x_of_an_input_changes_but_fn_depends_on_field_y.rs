@@ -61,6 +61,7 @@ fn execute() {
         session
             .detach(MyInput::new_in(session, 22, 33).key())
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let x = |db: &LoggerDatabase| {

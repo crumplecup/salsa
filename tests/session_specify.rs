@@ -63,6 +63,7 @@ fn input(db: &TestDb, field: u32) -> MyInput {
         session
             .detach(MyInput::new_in(session, field).key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

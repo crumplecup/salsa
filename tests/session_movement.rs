@@ -34,7 +34,10 @@ struct Cell {
 /// A new cell, as the database holds it.
 fn cell(db: &TestDb, value: u32) -> Cell {
     salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
+        session
+            .detach(Cell::new_in(session, value).key())
+            .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }
@@ -122,7 +125,9 @@ fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
     let db = TestDb::default();
     let cell = cell(&db, 5);
     let node = salsa::with_session(&db, |session| {
-        node_of::in_session(session, session.adopt(cell).unwrap()).to_db(&db)
+        node_of::in_session(session, session.adopt(cell).unwrap())
+            .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     let got = salsa::with_movement(&db, |movement| {

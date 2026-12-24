@@ -93,7 +93,10 @@ struct Fixture {
 /// A new cell, as the database holds it.
 fn cell(db: &Db, value: usize) -> Cell {
     salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
+        session
+            .detach(Cell::new_in(session, value).key())
+            .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }
@@ -115,6 +118,7 @@ impl Fixture {
                     session
                         .detach(Group::new_in(session, cells).key())
                         .to_db(db)
+                        .unwrap()
                 })
                 .unwrap()
             })

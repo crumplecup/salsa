@@ -50,6 +50,7 @@ mod deleted {
             session
                 .detach(Input::new_in(session, true).key())
                 .to_db(&db)
+                .unwrap()
         })
         .unwrap();
         let maybe_entity_of = |db: &TestDb| {
@@ -120,7 +121,10 @@ mod stale {
     fn stale_tracked_structs_remain_enumerated() {
         let mut db = TestDb::default();
         let input = salsa::with_session(&db, |session| {
-            session.detach(Input::new_in(session, 1).key()).to_db(&db)
+            session
+                .detach(Input::new_in(session, 1).key())
+                .to_db(&db)
+                .unwrap()
         })
         .unwrap();
         let made = |db: &TestDb| {

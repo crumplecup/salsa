@@ -98,8 +98,12 @@ fn main() {
             .collect();
         let cells = session
             .detach(Cells::new_in(session, list).key())
-            .to_db(&db);
-        let tick = session.detach(Tick::new_in(session, 0).key()).to_db(&db);
+            .to_db(&db)
+            .unwrap();
+        let tick = session
+            .detach(Tick::new_in(session, 0).key())
+            .to_db(&db)
+            .unwrap();
         (cells, tick)
     })
     .unwrap();

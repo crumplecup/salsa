@@ -129,6 +129,7 @@ fn after(slot: Slot) -> (Option<usize>, usize, bool) {
         session
             .detach(Source::get_in(session).unwrap().key())
             .to_db(&restored)
+            .unwrap()
     })
     .unwrap();
     source.set_value(&mut restored).to(2);

@@ -78,7 +78,10 @@ fn saved_key(db: &Db, n: usize) {
 fn executions_after_a_restore(second_key_has_a_memo_when_the_first_part_runs: bool) -> usize {
     let mut db = Db::default();
     let source = salsa::with_session(&db, |session| {
-        session.detach(Source::new_in(session, 1).key()).to_db(&db)
+        session
+            .detach(Source::new_in(session, 1).key())
+            .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     // The first of the three keys has a memo when the first part runs, or only when the second does.

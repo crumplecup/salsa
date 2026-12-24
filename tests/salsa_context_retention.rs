@@ -333,6 +333,7 @@ fn new_context(db: &Db, value: usize) -> Context {
         session
             .detach(Context::new_in(session, value).key())
             .to_db(db)
+            .unwrap()
     })
 }
 
@@ -341,6 +342,7 @@ fn new_inputs(db: &Db, name: usize, external: usize, local: usize) -> MapInputs 
         session
             .detach(MapInputs::new_in(session, name, external, local).key())
             .to_db(db)
+            .unwrap()
     })
 }
 
@@ -349,6 +351,7 @@ fn new_module_context(db: &Db, name: usize, dependency: MapInputs) -> ModuleCont
         session
             .detach(ModuleContext::new_in(session, name, dependency).key())
             .to_db(db)
+            .unwrap()
     })
 }
 

@@ -183,6 +183,7 @@ fn a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date() {
         session
             .detach(Source::get_in(session).unwrap().key())
             .to_db(&restored)
+            .unwrap()
     })
     .unwrap();
     source.set_value(&mut restored).to(2);

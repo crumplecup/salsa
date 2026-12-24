@@ -850,7 +850,7 @@ where
             fields = match update_result {
                 Ok(updated_id) if updated_id.erase() != id => {
                     entry.insert(zalsa_local, updated_id.erase());
-                    return crate::id::FromMinted::from_minted(updated_id);
+                    return crate::id::FromMinted::from_minted(updated_id, zalsa.epoch());
                 }
 
                 // The id has not changed. One taken from the saved database is not in the
@@ -859,7 +859,7 @@ where
                     if restored {
                         entry.insert(zalsa_local, id.erase());
                     }
-                    return crate::id::FromMinted::from_minted(id);
+                    return crate::id::FromMinted::from_minted(id, zalsa.epoch());
                 }
 
                 // Failed to perform the update, we are forced to allocate a new slot.
@@ -881,7 +881,7 @@ where
             key = this.database_key_index(id.erase())
         );
         entry.insert(zalsa_local, id.erase());
-        crate::id::FromMinted::from_minted(id)
+        crate::id::FromMinted::from_minted(id, zalsa.epoch())
     }
 
     fn allocate<'db, Db: Database>(
@@ -1361,7 +1361,7 @@ where
 
     /// Returns the tracked struct.
     pub fn as_struct(&self) -> C::Struct<'_> {
-        crate::id::FromMinted::from_minted(self.tag)
+        crate::id::FromMinted::from_minted(self.tag, self.zalsa.epoch())
     }
 
     #[cfg(feature = "salsa_unstable")]
@@ -2040,6 +2040,7 @@ mod slot_lifecycle_tests {
             session
                 .detach(Source::new_in(session, present).key())
                 .to_db(db)
+                .unwrap()
         })
         .unwrap()
     }
@@ -2069,7 +2070,7 @@ mod slot_lifecycle_tests {
     /// What `text_of_either` gives for `output` seen as the supertype.
     fn text_of_either_output(db: &TestDb, output: Made) -> String {
         salsa::with_session(db, |session| {
-            let output = output.to_db(db);
+            let output = output.to_db(db).unwrap();
             let either = session.adopt(Either::Output(output)).unwrap();
             text_of_either::in_session(session, either)
         })

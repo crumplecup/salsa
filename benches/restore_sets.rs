@@ -135,9 +135,17 @@ fn plain<'db, 'b>(
 fn new_nodes(db: &Db, count: usize) -> Nodes {
     salsa::with_session(db, |session| {
         let all: Vec<Node> = (0..count)
-            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(db))
+            .map(|n| {
+                session
+                    .detach(Node::new_in(session, n).key())
+                    .to_db(db)
+                    .unwrap()
+            })
             .collect();
-        session.detach(Nodes::new_in(session, all).key()).to_db(db)
+        session
+            .detach(Nodes::new_in(session, all).key())
+            .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

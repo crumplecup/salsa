@@ -855,6 +855,7 @@ where
                 Some(StructEntry {
                     key: bound.database_key_index(slot.id()),
                     tag: value.lru.id.load(),
+                    epoch: bound.zalsa().epoch(),
                     slot,
                 })
             })
@@ -1217,6 +1218,7 @@ where
     slot: ValidatedSlot<'db, C>,
     key: DatabaseKeyIndex,
     tag: Id<crate::table::column::One<Value<C>>>,
+    epoch: crate::database::Epoch,
 }
 
 impl<'db, C> StructEntry<'db, C>
@@ -1230,7 +1232,7 @@ where
 
     /// Returns the interned struct.
     pub fn as_struct(&self) -> C::Struct<'_> {
-        crate::id::FromMinted::from_minted(self.tag)
+        crate::id::FromMinted::from_minted(self.tag, self.epoch)
     }
 
     #[cfg(feature = "salsa_unstable")]
@@ -2229,7 +2231,7 @@ mod _static_assertions {
     impl plumbing::FromMinted for DummyStruct {
         type Kind = plumbing::One<Value<DummyConfiguration>>;
 
-        fn from_minted(tag: Id<Self::Kind>) -> Self {
+        fn from_minted(tag: Id<Self::Kind>, _epoch: crate::database::Epoch) -> Self {
             Self(tag.erase())
         }
     }
@@ -2278,7 +2280,7 @@ mod tests {
     impl plumbing::FromMinted for TestStruct {
         type Kind = plumbing::One<Value<TestConfiguration>>;
 
-        fn from_minted(tag: Id<Self::Kind>) -> Self {
+        fn from_minted(tag: Id<Self::Kind>, _epoch: crate::database::Epoch) -> Self {
             Self(tag.erase())
         }
     }

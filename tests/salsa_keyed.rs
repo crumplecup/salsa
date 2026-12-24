@@ -220,7 +220,10 @@ fn unrecorded_durability<'db, 'b>(
 /// A new input of the names.
 fn new_held(db: &Db, names: Vec<String>) -> Held {
     salsa::with_session(db, |session| {
-        session.detach(Held::new_in(session, names).key()).to_db(db)
+        session
+            .detach(Held::new_in(session, names).key())
+            .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

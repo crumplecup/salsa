@@ -36,6 +36,7 @@ fn new_inputs(db: &LoggerDatabase) -> [MyInput; 3] {
             session
                 .detach(MyInput::new_in(session, field).key())
                 .to_db(db)
+                .unwrap()
         })
     })
     .unwrap()

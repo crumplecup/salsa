@@ -41,7 +41,10 @@ fn outer<'db, 'b>(
 /// A new cell, as the database holds it.
 fn new_cell(db: &TestDb, value: u32) -> Cell {
     salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
+        session
+            .detach(Cell::new_in(session, value).key())
+            .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }

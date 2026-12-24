@@ -311,6 +311,7 @@ fn build_and_read_rows(db: &mut TestDb, work: usize, total: usize, read: usize) 
                 session
                     .detach(Cell::new_in(session, value).key())
                     .to_db(session.db())
+                    .unwrap()
             })
             .collect();
         let row_inputs = (0..total)
@@ -318,6 +319,7 @@ fn build_and_read_rows(db: &mut TestDb, work: usize, total: usize, read: usize) 
                 session
                     .detach(Row::new_in(session, row * WIDTH).key())
                     .to_db(session.db())
+                    .unwrap()
             })
             .collect();
         Sheet::new_in(session, cells, row_inputs);

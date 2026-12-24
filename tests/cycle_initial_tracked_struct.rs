@@ -108,7 +108,10 @@ fn cycle_with_helper<'db, 'b>(
 fn initializer_can_return_tracked_structs_from_a_query() {
     let mut db = TestDb::default();
     let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 0).key()).to_db(&db)
+        session
+            .detach(Input::new_in(session, 0).key())
+            .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     // The item and what is specified of it, as of the revision the query ran in.

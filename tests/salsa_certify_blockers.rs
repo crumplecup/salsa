@@ -63,7 +63,7 @@ impl Database for Db {}
 fn new_cell(db: &Db, value: usize, durability: Durability) -> Cell {
     salsa::with_session(db, |session| {
         let cell = Cell::builder(value).durability(durability).new_in(session);
-        session.detach(cell.key()).to_db(db)
+        session.detach(cell.key()).to_db(db).unwrap()
     })
     .unwrap()
 }

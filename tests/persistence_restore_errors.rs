@@ -4,6 +4,18 @@ use salsa::{
     Database, DependencyRestoreError as Invalid, RestoreError, RestoreErrorKind,
     RestoreStateError as State, Setter, Storage,
 };
+
+/// The struct that `key` names in the storage that was restored: the id is what a saved state keeps, and the storage it is read in is
+/// another one than the handle was made in.
+fn same_id<'s, 'b, Db, S>(session: &salsa::Session<'s, 'b, Db>, key: S) -> salsa::Branded<'s, 'b, S>
+where
+    Db: salsa::Database,
+    S: salsa::plumbing::InDb<Db> + salsa::plumbing::AsId,
+{
+    session
+        .adopt_id::<S>(salsa::plumbing::AsId::as_id(&key))
+        .unwrap()
+}
 use serde::ser::{SerializeMap, SerializeTuple};
 use serde_json::{Value, json};
 use std::error::Error;
@@ -88,6 +100,7 @@ macro_rules! make_entry {
             session
                 .detach(Entry::new_in(session, $value).key())
                 .to_db(db)
+                .unwrap()
         })
         .unwrap()
     }};
@@ -98,7 +111,7 @@ macro_rules! node_value {
     ($db:expr, $entry:expr) => {{
         let entry = $entry;
         salsa::with_session($db, |session| {
-            let id = node::in_session(session, session.adopt(entry).unwrap());
+            let id = node::in_session(session, same_id(session, entry));
             Node::value_in(
                 session.slotted(session.adopt_id::<Node>(id).unwrap()),
                 session,
@@ -580,6 +593,7 @@ fn full_restore_replaces_populated_state_only_after_success() {
         session
             .detach(Setting::get_in(session).unwrap().key())
             .to_db(&db)
+            .unwrap()
     })
     .unwrap();
     setting.set_value(&mut db).to(100);
@@ -1029,7 +1043,7 @@ macro_rules! lru_of {
     ($db:expr, $entry:expr) => {{
         let entry = $entry;
         salsa::with_session($db, |session| {
-            lru_value::in_session(session, session.adopt(entry).unwrap())
+            lru_value::in_session(session, same_id(session, entry))
         })
         .unwrap()
     }};
@@ -1080,7 +1094,7 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
         32
     );
     salsa::with_session(&db, |session| {
-        let slot = session.adopt_slot(first).unwrap();
+        let slot = session.slotted(same_id(session, first));
         assert_eq!(Entry::value_in(slot, session), 41);
     })
     .unwrap();

@@ -31,7 +31,8 @@ fn execute() {
         session.detach(input.key())
     })
     .unwrap()
-    .to_db(&db);
+    .to_db(&db)
+    .unwrap();
 
     // Change the field value. It should preserve high durability.
     input.set_required_field(&mut db).to(false);

@@ -54,3 +54,42 @@ fn a_handle_of_an_earlier_storage_is_not_taken_by_a_later_one() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_plain_input_handle_of_an_earlier_storage_is_not_adopted_by_a_later_one() {
+    let first = Db::default();
+    let plain = kept(&first, 7).to_db(&first).unwrap();
+    drop(first);
+
+    let second = Db::default();
+    let other = kept(&second, 9);
+    salsa::with_session(&second, |session| {
+        let fresh = session.adopt(other.to_db(&second).unwrap()).unwrap();
+        assert_eq!(Cell::value_in(session.slotted(fresh), session), 9);
+        assert!(session.adopt(plain).is_err());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_kept_handle_is_not_made_plain_by_another_storage() {
+    let first = Db::default();
+    let held = kept(&first, 7);
+    drop(first);
+    let second = Db::default();
+    assert_eq!(
+        held.to_db(&second).err(),
+        Some(AttachError::OfAnotherStorage)
+    );
+}
+
+#[test]
+#[should_panic(expected = "input handle of another storage")]
+fn a_setter_refuses_the_input_handle_of_an_earlier_storage() {
+    use salsa::Setter;
+    let first = Db::default();
+    let plain = kept(&first, 7).to_db(&first).unwrap();
+    drop(first);
+    let mut second = Db::default();
+    plain.set_value(&mut second).to(1);
+}

@@ -1380,6 +1380,7 @@ mod field_inspection_tests {
             session
                 .detach(Setting::new_in(session, value).key())
                 .to_db(db)
+                .unwrap()
         })
         .unwrap()
     }

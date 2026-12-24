@@ -143,6 +143,7 @@ fn computed(rows: usize, shuffled: bool) -> TestDb {
                 session
                     .detach(Cell::new_in(session, value).key())
                     .to_db(&db)
+                    .unwrap()
             })
             .collect();
         let row_inputs = (0..rows)
@@ -150,6 +151,7 @@ fn computed(rows: usize, shuffled: bool) -> TestDb {
                 session
                     .detach(Row::new_in(session, row * WIDTH).key())
                     .to_db(&db)
+                    .unwrap()
             })
             .collect();
         Sheet::new_in(session, cells, row_inputs);
@@ -198,6 +200,7 @@ fn passes(db: &mut TestDb, rows: usize) {
         session
             .detach(Unrelated::get_in(session).unwrap().key())
             .to_db(session.db())
+            .unwrap()
     })
     .unwrap();
     for version in 1..=PASSES {

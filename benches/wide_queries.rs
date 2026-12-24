@@ -248,7 +248,12 @@ fn run_all(db: &TestDb, cells: &[Cell], types: usize) -> u32 {
 fn cells(db: &TestDb) -> Vec<Cell> {
     salsa::with_session(db, |session| {
         (0..ROWS as u32)
-            .map(|value| session.detach(Cell::new_in(session, value).key()).to_db(db))
+            .map(|value| {
+                session
+                    .detach(Cell::new_in(session, value).key())
+                    .to_db(db)
+                    .unwrap()
+            })
             .collect()
     })
     .unwrap()
@@ -292,7 +297,10 @@ fn verified(bencher: divan::Bencher, types: usize) {
             let mut db = TestDb::default();
             let cells = cells(&db);
             let other = salsa::with_session(&db, |session| {
-                session.detach(Other::new_in(session, 0).key()).to_db(&db)
+                session
+                    .detach(Other::new_in(session, 0).key())
+                    .to_db(&db)
+                    .unwrap()
             })
             .unwrap();
             let expected = run_all(&db, &cells, types);
@@ -592,6 +600,7 @@ fn tracked_reads(bencher: divan::Bencher) {
                     .map(|&cell| {
                         node_of::in_session(session, session.adopt(cell).unwrap())
                             .to_db(session.db())
+                            .unwrap()
                     })
                     .collect()
             })
@@ -629,6 +638,7 @@ fn interned_reads(bencher: divan::Bencher) {
                         session
                             .detach(Name::new_in(session, format!("name {n}")).key())
                             .to_db(session.db())
+                            .unwrap()
                     })
                     .collect()
             })
@@ -726,6 +736,7 @@ fn new_config(db: &TestDb, types: usize) -> Config {
         session
             .detach(Config::new_in(session, types, 0).key())
             .to_db(db)
+            .unwrap()
     })
     .unwrap()
 }
