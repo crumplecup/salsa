@@ -11,6 +11,7 @@ use salsa::{Database, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Source>
     + salsa::Has<Module<'static>>
     + salsa::Has<modules>
@@ -61,67 +62,80 @@ const MODULES: usize = 8;
 
 /// Not saved. Makes the modules, in a query of its own, as a definition map makes its modules.
 #[salsa::tracked(returns(ref))]
-fn modules(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            let source = Source::get(db).value(db);
-            (0..MODULES)
-                .map(|n| Module::new(db, n, source + n))
-                .collect::<Vec<_>>()
-        }
-        .into_iter()
-        .map(|made| query.detach(query.adopt(made).unwrap()))
+fn modules<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Module<'static>, Db>> {
+    let source = Source::value_in(Source::get_in(query).unwrap(), query);
+    (0..MODULES)
+        .map(|n| query.detach(Module::new_in(query, n, source + n).slotted().key()))
         .collect()
-    })
-    .unwrap()
 }
 
 /// Not saved, and makes the modules the same query makes, under the same identities.
 #[salsa::tracked(returns(ref))]
-fn the_same_modules(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            let source = Source::get(db).value(db);
-            (0..MODULES)
-                .map(|n| Module::new(db, n, source + n))
-                .collect::<Vec<_>>()
-        }
-        .into_iter()
-        .map(|made| query.detach(query.adopt(made).unwrap()))
+fn the_same_modules<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Module<'static>, Db>> {
+    let source = Source::value_in(Source::get_in(query).unwrap(), query);
+    (0..MODULES)
+        .map(|n| query.detach(Module::new_in(query, n, source + n).slotted().key()))
         .collect()
-    })
-    .unwrap()
 }
 
 /// Not saved either, and makes modules under other names: other identities.
 #[salsa::tracked(returns(ref))]
-fn renamed_modules(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            let source = Source::get(db).value(db);
-            (0..MODULES)
-                .map(|n| Module::new(db, n + 1000, source + n))
-                .collect::<Vec<_>>()
-        }
-        .into_iter()
-        .map(|made| query.detach(query.adopt(made).unwrap()))
+fn renamed_modules<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Module<'static>, Db>> {
+    let source = Source::value_in(Source::get_in(query).unwrap(), query);
+    (0..MODULES)
+        .map(|n| query.detach(Module::new_in(query, n + 1000, source + n).slotted().key()))
         .collect()
-    })
-    .unwrap()
 }
 
 /// Saved, and holds the id of one of the modules, as an index of impls holds a module's.
 #[salsa::tracked(persist, returns(copy))]
-fn mentions(db: &impl Needs) -> salsa::Detached<Module<'static>, _> {
-    modules(db)[3]
+fn mentions<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> salsa::Detached<Module<'static>, Db> {
+    modules::in_query(query)[3]
+}
+
+/// What one of these queries gives, asked of the database.
+macro_rules! asked {
+    ($db:expr, $query:ident) => {
+        salsa::with_session($db, |session| $query::in_session(session).clone()).unwrap()
+    };
+}
+
+/// A new source, as the database holds it.
+fn new_source(db: &Db, value: usize) {
+    salsa::with_session(db, |session| {
+        Source::new_in(session, value);
+    })
+    .unwrap();
+}
+
+/// The size of a module, as the database holds it.
+fn size_of_module(db: &Db, module: salsa::Detached<Module<'static>, Db>) -> usize {
+    salsa::with_session(db, |session| {
+        let module = session.attach::<Module<'static>>(module).unwrap();
+        Module::size_in(session.slotted(module), session)
+    })
+    .unwrap()
+}
+
+/// What `mentions` gives, asked of the database.
+fn mentions_of(db: &Db) -> salsa::Detached<Module<'static>, Db> {
+    salsa::with_session(db, |session| mentions::in_session(session)).unwrap()
 }
 
 /// What a query that was not saved makes when it runs again in the process that restored the
 /// database, against what the saved memo holds.
 fn after_a_restore(naming: Naming) -> (bool, bool) {
     let mut db = Db::default();
-    Source::new(&db, 5);
-    mentions(&db);
+    new_source(&db, 5);
+    mentions_of(&db);
     let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
 
@@ -133,18 +147,18 @@ fn after_a_restore(naming: Naming) -> (bool, bool) {
     )
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
     // The saved memo, as it was.
-    let kept = mentions(&restored);
+    let kept = mentions_of(&restored);
     if matches!(naming, Naming::TakenByAnother) {
-        the_same_modules(&restored);
+        asked!(&restored, the_same_modules);
     }
     // A query that was not saved, run with no earlier memo.
     let again = match naming {
-        Naming::AsBefore | Naming::TakenByAnother => modules(&restored)[3],
-        Naming::Renamed => renamed_modules(&restored)[3],
+        Naming::AsBefore | Naming::TakenByAnother => asked!(&restored, modules)[3],
+        Naming::Renamed => asked!(&restored, renamed_modules)[3],
     };
     (
         kept == again,
-        kept.to_db(&restored).size(&restored) == again.to_db(&restored).size(&restored),
+        size_of_module(&restored, kept) == size_of_module(&restored, again),
     )
 }
 
@@ -185,8 +199,8 @@ fn what_was_saved_is_taken_once() {
 #[test]
 fn the_size_of_a_saved_database_is_told_by_ingredient() {
     let mut db = Db::default();
-    Source::new(&db, 5);
-    mentions(&db);
+    new_source(&db, 5);
+    mentions_of(&db);
     let sizes = salsa::PersistenceExt::ingredient_sizes(&mut db, &JsonSize);
     let size_of = |name: &str| {
         sizes

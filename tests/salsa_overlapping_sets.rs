@@ -58,16 +58,26 @@ impl Database for Db {}
 
 /// Not persisted: what a persisted query of the group reaches goes through here, so its set is the group's cells and the library.
 #[salsa::tracked(returns(copy))]
-fn total(db: &impl Needs, group: Group) -> usize {
-    let cells: usize = group.cells(db).iter().map(|cell| cell.value(db)).sum();
-    cells + Library::get(db).value(db)
+fn total<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    group: salsa::Branded<'db, 'b, Group>,
+) -> usize {
+    let cells: usize = Group::cells_in(query.slotted(group), query)
+        .iter()
+        .map(|&cell| Cell::value_in(query.slotted(query.adopt(cell).unwrap()), query))
+        .sum();
+    cells + Library::value_in(Library::get_in(query).unwrap(), query)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn member(db: &impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
-    let key = key.to_db(db);
+fn member<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    group: salsa::Branded<'db, 'b, Group>,
+    key: salsa::Detached<Key<'static>, Db>,
+) -> usize {
+    let key = query.attach::<Key<'static>>(key).unwrap();
 
-    total(db, group) + key.n(db)
+    *total::in_query(query, group) + *Key::n_in(query.slotted(key), query)
 }
 
 const GROUPS: usize = 60;
@@ -80,37 +90,51 @@ struct Fixture {
     unread: Cell,
 }
 
+/// A new cell, as the database holds it.
+fn cell(db: &Db, value: usize) -> Cell {
+    salsa::with_session(db, |session| {
+        session.detach(Cell::new_in(session, value).key()).to_db(db)
+    })
+    .unwrap()
+}
+
 impl Fixture {
     fn new(db: &Db) -> Self {
-        let _library = Library::builder(10)
-            .durability(salsa::Durability::HIGH)
-            .new(db);
-        let common: Vec<Cell> = (0..COMMON).map(|n| Cell::new(db, n)).collect();
+        salsa::with_session(db, |session| {
+            Library::builder(10)
+                .durability(salsa::Durability::HIGH)
+                .new_in(session);
+        })
+        .unwrap();
+        let common: Vec<Cell> = (0..COMMON).map(|n| cell(db, n)).collect();
         let groups = (0..GROUPS)
             .map(|group| {
-                let own = (0..OWN).map(|n| Cell::new(db, 1000 * (group + 1) + n));
-                Group::new(db, common.iter().copied().chain(own).collect())
+                let own: Vec<Cell> = (0..OWN).map(|n| cell(db, 1000 * (group + 1) + n)).collect();
+                let cells = common.iter().copied().chain(own).collect();
+                salsa::with_session(db, |session| {
+                    session
+                        .detach(Group::new_in(session, cells).key())
+                        .to_db(db)
+                })
+                .unwrap()
             })
             .collect();
         Self {
             groups,
-            unread: Cell::new(db, 5),
+            unread: cell(db, 5),
         }
     }
 
     fn ask_all(&self, db: &Db) {
-        for (group, handle) in self.groups.iter().enumerate() {
-            for n in 0..2 {
-                member(
-                    db,
-                    *handle,
-                    salsa::with_session(db, |session| {
-                        session.detach(session.adopt(Key::new(db, group * 2 + n)).unwrap())
-                    })
-                    .unwrap(),
-                );
+        salsa::with_session(db, |session| {
+            for (group, handle) in self.groups.iter().enumerate() {
+                for n in 0..2 {
+                    let key = session.detach(Key::new_in(session, group * 2 + n).key());
+                    member::in_session(session, session.adopt(*handle).unwrap(), key);
+                }
             }
-        }
+        })
+        .unwrap();
     }
 }
 

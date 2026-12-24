@@ -9,6 +9,7 @@ use salsa::{Database, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Source>
     + salsa::Has<Key<'static>>
     + salsa::Has<described>
@@ -63,16 +64,51 @@ impl<'de> serde::Deserialize<'de> for Counted {
 
 /// A persisted query.
 #[salsa::tracked(returns(ref), persist)]
-fn described<'db>(db: &'db impl Needs, key: Key<'db>) -> Counted {
+fn described<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> Counted {
     DESCRIBED.fetch_add(1, Ordering::SeqCst);
-    Counted(format!("{}:{}", key.n(db), Source::get(db).value(db)))
+    let value = Source::value_in(Source::get_in(query).unwrap(), query);
+    Counted(format!(
+        "{}:{}",
+        Key::n_in(query.slotted(key), query),
+        value
+    ))
 }
 
 /// A query that is not persisted.
 #[salsa::tracked(returns(copy))]
-fn plain<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
+fn plain<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> usize {
     PLAIN.fetch_add(1, Ordering::SeqCst);
-    key.n(db) + Source::get(db).value(db)
+    *Key::n_in(query.slotted(key), query) + Source::value_in(Source::get_in(query).unwrap(), query)
+}
+
+/// A new source, as the database holds it.
+fn new_source(db: &Db, value: usize) {
+    salsa::with_session(db, |session| {
+        Source::new_in(session, value);
+    })
+    .unwrap();
+}
+
+/// What `described` gives for the key of the number, which is interned if it is not.
+fn described_of(db: &Db, n: usize) {
+    salsa::with_session(db, |session| {
+        let _ = described::in_session(session, Key::new_in(session, n).key());
+    })
+    .unwrap();
+}
+
+/// What `plain` gives for the key of the number, which is interned if it is not.
+fn plain_of(db: &Db, n: usize) {
+    salsa::with_session(db, |session| {
+        let _ = plain::in_session(session, Key::new_in(session, n).key());
+    })
+    .unwrap();
 }
 
 const DESCRIBED_KEYS: usize = 10;
@@ -80,10 +116,10 @@ const PLAIN_KEYS: usize = 7;
 
 fn read(db: &Db) {
     for n in 0..DESCRIBED_KEYS {
-        let _ = described(db, Key::new(db, n));
+        described_of(db, n);
     }
     for n in 0..PLAIN_KEYS {
-        let _ = plain(db, Key::new(db, 100 + n));
+        plain_of(db, 100 + n);
     }
 }
 
@@ -110,7 +146,7 @@ fn what_is_held_is_counted_by_query() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut db = Db::default();
-    Source::new(&db, 1);
+    new_source(&db, 1);
     read(&db);
     let found = held(&mut db, false, &[]);
     assert_eq!(count(&found, "described"), DESCRIBED_KEYS as u64);
@@ -126,7 +162,7 @@ fn one_query_is_dropped_at_a_time_and_computed_again_when_read() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut db = Db::default();
-    Source::new(&db, 1);
+    new_source(&db, 1);
     read(&db);
 
     let dropped = held(&mut db, true, &["described"]);
@@ -164,7 +200,7 @@ fn a_restored_memo_decodes_again_after_a_drop_and_computes_nothing() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut db = Db::default();
-    Source::new(&db, 1);
+    new_source(&db, 1);
     read(&db);
     let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
@@ -218,7 +254,7 @@ fn the_regenerable_values_are_dropped_and_the_persisted_ones_are_kept_for_the_sa
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut db = Db::default();
-    Source::new(&db, 1);
+    new_source(&db, 1);
     read(&db);
 
     assert_eq!(
@@ -246,7 +282,7 @@ fn the_regenerable_values_are_dropped_and_the_persisted_ones_are_kept_for_the_sa
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
     let before = DESCRIBED.load(Ordering::SeqCst);
     for n in 0..DESCRIBED_KEYS {
-        let _ = described(&restored, Key::new(&restored, n));
+        described_of(&restored, n);
     }
     assert_eq!(
         DESCRIBED.load(Ordering::SeqCst) - before,
