@@ -7,3 +7,11 @@ label	mode	rounds	instructions
 1daf43c9	interned_adopt_then_slotted	5	77120
 1daf43c9	interned_adopt_slot	1	14912
 1daf43c9	interned_adopt_slot	5	74560
+aec75cb5	input_adopt_then_slotted	1	23647
+aec75cb5	input_adopt_then_slotted	5	118235
+aec75cb5	input_adopt_slot	1	23903
+aec75cb5	input_adopt_slot	5	119515
+aec75cb5	interned_adopt_then_slotted	1	15452
+aec75cb5	interned_adopt_then_slotted	5	77260
+aec75cb5	interned_adopt_slot	1	14692
+aec75cb5	interned_adopt_slot	5	73460
