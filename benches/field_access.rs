@@ -1,3 +1,8 @@
+//! Reading the fields of structs, many times.
+//!
+//! A plain `main` and one case to a process, as a storage is one to a process: the case is the first argument, and its number, where it has one, the second.
+//! The whole process is counted, the set-up with it; `timed` is what a profiler can toggle on to count the timed part alone.
+
 use std::hint::black_box;
 
 trait Needs:
@@ -29,136 +34,124 @@ impl Needs for TestDb {}
 
 const MANY: usize = 256;
 
-fn main() {
-    divan::main();
-}
-
 /// Reads one input field per query across many values.
-#[divan::bench]
-fn input_field_read_many(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let inputs = salsa::with_session(&db, |session| {
-                (0..MANY)
-                    .map(|value| {
-                        session.detach(InputValue::new_in(session, black_box(value)).key())
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap();
-            (db, inputs)
+fn input_field_read_many() {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let inputs = salsa::with_session(&db, |session| {
+            (0..MANY)
+                .map(|value| session.detach(InputValue::new_in(session, black_box(value)).key()))
+                .collect::<Vec<_>>()
         })
-        .bench_local_refs(|(db, inputs)| {
-            let sum = salsa::with_session(black_box(&*db), |session| {
-                let mut sum = 0;
-                for input in inputs.iter().copied() {
-                    let input = session.attach::<InputValue>(black_box(input)).unwrap();
-                    sum += read_input_field::in_session(session, input);
-                }
-                sum
-            })
-            .unwrap();
+        .unwrap();
+        (db, inputs)
+    };
+    let (db, inputs) = &mut state;
+    timed(|| {
+        let sum = salsa::with_session(black_box(&*db), |session| {
+            let mut sum = 0;
+            for input in inputs.iter().copied() {
+                let input = session.attach::<InputValue>(black_box(input)).unwrap();
+                sum += read_input_field::in_session(session, input);
+            }
+            sum
+        })
+        .unwrap();
 
-            assert_eq!(black_box(sum), expected_sum(MANY));
-        });
+        assert_eq!(black_box(sum), expected_sum(MANY));
+    });
 }
 
 /// Reads one interned field per query across many values.
-#[divan::bench]
-fn interned_field_read_many(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let interned_values = salsa::with_session(&db, |session| {
-                (0..MANY)
-                    .map(|value| {
-                        session.detach(InternedValue::new_in(session, black_box(value)).key())
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap();
-            (db, interned_values)
+fn interned_field_read_many() {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let interned_values = salsa::with_session(&db, |session| {
+            (0..MANY)
+                .map(|value| session.detach(InternedValue::new_in(session, black_box(value)).key()))
+                .collect::<Vec<_>>()
         })
-        .bench_local_refs(|(db, interned_values)| {
-            let sum = salsa::with_session(black_box(&*db), |session| {
-                let mut sum = 0;
-                for interned in interned_values.iter().copied() {
-                    let interned = session
-                        .attach::<InternedValue<'static>>(black_box(interned))
-                        .unwrap();
-                    sum += read_interned_field::in_session(session, interned);
-                }
-                sum
-            })
-            .unwrap();
+        .unwrap();
+        (db, interned_values)
+    };
+    let (db, interned_values) = &mut state;
+    timed(|| {
+        let sum = salsa::with_session(black_box(&*db), |session| {
+            let mut sum = 0;
+            for interned in interned_values.iter().copied() {
+                let interned = session
+                    .attach::<InternedValue<'static>>(black_box(interned))
+                    .unwrap();
+                sum += read_interned_field::in_session(session, interned);
+            }
+            sum
+        })
+        .unwrap();
 
-            assert_eq!(black_box(sum), expected_sum(MANY));
-        });
+        assert_eq!(black_box(sum), expected_sum(MANY));
+    });
 }
 
 /// Reads one tracked field per query across many values.
-#[divan::bench]
-fn tracked_field_read_many(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let tracked_values = salsa::with_session(&db, |session| {
-                let input = TrackedInput::new_in(session, black_box(MANY)).key();
-                make_tracked_values::in_session(session, input).clone()
-            })
-            .unwrap();
-            (db, tracked_values)
+fn tracked_field_read_many() {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let tracked_values = salsa::with_session(&db, |session| {
+            let input = TrackedInput::new_in(session, black_box(MANY)).key();
+            make_tracked_values::in_session(session, input).clone()
         })
-        .bench_local_refs(|(db, tracked_values)| {
-            let sum = salsa::with_session(black_box(&*db), |session| {
-                let mut sum = 0;
-                for tracked in tracked_values.iter().copied() {
-                    let tracked = session
-                        .attach::<TrackedValue<'static>>(black_box(tracked))
-                        .unwrap();
-                    sum += read_tracked_field::in_session(session, tracked);
-                }
-                sum
-            })
-            .unwrap();
+        .unwrap();
+        (db, tracked_values)
+    };
+    let (db, tracked_values) = &mut state;
+    timed(|| {
+        let sum = salsa::with_session(black_box(&*db), |session| {
+            let mut sum = 0;
+            for tracked in tracked_values.iter().copied() {
+                let tracked = session
+                    .attach::<TrackedValue<'static>>(black_box(tracked))
+                    .unwrap();
+                sum += read_tracked_field::in_session(session, tracked);
+            }
+            sum
+        })
+        .unwrap();
 
-            assert_eq!(black_box(sum), expected_sum(MANY));
-        });
+        assert_eq!(black_box(sum), expected_sum(MANY));
+    });
 }
 
 /// Reads one untracked field per query across many tracked values.
-#[divan::bench]
-fn untracked_field_read_many(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let tracked_values = salsa::with_session(&db, |session| {
-                let input = TrackedInput::new_in(session, black_box(MANY)).key();
-                make_tracked_values::in_session(session, input).clone()
-            })
-            .unwrap();
-            (db, tracked_values)
+fn untracked_field_read_many() {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let tracked_values = salsa::with_session(&db, |session| {
+            let input = TrackedInput::new_in(session, black_box(MANY)).key();
+            make_tracked_values::in_session(session, input).clone()
         })
-        .bench_local_refs(|(db, tracked_values)| {
-            let sum = salsa::with_session(black_box(&*db), |session| {
-                let mut sum = 0;
-                for tracked in tracked_values.iter().copied() {
-                    let tracked = session
-                        .attach::<TrackedValue<'static>>(black_box(tracked))
-                        .unwrap();
-                    sum += read_untracked_field::in_session(session, tracked);
-                }
-                sum
-            })
-            .unwrap();
+        .unwrap();
+        (db, tracked_values)
+    };
+    let (db, tracked_values) = &mut state;
+    timed(|| {
+        let sum = salsa::with_session(black_box(&*db), |session| {
+            let mut sum = 0;
+            for tracked in tracked_values.iter().copied() {
+                let tracked = session
+                    .attach::<TrackedValue<'static>>(black_box(tracked))
+                    .unwrap();
+                sum += read_untracked_field::in_session(session, tracked);
+            }
+            sum
+        })
+        .unwrap();
 
-            assert_eq!(black_box(sum), expected_sum(MANY));
-        });
+        assert_eq!(black_box(sum), expected_sum(MANY));
+    });
 }
 
 fn warm_db(db: &TestDb) {
@@ -262,4 +255,22 @@ fn read_untracked_field<'db, 'b>(
     tracked: salsa::Branded<'db, 'b, TrackedValue<'db>>,
 ) -> usize {
     *TrackedValue::index_in(query.slotted(tracked), query)
+}
+
+/// What is counted of a case: its setup is not.
+#[inline(never)]
+fn timed<R>(run: impl FnOnce() -> R) -> R {
+    run()
+}
+
+/// One case to a process, as one storage is: the first argument is the case, and the second, where it has one, a number.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str).expect("a case") {
+        "input_field_read_many" => input_field_read_many(),
+        "interned_field_read_many" => interned_field_read_many(),
+        "tracked_field_read_many" => tracked_field_read_many(),
+        "untracked_field_read_many" => untracked_field_read_many(),
+        other => panic!("unknown case {other}"),
+    }
 }

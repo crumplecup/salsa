@@ -13,6 +13,9 @@
 //!
 //! Database-owning benchmarks use single-iteration samples to avoid batching
 //! multiple databases, and 20 samples to keep their setup cost bounded.
+//!
+//! A plain `main` and one case to a process, as a storage is one to a process: the case is the first argument, and its number, where it has one, the second.
+//! The whole process is counted, the set-up with it; `timed` is what a profiler can toggle on to count the timed part alone.
 
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,14 +42,8 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 
-const KEYS: &[usize] = &[256, 2_048];
-
 const BASE: usize = 1;
 const FLIPPED: usize = 2;
-
-fn main() {
-    divan::main();
-}
 
 /// Flips the setting and back, running every query each way.
 ///
@@ -54,18 +51,17 @@ fn main() {
 /// setup: read every report at the base setting
 /// timed: set flipped -> read all (run all) -> set base -> read all (run all)
 /// ```
-#[divan::bench(args = KEYS, sample_count = 20, sample_size = 1)]
-fn flip_by_running_again(bencher: divan::Bencher, keys: usize) {
-    bencher
-        .with_inputs(|| computed(keys))
-        .bench_local_refs(|(db, setting, items)| {
-            let reported = REPORTED.load(Ordering::Relaxed);
-            setting.set_value(db).to(FLIPPED);
-            assert_eq!(read_all(db, items), expected(items.len(), FLIPPED));
-            setting.set_value(db).to(BASE);
-            assert_eq!(read_all(db, items), expected(items.len(), BASE));
-            assert_eq!(REPORTED.load(Ordering::Relaxed), reported + 2 * items.len());
-        });
+fn flip_by_running_again(keys: usize) {
+    let mut state = { computed(keys) };
+    let (db, setting, items) = &mut state;
+    timed(|| {
+        let reported = REPORTED.load(Ordering::Relaxed);
+        setting.set_value(db).to(FLIPPED);
+        assert_eq!(read_all(db, items), expected(items.len(), FLIPPED));
+        setting.set_value(db).to(BASE);
+        assert_eq!(read_all(db, items), expected(items.len(), BASE));
+        assert_eq!(REPORTED.load(Ordering::Relaxed), reported + 2 * items.len());
+    });
 }
 
 /// Records the flipped state as a layer.
@@ -77,14 +73,13 @@ fn flip_by_running_again(bencher: divan::Bencher, keys: usize) {
 ///
 /// The one-time cost of a layer: running the flipped queries while keeping the
 /// memos they replace, then putting the base memos back.
-#[divan::bench(args = KEYS, sample_count = 20, sample_size = 1)]
-fn record_layer(bencher: divan::Bencher, keys: usize) {
-    bencher
-        .with_inputs(|| computed(keys))
-        .bench_local_refs(|(db, setting, items)| {
-            let layer = record_flip(db, *setting, items);
-            black_box(layer);
-        });
+fn record_layer(keys: usize) {
+    let mut state = { computed(keys) };
+    let (db, setting, items) = &mut state;
+    timed(|| {
+        let layer = record_flip(db, *setting, items);
+        black_box(layer);
+    });
 }
 
 /// Flips the setting and back by swapping a recorded layer each way.
@@ -97,24 +92,23 @@ fn record_layer(bencher: divan::Bencher, keys: usize) {
 ///
 /// Swapping puts the other state's memos back in their slots, so the cheap
 /// queries run again to the values their memos hold and no report runs again.
-#[divan::bench(args = KEYS, sample_count = 20, sample_size = 1)]
-fn flip_by_swapping_layer(bencher: divan::Bencher, keys: usize) {
-    bencher
-        .with_inputs(|| {
-            let (mut db, setting, items) = computed(keys);
-            let layer = record_flip(&mut db, setting, &items);
-            (db, setting, items, Some(layer))
-        })
-        .bench_local_refs(|(db, setting, items, layer)| {
-            let reported = REPORTED.load(Ordering::Relaxed);
-            setting.set_value(db).to(FLIPPED);
-            let base = swap(db, layer.take().unwrap());
-            assert_eq!(read_all(db, items), expected(items.len(), FLIPPED));
-            setting.set_value(db).to(BASE);
-            *layer = Some(swap(db, base));
-            assert_eq!(read_all(db, items), expected(items.len(), BASE));
-            assert_eq!(REPORTED.load(Ordering::Relaxed), reported);
-        });
+fn flip_by_swapping_layer(keys: usize) {
+    let mut state = {
+        let (mut db, setting, items) = computed(keys);
+        let layer = record_flip(&mut db, setting, &items);
+        (db, setting, items, Some(layer))
+    };
+    let (db, setting, items, layer) = &mut state;
+    timed(|| {
+        let reported = REPORTED.load(Ordering::Relaxed);
+        setting.set_value(db).to(FLIPPED);
+        let base = swap(db, layer.take().unwrap());
+        assert_eq!(read_all(db, items), expected(items.len(), FLIPPED));
+        setting.set_value(db).to(BASE);
+        *layer = Some(swap(db, base));
+        assert_eq!(read_all(db, items), expected(items.len(), BASE));
+        assert_eq!(REPORTED.load(Ordering::Relaxed), reported);
+    });
 }
 
 #[salsa::input(singleton)]
@@ -200,4 +194,27 @@ fn record_flip(db: &mut TestDb, setting: Setting, items: &[Item]) -> MemoLayer<T
 
 fn swap(db: &mut TestDb, layer: MemoLayer<TestDb>) -> MemoLayer<TestDb> {
     salsa::Database::swap_memo_layer(db, black_box(layer))
+}
+
+/// What is counted of a case: its setup is not.
+#[inline(never)]
+fn timed<R>(run: impl FnOnce() -> R) -> R {
+    run()
+}
+
+/// One case to a process, as one storage is: the first argument is the case, and the second, where it has one, a number.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let number = |at: usize| -> usize {
+        args.get(at)
+            .unwrap_or_else(|| panic!("argument {at} is missing"))
+            .parse()
+            .unwrap_or_else(|_| panic!("argument {at} is not a number"))
+    };
+    match args.first().map(String::as_str).expect("a case") {
+        "flip_by_running_again" => flip_by_running_again(number(1)),
+        "record_layer" => record_layer(number(1)),
+        "flip_by_swapping_layer" => flip_by_swapping_layer(number(1)),
+        other => panic!("unknown case {other}"),
+    }
 }

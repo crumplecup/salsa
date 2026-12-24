@@ -7,6 +7,9 @@
 //!
 //! Database-owning benchmarks use single-iteration samples to avoid batching
 //! multiple databases, and 20 samples to keep their setup cost bounded.
+//!
+//! A plain `main` and one case to a process, as a storage is one to a process: the case is the first argument, and its number, where it has one, the second.
+//! The whole process is counted, the set-up with it; `timed` is what a profiler can toggle on to count the timed part alone.
 
 use std::collections::HashMap;
 use std::hint::black_box;
@@ -30,27 +33,20 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 
-const KEYS: &[usize] = &[256, 2_048];
-
-fn main() {
-    divan::main();
-}
-
 /// Writes every resident value to the store and drops it from memory.
 ///
 /// ```text
 /// setup: compute every memo
 /// timed: spill -> encode, store, drop each value
 /// ```
-#[divan::bench(args = KEYS, sample_count = 20, sample_size = 1)]
-fn spill(bencher: divan::Bencher, keys: usize) {
-    bencher
-        .with_inputs(|| computed(keys))
-        .bench_local_refs(|(db, _)| {
-            let report = db.spill_persisted();
-            assert_eq!(report.written, keys as u64);
-            black_box(report);
-        });
+fn spill(keys: usize) {
+    let mut state = { computed(keys) };
+    let (db, _) = &mut state;
+    timed(|| {
+        let report = db.spill_persisted();
+        assert_eq!(report.written, keys as u64);
+        black_box(report);
+    });
 }
 
 /// Spills values that were read back since they were last spilled.
@@ -59,20 +55,19 @@ fn spill(bencher: divan::Bencher, keys: usize) {
 /// setup: compute -> spill -> read all back
 /// timed: spill -> drop each value (the store already holds it)
 /// ```
-#[divan::bench(args = KEYS, sample_count = 20, sample_size = 1)]
-fn spill_again(bencher: divan::Bencher, keys: usize) {
-    bencher
-        .with_inputs(|| {
-            let (mut db, items) = computed(keys);
-            db.spill_persisted();
-            read_all(&db, &items);
-            (db, items)
-        })
-        .bench_local_refs(|(db, _)| {
-            let report = db.spill_persisted();
-            assert_eq!((report.written, report.dropped_again), (0, keys as u64));
-            black_box(report);
-        });
+fn spill_again(keys: usize) {
+    let mut state = {
+        let (mut db, items) = computed(keys);
+        db.spill_persisted();
+        read_all(&db, &items);
+        (db, items)
+    };
+    let (db, _) = &mut state;
+    timed(|| {
+        let report = db.spill_persisted();
+        assert_eq!((report.written, report.dropped_again), (0, keys as u64));
+        black_box(report);
+    });
 }
 
 /// Reads every value while it is still in memory.
@@ -83,14 +78,13 @@ fn spill_again(bencher: divan::Bencher, keys: usize) {
 /// ```
 ///
 /// The baseline for `read_back`.
-#[divan::bench(args = KEYS, sample_count = 20, sample_size = 1)]
-fn read_resident(bencher: divan::Bencher, keys: usize) {
-    bencher
-        .with_inputs(|| computed(keys))
-        .bench_local_refs(|(db, items)| {
-            let total = read_all(db, items);
-            black_box(total);
-        });
+fn read_resident(keys: usize) {
+    let mut state = { computed(keys) };
+    let (db, items) = &mut state;
+    timed(|| {
+        let total = read_all(db, items);
+        black_box(total);
+    });
 }
 
 /// Reads every value back from the store after spilling it.
@@ -101,20 +95,19 @@ fn read_resident(bencher: divan::Bencher, keys: usize) {
 /// ```
 ///
 /// No query runs again.
-#[divan::bench(args = KEYS, sample_count = 20, sample_size = 1)]
-fn read_back(bencher: divan::Bencher, keys: usize) {
-    bencher
-        .with_inputs(|| {
-            let (mut db, items) = computed(keys);
-            db.spill_persisted();
-            (db, items)
-        })
-        .bench_local_refs(|(db, items)| {
-            let described = DESCRIBED.load(Ordering::Relaxed);
-            let total = read_all(db, items);
-            assert_eq!(DESCRIBED.load(Ordering::Relaxed), described);
-            black_box(total);
-        });
+fn read_back(keys: usize) {
+    let mut state = {
+        let (mut db, items) = computed(keys);
+        db.spill_persisted();
+        (db, items)
+    };
+    let (db, items) = &mut state;
+    timed(|| {
+        let described = DESCRIBED.load(Ordering::Relaxed);
+        let total = read_all(db, items);
+        assert_eq!(DESCRIBED.load(Ordering::Relaxed), described);
+        black_box(total);
+    });
 }
 
 #[salsa::input(persist)]
@@ -179,4 +172,28 @@ fn read_all(db: &TestDb, items: &[Item]) -> usize {
             .sum()
     })
     .unwrap()
+}
+
+/// What is counted of a case: its setup is not.
+#[inline(never)]
+fn timed<R>(run: impl FnOnce() -> R) -> R {
+    run()
+}
+
+/// One case to a process, as one storage is: the first argument is the case, and the second, where it has one, a number.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let number = |at: usize| -> usize {
+        args.get(at)
+            .unwrap_or_else(|| panic!("argument {at} is missing"))
+            .parse()
+            .unwrap_or_else(|_| panic!("argument {at} is not a number"))
+    };
+    match args.first().map(String::as_str).expect("a case") {
+        "spill" => spill(number(1)),
+        "spill_again" => spill_again(number(1)),
+        "read_resident" => read_resident(number(1)),
+        "read_back" => read_back(number(1)),
+        other => panic!("unknown case {other}"),
+    }
 }

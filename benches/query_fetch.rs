@@ -1,3 +1,8 @@
+//! Fetching queries: cached, verified, and run.
+//!
+//! A plain `main` and one case to a process, as a storage is one to a process: the case is the first argument, and its number, where it has one, the second.
+//! The whole process is counted, the set-up with it; `timed` is what a profiler can toggle on to count the timed part alone.
+
 use std::hint::black_box;
 
 use salsa::{Database, Durability, Setter};
@@ -47,143 +52,133 @@ impl Needs for TestDb {}
 // instead of a single tiny query fetch dominated by loop and harness noise.
 const ROOTS: usize = 256;
 
-fn main() {
-    divan::main();
-}
-
 /// Fetches cached query results in the same revision (fetch_hot)
-#[divan::bench]
-fn cached_same_revision(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let inputs = inputs(&db, Durability::LOW);
-            let expected = compute_roots(&db, &inputs);
+fn cached_same_revision() {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let inputs = inputs(&db, Durability::LOW);
+        let expected = compute_roots(&db, &inputs);
 
-            (db, inputs, expected)
-        })
-        .bench_local_refs(|(db, inputs, expected)| {
-            let sum = compute_roots(db, inputs);
-            assert_eq!(black_box(sum), *expected);
-        });
+        (db, inputs, expected)
+    };
+    let (db, inputs, expected) = &mut state;
+    timed(|| {
+        let sum = compute_roots(db, inputs);
+        assert_eq!(black_box(sum), *expected);
+    });
 }
 
 /// Fetches cached results whose memo slot depends on the concrete input type.
-#[divan::bench]
-fn cached_same_revision_supertype(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let inputs: Vec<_> = (0..ROOTS)
-                .map(|value| {
-                    salsa::with_session(&db, |session| {
-                        if value % 2 == 0 {
-                            SupertypeInput::A(
-                                session
-                                    .detach(QueryInput::new_in(session, value).key())
-                                    .to_db(&db),
-                            )
-                        } else {
-                            SupertypeInput::B(
-                                session
-                                    .detach(OtherQueryInput::new_in(session, value).key())
-                                    .to_db(&db),
-                            )
-                        }
-                    })
-                    .unwrap()
+fn cached_same_revision_supertype() {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let inputs: Vec<_> = (0..ROOTS)
+            .map(|value| {
+                salsa::with_session(&db, |session| {
+                    if value % 2 == 0 {
+                        SupertypeInput::A(
+                            session
+                                .detach(QueryInput::new_in(session, value).key())
+                                .to_db(&db),
+                        )
+                    } else {
+                        SupertypeInput::B(
+                            session
+                                .detach(OtherQueryInput::new_in(session, value).key())
+                                .to_db(&db),
+                        )
+                    }
                 })
-                .collect();
-            // Populate the memo for every key of both variants before timing.
-            let expected = compute_supertype_roots(&db, &inputs);
+                .unwrap()
+            })
+            .collect();
+        // Populate the memo for every key of both variants before timing.
+        let expected = compute_supertype_roots(&db, &inputs);
 
-            (db, inputs, expected)
-        })
-        .bench_local_refs(|(db, inputs, expected)| {
-            let sum = compute_supertype_roots(db, inputs);
-            assert_eq!(black_box(sum), *expected);
-        });
+        (db, inputs, expected)
+    };
+    let (db, inputs, expected) = &mut state;
+    timed(|| {
+        let sum = compute_supertype_roots(db, inputs);
+        assert_eq!(black_box(sum), *expected);
+    });
 }
 
 /// Executes a cold query without a cached value.
-#[divan::bench]
-fn cold_execute(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let inputs = inputs(&db, Durability::LOW);
-            let expected = expected_sum();
+fn cold_execute() {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let inputs = inputs(&db, Durability::LOW);
+        let expected = expected_sum();
 
-            (db, inputs, expected)
-        })
-        .bench_local_refs(|(db, inputs, expected)| {
-            let sum = compute_roots(db, inputs);
-            assert_eq!(black_box(sum), *expected);
-        });
+        (db, inputs, expected)
+    };
+    let (db, inputs, expected) = &mut state;
+    timed(|| {
+        let sum = compute_roots(db, inputs);
+        assert_eq!(black_box(sum), *expected);
+    });
 }
 
 /// Deeply verifies cached memos after an unrelated same-durability revision.
-#[divan::bench]
-fn deep_verify_memo(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let mut db = TestDb::default();
-            warm_db(&db);
-            let inputs = inputs(&db, Durability::LOW);
-            let expected = compute_roots(&db, &inputs);
-            db.synthetic_write(Durability::LOW);
+fn deep_verify_memo() {
+    let mut state = {
+        let mut db = TestDb::default();
+        warm_db(&db);
+        let inputs = inputs(&db, Durability::LOW);
+        let expected = compute_roots(&db, &inputs);
+        db.synthetic_write(Durability::LOW);
 
-            (db, inputs, expected)
-        })
-        .bench_local_refs(|(db, inputs, expected)| {
-            let sum = compute_roots(db, inputs);
-            assert_eq!(black_box(sum), *expected);
-        });
+        (db, inputs, expected)
+    };
+    let (db, inputs, expected) = &mut state;
+    timed(|| {
+        let sum = compute_roots(db, inputs);
+        assert_eq!(black_box(sum), *expected);
+    });
 }
 
 /// Deeply verifies cached memos, finds changed inputs, and re-executes the query tree.
-#[divan::bench]
-fn deep_verify_then_execute(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let mut db = TestDb::default();
-            warm_db(&db);
-            let inputs = inputs(&db, Durability::LOW);
-            let old_expected = compute_roots(&db, &inputs);
-            assert_eq!(black_box(old_expected), expected_sum());
+fn deep_verify_then_execute() {
+    let mut state = {
+        let mut db = TestDb::default();
+        warm_db(&db);
+        let inputs = inputs(&db, Durability::LOW);
+        let old_expected = compute_roots(&db, &inputs);
+        assert_eq!(black_box(old_expected), expected_sum());
 
-            for (value, input) in inputs.iter().copied().enumerate() {
-                input.set_value(black_box(&mut db)).to(black_box(value * 2));
-            }
+        for (value, input) in inputs.iter().copied().enumerate() {
+            input.set_value(black_box(&mut db)).to(black_box(value * 2));
+        }
 
-            (db, inputs, expected_sum_doubled_values())
-        })
-        .bench_local_refs(|(db, inputs, expected)| {
-            let sum = compute_roots(db, inputs);
-            assert_eq!(black_box(sum), *expected);
-        });
+        (db, inputs, expected_sum_doubled_values())
+    };
+    let (db, inputs, expected) = &mut state;
+    timed(|| {
+        let sum = compute_roots(db, inputs);
+        assert_eq!(black_box(sum), *expected);
+    });
 }
 
 /// Fetches cached query trees whose inputs outlive a lower-durability revision.
-#[divan::bench]
-fn validate_high_durability(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let mut db = TestDb::default();
-            warm_db(&db);
-            let inputs = inputs(&db, Durability::HIGH);
-            let expected = compute_roots(&db, &inputs);
-            db.synthetic_write(Durability::LOW);
+fn validate_high_durability() {
+    let mut state = {
+        let mut db = TestDb::default();
+        warm_db(&db);
+        let inputs = inputs(&db, Durability::HIGH);
+        let expected = compute_roots(&db, &inputs);
+        db.synthetic_write(Durability::LOW);
 
-            (db, inputs, expected)
-        })
-        .bench_local_refs(|(db, inputs, expected)| {
-            let sum = compute_roots(db, inputs);
-            assert_eq!(black_box(sum), *expected);
-        });
+        (db, inputs, expected)
+    };
+    let (db, inputs, expected) = &mut state;
+    timed(|| {
+        let sum = compute_roots(db, inputs);
+        assert_eq!(black_box(sum), *expected);
+    });
 }
 
 fn inputs(db: &TestDb, durability: Durability) -> Vec<QueryInput> {
@@ -360,4 +355,24 @@ fn leaf_b2<'db, 'b>(
     input: salsa::Branded<'db, 'b, QueryInput>,
 ) -> usize {
     QueryInput::value_in(query.slotted(input), query) + 4
+}
+
+/// What is counted of a case: its setup is not.
+#[inline(never)]
+fn timed<R>(run: impl FnOnce() -> R) -> R {
+    run()
+}
+
+/// One case to a process, as one storage is: the first argument is the case, and the second, where it has one, a number.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str).expect("a case") {
+        "cached_same_revision" => cached_same_revision(),
+        "cached_same_revision_supertype" => cached_same_revision_supertype(),
+        "cold_execute" => cold_execute(),
+        "deep_verify_memo" => deep_verify_memo(),
+        "deep_verify_then_execute" => deep_verify_then_execute(),
+        "validate_high_durability" => validate_high_durability(),
+        other => panic!("unknown case {other}"),
+    }
 }

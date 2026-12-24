@@ -2,6 +2,9 @@
 //!
 //! This benchmark simulates a (very simplified) version of a real dataflow analysis using fixpoint
 //! iteration.
+//!
+//! A plain `main` and one case to a process, as a storage is one to a process: the case is the first argument, and its number, where it has one, the second.
+//! The whole process is counted, the set-up with it; `timed` is what a profiler can toggle on to count the timed part alone.
 use std::collections::BTreeSet;
 use std::iter::IntoIterator;
 
@@ -27,10 +30,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
-
-fn main() {
-    divan::main();
-}
 
 /// A Use of a symbol.
 #[salsa::input]
@@ -208,42 +207,41 @@ fn add(a: &Type, b: &Type) -> Type {
     }
 }
 
-#[divan::bench(name = "benches::dataflow::converge_diverge")]
-fn converge_diverge(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let mut db = TestDb::default();
+fn converge_diverge() {
+    let mut state = {
+        let mut db = TestDb::default();
 
-            let defx0 = new_definition(&db, None, 0);
-            let defy0 = new_definition(&db, None, 0);
-            let defx1 = new_definition(&db, None, 0);
-            let defy1 = new_definition(&db, None, 0);
-            let use_x = new_use(&db, vec![defx0, defx1]);
-            let use_y = new_use(&db, vec![defy0, defy1]);
-            defx1.set_base(&mut db).to(Some(use_y));
-            defy1.set_base(&mut db).to(Some(use_x));
+        let defx0 = new_definition(&db, None, 0);
+        let defy0 = new_definition(&db, None, 0);
+        let defx1 = new_definition(&db, None, 0);
+        let defy1 = new_definition(&db, None, 0);
+        let use_x = new_use(&db, vec![defx0, defx1]);
+        let use_y = new_use(&db, vec![defy0, defy1]);
+        defx1.set_base(&mut db).to(Some(use_y));
+        defy1.set_base(&mut db).to(Some(use_x));
 
-            // prewarm cache
-            let _ = type_of_use(&db, use_x);
-            let _ = type_of_use(&db, use_y);
+        // prewarm cache
+        let _ = type_of_use(&db, use_x);
+        let _ = type_of_use(&db, use_y);
 
-            (db, defx1, use_x, use_y)
-        })
-        .bench_local_refs(|(db, defx1, use_x, use_y)| {
-            // Set the increment on x to 0.
-            defx1.set_increment(db).to(0);
+        (db, defx1, use_x, use_y)
+    };
+    let (db, defx1, use_x, use_y) = &mut state;
+    timed(|| {
+        // Set the increment on x to 0.
+        defx1.set_increment(db).to(0);
 
-            // Both symbols converge on 0.
-            assert_eq!(type_of_use(db, *use_x), Type::Values(Box::from([0])));
-            assert_eq!(type_of_use(db, *use_y), Type::Values(Box::from([0])));
+        // Both symbols converge on 0.
+        assert_eq!(type_of_use(db, *use_x), Type::Values(Box::from([0])));
+        assert_eq!(type_of_use(db, *use_y), Type::Values(Box::from([0])));
 
-            // Set the increment on x to 1.
-            defx1.set_increment(db).to(1);
+        // Set the increment on x to 1.
+        defx1.set_increment(db).to(1);
 
-            // Now the loop diverges and we fall back to Top.
-            assert_eq!(type_of_use(db, *use_x), Type::Top);
-            assert_eq!(type_of_use(db, *use_y), Type::Top);
-        });
+        // Now the loop diverges and we fall back to Top.
+        assert_eq!(type_of_use(db, *use_x), Type::Top);
+        assert_eq!(type_of_use(db, *use_y), Type::Top);
+    });
 }
 
 /// Emulates a data flow problem of the form:
@@ -254,59 +252,56 @@ fn converge_diverge(bencher: divan::Bencher) {
 /// self.x3 = self.x0 + self.x1 + self.x2 + self.x4
 /// self.x4 = 0
 /// ```
-#[divan::bench(name = "benches::nested::converge_diverge_nested")]
-fn converge_diverge_nested(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let mut db = TestDb::default();
+fn converge_diverge_nested() {
+    let mut state = {
+        let mut db = TestDb::default();
 
-            let def_x0 = new_definition(&db, None, 0);
-            let def_x1 = new_definition(&db, None, 0);
-            let def_x2 = new_definition(&db, None, 0);
-            let def_x3 = new_definition(&db, None, 0);
-            let def_x4 = new_definition(&db, None, 0);
+        let def_x0 = new_definition(&db, None, 0);
+        let def_x1 = new_definition(&db, None, 0);
+        let def_x2 = new_definition(&db, None, 0);
+        let def_x3 = new_definition(&db, None, 0);
+        let def_x4 = new_definition(&db, None, 0);
 
-            let use_x0 = new_use(&db, vec![def_x1, def_x2, def_x3, def_x4]);
-            let use_x1 = new_use(&db, vec![def_x0, def_x2, def_x3, def_x4]);
-            let use_x2 = new_use(&db, vec![def_x0, def_x1, def_x3, def_x4]);
-            let use_x3 = new_use(&db, vec![def_x0, def_x1, def_x3, def_x4]);
+        let use_x0 = new_use(&db, vec![def_x1, def_x2, def_x3, def_x4]);
+        let use_x1 = new_use(&db, vec![def_x0, def_x2, def_x3, def_x4]);
+        let use_x2 = new_use(&db, vec![def_x0, def_x1, def_x3, def_x4]);
+        let use_x3 = new_use(&db, vec![def_x0, def_x1, def_x3, def_x4]);
 
-            def_x0.set_base(&mut db).to(Some(use_x0));
-            def_x1.set_base(&mut db).to(Some(use_x1));
-            def_x2.set_base(&mut db).to(Some(use_x2));
-            def_x3.set_base(&mut db).to(Some(use_x3));
+        def_x0.set_base(&mut db).to(Some(use_x0));
+        def_x1.set_base(&mut db).to(Some(use_x1));
+        def_x2.set_base(&mut db).to(Some(use_x2));
+        def_x3.set_base(&mut db).to(Some(use_x3));
 
-            (db, def_x0)
-        })
-        .bench_local_refs(|(db, def_x0)| {
-            // All symbols converge on 0.
-            assert_eq!(
-                type_of_definition(db, *def_x0),
-                Type::Values(Box::from([0]))
-            );
-        });
+        (db, def_x0)
+    };
+    let (db, def_x0) = &mut state;
+    timed(|| {
+        // All symbols converge on 0.
+        assert_eq!(
+            type_of_definition(db, *def_x0),
+            Type::Values(Box::from([0]))
+        );
+    });
 }
 
 /// Execute a cold chain of queries that support fixpoint iteration but never enter a cycle.
 /// Starting from `x0 = 0`, each assignment adds one to the previous value.
 /// Reading the last variable executes one use and one definition query per assignment.
-#[divan::bench(name = "benches::dataflow::acyclic_fixpoint_chain")]
-fn acyclic_fixpoint_chain(bencher: divan::Bencher) {
-    const STEPS: usize = 16;
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            let initial = new_definition(&db, None, 0);
-            let mut last = new_use(&db, vec![initial]);
-            for _ in 0..STEPS {
-                let next = new_definition(&db, Some(last), 1);
-                last = new_use(&db, vec![next]);
-            }
-            (db, last)
-        })
-        .bench_local_refs(|(db, last)| {
-            assert_eq!(type_of_use(db, *last), Type::Values(Box::from([STEPS])));
-        });
+fn acyclic_fixpoint_chain() {
+    let mut state = {
+        let db = TestDb::default();
+        let initial = new_definition(&db, None, 0);
+        let mut last = new_use(&db, vec![initial]);
+        for _ in 0..STEPS {
+            let next = new_definition(&db, Some(last), 1);
+            last = new_use(&db, vec![next]);
+        }
+        (db, last)
+    };
+    let (db, last) = &mut state;
+    timed(|| {
+        assert_eq!(type_of_use(db, *last), Type::Values(Box::from([STEPS])));
+    });
 }
 
 /// A use reached by an initial assignment `x = 0` and 512 loop assignments
@@ -323,36 +318,56 @@ fn loop_assignments() -> (TestDb, Use) {
 
 /// Infer the type from scratch. Flattening the cycle's dependencies into
 /// each participating memo makes this quadratic in the number of assignments.
-#[divan::bench(name = "benches::dataflow::infer_cycle")]
-fn infer_cycle(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(loop_assignments)
-        .bench_local_refs(|(db, x)| {
-            assert_eq!(type_of_use(db, *x), Type::Values(Box::from([0])));
-        });
+fn infer_cycle() {
+    let mut state = (loop_assignments)();
+    let (db, x) = &mut state;
+    timed(|| {
+        assert_eq!(type_of_use(db, *x), Type::Values(Box::from([0])));
+    });
 }
 
 /// Revisit each assignment after an unrelated write. No type has changed,
 /// but verifying each memo's flattened dependencies is also quadratic.
-#[divan::bench(name = "benches::dataflow::verify_cycle")]
-fn verify_cycle(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let (mut db, x) = loop_assignments();
-            let defs = salsa::with_session(&db, |session| {
-                Use::reaching_definitions_in(session.slotted(session.adopt(x).unwrap()), session)
-            })
-            .unwrap();
-            assert_eq!(type_of_use(&db, x), Type::Values(Box::from([0])));
-            for &def in &defs {
-                assert_eq!(type_of_definition(&db, def), Type::Values(Box::from([0])));
-            }
-            db.synthetic_write(salsa::Durability::LOW);
-            (db, defs)
+fn verify_cycle() {
+    let mut state = {
+        let (mut db, x) = loop_assignments();
+        let defs = salsa::with_session(&db, |session| {
+            Use::reaching_definitions_in(session.slotted(session.adopt(x).unwrap()), session)
         })
-        .bench_local_refs(|(db, defs)| {
-            for &def in defs.iter() {
-                divan::black_box(type_of_definition(db, def));
-            }
-        });
+        .unwrap();
+        assert_eq!(type_of_use(&db, x), Type::Values(Box::from([0])));
+        for &def in &defs {
+            assert_eq!(type_of_definition(&db, def), Type::Values(Box::from([0])));
+        }
+        db.synthetic_write(salsa::Durability::LOW);
+        (db, defs)
+    };
+    let (db, defs) = &mut state;
+    timed(|| {
+        for &def in defs.iter() {
+            divan::black_box(type_of_definition(db, def));
+        }
+    });
+}
+
+/// Steps of the chain.
+const STEPS: usize = 16;
+
+/// What is counted of a case: its setup is not.
+#[inline(never)]
+fn timed<R>(run: impl FnOnce() -> R) -> R {
+    run()
+}
+
+/// One case to a process, as one storage is: the first argument is the case, and the second, where it has one, a number.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str).expect("a case") {
+        "converge_diverge" => converge_diverge(),
+        "converge_diverge_nested" => converge_diverge_nested(),
+        "acyclic_fixpoint_chain" => acyclic_fixpoint_chain(),
+        "infer_cycle" => infer_cycle(),
+        "verify_cycle" => verify_cycle(),
+        other => panic!("unknown case {other}"),
+    }
 }

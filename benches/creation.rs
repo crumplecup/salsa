@@ -1,3 +1,8 @@
+//! Creating inputs, interned values and tracked structs.
+//!
+//! A plain `main` and one case to a process, as a storage is one to a process: the case is the first argument, and its number, where it has one, the second.
+//! The whole process is counted, the set-up with it; `timed` is what a profiler can toggle on to count the timed part alone.
+
 use std::hint::black_box;
 
 use salsa::Setter;
@@ -32,141 +37,129 @@ impl Needs for TestDb {}
 const MANY: usize = 256;
 const TRACKED_FEW: usize = 32;
 
-fn main() {
-    divan::main();
-}
-
 /// Creates many input values directly.
-#[divan::bench(args = [32, 64, 128, 256, 512, 1024, 10240])]
-fn input_create_many(bencher: divan::Bencher, inputs: usize) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            db
+fn input_create_many(inputs: usize) {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        db
+    };
+    let db = &mut state;
+    timed(|| {
+        salsa::with_session(black_box(&*db), |session| {
+            for value in 0..inputs {
+                let input = InputValue::new_in(session, black_box(value));
+                black_box(input);
+            }
         })
-        .bench_local_refs(|db| {
-            salsa::with_session(black_box(&*db), |session| {
-                for value in 0..inputs {
-                    let input = InputValue::new_in(session, black_box(value));
-                    black_box(input);
-                }
-            })
-            .unwrap();
-        });
+        .unwrap();
+    });
 }
 
 /// Interns many distinct values inside a query.
-#[divan::bench]
-fn intern_distinct_many(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let input = new_intern_input(&db);
-            (db, input)
-        })
-        .bench_local_refs(|(db, input)| {
-            let sum = run_intern_distinct_values(black_box(db), black_box(*input));
-            assert_eq!(black_box(sum), MANY);
-        });
+fn intern_distinct_many() {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let input = new_intern_input(&db);
+        (db, input)
+    };
+    let (db, input) = &mut state;
+    timed(|| {
+        let sum = run_intern_distinct_values(black_box(db), black_box(*input));
+        assert_eq!(black_box(sum), MANY);
+    });
 }
 
 /// Interns the same value many times inside a query.
-#[divan::bench]
-fn intern_same_many(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let warm_input = new_intern_input(&db);
-            let sum = run_intern_same_value(black_box(&db), black_box(warm_input));
+fn intern_same_many() {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let warm_input = new_intern_input(&db);
+        let sum = run_intern_same_value(black_box(&db), black_box(warm_input));
 
-            assert_eq!(black_box(sum), MANY);
-            // Create a new input, so that we get a fresh `intern_same_value` query key.
-            let input = new_intern_input(&db);
-            (db, input)
-        })
-        .bench_local_refs(|(db, input)| {
-            let sum = run_intern_same_value(black_box(db), black_box(*input));
-            assert_eq!(black_box(sum), MANY);
-        });
+        assert_eq!(black_box(sum), MANY);
+        // Create a new input, so that we get a fresh `intern_same_value` query key.
+        let input = new_intern_input(&db);
+        (db, input)
+    };
+    let (db, input) = &mut state;
+    timed(|| {
+        let sum = run_intern_same_value(black_box(db), black_box(*input));
+        assert_eq!(black_box(sum), MANY);
+    });
 }
 
 /// Creates many tracked structs inside a query.
-#[divan::bench]
-fn tracked_create_many(bencher: divan::Bencher) {
-    bench_tracked_create(bencher, run_create_tracked);
+fn tracked_create_many() {
+    bench_tracked_create(run_create_tracked);
 }
 
 /// Creates tracked structs that all have the same identity fields.
-#[divan::bench]
-fn tracked_create_repeated(bencher: divan::Bencher) {
-    bench_tracked_create(bencher, run_create_repeated);
+fn tracked_create_repeated() {
+    bench_tracked_create(run_create_repeated);
 }
 
-fn bench_tracked_create(bencher: divan::Bencher, create: fn(&TestDb, TrackedInput) -> usize) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let input = new_tracked_input(&db);
-            (db, input)
-        })
-        .bench_local_refs(|(db, input)| {
-            let sum = create(black_box(db), black_box(*input));
-            assert_eq!(black_box(sum), MANY);
-        });
+fn bench_tracked_create(create: CreateFn) {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let input = new_tracked_input(&db);
+        (db, input)
+    };
+    let (db, input) = &mut state;
+    timed(|| {
+        let sum = create(black_box(db), black_box(*input));
+        assert_eq!(black_box(sum), MANY);
+    });
 }
 
 /// Recreates many tracked structs and reuses their identities.
-#[divan::bench]
-fn tracked_reuse_many(bencher: divan::Bencher) {
-    bench_tracked_reuse(bencher, run_create_tracked);
+fn tracked_reuse_many() {
+    bench_tracked_reuse(run_create_tracked);
 }
 
 /// Reuses tracked structs that differ only in their disambiguator.
-#[divan::bench]
-fn tracked_reuse_repeated(bencher: divan::Bencher) {
-    bench_tracked_reuse(bencher, run_create_repeated);
+fn tracked_reuse_repeated() {
+    bench_tracked_reuse(run_create_repeated);
 }
 
-fn bench_tracked_reuse(bencher: divan::Bencher, create: fn(&TestDb, TrackedInput) -> usize) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let input = new_tracked_input(&db);
-            let sum = create(black_box(&db), black_box(input));
-            assert_eq!(black_box(sum), MANY);
-            (db, input)
-        })
-        .bench_local_refs(|(db, input)| {
-            input.set_value(black_box(db)).to(black_box(2));
-            let sum = create(black_box(db), black_box(*input));
-            assert_eq!(black_box(sum), 2 * MANY);
-        });
+fn bench_tracked_reuse(create: CreateFn) {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let input = new_tracked_input(&db);
+        let sum = create(black_box(&db), black_box(input));
+        assert_eq!(black_box(sum), MANY);
+        (db, input)
+    };
+    let (db, input) = &mut state;
+    timed(|| {
+        input.set_value(black_box(db)).to(black_box(2));
+        let sum = create(black_box(db), black_box(*input));
+        assert_eq!(black_box(sum), 2 * MANY);
+    });
 }
 
 /// Recreates a small prefix of previously-created tracked structs.
-#[divan::bench]
-fn tracked_reuse_few(bencher: divan::Bencher) {
-    bencher
-        .with_inputs(|| {
-            let db = TestDb::default();
-            warm_db(&db);
-            let input = new_tracked_input(&db);
-            let sum = run_create_tracked(black_box(&db), black_box(input));
-            assert_eq!(black_box(sum), MANY);
-            (db, input)
-        })
-        .bench_local_refs(|(db, input)| {
-            // Recreate only a small prefix of the original outputs. This measures the case where
-            // some identities are reused and the rest become stale outputs.
-            input.set_count(black_box(db)).to(black_box(TRACKED_FEW));
-            let sum = run_create_tracked(black_box(db), black_box(*input));
-            assert_eq!(black_box(sum), TRACKED_FEW);
-        });
+fn tracked_reuse_few() {
+    let mut state = {
+        let db = TestDb::default();
+        warm_db(&db);
+        let input = new_tracked_input(&db);
+        let sum = run_create_tracked(black_box(&db), black_box(input));
+        assert_eq!(black_box(sum), MANY);
+        (db, input)
+    };
+    let (db, input) = &mut state;
+    timed(|| {
+        // Recreate only a small prefix of the original outputs. This measures the case where
+        // some identities are reused and the rest become stale outputs.
+        input.set_count(black_box(db)).to(black_box(TRACKED_FEW));
+        let sum = run_create_tracked(black_box(db), black_box(*input));
+        assert_eq!(black_box(sum), TRACKED_FEW);
+    });
 }
 
 fn warm_db(db: &TestDb) {
@@ -354,3 +347,34 @@ fn intern_same_value<'db, 'b>(
 
     sum
 }
+
+/// What is counted of a case: its setup is not.
+#[inline(never)]
+fn timed<R>(run: impl FnOnce() -> R) -> R {
+    run()
+}
+
+/// One case to a process, as one storage is: the first argument is the case, and the second, where it has one, a number.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let number = |at: usize| -> usize {
+        args.get(at)
+            .unwrap_or_else(|| panic!("argument {at} is missing"))
+            .parse()
+            .unwrap_or_else(|_| panic!("argument {at} is not a number"))
+    };
+    match args.first().map(String::as_str).expect("a case") {
+        "input_create_many" => input_create_many(number(1)),
+        "intern_distinct_many" => intern_distinct_many(),
+        "intern_same_many" => intern_same_many(),
+        "tracked_create_many" => tracked_create_many(),
+        "tracked_create_repeated" => tracked_create_repeated(),
+        "tracked_reuse_many" => tracked_reuse_many(),
+        "tracked_reuse_repeated" => tracked_reuse_repeated(),
+        "tracked_reuse_few" => tracked_reuse_few(),
+        other => panic!("unknown case {other}"),
+    }
+}
+
+/// What makes the structs of a case.
+type CreateFn = fn(&TestDb, TrackedInput) -> usize;
