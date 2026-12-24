@@ -547,7 +547,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     /// The memory usage of each memo of the slot `slot`. The columns are this storage's own, those of the page of the slot.
     #[cfg(feature = "salsa_unstable")]
     pub(crate) fn memo_memory_usage(&self, slot: Id) -> Vec<crate::database::MemoInfo> {
-        let Some(slot) = self.zalsa.table().slot_of(slot) else {
+        let Some((slot, _)) = self.zalsa.table().initialized_slot(slot) else {
             return Vec::new();
         };
         // The inspection keeps the storage exclusively borrowed, so no memo can be replaced or freed while it is measured.
@@ -559,27 +559,25 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
 
     #[cfg(feature = "persistence")]
     pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage, Db>> {
-        self.is_memo_slot(key).then_some(())?;
+        self.memo_slot_of(key)?;
         let function = self.ingredient(key.ingredient_index());
         function.inspected_memo(key.key_index())
     }
 
-    /// Whether `key` is the slot of a struct that the query of `key` is of, which is a struct of the storage that is as `key` says.
+    /// The slot `key` is, if it is the slot of a struct that the query of `key` is of, which is a struct of the storage that is as `key` says.
     #[cfg(feature = "persistence")]
-    pub(crate) fn is_memo_slot(&self, key: DatabaseKeyIndex) -> bool {
-        let _function = self.ingredient(key.ingredient_index());
-        if !_function.is_function() {
-            return false;
+    pub(crate) fn memo_slot_of(
+        &self,
+        key: DatabaseKeyIndex,
+    ) -> Option<Id<crate::table::column::Many>> {
+        let function = self.ingredient(key.ingredient_index());
+        if !function.is_function() {
+            return None;
         }
-        let Some(slot) = self.zalsa.table().slot_of(key.key_index()) else {
-            return false;
-        };
-        let input = self.zalsa.table().ingredient_index(slot);
-        self.zalsa
-            .table()
-            .columns_of(slot)
-            .has_query(key.ingredient_index())
-            && self.ingredient(input).inspect_slot_matches(key.key_index())
+        let (slot, input, columns) = self.zalsa.table().initialized_owner(key.key_index())?;
+        (columns.has_query(key.ingredient_index())
+            && self.ingredient(input).inspect_slot_matches(key.key_index()))
+        .then_some(slot)
     }
 
     /// Validate an interned dependency as ordinary verification does, including keeping
@@ -1005,9 +1003,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
 
     #[cfg(feature = "persistence")]
     pub(crate) fn mutation(&mut self, key: DatabaseKeyIndex) -> Option<MemoMutation<'_, Db>> {
-        if !self.is_memo_slot(key) {
-            return None;
-        }
+        let slot = self.memo_slot_of(key)?;
         // Split the storage into independent borrows. The table's safe mutation
         // API supplies the only mutable memo reference; no raw pointer is needed.
         let Zalsa {
@@ -1023,7 +1019,6 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         } = &mut *self.zalsa;
         let ingredient =
             crate::ingredient_at::Placed::new(&*ingredients_vec, key.ingredient_index());
-        let slot = runtime.table().slot_of(key.key_index())?;
         let (_, guard) = runtime.table_mut().ingredient_and_guard_mut(slot);
         Some(MemoMutation {
             guard,
@@ -1106,8 +1101,8 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         // A number that names no struct of this storage has no queries.
         self.zalsa
             .table()
-            .slot_of(key)
-            .map(|slot| self.zalsa.table().columns_of(slot).queries().to_vec())
+            .initialized_owner(key)
+            .map(|(_, _, columns)| columns.queries().to_vec())
             .unwrap_or_default()
     }
 
@@ -1122,8 +1117,11 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn is_memo_slot(&self, key: DatabaseKeyIndex) -> bool {
-        self.inspection().is_memo_slot(key)
+    pub(super) fn memo_slot_of(
+        &self,
+        key: DatabaseKeyIndex,
+    ) -> Option<Id<crate::table::column::Many>> {
+        self.inspection().memo_slot_of(key)
     }
 
     #[cfg(feature = "persistence")]
@@ -1406,7 +1404,9 @@ mod field_inspection_tests {
         let mut db = TestDb::default();
         let setting = new_setting(&db, 10);
         let id = made(&db, setting).id();
-        let index = db.zalsa().owner_index(id);
+        let index = db
+            .zalsa()
+            .ingredient_index(id.of_kind::<crate::table::column::Many>());
         let before = db.zalsa().current_revision();
         {
             let memos = db.zalsa_mut_for_inspection().exclusive_memos();

@@ -3910,7 +3910,7 @@ mod tests {
 
         DatabaseKeyIndex::of_function(
             IngredientIndex::of_function_made_with(IngredientIndex::new(ingredient)),
-            id,
+            id.of_kind(),
         )
     }
 

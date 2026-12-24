@@ -273,7 +273,7 @@ impl<Db: Database> SnapshotTable<Db> {
         }
         self.headers
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let key_ingredient = zalsa.owner_of(key.key_index());
+        let key_ingredient = zalsa.owner_of_key(key);
         let mut read = FxIndexSet::default();
         if key_ingredient.answers_without_a_revision() {
             read.insert(DatabaseKeyIndex::new(

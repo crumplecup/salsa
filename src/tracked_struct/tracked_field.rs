@@ -74,6 +74,10 @@ where
 
     type Key = crate::table::column::One<super::Value<C>>;
 
+    fn owner_of_key(&self, zalsa: &Zalsa<Db>, key: Id<Self::Key>) -> IngredientIndex {
+        zalsa.ingredient_index(key)
+    }
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 

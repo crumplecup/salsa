@@ -24,7 +24,7 @@ pub(super) trait KeptMemo {
     fn holds_value(&self) -> bool;
     fn holds_bytes(&self) -> bool;
     /// The ids the value holds, decoded from its bytes if it is not in memory; `None` if it cannot be.
-    fn written(&self, zalsa: &Zalsa<Self::Db>) -> Option<Vec<Id>>;
+    fn written(&self, zalsa: &Zalsa<Self::Db>) -> Option<Vec<Id<crate::table::column::Many>>>;
 }
 
 /// A query as keeping sees it.
@@ -39,6 +39,8 @@ pub(super) trait KeepSource<Db: Database> {
     fn layers(&self) -> &Layers<Db>;
     /// The keys of the memos that a layer being recorded has, or a log of.
     fn recorded_keys(&self) -> Vec<Id>;
+    /// The ingredient that owns the page of `key`, a key of this query.
+    fn owner_of_key(&self, zalsa: &Zalsa<Db>, key: Id) -> IngredientIndex;
     /// Claims the query at `key` if nothing is computing it, as [`SyncTable::try_claim`] does, or says that it is not to be had: the
     /// struct is gone, or the query is being computed.
     fn try_claim<'db>(
@@ -86,11 +88,9 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
     for id in keys {
         // The key first: one that is an interned value an earlier flip of this layer asked for, and nothing has since, is validated for this revision before
         // anything reads it, and one whose slot another value has is no key of anything.
-        let key_ingredient = zalsa.owner_of(id);
-        if !zalsa
-            .ingredient_at(key_ingredient.ingredient_index())
-            .key_is_there(id)
-        {
+        let key_index = source.owner_of_key(zalsa, id);
+        let key_ingredient = zalsa.ingredient_at(key_index);
+        if !key_ingredient.key_is_there(id) {
             continue;
         }
         // Verified, running nothing: a memo is kept as the answer to the values in force, and one computed before they were written, and not asked for since,
@@ -202,9 +202,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
         if key_ingredient.answers_without_a_revision() && !key_ingredient.is_persistable() {
             // Even a query that never reads its argument must not save a
             // variant keyed by an identity that will not survive restart.
-            values
-                .own_native
-                .push(DatabaseKeyIndex::new(key_ingredient.ingredient_index(), id));
+            values.own_native.push(DatabaseKeyIndex::new(key_index, id));
         }
         #[cfg(feature = "accumulator")]
         let values = {
@@ -222,8 +220,11 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
                 // A scalar result carrying tracked handles still requires the
                 // native creators to establish live fields before publication.
                 memo.written(zalsa).is_some_and(|ids| {
-                    ids.into_iter()
-                        .all(|id| !zalsa.owner_of(id).is_tracked_struct())
+                    ids.into_iter().all(|id| {
+                        !zalsa
+                            .ingredient_at(zalsa.ingredient_index(id))
+                            .is_tracked_struct()
+                    })
                 })
             }))
         .then(|| {
@@ -275,12 +276,15 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
                 return Some(read);
             }
             for held in memo.written(zalsa)? {
-                let index = zalsa.owner_index(held);
+                let index = zalsa.ingredient_index(held);
                 let ingredient = zalsa.ingredient_at(index);
                 if ingredient.is_tracked_struct() {
                     read.push((
-                        crate::key::DatabaseKeyIndex::new(index, held),
-                        pass.fingerprint(database, crate::key::DatabaseKeyIndex::new(index, held))?,
+                        crate::key::DatabaseKeyIndex::new(index, held.erase()),
+                        pass.fingerprint(
+                            database,
+                            crate::key::DatabaseKeyIndex::new(index, held.erase()),
+                        )?,
                     ));
                 }
             }
@@ -322,7 +326,7 @@ impl<C: super::Configuration> KeptMemo for super::memo::Memo<C> {
         self.spilled.is_some()
     }
 
-    fn written(&self, zalsa: &Zalsa<C::DbView>) -> Option<Vec<Id>> {
+    fn written(&self, zalsa: &Zalsa<C::DbView>) -> Option<Vec<Id<crate::table::column::Many>>> {
         match self.value(zalsa) {
             Some(value) => {
                 let rows = crate::rows::RowWriter::new(None);
@@ -360,6 +364,11 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
         self.index.erase()
     }
 
+    fn owner_of_key(&self, zalsa: &Zalsa<C::DbView>, key: Id) -> IngredientIndex {
+        // A key this query recorded of its own: it is of the struct it was made from.
+        crate::ingredient::Ingredient::owner_of_key(self, zalsa, key.of_kind())
+    }
+
     fn recorded_keys(&self) -> Vec<Id> {
         let mut keys = self.deleted_entries.recorded_ids();
         keys.extend(self.layers.created_keys());
@@ -377,11 +386,14 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
         key: Id,
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<'db, ClaimGuard<'db, C::DbView>>> {
-        let slot = self.memo_slot(zalsa, key).ok()?;
-        Some(
-            self.sync_table
-                .try_claim(zalsa, zalsa_local, key, slot.claim_cell(), reentrant),
-        )
+        let (tag, slot) = self.memo_slot_tagged(zalsa, key).ok()?;
+        Some(self.sync_table.try_claim(
+            zalsa,
+            zalsa_local,
+            tag.many(),
+            slot.claim_cell(),
+            reentrant,
+        ))
     }
 
     fn verify(&self, database: &C::DbView, id: Id) {

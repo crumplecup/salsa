@@ -46,12 +46,12 @@ pub fn lift_capacities(lifted: bool) {
 /// new revision.
 pub struct Lru {
     capacity: Option<NonZeroUsize>,
-    set: Mutex<FxLinkedHashSet<Id>>,
+    set: Mutex<FxLinkedHashSet<Id<crate::table::column::Many>>>,
 }
 
 impl Lru {
     #[inline(never)]
-    fn insert(&self, id: Id) {
+    fn insert(&self, id: Id<crate::table::column::Many>) {
         // Track the slot, not the generation: a reused slot's stale `Id` would otherwise
         // stay queued and evict the memo of the slot's new occupant.
         self.set.lock().insert(id.with_generation(0));
@@ -67,13 +67,13 @@ impl EvictionPolicy for Lru {
     }
 
     #[inline(always)]
-    fn record_use(&self, id: Id) {
+    fn record_use(&self, id: Id<crate::table::column::Many>) {
         if self.capacity.is_some() {
             self.insert(id);
         }
     }
 
-    fn for_each_evicted(&mut self, mut cb: impl FnMut(Id)) {
+    fn for_each_evicted(&mut self, mut cb: impl FnMut(Id<crate::table::column::Many>)) {
         let Some(cap) = self.capacity else {
             return;
         };

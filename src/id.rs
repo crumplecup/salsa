@@ -231,6 +231,18 @@ impl Id {
     }
 }
 
+impl<K: crate::table::column::Shape> Id<K> {
+    /// This slot as a slot of one of the table's structs: every shape is one, so nothing is checked.
+    #[inline(always)]
+    pub(crate) fn many(self) -> Id<crate::table::column::Many> {
+        Id {
+            index: self.index,
+            generation: self.generation,
+            kind: PhantomData,
+        }
+    }
+}
+
 impl<K> Id<K> {
     /// The id of the same slot at the generation `of` has: a slot that was reused is restored with the generation that it was saved at.
     #[inline]

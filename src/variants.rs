@@ -718,7 +718,7 @@ pub(crate) fn ids_written(
     serialize: impl FnOnce(
         &mut rmp_serde::Serializer<&mut Vec<u8>>,
     ) -> Result<(), rmp_serde::encode::Error>,
-) -> Option<Vec<crate::Id>> {
+) -> Option<Vec<crate::Id<crate::table::column::Many>>> {
     let before = WRITTEN.with(|written| written.borrow_mut().replace(Vec::new()));
     let mut bytes = Vec::new();
     let said = serialize(&mut rmp_serde::Serializer::new(&mut bytes)).ok();
@@ -726,6 +726,7 @@ pub(crate) fn ids_written(
     said.and(found).map(|mut found| {
         found.sort_unstable_by_key(|id| id.as_bits());
         found.dedup();
-        found
+        // What a value writes of a handle is its id: made by the one storage of the process, which no page is missing from.
+        found.into_iter().map(crate::Id::of_kind).collect()
     })
 }

@@ -134,7 +134,7 @@ where
         // struct after the query that made it ran again and did not make it again. What is gone has changed.
         //
         // A kind of struct that is never deleted has no stale key: for it, the answer is always the slot.
-        let Ok(memo_slot) = this.memo_slot(zalsa, id) else {
+        let Ok((tag, memo_slot)) = this.memo_slot_tagged(zalsa, id) else {
             return VerifyResult::changed();
         };
         loop {
@@ -168,7 +168,7 @@ where
                 bound,
                 zalsa_local,
                 db,
-                this.database_key_index(id),
+                this.function_key(tag),
                 revision,
                 &memo_slot,
             ) {
@@ -181,7 +181,7 @@ where
         bound: Bound<'db, Self, C::DbView>,
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
-        database_key_index: DatabaseKeyIndex,
+        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
         revision: Revision,
         memo_slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<VerifyResult> {
@@ -197,13 +197,13 @@ where
             zalsa: &'db Zalsa<Db>,
             zalsa_local: &'db DbLocal<Db>,
             claim_cell: &'db crate::table::column::ClaimCell,
-            database_key_index: DatabaseKeyIndex,
+            database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
             cycle_recovery_strategy: CycleRecoveryStrategy,
         ) -> Result<ClaimGuard<'db, Db>, Option<VerifyResult>> {
             match sync_table.try_claim(
                 zalsa,
                 zalsa_local,
-                database_key_index.key_index(),
+                database_key_index.slot(),
                 claim_cell,
                 Reentrancy::Deny,
             ) {
@@ -215,7 +215,7 @@ where
                 ClaimResult::Cycle { .. } => Err(Some(maybe_changed_after_cold_cycle(
                     zalsa,
                     zalsa_local,
-                    database_key_index,
+                    database_key_index.erase(),
                     cycle_recovery_strategy,
                 ))),
             }
@@ -285,7 +285,7 @@ where
             db,
             claim_guard,
             memo_slot.get().map(ErasedMemo::of),
-            database_key_index,
+            database_key_index.erase(),
             zalsa,
             revision,
             C::CYCLE_STRATEGY,

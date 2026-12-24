@@ -239,10 +239,6 @@ impl IngredientIndex {
     /// This reserves one bit for an optional tag.
     pub(crate) const MAX_INDEX: u32 = MAX_INGREDIENT_INDEX;
 
-    /// The index that no ingredient has (the last one an index can be, which a database that has so many does not make): what an id
-    /// that names no page is owned by.
-    pub(crate) const ABSENT: Self = Self(MAX_INGREDIENT_INDEX, std::marker::PhantomData);
-
     /// Create an ingredient index from a `u32` that a test knows to be one.
     #[cfg(test)]
     pub(crate) const fn new(v: u32) -> Self {
@@ -404,15 +400,12 @@ impl Decoding<'_> {
         };
         let input = IngredientIndex::admit(input).ok_or_else(invalid_key)?;
         // The key of a memo is of an input that is not the query itself.
-        if input == query
-            || !self
-                .table
-                .initialized_owner(id)
-                .is_some_and(|(owner, columns)| owner == input && columns.has_query(query))
-        {
+        let Some((slot, owner, columns)) = self.table.initialized_owner(id) else {
+            return Err(invalid_key());
+        };
+        if input == query || owner != input || !columns.has_query(query) {
             return Err(invalid_key());
         }
-        let slot = self.table.slot_of(id).ok_or_else(invalid_key)?;
         memo.attach_restored_ownership(self.owner_index, DatabaseKeyIndex::new(query, id));
         let (_, mut guard) = self.table.ingredient_and_guard_mut(slot);
         use crate::table::memo::HasColumn;
@@ -497,19 +490,24 @@ impl<Db: Database> Zalsa<Db> {
         crate::ingredient_at::IngredientAt::new(self, index)
     }
 
-    /// The ingredient that owns the page `id` names: an id that names no page (one that was not made by this storage) has no owner, and
-    /// this is the ingredient with no capability, which answers as one that has nothing to say.
+    #[cfg(feature = "persistence")]
+    /// The index of the ingredient that owns the page of the key of an edge: the ingredient the edge names says, for the kind of key it has (see
+    /// [`Ingredient::owner_of_key`](crate::ingredient::Ingredient::owner_of_key)).
+    #[cfg(feature = "persistence")]
     #[inline]
-    pub(crate) fn owner_of(&self, id: Id) -> crate::ingredient_at::IngredientAt<'_, Db> {
-        self.ingredient_at(self.owner_index(id))
+    pub(crate) fn owner_index_of_key(&self, key: crate::DatabaseKeyIndex) -> IngredientIndex {
+        self.ingredient_at(key.ingredient_index())
+            .owner_of_key(key.key_index())
     }
 
-    /// The index of the ingredient that owns the page `id` names, or the index that no ingredient has.
+    /// The ingredient that owns the page of the key of an edge.
+    #[cfg(feature = "persistence")]
     #[inline]
-    pub(crate) fn owner_index(&self, id: Id) -> IngredientIndex {
-        self.table()
-            .owner_index(id)
-            .unwrap_or(IngredientIndex::ABSENT)
+    pub(crate) fn owner_of_key(
+        &self,
+        key: crate::DatabaseKeyIndex,
+    ) -> crate::ingredient_at::IngredientAt<'_, Db> {
+        self.ingredient_at(self.owner_index_of_key(key))
     }
 
     /// The function ingredient at `index`: the indices of cycle heads and of lock owners are of function ingredients, as they are made from the
@@ -800,13 +798,12 @@ impl<Db: Database> Zalsa<Db> {
         <Db::Jars as Jars<Db>>::admit(index).is_some()
     }
 
-    /// Whether what is read by `key` is a field of a tracked struct, as the struct's slot says. What is read by a key that is no
-    /// slot (a keyed dependency) is of no struct, and the table is not asked about it: its pages are not indexed by such a key.
+    /// Whether what is read by `key` is a field of a tracked struct, as the owner of the page of its key says. What is read by a key that is no
+    /// slot (a keyed dependency) is of no struct: its ingredient is its own owner, and no struct.
     #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn is_field_of_tracked_struct(&self, key: crate::DatabaseKeyIndex) -> bool {
-        self.ingredient_at(key.ingredient_index()).keys_are_slots()
-            && self.owner_of(key.key_index()).is_tracked_struct()
+        self.owner_of_key(key).is_tracked_struct()
     }
 
     /// The ingredients that own pages of the table (inputs, interned and tracked structs) with the columns of the queries that have memos
@@ -824,7 +821,7 @@ impl<Db: Database> Zalsa<Db> {
 
     #[cfg(feature = "persistence")]
     pub(crate) fn memo_key_input(&self, key: DatabaseKeyIndex) -> Option<IngredientIndex> {
-        let (input, columns) = self.table().initialized_owner(key.key_index())?;
+        let (_, input, columns) = self.table().initialized_owner(key.key_index())?;
         columns.has_query(key.ingredient_index()).then_some(input)
     }
 
@@ -1390,10 +1387,10 @@ impl<Db: Database> Zalsa<Db> {
         let mut planned = Vec::new();
         for &key in inputs {
             // A number that names no struct of this storage has no memos.
-            let Some(slot) = self.table().slot_of(key) else {
+            let Some((_, _, columns)) = self.table().initialized_owner(key) else {
                 continue;
             };
-            for &ingredient in self.table().columns_of(slot).queries() {
+            for &ingredient in columns.queries() {
                 if self.ingredient_at(ingredient).is_function() {
                     planned.push(DatabaseKeyIndex::new(ingredient, key));
                 }

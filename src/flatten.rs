@@ -1885,7 +1885,7 @@ pub(crate) fn set_changed_after<Db: Database>(
             #[cfg(feature = "persistence")]
             if is_query
                 && !zalsa
-                    .owner_of(edge.key().key_index())
+                    .owner_of_key(edge.key())
                     .key_is_there(edge.key().key_index())
             {
                 changed = Some(edge);

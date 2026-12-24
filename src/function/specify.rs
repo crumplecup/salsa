@@ -103,7 +103,7 @@ where
         let _claim_guard = match ingredient.sync_table.try_claim(
             zalsa,
             zalsa_local,
-            key.erase(),
+            key.many(),
             slot.claim_cell(),
             Reentrancy::Deny,
         ) {
@@ -183,7 +183,7 @@ where
             memo.tracing_debug(),
             key
         );
-        this.insert_memo(key.erase(), memo, &slot);
+        this.insert_memo(key.many(), memo, &slot);
 
         // Record that the current query *specified* a value for this cell.
         zalsa_local.add_output(database_key_index);

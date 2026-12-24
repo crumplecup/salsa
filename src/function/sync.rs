@@ -213,7 +213,7 @@ impl SyncTable {
         &'me self,
         zalsa: &'me Zalsa<Db>,
         zalsa_local: &'me DbLocal<Db>,
-        key_index: Id,
+        key_index: Id<crate::table::column::Many>,
         cell: &'me ClaimCell,
         reentrant: Reentrancy,
     ) -> ClaimResult<'me, ClaimGuard<'me, Db>> {
@@ -262,7 +262,7 @@ impl SyncTable {
     pub(crate) fn peek_claim<'me, Db: Database>(
         &'me self,
         zalsa: &'me Zalsa<Db>,
-        key_index: Id,
+        key_index: Id<crate::table::column::Many>,
         cell: &'me ClaimCell,
         reentrant: Reentrancy,
     ) -> ClaimResult<'me, ()> {
@@ -297,7 +297,7 @@ impl SyncTable {
     fn try_claim_transferred<'me, Db: Database>(
         &'me self,
         zalsa: &'me Zalsa<Db>,
-        key_index: Id,
+        key_index: Id<crate::table::column::Many>,
         cell: &ClaimCell,
         write: &mut SyncGuard<'me>,
         reentrant: Reentrancy,
@@ -337,7 +337,7 @@ impl SyncTable {
     fn peek_claim_transferred<'me, Db: Database>(
         &'me self,
         zalsa: &'me Zalsa<Db>,
-        key_index: Id,
+        key_index: Id<crate::table::column::Many>,
         cell: &ClaimCell,
         write: &mut SyncGuard<'me>,
         reentrant: Reentrancy,
@@ -370,7 +370,7 @@ impl SyncTable {
     /// is currently blocked on this thread (claiming `key_index` from this thread results in a cycle).
     pub(super) fn mark_as_transfer_target(
         &self,
-        key_index: Id,
+        key_index: Id<crate::table::column::Many>,
         cell: &ClaimCell,
     ) -> Option<SyncOwner> {
         let hash = FxBuildHasher.hash_one(key_index);
@@ -420,7 +420,7 @@ pub enum SyncOwner {
 /// released when this value is dropped.
 #[must_use]
 pub struct ClaimGuard<'me, Db: Database> {
-    key_index: Id,
+    key_index: Id<crate::table::column::Many>,
     zalsa: &'me Zalsa<Db>,
     shard: &'me SyncShard,
     /// The cell of the claim, which this guard is the one holder of the claim in: releasing is writing it, with no key to find it by.

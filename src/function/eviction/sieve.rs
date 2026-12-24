@@ -181,7 +181,7 @@ impl EvictionPolicy for Sieve {
     }
 
     #[inline]
-    fn record_use(&self, id: Id) {
+    fn record_use(&self, id: Id<crate::table::column::Many>) {
         if self.capacity == 0 {
             return;
         }
@@ -196,7 +196,7 @@ impl EvictionPolicy for Sieve {
         self.record_admission(id, page);
     }
 
-    fn for_each_evicted(&mut self, mut evict: impl FnMut(Id)) {
+    fn for_each_evicted(&mut self, mut evict: impl FnMut(Id<crate::table::column::Many>)) {
         let capacity = self.capacity;
         if capacity == 0 {
             return;
@@ -239,7 +239,7 @@ impl HasCapacity for Sieve {
 }
 
 impl Sieve {
-    fn record_admission(&self, id: Id, page: Option<&StatePage>) {
+    fn record_admission(&self, id: Id<crate::table::column::Many>, page: Option<&StatePage>) {
         let (number, offset) = state_page_number_and_offset(id.index());
         let page = page.unwrap_or_else(|| self.state_pages.get_or_alloc(number));
         let mut state = self.state.lock();
@@ -735,23 +735,26 @@ const fn state_page_number_and_offset(slot: u32) -> (StatePageNumber, StatePageO
 /// Reconstructs the physical table-slot id used by memo eviction.
 ///
 /// Memo lookup uses only [`Id::index`]; the generation is irrelevant here.
-const fn slot_id(page_number: StatePageNumber, offset: StatePageOffset) -> Id {
+fn slot_id(
+    page_number: StatePageNumber,
+    offset: StatePageOffset,
+) -> Id<crate::table::column::Many> {
     let id = (page_number.get() << STATE_PAGE_LEN_BITS) | offset.get();
     // Callers recombine a page number and offset originally produced by `state_page_number_and_offset` for an
     // existing id, so the index is in range and the clamp does not act.
-    Id::clamped(id as u32)
+    Id::clamped(id as u32).of_kind()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn id(index: u32) -> Id {
+    fn id(index: u32) -> Id<crate::table::column::Many> {
         assert!(index < Id::MAX_U32);
-        Id::from_bits(u64::from(index) + 1)
+        Id::from_bits(u64::from(index) + 1).of_kind()
     }
 
-    fn drain_evicted(sieve: &mut Sieve) -> Vec<Id> {
+    fn drain_evicted(sieve: &mut Sieve) -> Vec<Id<crate::table::column::Many>> {
         let mut evicted = Vec::new();
         sieve.for_each_evicted(|id| evicted.push(id));
         evicted

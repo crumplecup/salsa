@@ -165,45 +165,6 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
     }
 
-    pub(crate) fn is_dormant(&self, _id: Id) -> bool {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _zalsa: &'o Zalsa<Db>,
-            _id: Id,
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
-            type Out<'a>
-                = bool
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.is_dormant(self._zalsa, self._id.of_kind())
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <bool as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _zalsa: self.zalsa,
-                    _id,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <bool as Absent>::absent(),
-        }
-    }
-
     pub(crate) fn memo(&self, _input: Id) -> Option<crate::function::ErasedMemo<'z, Db>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
@@ -589,6 +550,50 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
     }
 
+    /// The ingredient that owns the page of `key`, a key of this ingredient: what the ingredient says, in terms of the kind of its keys.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn owner_of_key(&self, key: Id) -> IngredientIndex {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, Db: Database> {
+            zalsa: &'o Zalsa<Db>,
+            key: Id,
+            own: IngredientIndex,
+            _o: Marker<'o, Db>,
+        }
+        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+            type Out<'a>
+                = IngredientIndex
+            where
+                Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                ingredient.owner_of_key(self.zalsa, self.key.of_kind())
+            }
+            fn absent<'a>(self) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                self.own
+            }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+                self.jars,
+                slot,
+                Op {
+                    zalsa: self.zalsa,
+                    key,
+                    own: self.index,
+                    _o: ::std::marker::PhantomData,
+                },
+            ),
+            None => self.index,
+        }
+    }
+
+    #[cfg(feature = "persistence")]
     pub(crate) fn existence(&self, _id: Id) -> crate::Existence {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {

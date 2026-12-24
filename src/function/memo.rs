@@ -57,6 +57,12 @@ impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C
     }
 }
 
+/// The slot of a query's memo, with the tag of the struct it is of.
+pub(super) type TaggedSlot<'db, C> = (
+    Id<<C as super::Configuration>::StructShape>,
+    TypedSlot<'db, Memo<C>, <C as super::Configuration>::StructShape>,
+);
+
 impl<C: super::Inputs> IngredientImpl<C> {
     /// Loads the current memo for `key_index`. This does not hold any sort of
     /// lock on the `memo_map` once it returns, so this memo could immediately
@@ -80,9 +86,18 @@ impl<C: super::Inputs> IngredientImpl<C> {
         zalsa: &'db Zalsa<C::DbView>,
         id: Id,
     ) -> Result<TypedSlot<'db, Memo<C>, C::StructShape>, crate::Gone> {
-        // A key from a table is a number, which names a slot of the struct or does not: this is where it is told, once.
+        Ok(self.memo_slot_tagged(zalsa, id)?.1)
+    }
+
+    /// [`Self::memo_slot`], with the tag that `id` was told to be: the slot as a `Many` is what claiming a query is keyed by.
+    #[inline]
+    pub(super) fn memo_slot_tagged<'db>(
+        &'db self,
+        zalsa: &'db Zalsa<C::DbView>,
+        id: Id,
+    ) -> Result<TaggedSlot<'db, C>, crate::Gone> {
         let tag = C::tag_if_of(zalsa, id).ok_or(crate::Gone::Absent)?;
-        self.memo_slot_at(zalsa, tag)
+        Ok((tag, self.memo_slot_at(zalsa, tag)?))
     }
 
     /// As [`Self::memo_slot`], for the tag of a slot.

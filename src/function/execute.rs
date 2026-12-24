@@ -170,7 +170,7 @@ struct Search<'a, 'db, Db: crate::Database> {
     db: &'a Db,
     claim: &'a ClaimGuard<'db, Db>,
     query_name: &'static str,
-    id: Id,
+    id: Id<crate::table::column::Many>,
     persist: bool,
     needs_value: bool,
     old_has_outputs: bool,
@@ -422,8 +422,10 @@ fn search_kept<Db: Database>(
 /// unwinds. Dropping them here could free still-borrowed published memos.
 #[cfg(feature = "persistence")]
 struct VariantSearch<'a, Db: Database, M> {
-    variants: &'a std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<Db, M>>>>,
-    id: Id,
+    variants: &'a std::sync::Mutex<
+        crate::hash::FxHashMap<crate::function::layers::Slot, Vec<crate::variants::Kept<Db, M>>>,
+    >,
+    id: crate::function::layers::Slot,
     entries: Vec<crate::variants::Kept<Db, M>>,
 }
 
@@ -431,9 +433,12 @@ struct VariantSearch<'a, Db: Database, M> {
 impl<'a, Db: Database, M> VariantSearch<'a, Db, M> {
     fn new(
         variants: &'a std::sync::Mutex<
-            crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<Db, M>>>,
+            crate::hash::FxHashMap<
+                crate::function::layers::Slot,
+                Vec<crate::variants::Kept<Db, M>>,
+            >,
         >,
-        id: Id,
+        id: crate::function::layers::Slot,
     ) -> Option<Self> {
         let entries = variants
             .lock()
@@ -471,7 +476,7 @@ where
     pub(super) fn give_back_into_empty_slot<'db>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        id: crate::Id,
+        id: Id<crate::table::column::Many>,
     ) {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         if !this
@@ -482,7 +487,7 @@ where
         {
             return;
         }
-        let Ok(slot) = this.memo_slot(zalsa, id) else {
+        let Ok(slot) = this.memo_slot(zalsa, id.erase()) else {
             return;
         };
         if slot.get().is_some() {
@@ -498,7 +503,7 @@ where
         ) else {
             return;
         };
-        if this.get_memo_from_table_for(zalsa, id).is_none() {
+        if this.get_memo_from_table_for(zalsa, id.erase()).is_none() {
             Self::matching_variant::<true>(bound, db, &claim, None, &slot);
         }
     }
@@ -538,13 +543,13 @@ where
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
-        let id = claim.database_key_index().key_index();
+        let id = claim.database_key_index().slot();
         // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
-        let Some(mut kept) = VariantSearch::new(&this.variants, id) else {
+        let Some(mut kept) = VariantSearch::new(&this.variants, id.erase()) else {
             crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
             return None;
         };
-        this.decode_kept(id, &mut kept.entries);
+        this.decode_kept(id.erase(), &mut kept.entries);
         let views: Vec<Option<KeptView<'_, C::DbView>>> = kept
             .entries
             .iter()
@@ -613,9 +618,9 @@ where
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(saved) = saved {
-                given_back.insert(id, (read, saved));
+                given_back.insert(id.erase(), (read, saved));
             } else {
-                given_back.remove(&id);
+                given_back.remove(&id.erase());
             }
         }
         let current = zalsa.current_revision();
@@ -705,7 +710,7 @@ where
         #[cfg(feature = "persistence")]
         this.delete_of_stale(
             zalsa,
-            database_key_index.key_index(),
+            function_key.slot().erase(),
             &mut completed_query.stale_tracked_structs,
         );
 
@@ -738,9 +743,9 @@ where
             completed_query.revisions,
         );
         #[cfg(feature = "persistence")]
-        let memo = self.insert_memo_at(database_key_index, new_memo, slot);
+        let memo = self.insert_memo_at(function_key, new_memo, slot);
         #[cfg(not(feature = "persistence"))]
-        let memo = self.insert_memo(database_key_index.key_index(), new_memo, slot);
+        let memo = self.insert_memo(function_key.slot(), new_memo, slot);
 
         if claim_guard.complete() {
             None
@@ -763,7 +768,7 @@ where
         let active_query = zalsa_local.push_query(function_key);
         #[cfg(feature = "persistence")]
         self.ingredient()
-            .seed_held(zalsa, function_key.key_index(), &active_query);
+            .seed_held(zalsa, function_key.slot().erase(), &active_query);
         let (new_value, active_query) = IngredientImpl::<C>::execute_query(
             db,
             zalsa,
@@ -793,9 +798,9 @@ where
         let database_key_index = function_key.erase();
         let zalsa = self.zalsa();
 
-        let id = database_key_index.key_index();
+        let id = function_key.slot();
         // The struct the query is of is live while it runs: the slot it holds is the proof that makes the key a tag.
-        let tag = id.of_guard(&slot.guard());
+        let tag = id.erase().of_guard(&slot.guard());
 
         // Our provisional value from the previous iteration, when doing fixpoint iteration.
         // This is different from `opt_old_memo` which might be from a different revision.
@@ -876,7 +881,8 @@ where
                         // for all cycle participants. This ensures that the results don't depend on the query call order, see
                         // https://github.com/salsa-rs/salsa/pull/798#issuecomment-2812855285.
                         if R::IMMEDIATE {
-                            new_value = R::initial(db, id, None, C::id_to_input(zalsa, tag));
+                            new_value =
+                                R::initial(db, id.erase(), None, C::id_to_input(zalsa, tag));
                         }
 
                         let completed_query = complete_cycle_participant(
@@ -903,12 +909,14 @@ where
                 // This is our first time around the loop; a provisional value must have been
                 // inserted into the memo table when the cycle was hit, so let's pull our
                 // initial provisional value from there.
-                let memo = this.get_memo_from_table_for(zalsa, id).unwrap_or_else(|| {
-                    unreachable!(
-                        "{database_key_index:#?} is a cycle head, \
+                let memo = this
+                    .get_memo_from_table_for(zalsa, id.erase())
+                    .unwrap_or_else(|| {
+                        unreachable!(
+                            "{database_key_index:#?} is a cycle head, \
                                         but no provisional memo found"
-                    )
-                });
+                        )
+                    });
 
                 debug_assert!(memo.header.may_be_provisional());
                 memo
@@ -930,12 +938,12 @@ where
             // For Fixpoint, ask the recovery function what value to use and check convergence.
             let value_converged = if R::IMMEDIATE {
                 // Use the fallback value instead of the computed value.
-                new_value = R::initial(db, id, None, C::id_to_input(zalsa, tag));
+                new_value = R::initial(db, id.erase(), None, C::id_to_input(zalsa, tag));
                 true
             } else {
                 let cycle = Cycle {
                     head_ids: cycle_heads.ids(),
-                    id,
+                    id: id.erase(),
                     iteration: cycle_iteration.iteration_as_u32(),
                 };
 
@@ -1407,7 +1415,7 @@ impl Drop for DisableLocalCancellationGuard<'_> {
 /// We could insert a fixpoint initial value here, but it seems unnecessary.
 struct PoisonProvisionalIfPanicking<'a, C: super::Inputs> {
     ingredient: Bound<'a, IngredientImpl<C>, C::DbView>,
-    id: Id,
+    id: Id<crate::table::column::Many>,
     /// The slot of the memo, which the query that panicked was running for: the slot is held, so it can be written to on unwinding.
     slot: TypedSlot<'a, Memo<C>, C::StructShape>,
 }
@@ -1415,7 +1423,7 @@ struct PoisonProvisionalIfPanicking<'a, C: super::Inputs> {
 impl<'a, C: super::Inputs> PoisonProvisionalIfPanicking<'a, C> {
     fn new(
         ingredient: Bound<'a, IngredientImpl<C>, C::DbView>,
-        id: Id,
+        id: Id<crate::table::column::Many>,
         slot: TypedSlot<'a, Memo<C>, C::StructShape>,
     ) -> Self {
         Self {

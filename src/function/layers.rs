@@ -13,11 +13,15 @@ use crate::tracked_struct::Identity;
 use crate::zalsa::Zalsa;
 use crate::{Id, sync::Arc};
 
+/// A key of a query of this table as a number to look up by: it is never opened as a slot here (that is [`memo_slot`](super::IngredientImpl::memo_slot), which tells
+/// whether it names one), so what a saved state gives is kept as it is.
+pub(super) type Slot = Id;
+
 /// The tracked structs held for each key, with the identity each was made with.
-pub(super) type HeldStructs = FxHashMap<Id, Vec<(Identity, Id)>>;
+pub(super) type HeldStructs = FxHashMap<Slot, Vec<(Identity, Id)>>;
 
 /// What a state holds of each key's kept result that was given back: what it read, and its bytes.
-pub(super) type GivenBack<Db> = FxHashMap<Id, (crate::variants::Read<Db>, Arc<[u8]>)>;
+pub(super) type GivenBack<Db> = FxHashMap<Slot, (crate::variants::Read<Db>, Arc<[u8]>)>;
 
 /// What a query's memos keep for memo layers. The flags are looked at by every query that runs or
 /// replaces a memo, and are all there is of it in the ingredient: the rest is behind a pointer, so that
@@ -43,11 +47,11 @@ pub(super) struct Layers<Db: crate::Database> {
 /// The state of [`Layers`] that is behind a flag.
 pub(super) struct Cold<Db: crate::Database> {
     /// While a layer is being recorded: the keys that got a memo for the first time, which the state before the flip does not have.
-    pub(super) recorded_created: Mutex<Vec<Id>>,
+    pub(super) recorded_created: Mutex<Vec<Slot>>,
 
     // The memos a recorded layer keeps are in the log of the queue they are retired into (`delete::ErasedQueue`).
     /// What the memos of the layer being recorded read, said while it was in force: each moves to `variants` when the layer takes it out of its slot.
-    pub(super) pending_variants: Mutex<FxHashMap<Id, crate::variants::Read<Db>>>,
+    pub(super) pending_variants: Mutex<FxHashMap<Slot, crate::variants::Read<Db>>>,
 
     /// The tracked structs each key's memos have made that a flip is why they stopped, or started, making them: kept allocated and given back to the next run
     /// that makes them, so that a struct a context declares is the same struct each time the context is flipped in, in this process or a later one.
@@ -85,7 +89,7 @@ impl<Db: crate::Database> Layers<Db> {
     pub(super) fn hold(
         &self,
         touched: &Touched,
-        id: Id,
+        id: Slot,
         structs: impl IntoIterator<Item = (Identity, Id)>,
     ) {
         let mut structs = structs.into_iter().peekable();
@@ -107,7 +111,7 @@ impl<Db: crate::Database> Layers<Db> {
     }
 
     /// The held structs of `id` that are still there.
-    pub(super) fn held_of_key(&self, zalsa: &Zalsa<Db>, id: Id) -> Vec<(Identity, Id)> {
+    pub(super) fn held_of_key(&self, zalsa: &Zalsa<Db>, id: Slot) -> Vec<(Identity, Id)> {
         let held = self
             .cold
             .held
@@ -116,11 +120,17 @@ impl<Db: crate::Database> Layers<Db> {
         let Some(of_key) = held.get(&id) else {
             return Vec::new();
         };
-        let there = |made: Id| zalsa.owner_of(made).existence(made) == crate::Existence::Exists;
+        // Each was made by the ingredient its identity names, which says what became of it.
+        let there = |identity: &Identity, made: Id| {
+            zalsa
+                .ingredient_at(identity.ingredient_index())
+                .existence(made)
+                == crate::Existence::Exists
+        };
         of_key
             .iter()
             .copied()
-            .filter(|&(_, made)| there(made))
+            .filter(|(identity, made)| there(identity, *made))
             .collect()
     }
 
@@ -130,7 +140,7 @@ impl<Db: crate::Database> Layers<Db> {
     pub(super) fn seed_held_of_key(
         &self,
         zalsa: &Zalsa<Db>,
-        id: Id,
+        id: Slot,
         active_query: &crate::zalsa_local::ActiveQueryGuard<'_, Db>,
     ) {
         let held = self.held_of_key(zalsa, id);
@@ -147,7 +157,7 @@ impl<Db: crate::Database> Layers<Db> {
         &self,
         touched: &Touched,
         zalsa: &Zalsa<Db>,
-        id: Id,
+        id: Slot,
         stale: &mut Vec<(Identity, Id)>,
     ) {
         let dormant = |identity: &Identity, made: Id| {
@@ -179,7 +189,7 @@ impl<Db: crate::Database> Layers<Db> {
     }
 
     /// A memo of `id` that was not there before is made while a layer is recorded.
-    pub(super) fn note_created(&self, id: Id) {
+    pub(super) fn note_created(&self, id: Slot) {
         self.cold
             .recorded_created
             .lock()
@@ -188,7 +198,7 @@ impl<Db: crate::Database> Layers<Db> {
     }
 
     /// What the replaced memo of `id` read, said while it was in force, if it is waited for.
-    pub(super) fn take_pending_read(&self, id: Id) -> Option<crate::variants::Read<Db>> {
+    pub(super) fn take_pending_read(&self, id: Slot) -> Option<crate::variants::Read<Db>> {
         if !self.has_pending_variants.load(Ordering::Acquire) {
             return None;
         }
@@ -205,7 +215,7 @@ impl<Db: crate::Database> Layers<Db> {
     }
 
     /// The keys that got a memo for the first time while a layer is being recorded.
-    pub(super) fn created_keys(&self) -> Vec<Id> {
+    pub(super) fn created_keys(&self) -> Vec<Slot> {
         self.cold
             .recorded_created
             .lock()

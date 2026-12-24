@@ -1166,10 +1166,12 @@ where
     /// does to say which are kept off the path of every read.
     #[cold]
     #[inline(never)]
-    fn say_if_gone<Db: Database>(zalsa: &Zalsa<Db>, id: Id) {
-        let ingredient = zalsa.owner_of(id);
-        let state = ingredient.existence(id);
-        let dormant = ingredient.is_dormant(id);
+    fn say_if_gone<Db: Database>(&self, zalsa: &Zalsa<Db>, id: Id) {
+        let metadata = self.metadata(zalsa.table(), id);
+        let state = metadata
+            .as_ref()
+            .map_or(crate::Existence::Deleted, |metadata| metadata.existence(id));
+        let dormant = metadata.is_some_and(|metadata| metadata.is_dormant(id));
         if state != crate::Existence::Exists || dormant {
             DEAD_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             crate::tracing::diag!(ERROR, target: "salsa::dead_read",
@@ -1282,12 +1284,12 @@ where
         match ReadSlot::<C>::new(self, zalsa, id) {
             Some(slot) => {
                 if slot.is_dormant() {
-                    Self::say_if_gone(zalsa, id);
+                    self.say_if_gone(zalsa, id);
                 }
                 slot
             }
             None => {
-                Self::say_if_gone(zalsa, id);
+                self.say_if_gone(zalsa, id);
                 panic!("tracked struct is deleted, replaced, or write-locked")
             }
         }
@@ -1931,7 +1933,7 @@ mod tests {
         };
         let frame = zalsa_local.push_query(DatabaseKeyIndex::of_function(
             IngredientIndex::of_function_made_with(IngredientIndex::new(1)),
-            Id::from_bits(1),
+            Id::from_bits(1).of_kind(),
         ));
         let old = Id::from_bits(1);
         frame.seed_tracked_struct_ids(&[(Identity::new(hash, Disambiguator(0)), old)]);

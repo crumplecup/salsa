@@ -90,7 +90,7 @@ where
                 // The read is recorded.
                 Some(memo) => {
                     crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
-                    this.eviction.record_use(id.erase());
+                    this.eviction.record_use(id.many());
                     memo
                 }
                 // That the memo is not current is known, and so is its slot: go on from there, and
@@ -98,7 +98,7 @@ where
                 None => {
                     crate::statistics::note_fetch_cold(this.index.erase());
                     let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id);
-                    this.eviction.record_use(id.erase());
+                    this.eviction.record_use(id.many());
                     memo.header.record_read(zalsa_local, key);
                     memo
                 }
@@ -187,7 +187,7 @@ where
         id: Id<C::StructShape>,
         memo: &Memo<C>,
     ) {
-        self.eviction.record_use(id.erase());
+        self.eviction.record_use(id.many());
 
         #[cfg(feature = "persistence")]
         memo.header
@@ -326,7 +326,7 @@ where
         let claim_guard = match this.sync_table.try_claim(
             zalsa,
             zalsa_local,
-            id.erase(),
+            id.many(),
             slot.claim_cell(),
             Reentrancy::Allow,
         ) {
@@ -496,7 +496,7 @@ where
             "cycle initializers cannot directly create tracked structs; call another tracked query instead"
         );
         self.insert_memo(
-            id.erase(),
+            id.many(),
             Memo::new(Some(initial_value), zalsa.current_revision(), revisions),
             slot,
         )

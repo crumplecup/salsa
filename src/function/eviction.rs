@@ -24,13 +24,13 @@ pub trait EvictionPolicy: Send + Sync {
     fn new(capacity: usize) -> Self;
 
     /// Record that an item was accessed.
-    fn record_use(&self, id: Id);
+    fn record_use(&self, id: Id<crate::table::column::Many>);
 
     /// Iterate over items that should be evicted.
     ///
     /// Called once per revision during `reset_for_new_revision`.
     /// The callback `cb` should be invoked for each item to evict.
-    fn for_each_evicted(&mut self, cb: impl FnMut(Id));
+    fn for_each_evicted(&mut self, cb: impl FnMut(Id<crate::table::column::Many>));
 }
 
 /// An eviction policy whose capacity can be changed at runtime.

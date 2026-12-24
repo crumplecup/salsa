@@ -216,23 +216,6 @@ impl Table {
         }
     }
 
-    /// The ingredient that owns the page `id` names, if this table has the page: an id that was not made by this storage (a number read
-    /// back from outside) may name none, and has no owner.
-    #[inline]
-    pub(crate) fn owner_index(&self, id: Id) -> Option<IngredientIndex> {
-        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
-            return None;
-        }
-        self.pages.get(split_id(id).0.0).map(|page| page.ingredient)
-    }
-
-    /// `id` as the id of a slot of one of this table's structs, if this table has the page: the door that an id that was not made by this
-    /// storage (a number read back from outside) goes through to be asked about, with no way to ask it of a page that is not there.
-    #[inline]
-    pub(crate) fn slot_of(&self, id: Id) -> Option<Id<column::Many>> {
-        self.owner_index(id).map(|_| id.of_kind())
-    }
-
     /// Find an initialized slot's ingredient without trusting a serialized ID.
     /// Generation validation remains the ingredient's responsibility.
     #[cfg(feature = "persistence")]
@@ -246,25 +229,36 @@ impl Table {
         (slot.0 < page.allocated.load(Ordering::Acquire) as usize).then_some(page.ingredient)
     }
 
-    /// The owner of the page of `id`, and the columns of the queries of the owner's slots, if `id` is an initialized slot of this table:
-    /// what a saved memo's key is checked against, without trusting the key.
+    /// `id` as a slot of this table, the owner of its page, and the columns of the queries of the owner's slots, if `id` is an initialized slot of
+    /// this table: the one door that a number from outside (a saved memo's key, an id a caller names) goes through, which is checked here and
+    /// never again.
     #[cfg(feature = "persistence")]
     #[inline]
-    pub(crate) fn initialized_owner(&self, id: Id) -> Option<(IngredientIndex, &StructColumns)> {
+    pub(crate) fn initialized_owner(
+        &self,
+        id: Id,
+    ) -> Option<(Id<column::Many>, IngredientIndex, &StructColumns)> {
+        let (slot, page) = self.initialized_page(id)?;
+        Some((slot, page.ingredient, &page.columns))
+    }
+
+    /// [`Self::initialized_owner`] without the columns, which only a state that is saved or restored has.
+    #[cfg(feature = "salsa_unstable")]
+    #[inline]
+    pub(crate) fn initialized_slot(&self, id: Id) -> Option<(Id<column::Many>, IngredientIndex)> {
+        let (slot, page) = self.initialized_page(id)?;
+        Some((slot, page.ingredient))
+    }
+
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
+    #[inline]
+    fn initialized_page(&self, id: Id) -> Option<(Id<column::Many>, &Page)> {
         if id.index() as usize / PAGE_LEN >= MAX_PAGES {
             return None;
         }
         let (page, slot) = split_id(id);
         let page = self.pages.get(page.0)?;
-        (slot.0 < page.allocated.load(Ordering::Acquire) as usize)
-            .then_some((page.ingredient, &page.columns))
-    }
-
-    /// The columns of the queries of the slots of the page of `id`, which a handle of this table has (see [`Self::page_of`]).
-    #[cfg(feature = "persistence")]
-    #[inline]
-    pub(crate) fn columns_of<K: Shape>(&self, id: Id<K>) -> &StructColumns {
-        &self.page_of(id).columns
+        (slot.0 < page.allocated.load(Ordering::Acquire) as usize).then(|| (id.of_kind(), page))
     }
 
     /// The type of the ID struct of the page of `id`, which a handle of this table has (see [`Self::page_of`]).

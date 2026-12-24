@@ -73,14 +73,20 @@ impl<K: crate::zalsa::Kind> DatabaseKeyIndex<K> {
 }
 
 impl DatabaseKeyIndex<crate::zalsa::Function> {
+    /// The slot that the key is of: a function's key is the slot of a struct (the constructor takes no other), so this is a fact of the type.
+    #[inline(always)]
+    pub(crate) fn slot(self) -> Id<crate::table::column::Many> {
+        self.key_index.of_kind()
+    }
+
     /// The key `key_index` of the function ingredient `ingredient_index`: a function's key is made from the function's own index.
     #[inline]
     pub(crate) const fn of_function(
         ingredient_index: IngredientIndex<crate::zalsa::Function>,
-        key_index: Id,
+        key_index: Id<crate::table::column::Many>,
     ) -> Self {
         Self {
-            key_index,
+            key_index: key_index.erase(),
             ingredient_index,
         }
     }

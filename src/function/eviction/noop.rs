@@ -13,8 +13,8 @@ impl EvictionPolicy for NoopEviction {
     }
 
     #[inline(always)]
-    fn record_use(&self, _id: Id) {}
+    fn record_use(&self, _id: Id<crate::table::column::Many>) {}
 
     #[inline(always)]
-    fn for_each_evicted(&mut self, _cb: impl FnMut(Id)) {}
+    fn for_each_evicted(&mut self, _cb: impl FnMut(Id<crate::table::column::Many>)) {}
 }

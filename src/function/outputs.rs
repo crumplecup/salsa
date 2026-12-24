@@ -192,11 +192,13 @@ mod tests {
 
     fn claim(db: &TestDb, source: Source) -> ClaimGuard<'_, TestDb> {
         let function = make::fn_ingredient_(db, db.zalsa()).ingredient();
-        let slot = function.memo_slot(db.zalsa(), source.as_id()).unwrap();
+        let (tag, slot) = function
+            .memo_slot_tagged(db.zalsa(), source.as_id())
+            .unwrap();
         let ClaimResult::Claimed(claim) = function.sync_table.try_claim(
             db.zalsa(),
             db.zalsa_local(),
-            source.as_id(),
+            tag.many(),
             slot.claim_cell(),
             Reentrancy::Deny,
         ) else {

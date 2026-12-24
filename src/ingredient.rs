@@ -167,6 +167,13 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn entry_keys(&self, _zalsa: OwnZalsa<'_, Db>) -> Vec<DatabaseKeyIndex> {
         Vec::new()
     }
+    /// The ingredient that owns the page of `key`, a key of this ingredient: the struct a field or a query is of, or this ingredient for the structs themselves
+    /// (and for what no page holds). A key of a kind that is a slot of a table is made so, so this looks at nothing but the page: nothing is checked.
+    #[doc(hidden)]
+    fn owner_of_key(&self, _zalsa: &Zalsa<Db>, _key: Id<Self::Key>) -> IngredientIndex {
+        self.ingredient_index()
+    }
+
     #[cfg(feature = "persistence")]
     /// Whether the ids this ingredient is read by are slots of the table, as the ids of the fields of a struct are:
     /// not for a keyed dependency, whose keys stand for something outside the database.

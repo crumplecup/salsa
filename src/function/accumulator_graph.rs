@@ -138,7 +138,7 @@ impl AccumulatorGraph {
         key: DatabaseKeyIndex,
         header: &MemoHeader<Db>,
     ) -> bool {
-        let key_ingredient = zalsa.owner_of(key.key_index());
+        let key_ingredient = zalsa.owner_of_key(key);
         key_ingredient.is_persistable()
             && !header.was_cycle_participant()
             && !header
@@ -425,7 +425,7 @@ impl AccumulatorGraph {
             // and output structs survive the snapshot.
             has_native |= !Self::can_save_producer(zalsa, key, header);
             let mut links = Vec::with_capacity(2);
-            let key_ingredient = zalsa.owner_index(key.key_index());
+            let key_ingredient = zalsa.owner_index_of_key(key);
             if zalsa
                 .ingredient_at(key_ingredient)
                 .answers_without_a_revision()
@@ -448,7 +448,7 @@ impl AccumulatorGraph {
             // different execution while those outputs remain in the database.
             inputs
         };
-        let key_ingredient = zalsa.owner_index(key.key_index());
+        let key_ingredient = zalsa.owner_index_of_key(key);
         let argument = zalsa.ingredient_at(key_ingredient);
         // A query whose argument has no codec is validated through its native memo links, not fingerprinted.
         let own_bypass = (!argument.is_persistable() && argument.answers_without_a_revision())
