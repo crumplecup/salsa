@@ -4,6 +4,7 @@ use salsa::{Database, Setter};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Input>
     + salsa::Has<Value<'static>>
     + salsa::Has<TransientValue<'static>>
@@ -38,12 +39,43 @@ struct Value<'db> {
     value: u32,
 }
 
+/// A new input, as the database holds it.
+fn new_input(db: &TestDb, value: u32) -> Input {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Input::new_in(session, value).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+/// What a query that is keyed on an input gives for it.
+macro_rules! ask {
+    ($db:expr, $query:ident, $input:expr) => {{
+        let input = $input;
+        salsa::with_session($db, |session| {
+            $query::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    }};
+}
+
+/// What `payload` gives for the value that `create` made for the input.
+fn payload_of(db: &TestDb, input: Input) -> u32 {
+    salsa::with_session(db, |session| {
+        let value = session
+            .attach::<Value<'static>>(create::in_session(session, session.adopt(input).unwrap()))
+            .unwrap();
+        payload::in_session(session, value)
+    })
+    .unwrap()
+}
+
 #[test]
 fn serialize_stale_interned_query_key() {
     let mut db = TestDb::default();
-    let input = Input::new(&db, 1);
-    let value = create(&db, input);
-    assert_eq!(payload(&db, value.to_db(&db)), 1);
+    let input = new_input(&db, 1);
+    assert_eq!(payload_of(&db, input), 1);
 
     db.synthetic_write(salsa::Durability::LOW);
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
@@ -52,8 +84,8 @@ fn serialize_stale_interned_query_key() {
 #[test]
 fn serialize_through_stale_nonpersistent_key() {
     let mut db = TestDb::default();
-    let input = Input::new(&db, 1);
-    assert_eq!(outer(&db, input), 1);
+    let input = new_input(&db, 1);
+    assert_eq!(ask!(&db, outer, input), 1);
     db.synthetic_write(salsa::Durability::LOW);
 
     // Flattening the dependency on `inner` reads a memo whose key wasn't enumerated:
@@ -67,16 +99,16 @@ fn serialize_through_stale_nonpersistent_key() {
     )
     .unwrap();
 
-    assert_eq!(outer(&restored, input), 1);
+    assert_eq!(ask!(&restored, outer, input), 1);
     input.set_value(&mut restored).to(2);
-    assert_eq!(outer(&restored, input), 2);
+    assert_eq!(ask!(&restored, outer, input), 2);
 }
 
 #[test]
 fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_memos() {
     let mut db = TestDb::default();
-    let input = Input::new(&db, 1);
-    assert_eq!(flattened_value(&db, input), 1);
+    let input = new_input(&db, 1);
+    assert_eq!(ask!(&db, flattened_value, input), 1);
     let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     drop(db);
     let mut db = TestDb::default();
@@ -89,16 +121,16 @@ fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_m
     db.synthetic_write(salsa::Durability::LOW);
     // The flattened set is unordered: its query is verified before its interned
     // key edge. A new revision has made the key's validation idle, not invalid.
-    assert_eq!(flattened_value(&db, input), 1);
+    assert_eq!(ask!(&db, flattened_value, input), 1);
     input.set_value(&mut db).to(2);
-    assert_eq!(flattened_value(&db, input), 2);
+    assert_eq!(ask!(&db, flattened_value, input), 2);
 }
 
 #[test]
 fn restore_into_a_later_revision() {
     let mut source = TestDb::default();
-    let input = Input::new(&source, 1);
-    assert_eq!(payload(&source, create(&source, input).to_db(&source)), 1);
+    let input = new_input(&source, 1);
+    assert_eq!(payload_of(&source, input), 1);
     let serialized =
         serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
 
@@ -112,22 +144,23 @@ fn restore_into_a_later_revision() {
     )
     .unwrap();
 
-    assert_eq!(
-        payload(&restored, create(&restored, input).to_db(&restored)),
-        1
-    );
+    assert_eq!(payload_of(&restored, input), 1);
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn create(db: &impl Needs, input: Input) -> salsa::Detached<Value<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({ Value::new(db, input.value(db)) }).unwrap())
-    })
-    .unwrap()
+fn create<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Value<'static>, TestDb> {
+    let value = Input::value_in(query.slotted(input), query);
+    query.detach(Value::new_in(query, value).key())
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn payload(_db: &impl Needs, _value: Value<'_>) -> u32 {
+fn payload<'db, 'b>(
+    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _value: salsa::Branded<'db, 'b, Value<'db>>,
+) -> u32 {
     1
 }
 
@@ -138,26 +171,43 @@ struct TransientValue<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn outer(db: &impl Needs, input: Input) -> u32 {
-    inner(db, TransientValue::new(db, input.value(db)))
+fn outer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let value = Input::value_in(query.slotted(input), query);
+    *inner::in_query(query, TransientValue::new_in(query, value).key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn inner(db: &impl Needs, value: TransientValue<'_>) -> u32 {
-    value.value(db)
+fn inner<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    value: salsa::Branded<'db, 'b, TransientValue<'db>>,
+) -> u32 {
+    TransientValue::value_in(query.slotted(value), query)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn flattened_value(db: &impl Needs, input: Input) -> u32 {
-    forwarding_value(db, input)
+fn flattened_value<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    *forwarding_value::in_query(query, input)
 }
 
 #[salsa::tracked(returns(copy))]
-fn forwarding_value(db: &impl Needs, input: Input) -> u32 {
-    persisted_value(db, Value::new(db, input.value(db)))
+fn forwarding_value<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let value = Input::value_in(query.slotted(input), query);
+    *persisted_value::in_query(query, Value::new_in(query, value).key())
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn persisted_value<'db>(db: &'db impl Needs, value: Value<'db>) -> u32 {
-    *value.value(db)
+fn persisted_value<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    value: salsa::Branded<'db, 'b, Value<'db>>,
+) -> u32 {
+    *Value::value_in(query.slotted(value), query)
 }

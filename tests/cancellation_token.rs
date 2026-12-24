@@ -57,40 +57,67 @@ struct MyInput {
     field: u32,
 }
 
+/// What a query gives, asked of a database that may be cancelled: the cancellation is the error. The keys are structs of the
+/// database, which the session admits.
+macro_rules! ask_cancellable {
+    ($db:expr, $query:ident $(, $key:expr)*) => {
+        salsa::with_session($db, |session| {
+            $query::in_session(session $(, session.adopt($key).unwrap())*)
+        })
+    };
+}
+
+/// What a query gives, asked of a database. A cancellation unwinds as it does in a query.
+macro_rules! ask {
+    ($db:expr, $query:ident $(, $key:expr)*) => {
+        match ask_cancellable!($db, $query $(, $key)*) {
+            Ok(value) => value,
+            Err(cancelled) => std::panic::resume_unwind(Box::new(cancelled)),
+        }
+    };
+}
+
 #[salsa::tracked(returns(copy))]
-fn a(db: &impl Needs, input: MyInput) -> u32 {
+fn a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
     BARRIER.wait();
     BARRIER2.wait();
-    b(db, input)
+    *b::in_query(query, input)
 }
 #[salsa::tracked(returns(copy))]
-fn b(db: &impl Needs, input: MyInput) -> u32 {
-    input.field(db)
+fn b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    MyInput::field_in(query.slotted(input), query)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
-fn panicking_cycle_query(_db: &impl Needs) -> u32 {
+fn panicking_cycle_query<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     panic!("boom")
 }
 
 #[salsa::tracked(returns(copy))]
-fn uncancelled_query(_db: &impl Needs) -> u32 {
+fn uncancelled_query<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
     1
 }
 
 #[salsa::tracked(returns(copy))]
-fn cancel_after_cycle_panic(db: &impl Needs) -> u32 {
-    assert!(catch_unwind(AssertUnwindSafe(|| panicking_cycle_query(db))).is_err());
-    db.cancellation_token().cancel();
-    uncancelled_query(db)
+fn cancel_after_cycle_panic<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    assert!(catch_unwind(AssertUnwindSafe(|| *panicking_cycle_query::in_query(query))).is_err());
+    query.db().cancellation_token().cancel();
+    *uncancelled_query::in_query(query)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
-fn cancel_before_nested_cycle_panic(db: &impl Needs) -> u32 {
-    db.cancellation_token().cancel();
-    let panic = catch_unwind(AssertUnwindSafe(|| panicking_cycle_query(db))).unwrap_err();
+fn cancel_before_nested_cycle_panic<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().cancellation_token().cancel();
+    let panic =
+        catch_unwind(AssertUnwindSafe(|| *panicking_cycle_query::in_query(query))).unwrap_err();
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"boom"));
-    uncancelled_query(db)
+    *uncancelled_query::in_query(query)
 }
 
 static BARRIER: Barrier = Barrier::new(2);
@@ -100,16 +127,19 @@ static BARRIER2: Barrier = Barrier::new(2);
 fn cancellation_token() {
     let db = EventLoggerDatabase::default();
     let token = db.cancellation_token();
-    let input = MyInput::new(&db, 22);
-    let res = Cancelled::catch(|| {
-        thread::scope(|s| {
-            s.spawn(|| {
-                BARRIER.wait();
-                token.cancel();
-                BARRIER2.wait();
-            });
-            a(&db, input)
-        })
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(MyInput::new_in(session, 22).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    let res = thread::scope(|s| {
+        s.spawn(|| {
+            BARRIER.wait();
+            token.cancel();
+            BARRIER2.wait();
+        });
+        ask_cancellable!(&db, a, input)
     });
     assert!(matches!(res, Err(Cancelled::Local)), "{res:?}");
     drop(res);
@@ -123,7 +153,7 @@ fn cancellation_token() {
         BARRIER.wait();
         BARRIER2.wait();
     });
-    a(&db, input);
+    ask!(&db, a, input);
     db.assert_logs(expect![[r#"
         [
             "WillCheckCancellation",
@@ -180,8 +210,8 @@ fn attach_rejects_a_different_database_at_the_same_address() {
 #[should_panic(expected = "Cannot change database mid-query")]
 fn memo_hit_rejects_a_different_database_at_the_same_address() {
     let outer = Outer::default();
-    uncancelled_query(&outer.inner);
-    salsa::attach(&outer, || uncancelled_query(&outer.inner));
+    ask!(&outer.inner, uncancelled_query);
+    salsa::attach(&outer, || ask!(&outer.inner, uncancelled_query));
 }
 
 #[test]
@@ -190,15 +220,13 @@ fn cancelled_switch_restores_the_outer_query_handle() {
     let inner = outer.clone();
 
     salsa::attach(&outer, || {
-        let result = Cancelled::catch(|| {
-            salsa::attach_allow_change(&inner, || {
-                inner.cancellation_token().cancel();
-                uncancelled_query(&inner)
-            })
+        let result = salsa::attach_allow_change(&inner, || {
+            inner.cancellation_token().cancel();
+            ask_cancellable!(&inner, uncancelled_query)
         });
         assert!(matches!(result, Err(Cancelled::Local)));
         assert!(!inner.cancellation_token().is_cancelled());
-        assert_eq!(uncancelled_query(&outer), 1);
+        assert_eq!(ask!(&outer, uncancelled_query), 1);
     });
 }
 
@@ -227,7 +255,7 @@ fn switching_to_a_database_at_the_same_address() {
 #[test]
 fn cancellation_is_restored_after_cycle_panic() {
     let db = LoggerDatabase::default();
-    let result = Cancelled::catch(|| cancel_after_cycle_panic(&db));
+    let result = ask_cancellable!(&db, cancel_after_cycle_panic);
     assert!(matches!(result, Err(Cancelled::Local)), "{result:?}");
 }
 
@@ -235,8 +263,8 @@ fn cancellation_is_restored_after_cycle_panic() {
 fn nested_cycle_panic_defers_cancellation_until_outer_query_returns() {
     let db = LoggerDatabase::default();
     salsa::attach(&db, || {
-        assert_eq!(cancel_before_nested_cycle_panic(&db), 1);
-        let result = Cancelled::catch(|| uncancelled_query(&db));
+        assert_eq!(ask!(&db, cancel_before_nested_cycle_panic), 1);
+        let result = ask_cancellable!(&db, uncancelled_query);
         assert!(matches!(result, Err(Cancelled::Local)), "{result:?}");
     });
 }

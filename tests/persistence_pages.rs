@@ -30,27 +30,37 @@ impl Database for Db {}
 const PAGE_LEN: usize = 128;
 
 fn populate(db: &Db) -> Vec<Number> {
-    let mut numbers = vec![Number::new(db, 0)];
-    let _ = Name::new(db, 0);
-    for i in 1..=PAGE_LEN {
-        numbers.push(Number::new(db, i));
-    }
-    let _ = Name::new(db, 1);
-    numbers
+    salsa::with_session(db, |session| {
+        let mut numbers = vec![session.detach(Number::new_in(session, 0).key()).to_db(db)];
+        let _ = Name::new_in(session, 0);
+        for i in 1..=PAGE_LEN {
+            numbers.push(session.detach(Number::new_in(session, i).key()).to_db(db));
+        }
+        let _ = Name::new_in(session, 1);
+        numbers
+    })
+    .unwrap()
 }
 
 fn check(db: &Db, numbers: &[Number]) {
-    for (i, number) in numbers.iter().enumerate() {
-        assert_eq!(number.value(db), i);
-    }
+    salsa::with_session(db, |session| {
+        for (i, &number) in numbers.iter().enumerate() {
+            let slot = session.adopt_slot(number).unwrap();
+            assert_eq!(Number::value_in(slot, session), i);
+        }
+    })
+    .unwrap();
 }
 
 /// What is made after a restore is where it would have been without one: the names go on their page, the inputs on theirs.
 fn check_new(db: &Db) {
-    assert_eq!(Name::new(db, 0).n(db), 0);
-    assert_eq!(Name::new(db, 1).n(db), 1);
-    assert_eq!(Name::new(db, 2).n(db), 2);
-    assert_eq!(Number::new(db, 7).value(db), 7);
+    salsa::with_session(db, |session| {
+        for n in 0..3 {
+            assert_eq!(Name::n_in(Name::new_in(session, n), session), n);
+        }
+        assert_eq!(Number::value_in(Number::new_in(session, 7), session), 7);
+    })
+    .unwrap();
 }
 
 #[test]

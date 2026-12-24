@@ -41,49 +41,66 @@ struct Thing {
 }
 
 #[salsa::tracked(returns(clone))]
-fn query_a(db: &impl Needs, thing: Thing) -> String {
-    query_b(db, thing)
+fn query_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    thing: salsa::Branded<'db, 'b, Thing>,
+) -> String {
+    (*query_b::in_query(query, thing)).clone()
 }
 
 #[salsa::tracked(returns(clone))]
-fn query_b(db: &impl Needs, thing: Thing) -> String {
-    query_c(db, thing)
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    thing: salsa::Branded<'db, 'b, Thing>,
+) -> String {
+    (*query_c::in_query(query, thing)).clone()
 }
 
 #[salsa::tracked(returns(clone))]
-fn query_c(db: &impl Needs, thing: Thing) -> String {
-    query_d(db, thing)
+fn query_c<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    thing: salsa::Branded<'db, 'b, Thing>,
+) -> String {
+    (*query_d::in_query(query, thing)).clone()
 }
 
 #[salsa::tracked(returns(clone))]
-fn query_d(db: &impl Needs, thing: Thing) -> String {
-    query_e(db, thing)
+fn query_d<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    thing: salsa::Branded<'db, 'b, Thing>,
+) -> String {
+    (*query_e::in_query(query, thing)).clone()
 }
 
 #[salsa::tracked(returns(clone))]
-fn query_e(db: &impl Needs, thing: Thing) -> String {
-    if thing.detailed(db) {
-        format!(
-            "{:#}",
-            Backtrace::capture(salsa::plumbing::ZalsaDatabase::zalsa(db)).unwrap()
-        )
+fn query_e<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    thing: salsa::Branded<'db, 'b, Thing>,
+) -> String {
+    let zalsa = salsa::plumbing::ZalsaDatabase::zalsa(query.db());
+    if Thing::detailed_in(query.slotted(thing), query) {
+        format!("{:#}", Backtrace::capture(zalsa).unwrap())
     } else {
-        format!(
-            "{}",
-            Backtrace::capture(salsa::plumbing::ZalsaDatabase::zalsa(db)).unwrap()
-        )
+        format!("{}", Backtrace::capture(zalsa).unwrap())
     }
 }
+
 #[salsa::tracked(returns(clone))]
-fn query_f(db: &impl Needs, thing: Thing) -> String {
-    query_cycle(db, thing)
+fn query_f<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    thing: salsa::Branded<'db, 'b, Thing>,
+) -> String {
+    (*query_cycle::in_query(query, thing)).clone()
 }
 
 #[salsa::tracked(returns(clone), cycle_initial=cycle_initial)]
-fn query_cycle(db: &impl Needs, thing: Thing) -> String {
-    let backtrace = query_cycle(db, thing);
+fn query_cycle<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    thing: salsa::Branded<'db, 'b, Thing>,
+) -> String {
+    let backtrace = (*query_cycle::in_query(query, thing)).clone();
     if backtrace.is_empty() {
-        query_e(db, thing)
+        (*query_e::in_query(query, thing)).clone()
     } else {
         backtrace
     }
@@ -98,11 +115,32 @@ fn cycle_initial(
     String::new()
 }
 
+/// A new thing, as the database holds it.
+fn thing(db: &TestDb, detailed: bool) -> Thing {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Thing::new_in(session, detailed).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+/// What a query that is keyed on a thing gives for it.
+macro_rules! ask {
+    ($db:expr, $query:ident, $thing:expr) => {{
+        let thing = $thing;
+        salsa::with_session($db, |session| {
+            $query::in_session(session, session.adopt(thing).unwrap())
+        })
+        .unwrap()
+    }};
+}
+
 #[test]
 fn backtrace_works() {
     let db = TestDb::default();
 
-    let backtrace = query_a(&db, Thing::new(&db, false)).replace("\\", "/");
+    let backtrace = ask!(&db, query_a, thing(&db, false)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(0))
@@ -113,7 +151,7 @@ fn backtrace_works() {
     "#]]
     .assert_eq(&backtrace);
 
-    let backtrace = query_a(&db, Thing::new(&db, true)).replace("\\", "/");
+    let backtrace = ask!(&db, query_a, thing(&db, true)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(1)) -> (R1, Durability::LOW)
@@ -124,7 +162,7 @@ fn backtrace_works() {
     "#]]
     .assert_eq(&backtrace);
 
-    let backtrace = query_f(&db, Thing::new(&db, false)).replace("\\", "/");
+    let backtrace = ask!(&db, query_f, thing(&db, false)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(2))
@@ -134,7 +172,7 @@ fn backtrace_works() {
     "#]]
     .assert_eq(&backtrace);
 
-    let backtrace = query_f(&db, Thing::new(&db, true)).replace("\\", "/");
+    let backtrace = ask!(&db, query_f, thing(&db, true)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(3)) -> (R1, Durability::LOW)
