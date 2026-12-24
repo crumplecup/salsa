@@ -21,6 +21,7 @@ use salsa::{Database, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Node>
     + salsa::Has<Nodes>
     + salsa::Has<reach>
@@ -58,44 +59,103 @@ struct Nodes {
 
 /// What `member` reads through: not saved, so that what `member` is saved as reading is the edges this reaches, as a set.
 #[salsa::tracked(returns(copy))]
-fn reach(db: &impl Needs, nodes: Nodes, own: usize) -> usize {
-    let nodes = nodes.all(db);
+fn reach<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    nodes: salsa::Branded<'db, 'b, Nodes>,
+    own: usize,
+) -> usize {
+    let nodes = Nodes::all_in(query.slotted(nodes), query);
+    let read = |at: usize| Node::value_in(query.slotted(query.adopt(nodes[at]).unwrap()), query);
     // The scatter of the inputs all the memos share, and one that is its own: a write to that changes one memo.
-    nodes[NODES + own].value(db)
+    read(NODES + own)
         + (0..SCATTER)
-            .map(|k| nodes[(own * 7919 + k * k * 31 + k * 977) % NODES].value(db))
+            .map(|k| read((own * 7919 + k * k * 31 + k * 977) % NODES))
             .sum::<usize>()
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn member(db: &impl Needs, nodes: Nodes, own: usize) -> usize {
-    reach(db, nodes, own) + 1
+fn member<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    nodes: salsa::Branded<'db, 'b, Nodes>,
+    own: usize,
+) -> usize {
+    *reach::in_query(query, nodes, own) + 1
 }
 
 /// What `wide` reads through: every input of the group.
 #[salsa::tracked(returns(copy))]
-fn group_sum(db: &impl Needs, nodes: Nodes) -> usize {
+fn group_sum<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    nodes: salsa::Branded<'db, 'b, Nodes>,
+) -> usize {
     // Read in an order that is not the order the inputs were made in, so the numbers a save gives edges as it reaches them are not in the
     // order of their keys, as in a workspace.
-    let all = nodes.all(db);
+    let all = Nodes::all_in(query.slotted(nodes), query);
     (0..GROUP)
-        .map(|at| all[(at * 2_731) % GROUP].value(db))
+        .map(|at| {
+            Node::value_in(
+                query.slotted(query.adopt(all[(at * 2_731) % GROUP]).unwrap()),
+                query,
+            )
+        })
         .sum()
 }
 
 #[salsa::tracked(returns(copy))]
-fn wide_reach(db: &impl Needs, nodes: Nodes, own: usize) -> usize {
-    group_sum(db, nodes) + nodes.all(db)[GROUP + own].value(db)
+fn wide_reach<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    nodes: salsa::Branded<'db, 'b, Nodes>,
+    own: usize,
+) -> usize {
+    let own_node = Nodes::all_in(query.slotted(nodes), query)[GROUP + own];
+    *group_sum::in_query(query, nodes)
+        + Node::value_in(query.slotted(query.adopt(own_node).unwrap()), query)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn wide(db: &impl Needs, nodes: Nodes, own: usize) -> usize {
-    wide_reach(db, nodes, own) + 1
+fn wide<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    nodes: salsa::Branded<'db, 'b, Nodes>,
+    own: usize,
+) -> usize {
+    *wide_reach::in_query(query, nodes, own) + 1
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn plain(db: &impl Needs, nodes: Nodes, own: usize) -> usize {
-    nodes.all(db)[own % NODES].value(db) + own
+fn plain<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    nodes: salsa::Branded<'db, 'b, Nodes>,
+    own: usize,
+) -> usize {
+    let at = Nodes::all_in(query.slotted(nodes), query)[own % NODES];
+    Node::value_in(query.slotted(query.adopt(at).unwrap()), query) + own
+}
+
+/// The set of `count` inputs, as the plain handle that the cases keep.
+fn new_nodes(db: &Db, count: usize) -> Nodes {
+    salsa::with_session(db, |session| {
+        let all: Vec<Node> = (0..count)
+            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(db))
+            .collect();
+        session.detach(Nodes::new_in(session, all).key()).to_db(db)
+    })
+    .unwrap()
+}
+
+/// Asks `ask` for each `own` below `count`, in one session.
+fn each(
+    db: &Db,
+    nodes: Nodes,
+    count: usize,
+    ask: impl for<'db, 'b> Fn(&salsa::Session<'db, 'b, Db>, salsa::Branded<'db, 'b, Nodes>, usize),
+) {
+    salsa::with_session(db, |session| {
+        let nodes = session.adopt(nodes).unwrap();
+        for own in 0..count {
+            ask(session, nodes, own);
+        }
+    })
+    .unwrap();
 }
 
 #[salsa::db(jars(Node, Nodes, reach, member, group_sum, wide_reach, wide, plain))]
@@ -116,11 +176,10 @@ fn directory(case: &str) -> PathBuf {
 /// A database with every `member` made.
 fn built() -> (Db, Nodes) {
     let db = Db::default();
-    let all: Vec<Node> = (0..NODES + MEMOS).map(|n| Node::new(&db, n)).collect();
-    let nodes = Nodes::new(&db, all);
-    for own in 0..MEMOS {
-        member(&db, nodes, own);
-    }
+    let nodes = new_nodes(&db, NODES + MEMOS);
+    each(&db, nodes, MEMOS, |session, nodes, own| {
+        member::in_session(session, nodes, own);
+    });
     (db, nodes)
 }
 
@@ -139,6 +198,14 @@ fn saved(case: &str) -> (Db, Nodes, PathBuf) {
         it.bytes, it.table
     );
     (db, nodes, path)
+}
+
+/// The input at `at` of the set that the database holds.
+fn node_at(db: &Db, at: usize) -> Node {
+    salsa::with_session(db, |session| {
+        Nodes::all_in(Nodes::get_in(session).unwrap(), session)[at]
+    })
+    .unwrap()
 }
 
 fn restored(path: &Path) -> (SavedFile, Db) {
@@ -188,11 +255,10 @@ fn certify_current(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
             let db = Db::default();
-            let all: Vec<Node> = (0..NODES).map(|n| Node::new(&db, n)).collect();
-            let nodes = Nodes::new(&db, all);
-            for own in 0..CURRENT {
-                plain(&db, nodes, own);
-            }
+            let nodes = new_nodes(&db, NODES);
+            each(&db, nodes, CURRENT, |session, nodes, own| {
+                plain::in_session(session, nodes, own);
+            });
             db
         })
         .bench_local_refs(|db| {
@@ -248,11 +314,10 @@ fn save_cold_unpacked(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
             let db = Db::default();
-            let all: Vec<Node> = (0..GROUP + WIDE).map(|n| Node::new(&db, n)).collect();
-            let nodes = Nodes::new(&db, all);
-            for own in 0..WIDE {
-                wide(&db, nodes, own);
-            }
+            let nodes = new_nodes(&db, GROUP + WIDE);
+            each(&db, nodes, WIDE, |session, nodes, own| {
+                wide::in_session(session, nodes, own);
+            });
             (db, directory("save_cold_unpacked").join("db.saved"))
         })
         .bench_local_refs(|(db, path)| {
@@ -273,11 +338,10 @@ fn save_cold(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
             let db = Db::default();
-            let all: Vec<Node> = (0..GROUP + WIDE).map(|n| Node::new(&db, n)).collect();
-            let nodes = Nodes::new(&db, all);
-            for own in 0..WIDE {
-                wide(&db, nodes, own);
-            }
+            let nodes = new_nodes(&db, GROUP + WIDE);
+            each(&db, nodes, WIDE, |session, nodes, own| {
+                wide::in_session(session, nodes, own);
+            });
             (db, directory("save_cold").join("db.saved"))
         })
         .bench_local_refs(|(db, path)| {
@@ -293,17 +357,18 @@ fn wide_edit(bencher: divan::Bencher) {
         .with_inputs(|| {
             let path = directory("wide_edit").join("db.saved");
             let mut db = Db::default();
-            let all: Vec<Node> = (0..GROUP + WIDE).map(|n| Node::new(&db, n)).collect();
-            let nodes = Nodes::new(&db, all);
-            for own in 0..WIDE {
-                wide(&db, nodes, own);
-            }
+            let nodes = new_nodes(&db, GROUP + WIDE);
+            each(&db, nodes, WIDE, |session, nodes, own| {
+                wide::in_session(session, nodes, own);
+            });
             save(&mut db, b"", None, &path).unwrap();
+            // Only one storage of a type is alive: the database that was saved ends before the one that is restored.
+            drop(db);
             let (file, mut db) = restored(&path);
-            Nodes::get(&db).all(&db)[1].set_value(&mut db).to(1);
-            for own in 0..WIDE {
-                wide(&db, nodes, own);
-            }
+            node_at(&db, 1).set_value(&mut db).to(1);
+            each(&db, nodes, WIDE, |session, nodes, own| {
+                wide::in_session(session, nodes, own);
+            });
             (db, file, path)
         })
         .bench_local_refs(|(db, file, path)| {
@@ -318,13 +383,11 @@ fn resave(bencher: divan::Bencher, case: &str, edit: bool) {
             let (_, nodes, path) = saved(case);
             let (file, mut db) = restored(&path);
             if edit {
-                Nodes::get(&db).all(&db)[NODES + 17]
-                    .set_value(&mut db)
-                    .to(5);
+                node_at(&db, NODES + 17).set_value(&mut db).to(5);
             }
-            for own in 0..MEMOS {
-                member(&db, nodes, own);
-            }
+            each(&db, nodes, MEMOS, |session, nodes, own| {
+                member::in_session(session, nodes, own);
+            });
             (db, file, path)
         })
         .bench_local_refs(|(db, file, path)| {
