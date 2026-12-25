@@ -23,3 +23,11 @@ c92533f5	interned_adopt_slot	5	86105
 83e15bda	interned_adopt_then_slotted	5	74555
 83e15bda	interned_adopt_slot	1	14911
 83e15bda	interned_adopt_slot	5	74555
+48d5587d	slot_lookup input_adopt_then_slotted	1	19692
+48d5587d	slot_lookup input_adopt_then_slotted	5	91632
+48d5587d	slot_lookup input_adopt_slot	1	19949
+48d5587d	slot_lookup input_adopt_slot	5	92917
+48d5587d	slot_lookup interned_adopt_then_slotted	1	16618
+48d5587d	slot_lookup interned_adopt_then_slotted	5	76262
+48d5587d	slot_lookup interned_adopt_slot	1	16618
+48d5587d	slot_lookup interned_adopt_slot	5	76262

@@ -3,3 +3,7 @@ label	mode	rounds	instructions
 426e9670	fetch_path	5	196127
 93f07fe1	fetch_path	1	39251
 93f07fe1	fetch_path	5	196127
+48d5587d	fetch_path 	1	39251
+48d5587d	fetch_path 	5	196127
+48d5587d+persistence	fetch_path	1	46421
+48d5587d+persistence	fetch_path	5	231973

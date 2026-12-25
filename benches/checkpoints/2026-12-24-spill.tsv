@@ -1,0 +1,9 @@
+label	case	instructions
+48d5587d	spill_256	729794
+48d5587d	spill_again_256	248546
+48d5587d	read_resident_256	35146
+48d5587d	read_back_256	276908
+48d5587d	spill_2048	5543804
+48d5587d	spill_again_2048	1728648
+48d5587d	read_resident_2048	280650
+48d5587d	read_back_2048	2218473

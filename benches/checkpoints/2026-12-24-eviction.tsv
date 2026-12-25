@@ -1,0 +1,13 @@
+label	case	instructions
+48d5587d	fast_path_no_eviction	140364
+48d5587d	disabled_eviction_no_eviction	140364
+48d5587d	fast_path_and_sweep_no_eviction	140615
+48d5587d	fill_and_evict_no_eviction	512450
+48d5587d	fast_path_lru	220236
+48d5587d	disabled_eviction_lru	143436
+48d5587d	fast_path_and_sweep_lru	220487
+48d5587d	fill_and_evict_lru	634556
+48d5587d	fast_path_sieve	181323
+48d5587d	disabled_eviction_sieve	145483
+48d5587d	fast_path_and_sweep_sieve	181588
+48d5587d	fill_and_evict_sieve	558398

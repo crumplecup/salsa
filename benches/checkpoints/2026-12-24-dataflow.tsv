@@ -1,0 +1,6 @@
+label	case	instructions
+48d5587d	converge_diverge	254057
+48d5587d	converge_diverge_nested	191473
+48d5587d	acyclic_fixpoint_chain	97072
+48d5587d	infer_cycle	85661403
+48d5587d	verify_cycle	52993022

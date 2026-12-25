@@ -15,3 +15,20 @@
 562ffb6d	live_incremental::work 1000 changed 10%	34797247
 562ffb6d	restore_then_edit::work 1000 changed 100%	243084305
 562ffb6d	live_incremental::work 1000 changed 100%	158554443
+48d5587d	scratch::0	37083652
+48d5587d	restore_unchanged::0	81151306
+48d5587d	save_all::0	143623031
+48d5587d	scratch::1000	149147616
+48d5587d	restore_unchanged::1000	81119884
+48d5587d	save_all::1000	143752570
+48d5587d	scratch::20000	2277147652
+48d5587d	restore_unchanged::20000	81119884
+48d5587d	save_all::20000	143752570
+48d5587d	restore_then_edit::work 0 changed 1%	97106498
+48d5587d	live_incremental::work 0 changed 1%	16014174
+48d5587d	restore_then_edit::work 1000 changed 1%	98220036
+48d5587d	live_incremental::work 1000 changed 1%	17134814
+48d5587d	restore_then_edit::work 1000 changed 10%	118597067
+48d5587d	live_incremental::work 1000 changed 10%	34797247
+48d5587d	restore_then_edit::work 1000 changed 100%	243084353
+48d5587d	live_incremental::work 1000 changed 100%	158554422

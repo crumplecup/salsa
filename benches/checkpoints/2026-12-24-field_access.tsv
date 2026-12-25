@@ -1,0 +1,5 @@
+label	case	instructions
+48d5587d	input_field_read_many	366058
+48d5587d	interned_field_read_many	300458
+48d5587d	tracked_field_read_many	392362
+48d5587d	untracked_field_read_many	322232

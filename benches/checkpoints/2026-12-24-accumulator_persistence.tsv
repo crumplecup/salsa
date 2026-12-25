@@ -1,0 +1,9 @@
+label	case	instructions
+48d5587d	save_256	2479972
+48d5587d	collect_live_256	83840
+48d5587d	restore_256	1479029
+48d5587d	collect_after_restore_256	145466
+48d5587d	save_2048	17029194
+48d5587d	collect_live_2048	642256
+48d5587d	restore_2048	11098353
+48d5587d	collect_after_restore_2048	1135301

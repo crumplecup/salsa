@@ -1,0 +1,5 @@
+label	mode	rounds	instructions
+48d5587d	accumulate_path	1	651033
+48d5587d	accumulate_path	5	3907461
+48d5587d+persistence	accumulate_path	1	790369
+48d5587d+persistence	accumulate_path	5	4807789

@@ -1,0 +1,15 @@
+label	case	instructions
+48d5587d	scratch_saved	65253994
+48d5587d	restore_read_saved	152142522
+48d5587d	restore_edit_saved_10	174320589
+48d5587d	restore_edit_saved_100	175780757
+48d5587d	restore_edit_saved_1000	190377655
+48d5587d	scratch_left	65254098
+48d5587d	restore_read_left	69240016
+48d5587d	restore_edit_left_10	96665123
+48d5587d	restore_edit_left_100	99311031
+48d5587d	restore_edit_left_1000	123535131
+48d5587d	scratch_work_0	65253990
+48d5587d	scratch_work_100	87930066
+48d5587d	scratch_work_1000	291142762
+48d5587d	scratch_work_10000	2323270758

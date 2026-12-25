@@ -1,0 +1,7 @@
+label	case	instructions
+48d5587d	cached_same_revision	42326
+48d5587d	cached_same_revision_supertype	48087
+48d5587d	cold_execute	2626964
+48d5587d	deep_verify_memo	1229398
+48d5587d	deep_verify_then_execute	3525417
+48d5587d	validate_high_durability	60502

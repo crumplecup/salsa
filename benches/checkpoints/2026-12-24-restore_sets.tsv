@@ -1,0 +1,11 @@
+label	case	instructions
+48d5587d	restore	484046269
+48d5587d	restore_unpacked	525396432
+48d5587d	resave_unchanged	49408148
+48d5587d	resave_one_edit	224027575
+48d5587d	wide_edit	46428105
+48d5587d	certify_current	25859873
+48d5587d	save_members	3833938943
+48d5587d	save_members_unpacked	4023875792
+48d5587d	save_cold	48625543
+48d5587d	save_cold_unpacked	48596974

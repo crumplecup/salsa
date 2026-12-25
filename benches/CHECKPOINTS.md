@@ -54,6 +54,91 @@ folder, document and scripts (`../rust-analyzer/benches/CHECKPOINTS.md`), for wh
 | `2026-12-14/` | `persistence_gain-*`, `wide_queries-*` and the two `rust-analyzer-*` builds of the first checkpoint below |
 | `2026-12-15/` | `fetch_path-0b199cbe.{default,persistence}` (see `fetch_path.BASELINE.txt`) and `adhoc/`, the before and after binaries of single changes (accumulator, create_many, fetch with an index) |
 
+## 2026-12-24: every bench at `48d5587d` (typed-layout)
+
+All 31 benches, one case to a process (a storage is one to a process), instructions under callgrind at one codegen unit, binaries
+`<bench>-48d5587d` in `checkpoint-bins/2026-12-24/` (`.default` for the path benches built without `persistence`). Counts are in
+`checkpoints/2026-12-24-<bench>.tsv`. Cases are `--toggle-collect` on `timed*` (set-up not counted) unless the bench has its own function
+(`rerun`, `verify_rounds`, `fetch_cached`, `accumulate_rerun`, `adopt_all`, `field_*`/`fetch_*`/`intern_hit`, `run_*`, `read_all`,
+`timed_restored`); `wide_queries` is the whole process. The path benches are two rounds counts (1 and 5): per op is the difference over 4.
+
+**Which features: this is a trap.** The same `fetch_path` binary source counts **39,251** built by default, **46,421** with
+`--features persistence`, and **218,181** with `--all-features` (which turns on `statistics` and `detailed-trace`). `claim_path`
+484,926 / 569,728 / 769,349. Build the path benches (`claim_path`, `verify_edges`, `fetch_path`, `query_body`, `struct_path`,
+`slot_lookup`, `door`) by default, and everything that needs it with `--features persistence`; never `--all-features` for a count.
+
+### Against the last counts of the same bench (same features, same method)
+
+| bench | before | `48d5587d` | change |
+|---|---|---|---:|
+| `fetch_path` 1 / 5 rounds | 39,251 / 196,127 (`426e9670`) | 39,251 / 196,127 | 0.00% |
+| `verify_edges` 1 / 5 | 160,346 / 801,530 (`426e9670`) | 160,859 / 804,095 | +0.32% (the layout residue of `93f07fe1`) |
+| `claim_path` 1 / 5 | 483,902 / 2,752,403 (`426e9670`) | 484,926 / 2,757,854 | +0.21% |
+| `edge_walk` restore (persistence) | 81,457,130 (`426e9670`) | 81,151,136 | -0.38% |
+| `accumulate_path` 1 / 5 (persistence) | 790,369 / 4,807,789 (`9d4908a7`) | 790,369 / 4,807,789 | 0.00% |
+| `persistence_gain`, every case | `562ffb6d` | within 150 instructions of it | 0.00% |
+| `struct_path` `tracked_fetch` / `interned_fetch` / `intern_hit` / `lru_bump` (per op) | 145.2 / 136.2 / 228.2 / 314.0 (`426e9670`) | same | 0.00% |
+| `struct_path` `tracked_field` / `rerun` (per op) | 87.2 / 2,503.6 (`426e9670`) | 88.2 / 2,498.6 | +1.1% / -0.2% |
+
+Nothing the type-safety work did since `426e9670` (typed keys, no fallible doors, typed memo lookups) is slower than a rounding of
+the layout, and `rerun` is 5 instructions better.
+
+### Against the last full checkpoint (`5d8162c3`, 2026-12-17), `persistence_gain`
+
+| case | 5d8162c3 | 48d5587d | change |
+|---|---:|---:|---:|
+| scratch, work 0 | 35,572,573 | 37,083,652 | **+4.25%** |
+| scratch, work 1000 | 147,634,043 | 149,147,616 | +1.03% |
+| scratch, work 20000 | 2,275,636,409 | 2,277,147,652 | +0.07% |
+| restore unchanged | 92,505,791 | 81,151,306 | -12.27% |
+| save | 150,127,113 | 143,623,031 | -4.33% |
+| restore then edit 1%, work 0 | 108,913,043 | 97,106,498 | -10.84% |
+| restore then edit 10%, work 1000 | 133,349,454 | 118,597,067 | -11.06% |
+| restore then edit 100%, work 1000 | 261,684,648 | 243,084,353 | -7.11% |
+| live incremental 1%, work 0 | 16,233,839 | 16,014,174 | -1.35% |
+| live incremental 100%, work 1000 | 162,557,989 | 158,554,422 | -2.46% |
+
+The restore paths are 7-12% cheaper; **a start from nothing is +1.5M instructions (a fixed cost, the same at every `work`), which is
+not looked at** (it is at the scale of 208,000 inserts: +7 each). `rows_restore` read 90,006,102 to 86,509,329 (-3.9%), cached
+8,348,790 to 4,853,730 (-41.9%).
+
+### Found while taking it: `interned_field` is 59 instructions a read, was 34
+
+Same method on the old binaries: `struct_path interned_field` per op is 51 (`24143cba`, 12-22 06:34), 34 from `e-flat` (12-22 10:38) to
+`spilltoken3` (12-22 17:40), and **59.2 at `426e9670` and at `48d5587d`** (+25, +74%). `tracked_field` 118 to 110 (-5%) and
+`tracked_fetch` (one round) 39,974 to 37,207 (-6.9%) over the same span, so it is the interned field read alone. The window is 12-23: the bench was
+rewritten on the session forms (`7c6f2c6c`), so the workload changed with the code, and the plain-handle proofs (`47b71a8a`) are in
+it. Not bisected. **Open; first thing to do with this checkpoint**: build `struct_path` at `7c6f2c6c^` with its own bench file and at
+`7c6f2c6c`, to say whether it is the bench or the code.
+
+### What each family says (per case counts are in the tsv files)
+
+- `wide_queries` (whole process, 64 rows x 64 passes): `cached` 29.6M / 112.0M / 441.6M at 8 / 32 / 128 types (about 3.4M per type),
+  `verified` 3.4M / 7.8M / 25.4M, `executed` 4.8M / 12.6M / 44.0M, `nested` 4.0M / 8.9M / 28.5M, `incremental` 5.4M / 13.8M / 47.2M;
+  the session forms of the reads: `field_reads` 49.7M, `tracked_reads` 25.8M, `interned_reads` 17.2M, `adopt_cells` 29.6M against
+  `attach_cells` 29.1M. These are a new baseline: the bench was converted to one case per process, and its old counts (2026-12-17) are
+  not of this workload.
+- `restore_cheap`: restoring and reading with the leaves saved is 152.1M, with them left out 69.2M, against 65.3M from scratch
+  (`restore_read_left` is within 6% of computing); at 10% of trees edited, saved 174.3M, left out 96.7M. Restoring the leaves costs 82.9M more than leaving
+  them out, and the work of a leaf adds 22.7M at 100 rounds and 225.9M at 1,000 (`scratch_work`), so a leaf is worth saving above about
+  400 rounds of work.
+- `restore_shape`/`restore_chunks`: restoring is 157.5M whatever is read for `wide` (reading 0% to 100% moves it by 0.1%): the restore
+  decodes everything, and `restore_chunks` shows the chunked form decoding 48.6M for 1% read and 182.4M for all.
+- `restore_sets`: restore 484.0M (525.4M from unpacked sets, +8.5%), resave unchanged 49.4M, after one edit 224.0M, `save_members`
+  3.83G (4.02G unpacked, +5.0%): packing the sets is worth 5% of a save and 8% of a restore.
+- `persistence` at 256 / 2,048 cells: save 2.59M / 17.6M, restore 1.46M / 10.7M, first read after restore 196k / 1.56M, verify after
+  edit 622k / 4.26M, verify by closure 1.16M / 8.14M.
+- `eviction`: a cached hit costs 140,364 with no eviction, 220,236 with LRU and 181,323 with SIEVE (a 1,024-entry read: 137 / 215 / 177
+  per hit); disabling it at runtime leaves 143,436 (LRU) and 145,483 (SIEVE). `eviction_walltime` is counted with the timed function
+  only; its `parallel_fast_path` is not counted (threads), and `scratch`, `rows_threads`, `mixed_reads` and `accumulator` (divan, wall
+  time) were not part of this checkpoint.
+- `creation`: `tracked_create_many` 195,005, `input_create_many` 282 per input at 10,240; `intern_same_many` 83,429 against 269,546
+  distinct. `dataflow`: `infer_cycle` 85.7M, `verify_cycle` 53.0M. `query_fetch`: `cold_execute` 2.63M, `deep_verify_memo` 1.23M.
+  These benches were converted this day, so they have no earlier counts of the same workload (the 2026-12-20 counts are of the divan
+  form); this is their baseline.
+- Safety census (`checkpoints/2026-12-24-safety_census.tsv`, `48d5587dc4`, `salsa=src,components`): 56 unsafe blocks, 7 `unsafe fn`, 7
+  `unsafe impl`, 33 explicit panics, 27 asserts, 60 debug asserts, 34 expects, 13 unwraps.
+
 ## 2026-12-16: the rust-analyzer fork's cost benches
 
 The fork's own benches (`crates/hir-ide/src/tests/*_cost.rs`), their script, counts and binaries are in that repository,

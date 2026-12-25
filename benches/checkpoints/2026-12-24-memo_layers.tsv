@@ -1,0 +1,7 @@
+label	case	instructions
+48d5587d	flip_by_running_again_256	17383492
+48d5587d	record_layer_256	9148089
+48d5587d	flip_by_swapping_layer_256	9423853
+48d5587d	flip_by_running_again_2048	144480628
+48d5587d	record_layer_2048	76245579
+48d5587d	flip_by_swapping_layer_2048	78064684
