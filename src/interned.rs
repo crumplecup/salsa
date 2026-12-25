@@ -782,6 +782,23 @@ where
         guard
     }
 
+    /// As [`Self::guard`], for an id of a slot that may have been reused: nothing if the slot now holds another generation, which is what
+    /// a value that is reclaimed (a configuration with fewer than `usize::MAX` revisions) is, to an id that names it from before.
+    #[inline(always)]
+    pub fn try_guard<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        tag: Id<crate::table::column::One<Value<C>>>,
+    ) -> Result<crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>>, crate::Gone>
+    {
+        let (value, guard) = self.pages.at_guarded(tag);
+        if value.lru.id.load() != tag {
+            return Err(crate::Gone::Replaced);
+        }
+        value.assert_validated(zalsa.current_revision());
+        Ok(guard)
+    }
+
     /// As [`Self::guard`], for an id that this storage may not have made: nothing if it is not a slot of this ingredient.
     #[inline(always)]
     pub fn guard_if_of<'z, Db: Database>(

@@ -1,0 +1,79 @@
+#[test]
+fn reclaimed_interned_handle_is_rejected() {
+    use salsa::Setter;
+
+    // The same shard must be revisited for its old entries to be reclaimed.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct SameShard(u32);
+    impl std::hash::Hash for SameShard {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            state.write_u8(0);
+        }
+    }
+
+    #[salsa::input]
+    struct Input {
+        #[returns(copy)]
+        value: u32,
+    }
+
+    #[salsa::interned(revisions = 1)]
+    struct Value<'db> {
+        value: SameShard,
+    }
+
+    trait Needs:
+        salsa::Database
+        + salsa::Identity<Is = GcDb>
+        + salsa::Has<Input>
+        + salsa::Has<Value<'static>>
+        + salsa::Has<intern_value>
+    {
+    }
+
+    #[salsa::tracked(returns(copy))]
+    fn intern_value<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Value<'static>, GcDb> {
+        let value = Input::value_in(query.slotted(input), query);
+        query.detach(Value::new_in(query, SameShard(value)).key())
+    }
+
+    #[salsa::db(jars(Input, Value<'static>, intern_value))]
+    #[derive(Default, Clone)]
+    struct GcDb {
+        storage: salsa::Storage<Self>,
+    }
+    impl salsa::Database for GcDb {}
+    impl Needs for GcDb {}
+
+    let mut db = GcDb::default();
+    let input = salsa::with_session(&db, |session| {
+        session.detach(Input::new_in(session, 0).key()).to_db(&db)
+    })
+    .unwrap();
+    let first = salsa::with_session(&db, |session| {
+        intern_value::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap();
+    let mut reused = false;
+    for value in 1..10 {
+        input.set_value(&mut db).to(value);
+        salsa::with_session(&db, |session| {
+            let current = intern_value::in_session(session, session.adopt(input).unwrap());
+            reused |= first.id().index() == current.id().index();
+            let slot = session.slotted(session.attach(current).unwrap());
+            assert_eq!(Value::value_in(slot, session).0, value);
+        })
+        .unwrap();
+    }
+    assert!(reused, "the first slot was reused");
+    salsa::with_session(&db, |session| {
+        assert!(
+            session.attach::<Value<'_>>(first).is_err(),
+            "the old generation was reclaimed"
+        );
+    })
+    .unwrap();
+}

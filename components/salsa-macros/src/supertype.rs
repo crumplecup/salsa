@@ -150,6 +150,9 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             // A supertype can be gone if one of its variants can.
             type Fate = <zalsa::CanBeGone<{ false #( || <#variant_types_static as zalsa::SalsaStructInDb>::CAN_BE_GONE )* }> as zalsa::FateOf>::Fate;
 
+            // A supertype can be an argument of a query with several if all of its variants can.
+            const REOPENABLE: bool = true #( && <#variant_types_static as zalsa::SalsaStructInDb>::REOPENABLE )*;
+
         }
     };
 

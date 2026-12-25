@@ -377,17 +377,22 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
     /// arguments, which are kept in its key as [`Branded::keyed`] made them. For the code that the macros write: the key is the one
     /// of the query that is running, which is in the interner of this storage.
     ///
-    /// Only a kind that is never reclaimed (an input or an interned struct) is given back so: its slot is live whenever the key that
-    /// names it is, so nothing is looked for. A tracked struct can be gone by the time a key that names it is run again, which a
-    /// query written for the proof does not take as an argument.
+    /// Only a kind that is not a tracked struct is given back so (`SalsaStructInDb::REOPENABLE`, which a tracked struct as an argument
+    /// fails to compile on): a tracked struct can be gone by the time a key that names it is run again, which a query written for
+    /// the proof does not take as an argument. An interned value that is reclaimed is taken, and what a key of it is not checked for
+    /// here is that the value is the generation the key names: the read of its slot asserts that it is validated in this revision.
     #[doc(hidden)]
     #[inline]
     pub fn reopen<S>(&self, key: Keyed<S::Static>) -> Branded<'s, 'b, S>
     where
-        S: Detachable
-            + crate::salsa_struct::InDb<Db>
-            + crate::salsa_struct::SalsaStructInDb<Fate = crate::salsa_struct::Immortal>,
+        S: Detachable + crate::salsa_struct::InDb<Db>,
     {
+        const {
+            assert!(
+                S::REOPENABLE,
+                "a tracked struct is not an argument of a query with several"
+            )
+        };
         let guard = S::guard(self.session.zalsa, key.id);
         Branded {
             id: key.id,

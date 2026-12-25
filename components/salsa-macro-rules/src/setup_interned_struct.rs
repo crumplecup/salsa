@@ -265,7 +265,10 @@ macro_rules! setup_interned_struct {
                 type Shape = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
 
 
-                type Fate = $zalsa::Immortal;
+                // A value that is reclaimed (any count of revisions but `usize::MAX`) leaves its slot to another, so an id of it can be stale.
+                type Fate = <$zalsa::CanBeGone<{ <$Configuration as $zalsa_struct::Configuration>::REVISIONS.get() != ::core::primitive::usize::MAX }> as $zalsa::FateOf>::Fate;
+
+                const REOPENABLE: bool = true;
             }
 
             $zalsa::macro_if! {
@@ -321,7 +324,7 @@ macro_rules! setup_interned_struct {
 
                 #[inline]
                 fn try_guard(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<Self::Shape>) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
-                    ::std::result::Result::Ok($Configuration::ingredient(zalsa).guard(zalsa, tag))
+                    $Configuration::ingredient(zalsa).try_guard(zalsa, tag)
                 }
             }
 

@@ -202,6 +202,11 @@ pub trait SalsaStructInDb: Sized {
 
     /// Whether the slot of a struct of this kind can be deleted or reused, so that an id of it is stale.
     const CAN_BE_GONE: bool = <Self::Fate as Fate>::CAN_BE_GONE;
+
+    /// Whether a query that has several arguments may take a struct of this kind, which it keeps in its key and finds again from the
+    /// key ([`Query::reopen`](crate::Query)): every kind but a tracked struct, which is deleted by the query that made it. An interned
+    /// value that is reclaimed can be gone, and is taken: a key that names a reclaimed value is the key of a query nothing asks again.
+    const REOPENABLE: bool = !<Self::Fate as Fate>::CAN_BE_GONE;
 }
 
 /// Asserts that no two variants of a supertype enum transitively contain the same concrete
