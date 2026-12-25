@@ -1,4 +1,7 @@
-//! Reject an interned value whose dependency was lost when validation displaced its memo.
+//! An interned link whose dependency was lost when validation displaced its memo: its slot was not reused, but the producer no longer
+//! retains it in this revision, so attaching it is refused (`Unretained`) and not let in to be read.
+//! (That the consumer's cached memo has lost the dependency which would have run it again is another matter, which attaching a link
+//! cannot say.)
 
 use salsa::{Database, Setter};
 
@@ -39,28 +42,29 @@ struct Value<'db> {
     value: u32,
 }
 
-// TODO: Fix validation of displaced memos and replace these expected panics with
-// correctness assertions.
 #[test]
-#[should_panic(expected = "was not interned in the latest revision for its durability")]
 fn displaced_memo_cannot_expose_unvalidated_interned_data() {
     let (db, input) = displaced_memo();
     let value = run_consumer(&db, input).unwrap();
     salsa::with_session(&db, |session| {
-        let value = session.slotted(session.attach::<Value<'static>>(value).unwrap());
-        assert_eq!(Value::value_in(value, session), 1);
+        assert_eq!(
+            session.attach::<Value<'static>>(value).err(),
+            Some(salsa::AttachError::Unretained)
+        );
     })
     .unwrap();
 }
 
 #[test]
-#[should_panic(expected = "was not interned in the latest revision for its durability")]
 fn displaced_memo_cannot_expose_unvalidated_interned_memos() {
     let (db, input) = displaced_memo();
     let value = run_consumer(&db, input).unwrap();
-    // Borrowing a memo must check the key's validity even without reading its fields.
+    // Borrowing a memo must have the key's slot retained, and a key that is not is refused where it is let in.
     salsa::with_session(&db, |session| {
-        payload::in_session(session, session.attach::<Value<'static>>(value).unwrap());
+        assert_eq!(
+            session.attach::<Value<'static>>(value).err(),
+            Some(salsa::AttachError::Unretained)
+        );
     })
     .unwrap();
 }

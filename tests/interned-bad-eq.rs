@@ -65,7 +65,6 @@ fn producer<'db, 'b>(
 }
 
 #[test]
-#[should_panic(expected = "was not interned in the latest revision for its durability")]
 fn bad_equality_cannot_expose_unvalidated_interned_data() {
     let mut db = TestDb::default();
     let input = salsa::with_session(&db, |session| {
@@ -102,5 +101,12 @@ fn bad_equality_cannot_expose_unvalidated_interned_data() {
     // Backdating preserves the consumer's cached A without validating A in this revision.
     let cached_a = consumed(&db);
     assert_eq!(cached_a.id(), a_id);
-    value_of(&db, cached_a);
+    // The door refuses it: nothing retained A in this revision.
+    salsa::with_session(&db, |session| {
+        assert_eq!(
+            session.attach::<Value<'static>>(cached_a).err(),
+            Some(salsa::AttachError::Unretained)
+        );
+    })
+    .unwrap();
 }

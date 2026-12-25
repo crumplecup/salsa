@@ -115,6 +115,18 @@ pub trait InDb<Db: Database>: SalsaStructInDb {
         <Self::Fate as Fate>::open::<Self, _>(zalsa, tag)
     }
 
+    /// What the running query depends on when it opens the slot of a link it holds (`Query::attach`): for a kind whose slot can be reused,
+    /// the slot, so that verifying the query retains it again or finds it reused. Nothing for the others, whose slots are read by their
+    /// fields, which are the dependencies already.
+    #[inline(always)]
+    fn retain_for_query(
+        zalsa: &Zalsa<Db>,
+        zalsa_local: &crate::zalsa_local::ZalsaLocal,
+        tag: Id<Self::Shape>,
+    ) {
+        let _ = (zalsa, zalsa_local, tag);
+    }
+
     /// Return the memo table associated with `id`, or why `id` no longer names a struct: a tracked struct is deleted when
     /// the query that made it runs again and does not make it again, and its slot waits to be reused. Everything else that
     /// can be a salsa struct is never deleted while a database is used, and always gives its table.

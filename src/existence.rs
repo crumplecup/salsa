@@ -26,6 +26,9 @@ pub enum Gone {
     Deleted,
     /// The slot was reused for another struct, with the next generation.
     Replaced,
+    /// The slot still holds the struct, but nothing has retained it in this revision, so it may be reused while it is read: a link that
+    /// is to be used is first read through what makes it (the query that interned it), which retains it.
+    Unretained,
     /// The key names no slot of this kind at all: a key that a saved state held, which the state's own pages do not have.
     Absent,
 }
@@ -35,6 +38,8 @@ impl From<Gone> for Existence {
         match gone {
             Gone::Deleted => Existence::Deleted,
             Gone::Replaced => Existence::Replaced,
+            // Not proved to be the struct it was: as a reused slot is.
+            Gone::Unretained => Existence::Replaced,
             Gone::Absent => Existence::Deleted,
         }
     }

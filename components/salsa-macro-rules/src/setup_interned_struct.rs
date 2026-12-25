@@ -338,6 +338,11 @@ macro_rules! setup_interned_struct {
                 }
 
                 #[inline]
+                fn retain_for_query(zalsa: &$zalsa::Zalsa<$Db>, zalsa_local: &$zalsa::ZalsaLocal, tag: $zalsa::Id<Self::Shape>) {
+                    <$StructWithStatic>::ingredient(zalsa).report_open(zalsa, zalsa_local, tag)
+                }
+
+                #[inline]
                 fn try_guard(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<Self::Shape>) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
                     <$StructWithStatic>::ingredient(zalsa).try_guard(zalsa, tag)
                 }

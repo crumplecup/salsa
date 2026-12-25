@@ -37,3 +37,7 @@ carriers+fate	struct_path tracked_fetch	1	37207
 carriers+fate	struct_path tracked_fetch	5	185899
 carriers+fate	struct_path intern_hit	1	58445
 carriers+fate	struct_path intern_hit	5	292109
+loose-door	struct_path interned_fetch	1	36439
+loose-door	struct_path interned_fetch	5	182063
+loose-door	struct_path interned_field	1	15697
+loose-door	struct_path interned_field	5	78353

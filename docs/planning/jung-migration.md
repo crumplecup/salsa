@@ -179,10 +179,17 @@ Jung's `bachata-carriers.md` found two things; both are in bachata now.
   crate can store links without naming the application's database. The macros keep the type parameters through storage, keys, handles,
   persistence and single-key query wiring; a `DbA` link cannot build a `Path<DbB>`. Not done: several-key query interners, and
   checking inputs and tracked structs with type parameters.
-- **An interned kind is not immortal unless `revisions = usize::MAX`.** `attach` of an id whose slot was reused now fails with
-  `AttachError`: the kind's `CAN_BE_GONE` follows its configuration, and its open compares the slot's generation. Jung must treat
-  `attach` of a stored `Detached` interned link as fallible (it was, in type, and now it is in fact). A multi-argument query still
-  reopens an interned argument from its key without that comparison (`SalsaStructInDb::REOPENABLE`), so a key that names a reclaimed
-  value is still caught only by the validated-in-this-revision assertion.
-- **Cost:** the comparison is +3 to +6 instructions per attached interned read (`struct_path` `interned_field` 59.2 to 62.2,
+- **An interned kind is not immortal unless `revisions = usize::MAX`.** A link (`Detached`) to a reclaimable interned value is one of
+  three things when it is attached, and `attach` says which without panicking and without waiting for a lock:
+  `Ok` if the slot is retained in this revision (it was interned or verified in it); `Err(Replaced)` if the slot was reused for
+  another value; `Err(Unretained)` if it still holds the value but nothing has retained it in this revision, so it could be reused
+  while read. A link is retained by reading what made it: the query that interned the value (verifying its memo retains the slot, or
+  finds it reused and runs the query again). So jung must not keep a link across revisions and attach it blind: read through the query
+  that produced it, or handle `Unretained`.
+- **`Query::attach` records a dependency on the slot** (as interning does), so what a query makes from an attached link is verified by
+  retaining the slot again and is made again if the slot was reused. Before, a memo made from an attached link kept answering about a
+  value that was gone (`tests/interned_query_attach.rs`, which fails without it).
+- **Still open:** a multi-argument query reopens an interned argument from its key without a check, and a link stored in the field of
+  another interned struct is not retained by that struct being; both need the retaining to follow the edge (see `tokens.md`).
+- **Cost:** the check is +2 to +6 instructions per attached interned read (`struct_path` `interned_field` 59.2 to 61.2,
   `interned_fetch` 136.2 to 142.2); nothing else moved.

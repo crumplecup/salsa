@@ -373,6 +373,20 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
         }
     }
 
+    /// The door for what was detached, in the running query: as [`Session::attach`], and the query depends on the slot of a kind that can be
+    /// reused, so that what it makes of it is verified by retaining the slot again, and made again if the slot was reused.
+    #[inline]
+    pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
+        &self,
+        detached: Detached<S::Static, <Db as crate::Identity>::Is>,
+    ) -> Result<Branded<'s, 'b, S>, AttachError> {
+        let attached = attach_to(self.session.zalsa, detached)?;
+        if S::CAN_BE_GONE {
+            S::retain_for_query(self.session.zalsa, self.session.zalsa_local, attached.id);
+        }
+        Ok(attached)
+    }
+
     /// The struct that a key of the running query names, `Branded` with the query again: for the body of a query that has several
     /// arguments, which are kept in its key as [`Branded::keyed`] made them. For the code that the macros write: the key is the one
     /// of the query that is running, which is in the interner of this storage.
@@ -678,6 +692,9 @@ pub enum AttachError {
     Deleted,
     /// The slot of the struct was reused for another struct.
     Replaced,
+    /// The slot still holds the struct, but nothing has retained it in this revision, so it could be reused while it is read. Reading
+    /// what made the link (the query that interned the value) retains it, and the link is let in after that.
+    Unretained,
 }
 
 impl std::fmt::Display for AttachError {
@@ -685,6 +702,9 @@ impl std::fmt::Display for AttachError {
         f.write_str(match self {
             Self::Deleted => "a detached handle names a struct that was deleted",
             Self::Replaced => "a detached handle names a slot that was reused for another struct",
+            Self::Unretained => {
+                "a detached handle names a struct that nothing has retained in this revision"
+            }
         })
     }
 }
@@ -696,6 +716,7 @@ impl From<crate::Gone> for AttachError {
         match gone {
             crate::Gone::Deleted => Self::Deleted,
             crate::Gone::Replaced => Self::Replaced,
+            crate::Gone::Unretained => Self::Unretained,
             crate::Gone::Absent => Self::Deleted,
         }
     }

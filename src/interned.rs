@@ -782,8 +782,13 @@ where
         guard
     }
 
-    /// As [`Self::guard`], for an id of a slot that may have been reused: nothing if the slot now holds another generation, which is what
-    /// a value that is reclaimed (a configuration with fewer than `usize::MAX` revisions) is, to an id that names it from before.
+    /// The guard of the slot `tag` names, for a link that is not a value that a verified memo gave: the door of a kind whose slots are
+    /// reused. It does not wait for a lock (a writer may hold the shard while it cleans a slot up), so it lets in only a slot that is
+    /// already retained for this revision, which is what keeps it from being reused until the next.
+    ///
+    /// What is not let in is told apart without reading anything of the slot: one that holds another generation was
+    /// [`Replaced`](crate::Gone::Replaced), and one that holds this generation but is not retained is
+    /// [`Unretained`](crate::Gone::Unretained), for which reading what made the link is what retains it.
     #[inline(always)]
     pub fn try_guard<'z, Db: Database>(
         &'z self,
@@ -792,11 +797,34 @@ where
     ) -> Result<crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>>, crate::Gone>
     {
         let (value, guard) = self.pages.at_guarded(tag);
-        if C::REVISIONS != IMMORTAL && !value.lru.id.is(tag) {
-            return Err(crate::Gone::Replaced);
+        // Retained first, and the generation after: a retained slot cannot be reused, so the generation read is the one that stays.
+        if value.is_retained(zalsa.current_revision()) && value.lru.id.is(tag) {
+            return Ok(guard);
         }
-        value.assert_validated(zalsa.current_revision());
-        Ok(guard)
+        Err(if value.lru.id.is(tag) {
+            crate::Gone::Unretained
+        } else {
+            crate::Gone::Replaced
+        })
+    }
+
+    /// What a running query depends on when it opens the slot of a link that it holds: the slot, as interning the value in it would, so
+    /// that verifying the query retains the slot again (or finds it reused, and runs the query again). Without it, a result that was
+    /// made from the slot of a link would be verified with nothing to say whether the slot is still the value it was made from.
+    #[inline]
+    pub fn report_open<Db: Database>(
+        &self,
+        zalsa: &Zalsa<Db>,
+        zalsa_local: &ZalsaLocal,
+        tag: Id<crate::table::column::One<Value<C>>>,
+    ) {
+        let value = self.pages.at(tag);
+        report_tracked_read_if_reusable::<C>(
+            zalsa_local,
+            self.database_key_index(tag.erase()),
+            zalsa.current_revision(),
+            value.durability.load(),
+        );
     }
 
     /// As [`Self::guard`], for an id that this storage may not have made: nothing if it is not a slot of this ingredient.
@@ -1566,6 +1594,15 @@ impl<C> Value<C>
 where
     C: Configuration,
 {
+    /// Whether this slot cannot be reused until the next revision: it was interned in this one, or its durability keeps it from being
+    /// reused at all. Read before the generation, so that the generation read is the one that stays.
+    #[inline(always)]
+    fn is_retained(&self, current_revision: Revision) -> bool {
+        C::REVISIONS == IMMORTAL
+            || self.lru.last_interned_at.load() >= current_revision
+            || !is_reusable::<C>(self.durability.load())
+    }
+
     /// Assert that this slot cannot be reused while its fields or memos are borrowed.
     #[inline]
     fn assert_validated(&self, current_revision: Revision) {

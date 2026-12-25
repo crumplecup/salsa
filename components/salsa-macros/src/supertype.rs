@@ -201,6 +201,16 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             }
 
             #[inline]
+            fn retain_for_query(zalsa: &zalsa::Zalsa<__SalsaDb>, zalsa_local: &zalsa::ZalsaLocal, tag: zalsa::Id<Self::Shape>) {
+                #(
+                    if let ::core::option::Option::Some(tag) = zalsa.tag_if_a::<#init_types>(tag.erase()) {
+                        return <#init_types as zalsa::InDb<__SalsaDb>>::retain_for_query(zalsa, zalsa_local, tag);
+                    }
+                )*
+                <#last_type as zalsa::InDb<__SalsaDb>>::retain_for_query(zalsa, zalsa_local, zalsa.tag_of_the_rest::<#last_type>(tag))
+            }
+
+            #[inline]
             fn try_guard(zalsa: &zalsa::Zalsa<__SalsaDb>, tag: zalsa::Id<Self::Shape>) -> ::core::result::Result<zalsa::SlotGuard<'_, Self::Shape>, zalsa::Gone> {
                 #(
                     if let ::core::option::Option::Some(tag) = zalsa.tag_if_a::<#init_types>(tag.erase()) {
