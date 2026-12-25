@@ -1,0 +1,175 @@
+# Tokens: what is left, and what closes it
+
+Fresh plan, 2026-12-24, at `2e7e7c2f` on `typed-layout`. It replaces `bachata.md` as the place to plan from; `bachata.md` stays as the log of
+how the layers were built. `TYPE_SAFETY_FOLLOWUPS.md` keeps the finished-item ledger.
+
+## The method
+
+Every item below is closed the same way, and an item that cannot be written this way is not an item:
+
+1. **Name the guarantee** the code relies on, in a sentence a reviewer can check ("this slot is locked for writing by me").
+2. **Make it a ZST** (or a one-word type whose only job is the guarantee), with a private field so nothing outside its module builds one.
+3. **Control the mint.** The one function that may create it is the place where the guarantee is established (a lock taken, a page
+   found, a claim won, a scope entered). Give it the narrowest signature that can establish the guarantee.
+4. **Carry it as a sidecar** on the data it is about (`Id<K>`, `SlotGuard<Sh>`, `Branded<'s,'b,S>`, `Resolved`, `Locked<'g,..>`), so the
+   function that needs the guarantee asks for the type and the check at the use site is not written.
+5. **Judge it by where the check went**, not by lines: a check moves from every use to the one mint, never from compile time to run
+   time. A new bounds check, `Option` or `expect` introduced to make a token type-check means the token is wrong.
+
+Cost rule: neutral or better on instructions (callgrind, one codegen unit, old and new binaries side by side, per
+`benches/CHECKPOINTS.md`). Safe over fast when a safe form exists and measures within noise.
+
+## The census (`benches/safety_census.py src`, test code excluded)
+
+| | count | what it is |
+|---|---|---|
+| `unsafe` blocks | 56 | |
+| `unsafe fn` / `unsafe impl` | 7 / 1 (+6 `Send`/`Sync`) | |
+| panics that stay in release | 101 | assert 27, expect 34, explicit 30, unwrap 10 |
+| `debug_assert*` | 60 | not release behaviour |
+
+Where the unsafe is (files with five or more): `zalsa_local.rs` 21, `interned.rs` 8, `table/column.rs` 7, `sieve.rs` 6,
+`tracked_struct/protected.rs` 6, `runtime/dependency_graph.rs` 5. Everything else is four or fewer.
+
+Reading all 70, they are four kinds, and only the first two are work:
+
+- **A token's cash-in point that is not yet a token.** The guarantee is real, but a runtime protocol carries it (a pointer kept alive "by
+  the caller", a CAS that cannot fail). Items 1 to 6 below.
+- **Dead or superseded doors.** Items 1 and 2.
+- **A token already cashed in at the one leaf that must, and the leaf is safe to call:** `interned.rs` `fields()` behind `Resolved`/`Locked`,
+  `protected.rs` contents behind the read-locked stamp and `Claim`, `column.rs` entry deref behind `SlotGuard<Sh>`, `ShardIndex` for the shard
+  array. The `unsafe` is the dereference the proof licenses. No work; Miri at the end covers them.
+- **Not expressible as a token in safe Rust:** a hand-rolled thin allocation (`zalsa_local.rs`), `libc::clock_gettime`, lifetime
+  laundering for a scope (`attach.rs`, `scratch.rs`, `frozen.rs`). The work there is containment (one small module, one audited surface,
+  Miri), not removal.
+
+## Candidates, in the order to do them
+
+Each has: the guarantee, the ZST and who mints it, what disappears, the expected cost, and how it is verified. "Read" is what I read to
+write the entry; "Confirm" is what must be read before the first edit.
+
+### 1. Delete the doors nothing in salsa or Cordial uses
+
+- `Id::from_index` (`unsafe fn`, `debug_assert`) and `Id::from_bits_unchecked` (`unsafe fn`): no caller in `src`, `components`, `tests`,
+  `examples`, `benches`, nor in Cordial. **The RA fork uses `Id::from_index` once** (`span/src/hygiene.rs:94`, `SyntaxContext::id`) and
+  `Id::from_bits` four times (`base-db/src/lib.rs`, `input.rs`). So `from_bits_unchecked` goes now, and `from_index` goes with the RA
+  step in `jung-migration.md` (stage 3), which replaces it with a handle.
+- `Accumulator`'s `IngredientImpl::push(zalsa_local, value)`: a public method that panics "outside of an active tracked function". The
+  macro uses `push_in(query, value)`, which is the token form. Nothing calls `push`. Delete it; `accumulate` keeps its `Result` for the
+  token path.
+- Result: now -1 `unsafe fn`, -1 `unsafe` block (`from_bits_unchecked`) and -1 explicit panic (`push`); with the RA step, -1 `unsafe fn`, -1 block more. Cost: none (dead code). Verified by: the build, `--all-features` and the
+  non-default feature sets.
+- Read: grep over salsa, Cordial and the RA fork.
+
+### 2. The claim is the proof: `publish` and `give_up` store, they do not compare-and-swap
+
+- `tracked_struct/protected.rs:174-188`. `Claim::publish` and `give_up` do `stamp.compare_exchange(None, ..).expect("the claim holds
+  the slot's lock")`. The guarantee is that this thread holds the write claim. The `Claim` already is the token for it (it is made only by
+  `Protected::claim`, which wins the CAS that put the stamp at `None`, or by `claim_deleted`, which takes a `ReuseRight`). So the CAS re-checks the proof the type carries, and the `expect` is a panic
+  that the type says cannot happen.
+- Change: `OptionalAtomicRevision::store(Option<Revision>, Release)` and `publish`/`give_up` call it. `Release` is what the CAS's
+  `AcqRel` was giving the next reader.
+- Result: -2 `expect`. Cost: a store instead of a `lock cmpxchg` on every tracked-struct write; expect better.
+- Verify: the `tracked_struct*` tests and `--lib`; `creation` bench (`tracked_create_many`, `tracked_reuse_*`) old and new.
+- Confirm: that nothing else can change the stamp while a `Claim` is alive (`lock_for` and `claim` only CAS from `Some(..)`, so a stamp at `None` is written
+  only by the `Claim` that holds it). Shuttle is not needed if so.
+
+### 3. `Revision::load` has no `unsafe`
+
+- `revision.rs:135`: `NonZeroUsize::new_unchecked` on an atomic that "only ever holds a non-zero". The guarantee is the encoding.
+  Make it the type: the atomic stores `generation - 1` and `load` is `NonZeroUsize::MIN.saturating_add(x)`, which cannot be zero and
+  compiles to an add. (The std has no atomic non-zero.)
+- Result: -1 `unsafe` block. Cost: one add on a load; measure on `fetch_path`/`verify_edges`. If it is more than noise, keep the
+  `unsafe` and note why; the rule is safe-over-fast only when it measures within noise.
+- Read: `revision.rs`, `OptionalAtomicRevision` (which already uses 0 as `None`).
+
+### 4. The condvar an edge waits on lives as long as the edge: no `transmute`
+
+- `runtime/dependency_graph.rs`: `Edge::new` is `unsafe` and transmutes `Pin<&EdgeCondvar>` to `'static`, "the caller keeps it alive until
+  the edge is dropped". Guarantee: the condvar outlives the edge. Make that a type: each blocked wait holds an `Arc<EdgeCondvar>` and
+  the edge holds a clone, or the per-thread condvar is made once with its thread number and shared.
+- Result: -1 `unsafe fn`, -3 blocks (5 sites). Cost: only on a blocked query (contended path), one reference count.
+- Confirm: how `EdgeCondvar` is made today (per wait or per thread) and that `Pin` is needed for anything but the transmute. Shuttle
+  tests exist for this graph; run them (`just shuttle`) only if the user asks, per the standing rule.
+
+### 5. The first SIEVE state page is installed by a once-cell
+
+- `function/eviction/sieve.rs:482-535`: `StatePageCell` is an `AtomicPtr` with a hand-written install (`Box::into_raw`, CAS, `Box::from_raw`
+  on loss, `Drop`). `table/owned.rs` already does the same job with `OnceLock`. 6 sites.
+- The obstacle is `MaybeZeroable`: the directory is allocated zeroed, and a null `AtomicPtr` is a valid zero; a `OnceLock` is not
+  zeroable. Confirm whether the zeroed allocation is load-bearing (a large directory touched sparsely) or only a convenience.
+  If it is load-bearing, leave it: the cell is already the proof, and the unsafe is the dereference it licenses.
+
+### 6. Cycle heads are known to exist
+
+- `function/execute.rs` (913 `unreachable!`, 925, 1537, 1553), `function/maybe_changed_after.rs:924`, `provisional_status(..).expect("cycle
+  head memo ...")`. Guarantee: a key in the running query's `cycle_heads` is a head on this thread's stack, so its provisional memo
+  exists. Today each use looks the memo up again and asserts it.
+- Token: `CycleHead<'q>`, minted only by iterating the running query's head set (the set is the proof the head is on the stack), and
+  carrying the `&Memo` or the key's tag, so `provisional_status` takes it and returns non-`Option`. It also saves the second table
+  lookup.
+- Confirm (large): read `cycle.rs` and the head-set construction to find whether a head can be removed between the mint and the use
+  (a head that completes in another iteration). If it can, the token needs the iteration in it. This is the item most likely to need a
+  design before code.
+
+### 7. Storage identity, the brand (the large one)
+
+- Sites: `table.rs:451` ("it was not made by this storage"), `lookup_ingredient`/`lookup_function` on a bare `IngredientIndex`,
+  `Zalsa::ingredient_index` "uninitialized", `Id::from_bits` as a number door, `Id::of_restored`'s "the saved state's word", and the
+  page/type/slot checks `adopt` pays. 23 identity panics in the last classification.
+- Today the guarantee is a process fact: one storage per process (`claim_the_process`). That is what made `Id<K>` enough. It is a
+  true fact and an untyped one: nothing stops a future second storage, and a number from a state is accepted on trust.
+- The designed answer, proven in `prototypes/brand`: a session-scoped brand (an invariant lifetime `'b`) on what a session hands out,
+  so a key of another session or storage does not type-check. Port not started.
+- Why it is last: it touches every signature that now says `Id`, and the hot path payoff (page/type/slot checks gone from `adopt`) needs
+  the instruction table to prove. It is also what lets jung delete its own `Files`/`Id::from_bits` restore plumbing.
+
+### 8. Liveness: `CAN_BE_GONE` as a type
+
+- `tracked_struct.rs:1293` (`read_slot`: "tracked struct is deleted, replaced, or write-locked"), `:1362`, `:1829`
+  (`write_lock_taken`); `TYPE_SAFETY_FOLLOWUPS.md` items 5 and the two `Table::memos` bullets. The shape says whether a struct can be
+  gone; make the infallible guard exist only for kinds that cannot, so a gone-able key cannot reach the panicking path.
+- Confirm: which callers of `memo_slot_tagged`/`read_slot` hold a key that can be gone (the verify path does, and already uses `Gone`).
+
+### 9. Contain, not remove: the thin allocation (`zalsa_local.rs`, 21 sites)
+
+- `allocate_derived_with_header`, `ThinSlice`-like `slice`/`from_raw_parts`, `Drop`, the `Send`/`Sync` for `OriginAndExtra`. One type
+  (a header and a slice behind one pointer, so the edge list costs a word) with 21 sites spread through a 2,600-line file.
+- Change: move it to its own module with a small safe API (`with_header`, `push`, `as_slice`, drop), no `pub(super)` unsafe, Miri tests
+  for the drop-on-panic and zero-length paths. The count of sites does not fall much; the surface that has to be audited does.
+  No token removes it: the layout is the point.
+
+## What stays, and why
+
+- **Resource limits** (`u32::try_from(..).expect("fewer than 2^32 ..")` in `flatten`, `rows`, `save`, `sieve`, `zalsa_local`; page table
+  "no room"; `nonce` exhausted; thread-number overflow): the check is the limit. Make them typed errors where a caller can act on them
+  (`save`), not tokens.
+- **Poison** (`sync.rs` three `unwrap`s): a poisoned lock is a panic elsewhere; policy, not typing.
+- **The standard library's proof**: `Arc::get_mut(..).unwrap()` after the clones are drained (`storage.rs`); `RetireOnDrop`'s
+  `Option::take` in `Drop` (Rust cannot move out of a `Drop` type without `unsafe`/`ManuallyDrop`).
+- **A scoped lifetime**: `attach.rs`, `scratch.rs`, `frozen.rs`. The scope is the proof; the `unsafe` is the laundering the scope licenses.
+  Revisit only if a closure-passing form measures the same.
+- **FFI**: `clock_gettime(CLOCK_THREAD_CPUTIME_ID)`.
+- **User misuse that a type cannot see**: singleton made twice, `specify` twice in a query, `NEVER_CHANGE` written, too many cycle
+  iterations. These are errors with messages, which is what they should be.
+- **serde's shape**: `blob.rs` thread-local for the reading context; a `Deserialize` impl has no place to take a token.
+- **`debug_assert*`** (60): not release behaviour, and they document protocols for the tests.
+
+## The protocol for each item
+
+1. Write the test that exercises the guarantee from outside (for the ones where a bad state was reachable) or find the existing one; run
+   it before the change.
+2. Make the change; targeted tests only (`--test NAME`, `--lib`) between edits.
+3. Gates, alone and in this order: `cargo fmt --check`; clippy (`--all-targets --all-features`, and `--no-default-features --features
+   macros --lib --tests --examples`); the default-feature `cargo check`. Fix every warning.
+4. Census before and after (`benches/safety_census.py src`), quoted in the commit message.
+5. A micro-bench of the path the item touches, old binary and new binary, one codegen unit, counts in
+   `benches/checkpoints/<date>-<bench>.tsv`, binaries kept in `checkpoint-bins/<date>/` named by commit.
+6. Miri once, at the end of the plan, only if the `unsafe` diff is non-empty. Items 1 to 5 only remove `unsafe`, so the diff is
+   deletions.
+
+## Not in this plan
+
+Typing the 21 `of_kind` sites of `IngredientAt` dispatch: a `DatabaseKeyIndex` is a pair of an ingredient index and an erased id, and the
+ingredient decides what kind the id is. That is the erasure a mixed list of keys needs. Item 7 changes what the pair is proven against
+(a session), not that it is a pair.
