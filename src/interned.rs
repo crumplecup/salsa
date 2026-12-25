@@ -851,6 +851,24 @@ where
         Some(Resolved::retained(value))
     }
 
+    /// [`Self::resolve`] for a tag that a door has let in (`Branded`, `Slotted`): every door that makes one has the slot's guard, which
+    /// asserted that the slot is retained for this revision, and the borrow of the database keeps the revision from ending, so the slot
+    /// cannot be reused while it is read. What the door proved is not asked again where the fields are read: a debug build asserts it.
+    #[inline]
+    pub fn resolve_admitted<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        tag: Id<crate::table::column::One<Value<C>>>,
+    ) -> Resolved<'z, C> {
+        let value = self.pages.at(tag);
+        debug_assert!(
+            value.is_retained(zalsa.current_revision()) && value.lru.id.is(tag),
+            "Interned ID for `{}` was let in without its slot being retained",
+            C::DEBUG_NAME,
+        );
+        Resolved::retained(value)
+    }
+
     /// Finds the slot of `id`, which is validated in the current revision, for what reads its fields.
     #[inline]
     pub fn resolve<'z, Db: Database>(

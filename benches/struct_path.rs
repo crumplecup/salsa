@@ -1,8 +1,8 @@
 //! What a cached fetch of a query keyed by a tracked or interned struct costs, and what a field read of one costs.
 //!
 //! A plain `main`, as `fetch_path` is, for callgrind: the mode is the first argument (`tracked_fetch`, `tracked_field`,
-//! `interned_fetch`, `interned_field`, `intern_hit`, `lru_bump`) and the number of rounds is the second (default 1); the difference between two numbers of
-//! rounds is the cost of the rounds in the difference. `fetch_*`, `field_*` and `intern_hit` are the functions to `--toggle-collect`.
+//! `interned_fetch`, `interned_field`, `intern_hit`, `lru_bump`, `held`, `attached`) and the number of rounds is the second (default 1); the difference between two numbers of
+//! rounds is the cost of the rounds in the difference. `fetch_*`, `field_*`, `intern_hit` and `held_rounds` are the functions to `--toggle-collect`.
 
 use std::hint::black_box;
 
@@ -25,10 +25,11 @@ trait Needs:
     + salsa::Has<make_some>
     + salsa::Has<read_made>
     + salsa::Has<read_name>
+    + salsa::Has<read_links>
 {
 }
 
-#[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, make_names, make_some, read_made, read_name), scratch(Kept))]
+#[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, make_names, make_some, read_made, read_name, read_links), scratch(Kept))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -113,6 +114,32 @@ fn read_name<'db, 'b>(
     name: salsa::Branded<'db, 'b, Name<'db>>,
 ) -> usize {
     Name::value_in(query.slotted(name), query) + 1
+}
+
+/// What a query does with the links that another gave it: opens each by the proof of having read them (`held`), or attaches each, which
+/// is the door for a link that was kept (`attached`), and reads the value. It runs again each round, since the trigger is written; the
+/// links are of a memo that is verified and not made again.
+#[salsa::tracked(returns(copy))]
+#[inline(never)]
+fn read_links<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    trigger: salsa::Branded<'db, 'b, Seed>,
+    seed: salsa::Branded<'db, 'b, Seed>,
+    held: bool,
+) -> usize {
+    let _ = Seed::value_in(query.slotted(trigger), query);
+    let links = make_names::in_query(query, seed);
+    let mut sum = 0;
+    for i in 0..links.len() {
+        let link = links.project(|links| &links[i]);
+        let name = if held {
+            query.open::<Name<'_>>(link)
+        } else {
+            query.attach::<Name<'_>>(*link).unwrap()
+        };
+        sum += Name::value_in(query.slotted(name), query);
+    }
+    sum
 }
 
 /// The seed as the plain handle that the modes keep.
@@ -253,6 +280,26 @@ fn lru_bump(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     sum
 }
 
+/// Each round writes the trigger, so that a query runs again that opens (`held`) or attaches the links of a memo that does not: the
+/// function to `--toggle-collect` is this one.
+#[inline(never)]
+fn held_rounds(db: &mut TestDb, trigger: Seed, seed: Seed, held: bool, rounds: usize) -> usize {
+    let mut sum = 0;
+    for round in 0..rounds {
+        trigger.set_value(db).to(round + 1);
+        sum += salsa::with_session(&*db, |session| {
+            read_links::in_session(
+                session,
+                session.adopt(trigger).unwrap(),
+                session.adopt(seed).unwrap(),
+                held,
+            )
+        })
+        .unwrap();
+    }
+    sum
+}
+
 /// Each round deletes every struct that has a memo (the seed says none) and makes them again, each with its memo: the deletion is in the
 /// revision that reads the empty list, so the rounds are what is counted, in `discard`, the function to `--toggle-collect`.
 #[inline(never)]
@@ -378,6 +425,18 @@ fn main() {
             drop(names);
             expected_sum = Some(rounds * expected);
             discard(&mut db, seed, rounds)
+        }
+        "held" | "attached" => {
+            drop(made);
+            drop(names);
+            let trigger = plain_seed(&db, 0);
+            // The links are made once, so that what a round runs again is the query that opens them.
+            salsa::with_session(&db, |session| {
+                make_names::in_session(session, session.adopt(seed).unwrap()).len()
+            })
+            .unwrap();
+            expected_sum = Some(rounds * (0..COUNT).sum::<usize>());
+            held_rounds(&mut db, trigger, seed, mode == "held", rounds)
         }
         "lru_bump" => {
             drop(made);

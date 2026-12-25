@@ -1,0 +1,149 @@
+//! A link that a running query holds by proof (a handle in a value it read, or an argument its key names) is opened with nothing
+//! looked at, because what made the link retains its slot and is verified before the query is. Slots are reused around it here: the
+//! answers are always the values the inputs name, and a debug build asserts, where a link is opened, that its slot is retained.
+
+use salsa::Setter;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SameShard(u32);
+impl std::hash::Hash for SameShard {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u8(0);
+    }
+}
+
+#[salsa::input]
+struct Input {
+    #[returns(copy)]
+    value: u32,
+}
+
+#[salsa::interned(revisions = 1)]
+struct Value<'db> {
+    value: SameShard,
+}
+
+trait Needs:
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Input>
+    + salsa::Has<Value<'static>>
+    + salsa::Has<producer>
+    + salsa::Has<churn>
+    + salsa::Has<consumer>
+    + salsa::Has<pair>
+    + salsa::Has<caller>
+{
+}
+
+#[salsa::db(jars(Input, Value<'static>, producer, churn, consumer, pair, caller))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+impl salsa::Database for TestDb {}
+impl Needs for TestDb {}
+
+/// Interns inside a query, which is what makes a value that can be reused, and hands out a link to it.
+#[salsa::tracked(returns(copy))]
+fn producer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Value<'static>, TestDb> {
+    let value = Input::value_in(query.slotted(input), query);
+    query.detach(Value::new_in(query, SameShard(value)).key())
+}
+
+/// Interns values that nothing reads, so that slots are reused.
+#[salsa::tracked(returns(copy))]
+fn churn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let value = Input::value_in(query.slotted(input), query);
+    Value::new_in(query, SameShard(1_000 + value));
+    value
+}
+
+/// Opens the link that `producer` gave: a handle in a value that this query read.
+#[salsa::tracked(returns(copy))]
+fn consumer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let held = producer::in_query(query, input);
+    let value = query.slotted(query.open::<Value<'_>>(held));
+    Value::value_in(value, query).0
+}
+
+/// Two arguments: the interned value is kept in the key, and opened again from it where the query runs.
+#[salsa::tracked(returns(copy))]
+fn pair<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    value: salsa::Branded<'db, 'b, Value<'db>>,
+    plus: u32,
+) -> u32 {
+    Value::value_in(query.slotted(value), query).0 + plus
+}
+
+#[salsa::tracked(returns(copy))]
+fn caller<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let held = producer::in_query(query, input);
+    let value = query.open::<Value<'_>>(held);
+    *pair::in_query(query, value, 3)
+}
+
+#[test]
+fn held_links_are_retained_whatever_is_reused_around_them() {
+    let mut db = TestDb::default();
+    let (input, other) = salsa::with_session(&db, |session| {
+        (
+            session.detach(Input::new_in(session, 0).key()).to_db(&db),
+            session.detach(Input::new_in(session, 0).key()).to_db(&db),
+        )
+    })
+    .unwrap();
+    let ask = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            let input = session.adopt(input).unwrap();
+            (
+                consumer::in_session(session, input),
+                caller::in_session(session, input),
+            )
+        })
+        .unwrap()
+    };
+    let churn = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            churn::in_session(session, session.adopt(other).unwrap());
+        })
+        .unwrap();
+    };
+
+    assert_eq!(ask(&db), (0, 3));
+    for step in 1..60u32 {
+        // The input changes every third revision; the others only churn the interner, with the queries cached or verified.
+        if step % 3 == 0 {
+            input.set_value(&mut db).to(step);
+        }
+        other.set_value(&mut db).to(step);
+        // Some revisions are not asked in at all: the slots of what the queries hold go unretained, and are reused.
+        if (4..7).contains(&(step % 10)) {
+            churn(&db);
+            continue;
+        }
+        // Churn before the asks in some revisions, after in the others: the slots are reused with the queries not yet verified.
+        if step % 2 == 0 {
+            churn(&db);
+            let want = step - step % 3;
+            assert_eq!(ask(&db), (want, want + 3), "step {step}");
+        } else {
+            let want = step - step % 3;
+            assert_eq!(ask(&db), (want, want + 3), "step {step}");
+            churn(&db);
+        }
+    }
+}

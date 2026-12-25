@@ -310,7 +310,7 @@ macro_rules! setup_interned_struct {
             {
                 #[inline]
                 fn resolve(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<<Self as $zalsa::SalsaStructInDb>::Shape>) -> Self::Resolved<'_> {
-                    <$StructWithStatic>::ingredient(zalsa).resolve(zalsa, tag)
+                    <$StructWithStatic>::ingredient(zalsa).resolve_admitted(zalsa, tag)
                 }
 
                 #[inline]

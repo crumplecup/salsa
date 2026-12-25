@@ -173,3 +173,22 @@ write the entry; "Confirm" is what must be read before the first edit.
 Typing the 21 `of_kind` sites of `IngredientAt` dispatch: a `DatabaseKeyIndex` is a pair of an ingredient index and an erased id, and the
 ingredient decides what kind the id is. That is the erasure a mixed list of keys needs. Item 7 changes what the pair is proven against
 (a session), not that it is a pair.
+
+## Retention as a token (2026-12-25, from jung's carriers)
+
+What jung found, a link to a reused interned slot, is one fact missing from the types: *this slot is retained for this revision*
+(it cannot be reused until the revision ends, and the borrow of the database keeps the revision from ending). Settled so far:
+
+- **Where it is proved.** Only at the doors that make a `Branded` (`adopt`, `attach`, `open`, `reopen`, `variant`, fresh interns). Each
+  has a guard that asserts retention in release, because the unsafe read of an interned slot's fields depends on it. `attach` tells
+  the refusals apart without reading the slot: `Replaced` (another generation), `Unretained` (this generation, not retained: reading
+  what made the link retains it). It never waits for a shard lock (`interned-atomic` pins that).
+- **Where it is not asked again.** `Slotted` is made from a `Branded`, so it is the proof: `resolve_admitted` asserts in a debug build
+  only. This was the same fact checked twice per field read, and removing it takes more than the door costs (`interned_field`
+  59.2 to 58.2 against the checkpoint, `held` 69.2 to 63.2, `attached` 120.2 to 111.2, `intern_hit` and `lru_bump` -4 and -8).
+- **What retains a link in a query.** The edge of what made it: interning records one, and `Query::attach` now does
+  (`retain_for_query`). Verifying a memo retains each slot it has an edge to, in order, before anything that holds the link runs.
+- **Not done.** `Query::open` and `Query::reopen` still check at the door in release: they rely on that edge-order argument, which no
+  type states yet (`interned_held_link` drives it for 60 revisions with slots reused, in a debug build). A link kept in the field of
+  another interned struct is not retained by that struct: it needs the edge followed (fields traced), and until then it is `Loose`.
+
