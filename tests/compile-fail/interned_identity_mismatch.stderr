@@ -1,0 +1,59 @@
+error[E0277]: the trait bound `Detached<Name<'static>, DbA>: Lookup<Detached<Name<'static>, DbB>>` is not satisfied
+  --> tests/compile-fail/interned_identity_mismatch.rs:29:46
+   |
+29 |         schema::Path::<DbB>::new_in(session, name);
+   |         ---------------------------          ^^^^ the trait `Lookup<Detached<Name<'static>, DbB>>` is not implemented for `Detached<Name<'static>, DbA>`
+   |         |
+   |         required by a bound introduced by this call
+   |
+   = help: the following other types implement trait `Lookup<O>`:
+             `&'a T` implements `Lookup<Arc<T>>`
+             `&'a T` implements `Lookup<Box<T>>`
+             `&T` implements `Lookup<T>`
+             `&[A]` implements `Lookup<Vec<T>>`
+             `&std::path::Path` implements `Lookup<PathBuf>`
+             `&str` implements `Lookup<String>`
+             `Cow<'_, T>` implements `Lookup<T>`
+             `Cow<'_, [T]>` implements `Lookup<Box<[T]>>`
+           and $N others
+note: required by a bound in `schema::_::<impl schema::Path<'db, Is>>::new_in`
+  --> tests/compile-fail/interned_identity_mismatch.rs:7:5
+   |
+ 7 |     #[salsa::interned]
+   |     ^^^^^^^^^^^^^^^^^^ required by this bound in `_::<impl Path<'db, Is>>::new_in`
+ 8 |     pub struct Path<'db, Is: 'static> {
+   |
+  ::: components/salsa-macro-rules/src/setup_interned_struct.rs
+   |
+   |             impl<$db_lt, $($param: $($bounds)*),*> $Struct< $($db_lt_arg,)? $($param),* >  {
+   = note: this error originates in the macro `salsa::plumbing::setup_interned_struct` which comes from the expansion of the attribute macro `salsa::interned` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Detached<Name<'static>, DbB>: HashEqLike<Detached<Name<'static>, DbA>>` is not satisfied
+  --> tests/compile-fail/interned_identity_mismatch.rs:29:46
+   |
+29 |         schema::Path::<DbB>::new_in(session, name);
+   |         ---------------------------          ^^^^ the trait `HashEqLike<Detached<Name<'static>, DbA>>` is not implemented for `Detached<Name<'static>, DbB>`
+   |         |
+   |         required by a bound introduced by this call
+   |
+   = help: the following other types implement trait `HashEqLike<O>`:
+             `&T` implements `HashEqLike<T>`
+             `(Detached<Name<'static>, Is>,)` implements `HashEqLike<schema::_::StructKey<'db, Is, T0>>`
+             `(String,)` implements `HashEqLike<schema::_::StructKey<'db, T0>>`
+             `Arc<T>` implements `HashEqLike<&'a T>`
+             `Box<T>` implements `HashEqLike<&'a T>`
+             `Box<[T]>` implements `HashEqLike<Cow<'_, [T]>>`
+             `PathBuf` implements `HashEqLike<&std::path::Path>`
+             `PathBuf` implements `HashEqLike<Cow<'_, std::path::Path>>`
+           and $N others
+note: required by a bound in `schema::_::<impl schema::Path<'db, Is>>::new_in`
+  --> tests/compile-fail/interned_identity_mismatch.rs:7:5
+   |
+ 7 |     #[salsa::interned]
+   |     ^^^^^^^^^^^^^^^^^^ required by this bound in `_::<impl Path<'db, Is>>::new_in`
+ 8 |     pub struct Path<'db, Is: 'static> {
+   |
+  ::: components/salsa-macro-rules/src/setup_interned_struct.rs
+   |
+   |             impl<$db_lt, $($param: $($bounds)*),*> $Struct< $($db_lt_arg,)? $($param),* >  {
+   = note: this error originates in the macro `salsa::plumbing::setup_interned_struct` which comes from the expansion of the attribute macro `salsa::interned` (in Nightly builds, run with -Z macro-backtrace for more info)

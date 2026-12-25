@@ -24,11 +24,14 @@ pub trait Fate: fate_sealed::Sealed + 'static {
     ) -> Result<SlotGuard<'_, S::Shape>, Gone>;
 }
 
-/// The fate of a kind whose slots are never deleted or reused while a database is used: inputs and interned values.
+/// The fate of a kind whose slots are never deleted or reused while a database is used: inputs.
 pub struct Immortal;
 
 /// The fate of a kind whose slots can be deleted and reused: a tracked struct is deleted when the query that made it runs
 /// again and does not make it again.
+/// An interned value is reused too, unless its configuration never reclaims (`revisions = usize::MAX`), which a type parameter of
+/// the struct keeps from being a type here: its `Fate` is `Mortal`, and what says whether an id of it can be stale is the flag
+/// `CAN_BE_GONE`, which the configuration decides.
 pub struct Mortal;
 
 impl fate_sealed::Sealed for Immortal {}

@@ -260,7 +260,6 @@ macro_rules! setup_tracked_fn {
                         }
                     }
                 } else {
-                    type $InternedData<$db_lt> = ($($interned_input_ty),*);
 
                     $zalsa::macro_if! { $persist =>
                         const fn query_input_is_persistable<T>()
@@ -270,7 +269,7 @@ macro_rules! setup_tracked_fn {
                         }
 
                         #[allow(unused_lifetimes)]
-                        fn assert_query_input_is_persistable<$db_lt>() {
+                        fn assert_query_input_is_persistable<$db_lt, $DB: $($Db)+>() {
                             query_input_is_persistable::<$($interned_input_ty),*>();
                         }
                     }
@@ -447,9 +446,15 @@ macro_rules! setup_tracked_fn {
 
                 type DbView = $DB;
 
-                type SalsaStruct<$db_lt> = $InternedData<$db_lt>;
+                $zalsa::macro_if! {
+                    if $needs_interner {
+                        type SalsaStruct<$db_lt> = $InternedData<$db_lt>;
+                    } else {
+                        type SalsaStruct<$db_lt> = ($($interned_input_ty),*);
+                    }
+                }
 
-                type StructShape = <$InternedData<'static> as $zalsa::SalsaStructInDb>::Shape;
+                type StructShape = <Self::SalsaStruct<'static> as $zalsa::SalsaStructInDb>::Shape;
 
                 type Input<$db_lt> = ($($interned_input_ty),*);
 
@@ -538,7 +543,7 @@ macro_rules! setup_tracked_fn {
                     if $needs_interner {
                         ::std::boxed::Box<$fn_name>
                     } else {
-                        <$InternedData<'static> as $zalsa::SalsaStructInDb>::Deps
+                        <<$FnConfiguration<$DB> as $zalsa::function::Configuration>::SalsaStruct<'static> as $zalsa::SalsaStructInDb>::Deps
                     }
                 };
 

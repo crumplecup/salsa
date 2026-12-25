@@ -29,3 +29,11 @@ label	mode	rounds	instructions
 426e9670	struct_path lru_bump	5	400467
 426e9670	struct_path rerun	1	559976
 426e9670	struct_path rerun	5	3123662
+carriers+fate	struct_path interned_fetch	1	36439
+carriers+fate	struct_path interned_fetch	5	182063
+carriers+fate	struct_path interned_field	1	15952
+carriers+fate	struct_path interned_field	5	79628
+carriers+fate	struct_path tracked_fetch	1	37207
+carriers+fate	struct_path tracked_fetch	5	185899
+carriers+fate	struct_path intern_hit	1	58445
+carriers+fate	struct_path intern_hit	5	292109

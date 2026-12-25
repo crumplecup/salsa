@@ -792,7 +792,7 @@ where
     ) -> Result<crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>>, crate::Gone>
     {
         let (value, guard) = self.pages.at_guarded(tag);
-        if value.lru.id.load() != tag {
+        if C::REVISIONS != IMMORTAL && !value.lru.id.is(tag) {
             return Err(crate::Gone::Replaced);
         }
         value.assert_validated(zalsa.current_revision());

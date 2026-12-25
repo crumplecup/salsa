@@ -137,10 +137,17 @@ pub fn db(args: TokenStream, input: TokenStream) -> TokenStream {
 /// field values maps to the same compact handle. Interned fields are immutable.
 ///
 /// The annotated item must be a struct with named fields. It may declare one lifetime parameter,
-/// which Salsa treats as the database lifetime, but no type or const parameters. The generated
-/// struct is [`Copy`] and provides a constructor and field getters. Every field type must implement
+/// which Salsa treats as the database lifetime, and static type parameters. Put type parameter bounds
+/// inline; where clauses, defaults, and const parameters are not supported. The generated struct is
+/// [`Copy`] without requiring its type parameters to be `Copy`, and provides a constructor and field
+/// getters. Every field type must implement
 /// [`Clone`] + [`Eq`] + [`Hash`] + [`Send`] + [`Sync`] and be `'static`: a field that holds a
 /// salsa struct holds a [`salsa::Detached`].
+///
+/// A type parameter can carry the identity of a stored link without depending on the application's
+/// database type. For example, `Path<'db, Is: 'static>` can store `Detached<Name<'static>, Is>`.
+/// The application's jar list selects `Path<'static, MyDb>`, and a layer's database trait requests
+/// `Has<Path<'static, <Self as salsa::Identity>::Is>>`. In tracked signatures, `_` selects that identity.
 ///
 /// See [interned structs in the `salsa` crate documentation] for their identity and lifecycle.
 ///

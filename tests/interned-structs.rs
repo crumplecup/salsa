@@ -598,3 +598,40 @@ fn interning_triomphe_arc_with_str() {
     })
     .unwrap();
 }
+
+#[test]
+fn interning_with_type_parameters() {
+    use std::marker::PhantomData;
+
+    // The identity need not implement Copy, Hash, Eq, Debug, Send, or Sync.
+    struct Identity(PhantomData<std::rc::Rc<()>>);
+
+    #[salsa::interned(debug)]
+    struct Generic<'db, T: Clone + Eq + std::hash::Hash + Send + Sync + 'static, Is: 'static> {
+        value: T,
+        identity: PhantomData<fn() -> Is>,
+    }
+
+    #[salsa::db(jars(Generic<'static, String, Identity>, Generic<'static, Vec<u8>, Identity>))]
+    #[derive(Default, Clone)]
+    struct GenericDb {
+        storage: salsa::Storage<Self>,
+    }
+    impl salsa::Database for GenericDb {}
+
+    let db = GenericDb::default();
+    salsa::with_session(&db, |session| {
+        let first = Generic::<String, Identity>::new_in(session, "text", PhantomData);
+        let second = Generic::<String, Identity>::new_in(session, "text", PhantomData);
+        let first = session.detach(first.key()).to_db(&db);
+        let second = session.detach(second.key()).to_db(&db);
+        assert_eq!(first, second);
+        let mut handles = std::collections::HashSet::new();
+        handles.insert(first);
+        assert!(handles.contains(&second));
+
+        let bytes = Generic::<Vec<u8>, Identity>::new_in(session, vec![1_u8, 2], PhantomData);
+        assert_eq!(Generic::value_in(bytes, session), &[1, 2]);
+    })
+    .unwrap();
+}

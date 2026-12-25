@@ -185,6 +185,12 @@ impl<K> AtomicId<K> {
         }
     }
 
+    /// Whether this holds `id`: one word compared, with nothing built from it.
+    #[inline(always)]
+    pub(crate) fn is(&self, id: Id<K>) -> bool {
+        self.0.load(crate::sync::atomic::Ordering::Relaxed) == id.as_bits()
+    }
+
     #[inline]
     pub(crate) fn store(&self, id: Id<K>) {
         self.0

@@ -48,13 +48,13 @@ enum Nested<'db> {
     Sometimes(Sometimes<'db>),
 }
 
-/// Compiles only if the fate of `S` is `F`.
+/// Compiles only if the fate of `S` is `F`. (An interned struct is `Mortal` as a type, and says by its flag whether it reclaims.)
 const fn is<S: SalsaStructInDb<Fate = F>, F>() {}
 
 const _: () = {
     is::<Input, Immortal>();
     is::<Interned<'static>, Mortal>();
-    is::<Kept<'static>, Immortal>();
+    is::<Kept<'static>, Mortal>();
     is::<Reclaimed<'static>, Mortal>();
     is::<Tracked<'static>, Mortal>();
     is::<Never<'static>, Immortal>();
@@ -65,6 +65,7 @@ const _: () = {
 /// The flag that a read of the memos of a slot looks at is what the fate says.
 const _: () = {
     assert!(!<Input as SalsaStructInDb>::CAN_BE_GONE);
+    assert!(!<Kept<'static> as SalsaStructInDb>::CAN_BE_GONE);
     assert!(!<Never<'static> as SalsaStructInDb>::CAN_BE_GONE);
     assert!(<Interned<'static> as SalsaStructInDb>::CAN_BE_GONE);
     assert!(<Reclaimed<'static> as SalsaStructInDb>::CAN_BE_GONE);

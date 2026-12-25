@@ -1,0 +1,212 @@
+//! A lower crate keeps typed links without depending on the application's database.
+
+#![cfg(feature = "persistence")]
+
+#[path = "common/process.rs"]
+mod process;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use salsa::container::{SavedFile, save};
+
+static RUNS: AtomicUsize = AtomicUsize::new(0);
+
+mod schema {
+    #[salsa::interned(debug, persist)]
+    pub struct Name<'db> {
+        pub text: String,
+    }
+
+    #[salsa::interned(debug, persist)]
+    pub struct Path<'db, Is: 'static> {
+        #[returns(copy)]
+        pub name: salsa::Detached<Name<'static>, Is>,
+    }
+
+    pub trait Needs:
+        salsa::Database
+        + salsa::Has<Name<'static>>
+        + salsa::Has<Path<'static, <Self as salsa::Identity>::Is>>
+        + salsa::Has<text>
+    {
+    }
+
+    #[salsa::tracked(returns(clone), persist)]
+    pub fn text<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        path: salsa::Branded<'db, 'b, Path<'db, _>>,
+    ) -> String {
+        super::RUNS.fetch_add(1, super::Ordering::Relaxed);
+        let name = Path::name_in(query.slotted(path), query);
+        let name = query.slotted(query.attach(name).unwrap());
+        Name::text_in(name, query).clone()
+    }
+}
+
+#[salsa::input(singleton, persist)]
+struct Root {
+    #[returns(copy)]
+    path: salsa::Detached<schema::Path<'static, Db>, Db>,
+}
+
+#[salsa::db(jars(Root, schema::Name<'static>, schema::Path<'static, Db>, schema::text))]
+#[derive(Default, Clone)]
+struct Db {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for Db {}
+impl schema::Needs for Db {}
+
+#[test]
+fn nested_handles_keep_the_application_identity() {
+    let db = Db::default();
+    let path = salsa::with_session(&db, |session| {
+        let name = schema::Name::new_in(session, "crate");
+        let kept = session.detach(name.key());
+        let path = schema::Path::new_in(session, kept);
+        session.detach(path.key())
+    })
+    .unwrap();
+    salsa::with_session(&db, |session| {
+        let key = session.attach(path).unwrap();
+        assert_eq!(schema::text::in_session(session, key), "crate");
+        assert_eq!(schema::text::in_session(session, key), "crate");
+        assert_eq!(RUNS.load(Ordering::Relaxed), 1);
+        let slot = session.slotted(key);
+        let name = schema::Path::name_in(slot, session);
+        let name = session.slotted(session.attach(name).unwrap());
+        assert_eq!(schema::Name::text_in(name, session), "crate");
+    })
+    .unwrap();
+}
+
+fn answer(db: &Db) -> String {
+    salsa::with_session(db, |session| {
+        let path = Root::path_in(Root::get_in(session).unwrap(), session);
+        schema::text::in_session(session, session.attach(path).unwrap())
+    })
+    .unwrap()
+}
+
+#[test]
+fn nested_identity_and_memo_survive_restart() {
+    process::across_restart(
+        "nested_identity_and_memo_survive_restart",
+        || {
+            let mut db = Db::default();
+            salsa::with_session(&db, |session| {
+                let name = schema::Name::new_in(session, "saved");
+                let name = session.detach(name.key());
+                let path = schema::Path::new_in(session, name);
+                Root::new_in(session, session.detach(path.key()));
+            })
+            .unwrap();
+            assert_eq!(answer(&db), "saved");
+            assert_eq!(RUNS.load(Ordering::Relaxed), 1);
+            let directory =
+                std::env::temp_dir().join(format!("salsa-layered-interned-{}", std::process::id()));
+            std::fs::create_dir_all(&directory).unwrap();
+            let path = directory.join("db.saved");
+            save(&mut db, b"", None, &path).unwrap();
+            path
+        },
+        |path: std::path::PathBuf| {
+            let mut db = Db::default();
+            SavedFile::open(&path)
+                .unwrap()
+                .restore(&mut db, &|_| true)
+                .unwrap();
+            assert_eq!(answer(&db), "saved");
+            assert_eq!(RUNS.load(Ordering::Relaxed), 0, "the memo was restored");
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        },
+    );
+}
+
+#[test]
+fn identity_parameter_does_not_prevent_reclamation() {
+    use salsa::Setter;
+    use std::marker::PhantomData;
+
+    static DROPPED_FIRST: AtomicUsize = AtomicUsize::new(0);
+
+    // The same shard must be revisited for its old entries to be reclaimed.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct SameShard(u32);
+    impl Drop for SameShard {
+        fn drop(&mut self) {
+            if self.0 == 0 {
+                DROPPED_FIRST.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    impl std::hash::Hash for SameShard {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            state.write_u8(0);
+        }
+    }
+
+    #[salsa::input]
+    struct Input {
+        #[returns(copy)]
+        value: u32,
+    }
+
+    #[salsa::interned(revisions = 1)]
+    struct Value<'db, Is: 'static> {
+        value: SameShard,
+        identity: PhantomData<fn() -> Is>,
+    }
+
+    trait Needs:
+        salsa::Database
+        + salsa::Has<Input>
+        + salsa::Has<Value<'static, <Self as salsa::Identity>::Is>>
+        + salsa::Has<intern_value>
+    {
+    }
+
+    #[salsa::tracked(returns(copy))]
+    fn intern_value<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Value<'static, _>, _> {
+        let value = Input::value_in(query.slotted(input), query);
+        query.detach(Value::new_in(query, SameShard(value), PhantomData).key())
+    }
+
+    #[salsa::db(jars(Input, Value<'static, GcDb>, intern_value))]
+    #[derive(Default, Clone)]
+    struct GcDb {
+        storage: salsa::Storage<Self>,
+    }
+    impl salsa::Database for GcDb {}
+    impl Needs for GcDb {}
+
+    let mut db = GcDb::default();
+    let input = salsa::with_session(&db, |session| {
+        session.detach(Input::new_in(session, 0).key()).to_db(&db)
+    })
+    .unwrap();
+    let first = salsa::with_session(&db, |session| {
+        intern_value::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap();
+    let mut reused = false;
+    for value in 1..10 {
+        input.set_value(&mut db).to(value);
+        salsa::with_session(&db, |session| {
+            let current = intern_value::in_session(session, session.adopt(input).unwrap());
+            if current.id().index() == first.id().index() {
+                assert_ne!(current, first, "reuse must advance the generation");
+                reused = true;
+            }
+            let slot = session.slotted(session.attach(current).unwrap());
+            assert_eq!(Value::value_in(slot, session).0, value);
+        })
+        .unwrap();
+    }
+    assert!(reused, "the first slot was reused");
+    assert_eq!(DROPPED_FIRST.load(Ordering::Relaxed), 1);
+}

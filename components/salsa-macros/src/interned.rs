@@ -94,8 +94,38 @@ impl Macro {
         let attrs = &self.struct_item.attrs;
         let vis = &self.struct_item.vis;
         let struct_ident = &self.struct_item.ident;
-        let struct_data_ident = format_ident!("{}Data", struct_ident);
         let db_lt = db_lifetime::db_lifetime(&self.struct_item.generics);
+        let generics = &self.struct_item.generics;
+        if let Some(clause) = &generics.where_clause {
+            return Err(syn::Error::new_spanned(
+                clause,
+                "put interned type parameter bounds on the parameter",
+            ));
+        }
+        if generics.lifetimes().count() > 1 {
+            return Err(syn::Error::new_spanned(
+                generics,
+                "only one database lifetime is accepted",
+            ));
+        }
+        for param in &generics.params {
+            if let syn::GenericParam::Const(_) = param {
+                return Err(syn::Error::new_spanned(
+                    param,
+                    "interned const parameters are not supported",
+                ));
+            }
+        }
+        for param in generics.type_params() {
+            if let Some((_, default)) = &param.default {
+                return Err(syn::Error::new_spanned(
+                    default,
+                    "interned type parameter defaults are not supported",
+                ));
+            }
+        }
+        let type_params: Vec<_> = generics.type_params().map(|p| &p.ident).collect();
+        let type_bounds: Vec<_> = generics.type_params().map(|p| &p.bounds).collect();
         let new_fn = salsa_struct.constructor_name();
         let new_fn_in = quote::format_ident!("{}_in", new_fn);
         let field_ids = salsa_struct.field_ids();
@@ -115,7 +145,7 @@ impl Macro {
         let (db_lt_arg, cfg, interior_lt) = if has_lifetime {
             (
                 Some(db_lt.clone()),
-                quote!(#struct_ident<'static>),
+                quote!(#struct_ident<'static, #(#type_params),*>),
                 db_lt.clone(),
             )
         } else {
@@ -125,7 +155,11 @@ impl Macro {
                 ident: syn::Ident::new("static", span),
             };
 
-            (None, quote!(#struct_ident), static_lifetime)
+            (
+                None,
+                quote!(#struct_ident<#(#type_params),*>),
+                static_lifetime,
+            )
         };
 
         let persist = self.args.persist();
@@ -136,8 +170,6 @@ impl Macro {
 
         let zalsa = self.hygiene.ident("zalsa");
         let zalsa_struct = self.hygiene.ident("zalsa_struct");
-        let Configuration = self.hygiene.ident("Configuration");
-        let CACHE = self.hygiene.ident("CACHE");
         let Db = self.hygiene.ident("Db");
 
         Ok(crate::debug::dump_tokens(
@@ -147,10 +179,10 @@ impl Macro {
                     attrs: [#(#attrs),*],
                     vis: #vis,
                     Struct: #struct_ident,
-                    StructData: #struct_data_ident,
                     StructWithStatic: #cfg,
                     db_lt: #db_lt,
                     db_lt_arg: #db_lt_arg,
+                    type_params: [#(#type_params: ['static + #type_bounds]),*],
                     revisions: #(#revisions)*,
                     interior_lt: #interior_lt,
                     new_fn: #new_fn,
@@ -172,8 +204,6 @@ impl Macro {
                     unused_names: [
                         #zalsa,
                         #zalsa_struct,
-                        #Configuration,
-                        #CACHE,
                         #Db,
                     ]
                 );

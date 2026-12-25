@@ -170,3 +170,19 @@ Do not delete a check that guards a limit (a `u32::try_from`), user input, or po
 | 4 session | the IDE entry threads the session; the top walks adopt once; instruction table per walk |
 | 5 persistence | one save path, one restore path; decoders are the only `of_restored` |
 | 6 sweep | census delta quoted; every removed check justified by a type |
+
+## Identity carriers and reclaimed interned values (2026-12-25)
+
+Jung's `bachata-carriers.md` found two things; both are in bachata now.
+
+- **Interned structs may be generic over a static identity** (`Path<'db, Is: 'static>` holding `Detached<Name<'static>, Is>`), so a lower
+  crate can store links without naming the application's database. The macros keep the type parameters through storage, keys, handles,
+  persistence and single-key query wiring; a `DbA` link cannot build a `Path<DbB>`. Not done: several-key query interners, and
+  checking inputs and tracked structs with type parameters.
+- **An interned kind is not immortal unless `revisions = usize::MAX`.** `attach` of an id whose slot was reused now fails with
+  `AttachError`: the kind's `CAN_BE_GONE` follows its configuration, and its open compares the slot's generation. Jung must treat
+  `attach` of a stored `Detached` interned link as fallible (it was, in type, and now it is in fact). A multi-argument query still
+  reopens an interned argument from its key without that comparison (`SalsaStructInDb::REOPENABLE`), so a key that names a reclaimed
+  value is still caught only by the validated-in-this-revision assertion.
+- **Cost:** the comparison is +3 to +6 instructions per attached interned read (`struct_path` `interned_field` 59.2 to 62.2,
+  `interned_fetch` 136.2 to 142.2); nothing else moved.

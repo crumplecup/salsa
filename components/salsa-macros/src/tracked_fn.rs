@@ -199,35 +199,35 @@ impl Macro {
         inner_fn.attrs.retain_mut(fn_util::retain_body_attr);
         inner_fn.vis = syn::Visibility::Inherited;
         inner_fn.sig.ident = self.hygiene.ident("inner");
-        // A function that names the database it is generic over (`_` in a type) is written with it named: its `impl Db` becomes a
-        // parameter, which the `_` is.
-        {
-            let db_arg = inner_fn.sig.inputs[0].clone();
-            if crate::xform::says_infer_db(&inner_fn.sig)
-                && let syn::FnArg::Typed(typed) = &db_arg
-                && let syn::Type::Reference(reference) = &*typed.ty
-                && let syn::Type::ImplTrait(impl_trait) = &*reference.elem
-            {
-                let bounds = &impl_trait.bounds;
-                let named: syn::Type = syn::parse_quote!(#DB);
-                if let syn::FnArg::Typed(first) = &mut inner_fn.sig.inputs[0]
-                    && let syn::Type::Reference(reference) = &mut *first.ty
-                {
-                    *reference.elem = named;
-                }
-                inner_fn
-                    .sig
-                    .generics
-                    .params
-                    .push(syn::parse_quote!(#DB: #bounds));
-                for arg in inner_fn.sig.inputs.iter_mut().skip(1) {
-                    if let syn::FnArg::Typed(typed) = arg {
-                        *typed.ty = InferToDb(&DB).in_type(&typed.ty);
+        // Name the database when the signature uses `_` for its identity, including query bodies.
+        if crate::xform::says_infer_db(&inner_fn.sig) {
+            struct NameDatabase<'a>(&'a Ident);
+            impl syn::visit_mut::VisitMut for NameDatabase<'_> {
+                fn visit_type_mut(&mut self, ty: &mut syn::Type) {
+                    if matches!(ty, syn::Type::ImplTrait(_)) {
+                        let db = self.0;
+                        *ty = syn::parse_quote!(#db);
+                    } else {
+                        syn::visit_mut::visit_type_mut(self, ty);
                     }
                 }
-                if let syn::ReturnType::Type(_, ty) = &mut inner_fn.sig.output {
-                    **ty = InferToDb(&DB).in_type(ty);
+            }
+            // `validity_check` and `query_view` have checked the database argument's shape.
+            if let Some(syn::FnArg::Typed(first)) = inner_fn.sig.inputs.first_mut() {
+                syn::visit_mut::VisitMut::visit_type_mut(&mut NameDatabase(&DB), &mut first.ty);
+            }
+            inner_fn
+                .sig
+                .generics
+                .params
+                .push(syn::parse_quote!(#DB: #db_path));
+            for arg in inner_fn.sig.inputs.iter_mut().skip(1) {
+                if let syn::FnArg::Typed(typed) = arg {
+                    *typed.ty = InferToDb(&DB).in_type(&typed.ty);
                 }
+            }
+            if let syn::ReturnType::Type(_, ty) = &mut inner_fn.sig.output {
+                **ty = InferToDb(&DB).in_type(ty);
             }
         }
 
