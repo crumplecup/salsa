@@ -90,7 +90,7 @@ pub trait Accumulator: Send + Sync + Any + Sized + UnwindSafe {
 
     /// Accumulates an instance of this, in the database, for later retrieval, by the query that is running, which the [`Query`](crate::Query) is the proof of: there is no
     /// database to find the query through and no query to be absent, so this cannot be called outside of a tracked function.
-    fn accumulate_in<Db>(self, query: &crate::Query<'_, '_, Db>)
+    fn accumulate_in<Db, M>(self, query: &crate::Query<'_, '_, Db, M>)
     where
         Db: Database + crate::zalsa::StoresJar<JarImpl<Self>>;
 }
@@ -152,9 +152,9 @@ impl<A: Accumulator> IngredientImpl<A> {
     }
 
     /// [`Self::push`] for the query that `query` is the proof of.
-    pub fn push_in<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>>(
+    pub fn push_in<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>, M>(
         &self,
-        query: &crate::Query<'_, '_, Db>,
+        query: &crate::Query<'_, '_, Db, M>,
         value: A,
     ) {
         query.zalsa_local().accumulate_by(query.running(), value);

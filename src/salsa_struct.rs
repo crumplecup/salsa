@@ -176,6 +176,12 @@ pub trait Detachable: SalsaStructInDb + crate::id::AsId {
     type At<'db>: crate::id::FromTagIn<Kind = Self::Shape>;
 }
 
+/// That a link to a struct of this kind, made by `B` and in a value that a read of `R` gave, is opened with nothing looked at
+/// (`Query::open`). A kind that is never made by a query (an input) or whose slot is retained by what interned it is opened from
+/// any; a tracked struct is deleted when the query that made it does not make it again, so what a read vouches for is the
+/// structs of the function it is a read of: the link says it was made by `F` (`By<F>`), and the read says it is of `F`.
+pub trait OpensFrom<B, R> {}
+
 pub trait SalsaStructInDb: Sized {
     /// The type IDs of all concrete (leaf) salsa struct types that this type can contain.
     ///

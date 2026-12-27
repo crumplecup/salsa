@@ -143,25 +143,51 @@ impl<S: Detachable> Branded<'_, '_, S> {
 /// by nothing else, so its id was a real slot of the storage of `Db`, of which there is one alive at a time (the lease taken where a
 /// storage is made): the storage it names is a fact of its type, and nothing is compared where it is read. A session of another
 /// database does not take it because it does not type-check; one that finds the slot gone does not take it either.
-pub struct Detached<D: SalsaStructInDb, Db> {
+///
+/// The third parameter says who made the struct, as far as the link knows: `Anyone` (nobody in particular, which is what a link is unless it
+/// says more) or `By<F>`, a link that the tracked function `F` made and gave in its own result (see [`Maker`]). It is a fact of the type and
+/// no data: what a link of either is opened by is not the same (`Query::open`), and what the attach of one does is.
+pub struct Detached<D: SalsaStructInDb, Db, B = Anyone> {
     id: Id<D::Shape>,
-    _of: PhantomData<fn() -> (D, Db)>,
+    _of: Names<D, Db, B>,
 }
 
-impl<D: SalsaStructInDb, Db> Clone for Detached<D, Db> {
+/// What a link names, as types only: the struct, the storage, and who made it.
+type Names<D, Db, B> = PhantomData<fn() -> (D, Db, B)>;
+
+/// Who made the struct that a [`Detached`] names, as its type says: [`Anyone`] or [`By`].
+pub trait Maker: maker_sealed::Sealed {}
+
+mod maker_sealed {
+    pub trait Sealed {}
+}
+
+/// A link that says nothing of who made the struct it names.
+#[derive(Debug, Clone, Copy)]
+pub enum Anyone {}
+
+/// A link to a struct that the tracked function `F` made, and gave in its own result: it is live when a read of `F` gave it.
+pub struct By<F>(PhantomData<fn() -> F>, std::convert::Infallible);
+
+impl Maker for Anyone {}
+impl maker_sealed::Sealed for Anyone {}
+impl<F> Maker for By<F> {}
+impl<F> maker_sealed::Sealed for By<F> {}
+
+impl<D: SalsaStructInDb, Db, B> Clone for Detached<D, Db, B> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<D: SalsaStructInDb, Db> Copy for Detached<D, Db> {}
+impl<D: SalsaStructInDb, Db, B> Copy for Detached<D, Db, B> {}
 
 /// A kept handle is saved as its id: the storage it names is its type's, which a file does not hold.
 ///
 /// Only the handle of a struct that is saved itself is saved: `D: Serialize` is the struct's own proof that it
 /// is (`persist`), so a handle that a file holds names a struct the file holds too.
 #[cfg(feature = "persistence")]
-impl<D: serde::Serialize + SalsaStructInDb, Db> serde::Serialize for Detached<D, Db> {
+impl<D: serde::Serialize + SalsaStructInDb, Db, B> serde::Serialize for Detached<D, Db, B> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.id.erase().serialize(serializer)
     }
@@ -170,8 +196,8 @@ impl<D: serde::Serialize + SalsaStructInDb, Db> serde::Serialize for Detached<D,
 /// A kept handle is restored as the handle of the storage the state is restored into, which is its type's: nothing but the id is read.
 /// As when it is saved, the struct it names is one that is restored too (`D: Deserialize`).
 #[cfg(feature = "persistence")]
-impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db> serde::Deserialize<'de>
-    for Detached<D, Db>
+impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db, B> serde::Deserialize<'de>
+    for Detached<D, Db, B>
 {
     fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
         let id = <Id as serde::Deserialize>::deserialize(deserializer)?;
@@ -187,21 +213,21 @@ impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db> serde::Deserialize<'
     }
 }
 
-impl<D: SalsaStructInDb, Db> PartialEq for Detached<D, Db> {
+impl<D: SalsaStructInDb, Db, B> PartialEq for Detached<D, Db, B> {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
     }
 }
 
-impl<D: SalsaStructInDb, Db> Eq for Detached<D, Db> {}
+impl<D: SalsaStructInDb, Db, B> Eq for Detached<D, Db, B> {}
 
-impl<D: SalsaStructInDb, Db> std::hash::Hash for Detached<D, Db> {
+impl<D: SalsaStructInDb, Db, B> std::hash::Hash for Detached<D, Db, B> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.id.hash(state);
     }
 }
 
-impl<D: SalsaStructInDb, Db> std::fmt::Debug for Detached<D, Db> {
+impl<D: SalsaStructInDb, Db, B> std::fmt::Debug for Detached<D, Db, B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Detached").field(&self.id).finish()
     }
@@ -216,14 +242,16 @@ impl<D: SalsaStructInDb, Db> Detached<D, Db> {
             _of: PhantomData,
         }
     }
+}
 
+impl<D: SalsaStructInDb, Db, B> Detached<D, Db, B> {
     /// The id, for a key that is kept as a number.
     pub fn id(self) -> Id {
         self.id.erase()
     }
 }
 
-impl<D: Detachable, Is> Detached<D, Is> {
+impl<D: Detachable, Is, B> Detached<D, Is, B> {
     /// The struct, for as long as `db` is borrowed, when there is no session to attach it in (a query
     /// body, for one). The database is the one the handle is of, which its type says, so nothing is
     /// looked at; what is at the slot is looked at when it is read, as for any key.
@@ -328,13 +356,97 @@ pub fn with_session<'s, R, Db: Database>(
 ///
 /// It is made by [`with_query`]. Everything a [`Session`] does it does, and it is the one that makes
 /// tracked structs, which are made by the query that is running and no other.
-pub struct Query<'s, 'b, Db: Database> {
+///
+/// The fourth parameter says which tracked function is running, when the function says: `By<F>` for the function `F`, or `Anyone` for a
+/// query that is not said to be one in particular, which is what every `Query` is unless it is written otherwise. A `Query<_, _, _, By<F>>`
+/// is the proof that the running query is `F`, which is what lets it give out links that say so (`Query::detach_made`).
+pub struct Query<'s, 'b, Db: Database, M = Anyone> {
     session: Session<'s, 'b, Db>,
     /// The query that is running: found once, at the door, so nothing that the token is the proof of looks for it again.
     running: crate::DatabaseKeyIndex,
+    _by: PhantomData<fn() -> M>,
 }
 
-impl<'s, 'b, Db: Database> std::ops::Deref for Query<'s, 'b, Db> {
+/// The two forms that the body of a tracked function can be given its query in: the one that says nothing of which function is
+/// running, and the one that says it is `F`. Which the body is given is the one its signature names, found by [`Queries::pick`]; both are
+/// built from the same parts, and the one that is not picked is not there once the body is compiled.
+#[doc(hidden)]
+pub struct Queries<'s, 'b, Db: Database, F> {
+    anyone: Query<'s, 'b, Db, Anyone>,
+    by: Query<'s, 'b, Db, By<F>>,
+}
+
+/// A form of the query of [`Queries`]: for the code that the macros write.
+#[doc(hidden)]
+pub trait PickQuery<Q> {
+    fn pick(&self) -> &Q;
+}
+
+impl<'s, 'b, Db: Database, F> PickQuery<Query<'s, 'b, Db, Anyone>> for Queries<'s, 'b, Db, F> {
+    #[inline(always)]
+    fn pick(&self) -> &Query<'s, 'b, Db, Anyone> {
+        &self.anyone
+    }
+}
+
+impl<'s, 'b, Db: Database, F> PickQuery<Query<'s, 'b, Db, By<F>>> for Queries<'s, 'b, Db, F> {
+    #[inline(always)]
+    fn pick(&self) -> &Query<'s, 'b, Db, By<F>> {
+        &self.by
+    }
+}
+
+impl<'s, 'b, Db: Database, F> Queries<'s, 'b, Db, F> {
+    /// The query in the form that `Q` is, which the signature of the body says.
+    #[inline(always)]
+    pub fn pick<Q>(&self) -> &Q
+    where
+        Self: PickQuery<Q>,
+    {
+        PickQuery::pick(self)
+    }
+}
+
+impl<'s, 'b, Db: Database, F> Queries<'s, 'b, Db, F> {
+    /// [`Query::reopen`], for the arguments of a query that has several, which are read before the body is given its query.
+    #[doc(hidden)]
+    #[inline]
+    pub fn reopen<S>(&self, key: Keyed<S::Static>) -> Branded<'s, 'b, S>
+    where
+        S: Detachable + crate::salsa_struct::InDb<Db>,
+    {
+        self.anyone.reopen(key)
+    }
+
+    #[inline(always)]
+    fn new(
+        db: &'s Db,
+        zalsa: &'s Zalsa<Db>,
+        zalsa_local: &'s DbLocal<Db>,
+        running: crate::DatabaseKeyIndex,
+    ) -> Self {
+        let session = || Session {
+            db,
+            zalsa,
+            zalsa_local,
+            _brand: Brand(PhantomData),
+        };
+        Self {
+            anyone: Query {
+                session: session(),
+                running,
+                _by: PhantomData,
+            },
+            by: Query {
+                session: session(),
+                running,
+                _by: PhantomData,
+            },
+        }
+    }
+}
+
+impl<'s, 'b, Db: Database, M> std::ops::Deref for Query<'s, 'b, Db, M> {
     type Target = Session<'s, 'b, Db>;
 
     #[inline(always)]
@@ -343,7 +455,23 @@ impl<'s, 'b, Db: Database> std::ops::Deref for Query<'s, 'b, Db> {
     }
 }
 
-impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
+impl<'s, 'b, Db: Database, F> Query<'s, 'b, Db, By<F>> {
+    /// A link to a struct that the running query made, which says that `F` made it: the query is the function `F` (its type says so), and
+    /// the struct is one it made (`Made`), so the link is to a struct that is there for as long as a read of `F` says its output is.
+    /// Opened (`Query::open`) out of a read of `F`, it needs no check; kept anywhere else, it is attached as any link is.
+    #[inline]
+    pub fn detach_made<S: Detachable + SlotStruct + ResolveIn<Db>>(
+        &self,
+        made: Made<'s, 'b, S>,
+    ) -> Detached<S::Static, <Db as crate::Identity>::Is, By<F>> {
+        Detached {
+            id: made.key().id,
+            _of: PhantomData,
+        }
+    }
+}
+
+impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
     /// The query that is running.
     #[inline(always)]
     pub fn running(&self) -> crate::DatabaseKeyIndex {
@@ -370,9 +498,9 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
     #[inline]
     pub fn open<S: Detachable + crate::salsa_struct::InDb<Db>>(
         &self,
-        held: Seared<'s, 'b, Detached<S::Static, <Db as crate::Identity>::Is>>,
+        held: impl Held<'s, 'b, S, <Db as crate::Identity>::Is>,
     ) -> Branded<'s, 'b, S> {
-        let id = held.value.id;
+        let id = held.id();
         let guard = S::guard(self.session.zalsa, id);
         Branded {
             id,
@@ -387,7 +515,7 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
     #[inline]
     pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
         &self,
-        detached: Detached<S::Static, <Db as crate::Identity>::Is>,
+        detached: Detached<S::Static, <Db as crate::Identity>::Is, impl Maker>,
     ) -> Result<Branded<'s, 'b, S>, AttachError> {
         let attached = attach_to(self.session.zalsa, detached)?;
         if S::CAN_BE_GONE {
@@ -432,17 +560,18 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
     /// changes. A [`Seared`] cannot be made by anything but this, so one in hand was read by this query, and
     /// is used any number of times without being read again, which is what a loop over it needs.
     #[inline]
-    pub fn read<C>(
+    pub fn read<C, F>(
         &self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> Seared<'s, 'b, C::Output>
+    ) -> Seared<'s, 'b, C::Output, By<F>>
     where
         C: Inputs<DbView = Db>,
     {
         Seared {
             value: self.session.fetch::<C>(ingredient, key),
             _brand: Brand(PhantomData),
+            _read: PhantomData,
         }
     }
 }
@@ -470,6 +599,8 @@ pub trait KeyedFn<Db: Database>: TrackedFn<Db> {
     type Key<'db>: SalsaStructInDb;
     /// What the function computes, which is what is read.
     type Output;
+    /// The function as a marker: what a read of it says it is the read of (`By<Self::Marker>`).
+    type Marker;
 
     /// The value for `key`, read by a session.
     fn fetch<'s, 'b>(
@@ -479,11 +610,27 @@ pub trait KeyedFn<Db: Database>: TrackedFn<Db> {
     ) -> &'s Self::Output;
 
     /// The value for `key`, read by the running query, and held: see [`Seared`].
-    fn read<'s, 'b>(
+    fn read<'s, 'b, M>(
         &self,
-        query: &Query<'s, 'b, Db>,
+        query: &Query<'s, 'b, Db, M>,
         key: Branded<'s, 'b, Self::Key<'s>>,
-    ) -> Seared<'s, 'b, Self::Output>;
+    ) -> Seared<'s, 'b, Self::Output, By<Self::Marker>>;
+}
+
+/// A link in a value that the running query read, which the kind of struct it names can be opened from (`OpensFrom`): what `Query::open`
+/// takes. It is made of a [`Seared`] link and nothing else.
+pub trait Held<'s, 'b, S: Detachable, Is> {
+    /// The id of the slot the link names.
+    fn id(self) -> Id<S::Shape>;
+}
+
+impl<'s, 'b, S: Detachable + crate::salsa_struct::OpensFrom<B, R>, Is, B, R> Held<'s, 'b, S, Is>
+    for Seared<'s, 'b, Detached<S::Static, Is, B>, R>
+{
+    #[inline(always)]
+    fn id(self) -> Id<S::Shape> {
+        self.value.id
+    }
 }
 
 /// A value that the running query read, and so depends on: made by [`Query::read`] and nothing else.
@@ -492,43 +639,50 @@ pub trait KeyedFn<Db: Database>: TrackedFn<Db> {
 /// not accepted where another query's is wanted, and cannot be kept past the query, as a [`Branded`] key
 /// cannot. What it stands for is that the dependency is recorded: a function that takes one asks for that, and
 /// a value read in a loop is read once and held.
-pub struct Seared<'s, 'b, T: ?Sized> {
+///
+/// The third parameter says which function's read it is, when the read says: `By<F>` for a value that a read of the tracked function `F`
+/// gave, and `Anyone` for one that does not say (a part that was projected keeps what the whole said). A link to a struct that `F`
+/// made is opened out of a read of `F` and out of nothing else (`Query::open`).
+pub struct Seared<'s, 'b, T: ?Sized, R = Anyone> {
     value: &'s T,
     _brand: Brand<'b>,
+    _read: PhantomData<fn() -> R>,
 }
 
-impl<T: ?Sized> Clone for Seared<'_, '_, T> {
+impl<T: ?Sized, R> Clone for Seared<'_, '_, T, R> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<T: ?Sized> Copy for Seared<'_, '_, T> {}
+impl<T: ?Sized, R> Copy for Seared<'_, '_, T, R> {}
 
-impl<'s, 'b, T> Seared<'s, 'b, Option<T>> {
+impl<'s, 'b, T, R> Seared<'s, 'b, Option<T>, R> {
     /// What was read is something or nothing, and what it holds is read too.
     #[inline(always)]
-    pub fn some(self) -> Option<Seared<'s, 'b, T>> {
+    pub fn some(self) -> Option<Seared<'s, 'b, T, R>> {
         self.value.as_ref().map(|value| Seared {
             value,
             _brand: Brand(PhantomData),
+            _read: PhantomData,
         })
     }
 }
 
-impl<'s, 'b, T: ?Sized> Seared<'s, 'b, T> {
+impl<'s, 'b, T: ?Sized, R> Seared<'s, 'b, T, R> {
     /// A part of a value that was read is read too: a field, an element, what a reference in it names. It is what a function
     /// that wants the handle in a value passes on, and it keeps the proof of the whole.
     #[inline(always)]
-    pub fn project<U: ?Sized>(self, part: impl FnOnce(&'s T) -> &'s U) -> Seared<'s, 'b, U> {
+    pub fn project<U: ?Sized>(self, part: impl FnOnce(&'s T) -> &'s U) -> Seared<'s, 'b, U, R> {
         Seared {
             value: part(self.value),
             _brand: Brand(PhantomData),
+            _read: PhantomData,
         }
     }
 }
 
-impl<T: ?Sized> std::ops::Deref for Seared<'_, '_, T> {
+impl<T: ?Sized, R> std::ops::Deref for Seared<'_, '_, T, R> {
     type Target = T;
 
     /// The value is lent for as long as the `Seared` is borrowed, and not for as long as the database is:
@@ -539,7 +693,7 @@ impl<T: ?Sized> std::ops::Deref for Seared<'_, '_, T> {
     }
 }
 
-impl<T: ?Sized + std::fmt::Debug> std::fmt::Debug for Seared<'_, '_, T> {
+impl<T: ?Sized + std::fmt::Debug, R> std::fmt::Debug for Seared<'_, '_, T, R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.value.fmt(f)
     }
@@ -570,6 +724,7 @@ pub fn with_query<'s, R, Db: Database>(
                 _brand: Brand(PhantomData),
             },
             running,
+            _by: PhantomData,
         }))
     })
 }
@@ -577,24 +732,16 @@ pub fn with_query<'s, R, Db: Database>(
 /// [`with_query`] for the fetch that is running a query: it has the guard of the query's key, so the body is given the key as a [`Branded`],
 /// and nothing is looked for, attached, or checked.
 #[inline(always)]
-pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, R>(
+pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, F, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
     zalsa_local: &'s DbLocal<Db>,
     running: crate::DatabaseKeyIndex,
     guard: SlotGuard<'s, S::Shape>,
-    body: impl for<'b> FnOnce(&Query<'s, 'b, Db>, Branded<'s, 'b, S>) -> R,
+    body: impl for<'b> FnOnce(&Queries<'s, 'b, Db, F>, Branded<'s, 'b, S>) -> R,
 ) -> R {
     body(
-        &Query {
-            session: Session {
-                db,
-                zalsa,
-                zalsa_local,
-                _brand: Brand(PhantomData),
-            },
-            running,
-        },
+        &Queries::new(db, zalsa, zalsa_local, running),
         Branded {
             id: running.key_index().of_guard(&guard),
             guard,
@@ -606,22 +753,14 @@ pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, R>(
 
 /// [`run_query`] for a query that has no key: there is the query that is running, and nothing else for it to be the proof of.
 #[inline(always)]
-pub(crate) fn run_query_keyless<'s, Db: Database, R>(
+pub(crate) fn run_query_keyless<'s, Db: Database, F, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
     zalsa_local: &'s DbLocal<Db>,
     running: crate::DatabaseKeyIndex,
-    body: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R,
+    body: impl for<'b> FnOnce(&Queries<'s, 'b, Db, F>) -> R,
 ) -> R {
-    body(&Query {
-        session: Session {
-            db,
-            zalsa,
-            zalsa_local,
-            _brand: Brand(PhantomData),
-        },
-        running,
-    })
+    body(&Queries::new(db, zalsa, zalsa_local, running))
 }
 
 /// [`with_query`] was asked outside of a tracked function: no query is running on this thread, so there is nothing for a [`Query`] to be
@@ -757,9 +896,9 @@ fn adopt_id_to<'s, 'b, S: crate::salsa_struct::InDb<Db>, Db: Database>(
 }
 
 #[inline]
-fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database>(
+fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database, B>(
     zalsa: &'s Zalsa<Db>,
-    detached: Detached<S::Static, <Db as crate::Identity>::Is>,
+    detached: Detached<S::Static, <Db as crate::Identity>::Is, B>,
 ) -> Result<Branded<'s, 'b, S>, AttachError> {
     let guard = S::open(zalsa, detached.id)?;
     Ok(Branded {
@@ -831,7 +970,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     #[inline]
     pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
         &self,
-        detached: Detached<S::Static, <Db as crate::Identity>::Is>,
+        detached: Detached<S::Static, <Db as crate::Identity>::Is, impl Maker>,
     ) -> Result<Branded<'s, 'b, S>, AttachError> {
         attach_to(self.zalsa, detached)
     }
@@ -1201,7 +1340,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     #[inline]
     pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
         &self,
-        detached: Detached<S::Static, <Db as crate::Identity>::Is>,
+        detached: Detached<S::Static, <Db as crate::Identity>::Is, impl Maker>,
     ) -> Result<Branded<'s, 'b, S>, AttachError> {
         attach_to(self.zalsa, detached)
     }

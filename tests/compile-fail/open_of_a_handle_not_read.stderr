@@ -1,15 +1,23 @@
-error[E0308]: mismatched types
+error[E0277]: the trait bound `Detached<Cell, Db>: salsa::plumbing::Held<'_, '_, Cell, Db>` is not satisfied
   --> tests/compile-fail/open_of_a_handle_not_read.rs:19:62
    |
 19 |     let _ = salsa::with_query(db, |query| query.open::<Cell>(kept));
-   |                                                 ------------ ^^^^ expected `Seared<'_, '_, Detached<Cell, Db>>`, found `Detached<Cell, Db>`
+   |                                                 ----         ^^^^ the trait `salsa::plumbing::Held<'_, '_, Cell, Db>` is not implemented for `Detached<Cell, Db>`
    |                                                 |
-   |                                                 arguments to this method are incorrect
+   |                                                 required by a bound introduced by this call
    |
-   = note: expected struct `Seared<'_, '_, Detached<Cell, Db>>`
-              found struct `Detached<Cell, Db>`
-note: method defined here
+help: the trait `salsa::plumbing::Held<'s, 'b, S, Is>` is implemented for `Seared<'s, 'b, Detached<<S as salsa::plumbing::Detachable>::Static, Is, B>, R>`
   --> src/session.rs
    |
+   | / impl<'s, 'b, S: Detachable + crate::salsa_struct::OpensFrom<B, R>, Is, B, R> Held<'s, 'b, S, Is>
+   | |     for Seared<'s, 'b, Detached<S::Static, Is, B>, R>
+   | |_____________________________________________________^
+note: required by a bound in `Query::<'s, 'b, Db, M>::open`
+  --> src/session.rs
+   |
+   | impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
+...
    |     pub fn open<S: Detachable + crate::salsa_struct::InDb<Db>>(
-   |            ^^^^
+   |         &self,
+   |         held: impl Held<'s, 'b, S, <Db as crate::Identity>::Is>,
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'s, 'b, Db, M>::open`

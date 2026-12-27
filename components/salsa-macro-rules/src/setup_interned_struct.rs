@@ -295,11 +295,15 @@ macro_rules! setup_interned_struct {
                         type Static = $Struct<'static, $($param),*>;
                         type At<'db> = $Struct<'db, $($param),*>;
                     }
+
+                    impl<__B, __R, $($param: $($bounds)*),*> $zalsa::OpensFrom<__B, __R> for $Struct<'_, $($param),*> {}
                 } else {
                     impl<$($param: $($bounds)*),*> $zalsa::Detachable for $Struct<$($param),*> {
                         type Static = $Struct<$($param),*>;
                         type At<'db> = $Struct<$($param),*>;
                     }
+
+                    impl<__B, __R, $($param: $($bounds)*),*> $zalsa::OpensFrom<__B, __R> for $Struct<$($param),*> {}
                 }
             }
 

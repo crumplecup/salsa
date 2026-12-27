@@ -325,3 +325,9 @@ interned values is +87, +83 and +85 (a flat cost, not per slot), `save` of 2,000
 (+6 per slot to save and +15 to restore, because every slot is read), and a count of `u16` (its zero-initialisation was one store more per
 restored slot; as a `u8` it merges with the store of `changed`).
 
+`wide_queries` (default features, one codegen unit, the whole process counted) against `8e42b5b3`, the tree before the body of a tracked
+function was given its `Query` as one of a pair (`Queries`, picked by the type its signature names) and links and reads were typed by who made
+what they hold: `executed` of 8 functions -412, of 128 -8,000 (about 62 instructions a function), `nested` of 8 -916. The pair is built from
+the same borrowed parts and the form that is not picked is not there once the body is compiled. Counts in `checkpoints/2026-12-27-wide_queries.tsv`;
+binaries in `checkpoint-bins/2026-12-27/wide_queries-{8e42b5b3,marker}.default`.
+

@@ -1,0 +1,26 @@
+error[E0277]: the trait bound `Child<'static>: salsa::plumbing::OpensFrom<By<make>, By<pass>>` is not satisfied
+  --> tests/compile-fail/open_of_a_link_from_another_read.rs:57:42
+   |
+57 |     let _ = query.open::<Child<'static>>(link);
+   |                   ----                   ^^^^ unsatisfied trait bound
+   |                   |
+   |                   required by a bound introduced by this call
+   |
+help: the trait `OpensFrom<By<make>, By<pass>>` is not implemented for `Child<'static>`
+      but trait `OpensFrom<By<make>, By<make>>` is implemented for `Child<'_>`
+  --> tests/compile-fail/open_of_a_link_from_another_read.rs:23:1
+   |
+23 | #[salsa::tracked]
+   | ^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `make`, found `pass`
+   = note: required for `Seared<'_, '_, Detached<Child<'static>, TestDb, By<make>>, By<pass>>` to implement `salsa::plumbing::Held<'_, '_, Child<'static>, TestDb>`
+note: required by a bound in `Query::<'s, 'b, Db, M>::open`
+  --> src/session.rs
+   |
+   | impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
+...
+   |     pub fn open<S: Detachable + crate::salsa_struct::InDb<Db>>(
+   |         &self,
+   |         held: impl Held<'s, 'b, S, <Db as crate::Identity>::Is>,
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'s, 'b, Db, M>::open`
+   = note: this error originates in the macro `salsa::plumbing::setup_tracked_struct` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)

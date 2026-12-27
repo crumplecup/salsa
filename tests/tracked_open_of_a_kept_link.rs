@@ -1,7 +1,8 @@
-//! `Query::open` takes a link out of a value that the running query read, and does not look at its slot: a value that a read gave is of a memo
-//! that was verified, and what that memo names is made by the queries it depends on. A link that a query read out of an interned field and
-//! gave back is not that: nothing the query depends on says when the child it names is deleted. It is a link that the query that made the
-//! child never gave, and the type of the link does not say so.
+//! A link to a tracked struct is opened with nothing looked at only when it says which function made the struct (`By<f>`) and the value
+//! it is in was read from `f`: a verified memo of `f` has its outputs verified with it, and a struct that `f` stopped making is an output
+//! that changed, so what read `f` runs again. A link that is kept anywhere else is attached, which looks (see `tracked_stale_link`), and
+//! a link that a read of another function gave is not opened at all: that is a compile error (`tests/compile-fail`), where it used to
+//! be a panic on a slot that was gone.
 
 use salsa::Setter;
 
@@ -16,28 +17,17 @@ struct Child<'db> {
     value: u32,
 }
 
-/// Never reused, so that what is gone is only the tracked struct.
-#[salsa::interned(revisions = usize::MAX)]
-struct Holder<'db> {
-    #[returns(copy)]
-    link: salsa::Detached<Child<'static>, TestDb>,
-    #[returns(copy)]
-    input: salsa::Detached<Input, TestDb>,
-}
-
 trait Needs:
     salsa::Database
     + salsa::Identity<Is = TestDb>
     + salsa::Has<Input>
     + salsa::Has<Child<'static>>
-    + salsa::Has<Holder<'static>>
     + salsa::Has<make>
-    + salsa::Has<pass>
     + salsa::Has<use_it>
 {
 }
 
-#[salsa::db(jars(Input, Child<'static>, Holder<'static>, make, pass, use_it))]
+#[salsa::db(jars(Input, Child<'static>, make, use_it))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -45,76 +35,50 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
-/// Makes a child and a holder of the link to it, while the input is not zero.
+/// Makes a child while the input is not zero, and says in the type of the link it gives that it made it.
 #[salsa::tracked(returns(copy))]
 fn make<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make>>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Option<salsa::Detached<Holder<'static>, TestDb>> {
+) -> Option<salsa::Detached<Child<'static>, TestDb, salsa::By<make>>> {
     let value = Input::value_in(query.slotted(input), query);
     if value == 0 {
         return None;
     }
-    let child = Child::new_in(query, value);
-    let holder = Holder::new_in(query, query.detach(child.key()), query.detach(input));
-    Some(query.detach(holder.key()))
+    Some(query.detach_made(Child::new_in(query, value)))
 }
 
-/// Gives back the link the holder keeps, which it read from the field of an interned struct: it depends on nothing that says the child is gone.
-#[salsa::tracked(returns(copy))]
-fn pass<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
-    holder: salsa::Branded<'db, 'b, Holder<'db>>,
-) -> salsa::Detached<Child<'static>, TestDb> {
-    Holder::link_in(query.slotted(holder), query)
-}
-
-/// Depends on the input, so that it runs again when it changes, and opens the link that `pass` gave as one that its read vouches for.
+/// Opens the link in what it read from `make`, with no check, whenever there is one.
 #[salsa::tracked(returns(copy))]
 fn use_it<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-    holder: salsa::Branded<'db, 'b, Holder<'db>>,
-) -> u32 {
-    let input = query
-        .attach::<Input>(Holder::input_in(query.slotted(holder), query))
-        .unwrap();
-    let value = Input::value_in(query.slotted(input), query);
-    let link = pass::in_query(query, holder);
+    input: salsa::Branded<'db, 'b, Input>,
+) -> Option<u32> {
+    let link = make::in_query(query, input).some()?;
     let child = query.open::<Child<'static>>(link);
-    value + *Child::value_in(query.slotted(child), query)
+    Some(*Child::value_in(query.slotted(child), query))
 }
 
 #[test]
-#[ignore = "a link a query gave back is opened as live though its child is gone: the link does not say who made the child"]
-fn a_link_given_by_a_query_that_did_not_make_the_child_is_not_opened_as_live() {
+fn a_link_opened_from_a_read_of_its_maker_follows_the_maker() {
     let mut db = TestDb::default();
     let input = salsa::with_session(&db, |session| {
         session.detach(Input::new_in(session, 5).key()).to_db(&db)
     })
     .unwrap();
-    let holder = salsa::with_session(&db, |session| {
-        make::in_session(session, session.adopt(input).unwrap())
-    })
-    .unwrap()
-    .unwrap();
     let ask = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            let holder = session.attach::<Holder<'static>>(holder).unwrap();
-            use_it::in_session(session, holder)
+            use_it::in_session(session, session.adopt(input).unwrap())
         })
         .unwrap()
     };
-    assert_eq!(ask(&db), 10);
+    assert_eq!(ask(&db), Some(5));
 
-    // The query that made the child runs again and does not make it: the child is gone.
+    // The maker stops making the child, and what opened the link read the maker, so it runs again and is not given a struct that is gone.
     input.set_value(&mut db).to(0);
-    salsa::with_session(&db, |session| {
-        assert_eq!(
-            make::in_session(session, session.adopt(input).unwrap()),
-            None
-        );
-    })
-    .unwrap();
-    // `use_it` runs again, as the input changed, and opens a link that its read of `pass` gave and that `pass` kept.
-    ask(&db);
+    assert_eq!(ask(&db), None);
+
+    // And makes another, which is read.
+    input.set_value(&mut db).to(7);
+    assert_eq!(ask(&db), Some(7));
 }

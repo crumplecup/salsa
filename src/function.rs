@@ -113,9 +113,9 @@ impl<'db, C: Inputs> Run<'db, C> {
 impl<'db, C: Configuration> Run<'db, C> {
     /// The body of a query that has no key, run as the running query.
     #[inline(always)]
-    pub fn in_query_keyless<R>(
+    pub fn in_query_keyless<F, R>(
         self,
-        body: impl for<'b> FnOnce(&crate::session::Query<'db, 'b, C::DbView>) -> R,
+        body: impl for<'b> FnOnce(&crate::session::Queries<'db, 'b, C::DbView, F>) -> R,
     ) -> R {
         crate::session::run_query_keyless(self.db, self.zalsa, self.zalsa_local, self.running, body)
     }
@@ -135,14 +135,14 @@ impl<'db, C: Configuration> Run<'db, C> {
     /// The body, run as the running query: its [`Query`](crate::Query) is the proof that one is running, and its key is
     /// [`Branded`](crate::Branded) with the query's identity, found in this storage (it is the slot the fetch holds).
     #[inline(always)]
-    pub fn in_query<R>(
+    pub fn in_query<F, R>(
         self,
         body: impl for<'b> FnOnce(
-            &crate::session::Query<'db, 'b, C::DbView>,
+            &crate::session::Queries<'db, 'b, C::DbView, F>,
             crate::session::Branded<'db, 'b, C::SalsaStruct<'db>>,
         ) -> R,
     ) -> R {
-        crate::session::run_query::<C::DbView, C::SalsaStruct<'db>, R>(
+        crate::session::run_query::<C::DbView, C::SalsaStruct<'db>, F, R>(
             self.db,
             self.zalsa,
             self.zalsa_local,

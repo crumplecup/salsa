@@ -456,8 +456,8 @@ pub use self::runtime::Runtime;
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::scratch::{HasScratch, Scratch};
 pub use self::session::{
-    AttachError, Branded, Detached, Made, Movement, NoQueryRunning, Query, Seared, Session,
-    Slotted, UnknownStruct, with_movement, with_query, with_session,
+    Anyone, AttachError, Branded, By, Detached, Made, Maker, Movement, NoQueryRunning, Query,
+    Seared, Session, Slotted, UnknownStruct, with_movement, with_query, with_session,
 };
 pub use self::storage::{Storage, StorageHandle};
 #[cfg(feature = "persistence")]
@@ -523,14 +523,15 @@ pub mod plumbing {
     pub use crate::revision::{AtomicRevision, Revision};
     pub use crate::runtime::{Runtime, Stamp, stamp};
     pub use crate::salsa_struct::{
-        CanBeGone, Detachable, Fate, FateOf, Immortal, InDb, Mortal, ResolveIn, SalsaStructInDb,
-        SlotStruct, assert_supertype_no_overlap,
+        CanBeGone, Detachable, Fate, FateOf, Immortal, InDb, Mortal, OpensFrom, ResolveIn,
+        SalsaStructInDb, SlotStruct, assert_supertype_no_overlap,
     };
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;
     pub use crate::scratch::{HasScratch, ScratchCell};
     pub use crate::session::{
-        Branded, Keyed, KeyedFn, Made, Query, Registered, Seared, Session, Slotted, TrackedFn,
+        Branded, By, Held, Keyed, KeyedFn, Made, Query, Registered, Seared, Session, Slotted,
+        TrackedFn,
     };
     pub use crate::spill::NoSpill;
     pub use crate::storage::{HasStorage, Storage};

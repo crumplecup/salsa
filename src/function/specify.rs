@@ -21,9 +21,9 @@ where
     /// Specify the value for a struct that the running query made, and which `query` is the proof of: that a query
     /// is running, and that it made the struct, is said by the types of `query` and `made`, and the stack of queries is not
     /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
-    pub fn specify_made(
+    pub fn specify_made<M>(
         self,
-        query: &crate::session::Query<'db, '_, C::DbView>,
+        query: &crate::session::Query<'db, '_, C::DbView, M>,
         key: Id<C::StructShape>,
         value: C::Output,
     ) where

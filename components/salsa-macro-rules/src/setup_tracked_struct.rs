@@ -352,6 +352,10 @@ macro_rules! setup_tracked_struct {
                 type At<'db> = $Struct<'db>;
             }
 
+            /// A tracked struct is deleted when the query that made it does not make it again, so a link to one is opened with
+            /// nothing looked at only when it says which function made it and the value it is in was read from that function.
+            impl<__F> $zalsa::OpensFrom<$zalsa::By<__F>, $zalsa::By<__F>> for $Struct<'_> {}
+
             impl<$Db> $zalsa::TrackedStructInDb<$Db> for $Struct<'_>
             where
                 $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
@@ -402,8 +406,8 @@ macro_rules! setup_tracked_struct {
                 /// Makes the struct in the running query that `query` is the proof of, and gives back the proof that the
                 /// query made it ([`salsa::Made`]), which is also its key and its slot, and is of that query and cannot leave it.
                 #[allow(non_snake_case)]
-                pub fn $new_fn_in<'b, $Db>(
-                    query: &$zalsa::Query<$db_lt, 'b, $Db>,
+                pub fn $new_fn_in<'b, $Db, __M>(
+                    query: &$zalsa::Query<$db_lt, 'b, $Db, __M>,
                     $($field_id: $field_ty),*
                 ) -> $zalsa::Made<$db_lt, 'b, Self>
                 where

@@ -311,10 +311,10 @@ macro_rules! setup_tracked_fn {
                         /// interned in the query's own storage, so the key they make is of it.
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
-                        pub fn in_query<$db_lt, '__salsa_b, $DB>(
-                            query: &$zalsa::Query<$db_lt, '__salsa_b, $DB>,
+                        pub fn in_query<$db_lt, '__salsa_b, $DB, __M>(
+                            query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                             $($input_id: $($in_ty)*,)*
-                        ) -> $zalsa::Seared<$db_lt, '__salsa_b, $output_ty>
+                        ) -> $zalsa::Seared<$db_lt, '__salsa_b, $output_ty, $zalsa::By<$fn_name>>
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
@@ -325,7 +325,7 @@ macro_rules! setup_tracked_fn {
                                 $fn_name::intern_ingredient_::<$DB>,
                                 ($($($key_expr)*),*),
                             );
-                            query.read::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key)
+                            query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key)
                         }
                     }
                 } else {
@@ -354,17 +354,17 @@ macro_rules! setup_tracked_fn {
                         /// The same, read by the query that is running, and held: see [`Seared`].
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
-                        pub fn in_query<$db_lt, '__salsa_b, $DB>(
-                            query: &$zalsa::Query<$db_lt, '__salsa_b, $DB>,
+                        pub fn in_query<$db_lt, '__salsa_b, $DB, __M>(
+                            query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
-                        ) -> $zalsa::Seared<$db_lt, '__salsa_b, $output_ty>
+                        ) -> $zalsa::Seared<$db_lt, '__salsa_b, $output_ty, $zalsa::By<$fn_name>>
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
                             $zalsa::macro_if! { $track_sites =>
                                 $zalsa::note_site(::core::panic::Location::caller());
                             }
-                            query.read::<$FnConfiguration<$DB>>(
+                            query.read::<$FnConfiguration<$DB>, $fn_name>(
                                 $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
                             )
@@ -407,6 +407,7 @@ macro_rules! setup_tracked_fn {
                         impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::KeyedFn<$DB> for $Handle {
                             type Key<$db_lt> = <$FnConfiguration<$DB> as $zalsa::function::Configuration>::SalsaStruct<$db_lt>;
                             type Output = <$FnConfiguration<$DB> as $zalsa::function::Configuration>::Output;
+                            type Marker = $fn_name;
 
                             #[inline(always)]
                             fn fetch<'__salsa_s, '__salsa_b>(
@@ -418,12 +419,12 @@ macro_rules! setup_tracked_fn {
                             }
 
                             #[inline(always)]
-                            fn read<'__salsa_s, '__salsa_b>(
+                            fn read<'__salsa_s, '__salsa_b, __M>(
                                 &self,
-                                query: &$zalsa::Query<'__salsa_s, '__salsa_b, $DB>,
+                                query: &$zalsa::Query<'__salsa_s, '__salsa_b, $DB, __M>,
                                 key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
-                            ) -> $zalsa::Seared<'__salsa_s, '__salsa_b, Self::Output> {
-                                query.read::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key)
+                            ) -> $zalsa::Seared<'__salsa_s, '__salsa_b, Self::Output, $zalsa::By<Self::Marker>> {
+                                query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key)
                             }
                         }
                     }
@@ -486,9 +487,9 @@ macro_rules! setup_tracked_fn {
                             $zalsa::macro_if! {
                                 if $needs_interner {
                                     let ($($input_id),*): ($($interned_input_ty),*) = run.input();
-                                    run.in_query_keyless(|$db| $inner($db, $($($query_arg)*),*))
+                                    run.in_query_keyless::<$fn_name, _>(|$db| $inner($db.pick(), $($($query_arg)*),*))
                                 } else {
-                                    run.in_query(|$db, $($input_id),*| $inner($db, $($input_id),*))
+                                    run.in_query::<$fn_name, _>(|$db, $($input_id),*| $inner($db.pick(), $($input_id),*))
                                 }
                             }
                         } else {
@@ -653,8 +654,8 @@ macro_rules! setup_tracked_fn {
                 $zalsa::macro_if! { $is_specifiable =>
                     /// Specifies the result for a struct that the running query made: `query` is the proof that one is running, and `made`
                     /// that it made the struct, so neither is looked for, and a struct that it did not make is not accepted.
-                    pub fn specify_in<$db_lt, '__salsa_b, $DB>(
-                        query: &$zalsa::Query<$db_lt, '__salsa_b, $DB>,
+                    pub fn specify_in<$db_lt, '__salsa_b, $DB, __M>(
+                        query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                         $($input_id: $zalsa::Made<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         value: $output_ty,
                     )

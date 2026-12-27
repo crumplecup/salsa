@@ -51,15 +51,15 @@ fn cell(db: &TestDb, value: u32) -> Cell {
 /// What rust-analyzer does with a lifetime-erased id: makes the struct and keeps the name of it as data.
 #[salsa::tracked(returns(copy))]
 fn make_node<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make_node>>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Detached<Node<'static>, TestDb> {
+) -> Detached<Node<'static>, TestDb, salsa::By<make_node>> {
     MADE.fetch_add(1, Ordering::SeqCst);
     let value = *Cell::value_in(query.slotted(cell), query);
     let node = Node::new_in(query, value + 100);
     // It is read in the query that made it, from the slot that was kept.
     assert_eq!(*Node::weight_in(node.slotted(), query), value + 100);
-    query.detach(node.key())
+    query.detach_made(node)
 }
 
 /// A query that finds it again, for the database it is running with, and reads it.
@@ -87,13 +87,13 @@ fn read_node_held<'db, 'b>(
 /// Makes the struct only while the cell is even: what it gives back is the handle, or nothing.
 #[salsa::tracked(returns(copy))]
 fn make_node_if_even<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make_node_if_even>>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Option<Detached<Node<'static>, TestDb>> {
+) -> Option<Detached<Node<'static>, TestDb, salsa::By<make_node_if_even>>> {
     let value = *Cell::value_in(query.slotted(cell), query);
     value.is_multiple_of(2).then(|| {
         let node = Node::new_in(query, value);
-        query.detach(node.key())
+        query.detach_made(node)
     })
 }
 

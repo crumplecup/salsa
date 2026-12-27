@@ -4,9 +4,9 @@ error: lifetime may not live long enough
 19 |     let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell).unwrap()));
    |                                       ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                       |    |
-   |                                       |    return type of closure is Seared<'_, '2, u32>
+   |                                       |    return type of closure is Seared<'_, '2, u32, By<double>>
    |                                       has type `&Query<'_, '1, impl Needs>`
    |
-   = note: requirement occurs because of the type `Seared<'_, '_, u32>`, which makes the generic argument `'_` invariant
-   = note: the struct `Seared<'s, 'b, T>` is invariant over the parameter `'b`
+   = note: requirement occurs because of the type `Seared<'_, '_, u32, By<double>>`, which makes the generic argument `'_` invariant
+   = note: the struct `Seared<'s, 'b, T, R>` is invariant over the parameter `'b`
    = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance

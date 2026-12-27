@@ -267,6 +267,8 @@ macro_rules! setup_input_struct {
                 type At<'db> = $Struct;
             }
 
+            impl<__B, __R> $zalsa::OpensFrom<__B, __R> for $Struct {}
+
             impl $zalsa::SalsaStructInDb for $Struct {
                 const LEAF_TYPE_IDS: &'static [$zalsa::TypeId] = &[$zalsa::TypeId::of::<$Struct>()];
 

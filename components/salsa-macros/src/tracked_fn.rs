@@ -464,7 +464,7 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
     let Some(args) = generic_args_of(&reference.elem, "Query") else {
         return Ok(None);
     };
-    let shape = "must be `&Query<'db, 'b, impl Db>`, where `Db` is some Salsa Database trait";
+    let shape = "must be `&Query<'db, 'b, impl Db>` (or `&Query<'db, 'b, impl Db, By<f>>` for the function `f` itself), where `Db` is some Salsa Database trait";
     let (
         Some(syn::GenericArgument::Lifetime(db_lt)),
         Some(syn::GenericArgument::Lifetime(brand)),
@@ -473,7 +473,7 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
     else {
         return Err(syn::Error::new_spanned(&first.ty, shape));
     };
-    if args.len() != 3 || !matches!(db_ty, syn::Type::ImplTrait(_)) {
+    if !(3..=4).contains(&args.len()) || !matches!(db_ty, syn::Type::ImplTrait(_)) {
         return Err(syn::Error::new_spanned(&first.ty, shape));
     }
     let strip_brand = |view: &mut syn::ItemFn| {

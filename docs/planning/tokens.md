@@ -253,4 +253,27 @@ field, is not one. Now `Query::attach` of a tracked struct records an edge on th
 made again unchanged does not make its readers newer than they are. Only the attach of a link costs anything; a tracked field read,
 and a struct reached through its creator's memo, are as they were.
 
-Still ahead: the creator as a zero-sized marker on the link (`Detached<T, Db, By<f>>`), so that the creator of a link is in its type.
+### The creator in the type (2026-12-27)
+
+`Query::open` took a link out of any value the query read, on the ground that a verified memo names only structs that the queries it
+depends on still make. That was a convention: a query that read a link out of an interned field and gave it back had a verified memo
+that named a child nothing it depends on watches (`tests/tracked_open_of_a_kept_link.rs` was the repro: `open` on the dead slot panicked
+with a message about locks). Now it is in the types:
+
+- `Detached<D, Db, B = Anyone>`: `B` is `Anyone` (the link says nothing of who made the struct) or `By<f>` (the tracked function `f` made it
+  and gave the link in its own result). It is a type and no data, and `attach` takes either.
+- `Query<'s, 'b, Db, M = Anyone>`: `M` says which function is running, when the function says so by writing `Query<'db, 'b, impl Db,
+  By<f>>`. Only that form has `detach_made(Made)`, which gives a `By<f>` link; `Made` is the proof the running query made the struct, so
+  the two together say that `f` made it.
+- `Seared<T, R = Anyone>`: `R` is `By<f>` for a value that a read of `f` gave (`f::in_query` and `KeyedFn::read`).
+- `Query::open` takes a `Held<S>`: a `Seared` link such that `S: OpensFrom<B, R>`. Inputs and interned structs accept any (as before);
+  a tracked struct accepts `By<f>` out of `By<f>` and nothing else. The wrong creator, and a link that says nothing, are compile errors
+  (`tests/compile-fail/open_of_a_link_from_another_read.rs`, `open_of_an_unmarked_link.rs`), with the trait diagnostic naming `make` and `pass`.
+
+How a tracked function's body is given its `Query`: `Run::in_query` hands the macro a pair (`Queries`: the `Anyone` form and the `By<f>` form,
+built from the same borrowed parts) and the macro picks the one the signature's type names, so the signatures users write do not change and
+the form not picked is not in the compiled body. Cost against the commit before, `wide_queries`: `executed` -412 (8 functions) and
+-8,000 (128), `nested` -916 (`benches/CHECKPOINTS.md`).
+
+Not done: interned structs have no `Made` (what interned them in the query is an edge, not a token), so a reclaimable interned link is still
+opened by the earlier convention; and a function in an `impl` (a tracked method) names itself in `By<..>` as the macros name it.

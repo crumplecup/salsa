@@ -1,0 +1,7 @@
+label	case	instructions
+8e42b5b3	executed::8	3656763
+8e42b5b3	executed::128	31425640
+8e42b5b3	nested::8	3193862
+creator-marker	executed::8	3656351
+creator-marker	executed::128	31417640
+creator-marker	nested::8	3192946

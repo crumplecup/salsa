@@ -1,0 +1,60 @@
+use salsa::{By, Detached, Query};
+
+trait Needs:
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Child<'static>>
+    + salsa::Has<Holder<'static>>
+    + salsa::Has<make>
+    + salsa::Has<pass>
+{
+}
+
+#[salsa::db(jars(Child<'static>, Holder<'static>, make, pass))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
+#[salsa::tracked]
+struct Child<'db> {
+    value: u32,
+}
+
+#[salsa::interned(revisions = usize::MAX)]
+struct Holder<'db> {
+    #[returns(copy)]
+    link: Detached<Child<'static>, TestDb, By<make>>,
+}
+
+/// Makes the child, and says so in the type of the link it gives.
+#[salsa::tracked(returns(copy))]
+fn make<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs, By<make>>,
+    holder: salsa::Branded<'db, 'b, Holder<'db>>,
+) -> Detached<Child<'static>, TestDb, By<make>> {
+    let _ = holder;
+    query.detach_made(Child::new_in(query, 1))
+}
+
+/// Gives back a link to a child that `make` made, which it read from the field of an interned struct and not from `make`.
+#[salsa::tracked(returns(copy))]
+fn pass<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    holder: salsa::Branded<'db, 'b, Holder<'db>>,
+) -> Detached<Child<'static>, TestDb, By<make>> {
+    Holder::link_in(query.slotted(holder), query)
+}
+
+/// A link that `make` made is opened out of a read of `make`, and a read of `pass` does not say that `pass` made the child: what a read
+/// of `pass` vouches for is the structs `pass` makes, and the child may be gone though `pass` is verified.
+fn open_it<'db, 'b>(query: &Query<'db, 'b, impl Needs>, holder: salsa::Branded<'db, 'b, Holder<'db>>) {
+    let link = pass::in_query(query, holder);
+    let _ = query.open::<Child<'static>>(link);
+}
+
+fn main() {}

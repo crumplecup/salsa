@@ -26,7 +26,10 @@ fn double<'db, 'b>(
 }
 
 /// A function that asks for what the query it is in read.
-fn uses<'s, 'b, Db: Database>(_query: &Query<'s, 'b, Db>, value: Seared<'s, 'b, u32>) -> u32 {
+fn uses<'s, 'b, Db: Database, R>(
+    _query: &Query<'s, 'b, Db>,
+    value: Seared<'s, 'b, u32, R>,
+) -> u32 {
     *value
 }
 
