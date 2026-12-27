@@ -128,6 +128,10 @@ pub struct IngredientImpl<C: Configuration> {
 
     touched: crate::generation::Touched,
 
+    /// The slots that the pinned links in the values restored into this ingredient name, until everything is restored and they take their pins.
+    #[cfg(feature = "persistence")]
+    restored_pins: Mutex<Vec<Id>>,
+
     _marker: PhantomData<fn() -> C>,
 }
 
@@ -182,7 +186,7 @@ impl<'db, C: Configuration> Resolved<'db, C> {
         let _ = self.0.pins.try_update(
             std::sync::atomic::Ordering::AcqRel,
             std::sync::atomic::Ordering::Acquire,
-            |pins| (pins != u16::MAX).then(|| pins + 1),
+            |pins| (pins != u8::MAX).then(|| pins + 1),
         );
     }
 
@@ -238,7 +242,7 @@ where
     /// where the revision does not say so, and the scan for a stale slot passes it over. A pin is taken by one that holds proof that the slot
     /// is retained at that moment (so the scan is not choosing it), and released where the value that holds it is dropped. A count that
     /// reaches the most is never released, which leaks the slot rather than reusing it.
-    pins: std::sync::atomic::AtomicU16,
+    pins: std::sync::atomic::AtomicU8,
 
     /// The interned fields for this value.
     ///
@@ -447,6 +451,8 @@ where
             shift,
             shards,
             touched: Default::default(),
+            #[cfg(feature = "persistence")]
+            restored_pins: Mutex::new(Vec::new()),
             _marker: PhantomData,
         }
     }
@@ -755,7 +761,7 @@ where
                 },
                 fields: UnsafeCell::new(fields),
                 durability: AtomicDurability::new(durability),
-                pins: std::sync::atomic::AtomicU16::new(0),
+                pins: std::sync::atomic::AtomicU8::new(0),
                 #[cfg(feature = "persistence")]
                 changed: std::sync::atomic::AtomicBool::new(true),
             },
@@ -969,7 +975,7 @@ where
         let _ = value.pins.try_update(
             std::sync::atomic::Ordering::AcqRel,
             std::sync::atomic::Ordering::Acquire,
-            |pins| (pins != u16::MAX && pins != 0).then(|| pins - 1),
+            |pins| (pins != u8::MAX && pins != 0).then(|| pins - 1),
         );
     }
 
@@ -1606,6 +1612,23 @@ where
         Some(self.pages.iter().count() as u64)
     }
 
+    #[cfg(feature = "persistence")]
+    fn take_restored_pins(&self) -> Vec<Id> {
+        std::mem::take(&mut *self.restored_pins.lock())
+    }
+
+    #[cfg(feature = "persistence")]
+    fn pin_restored(&self, id: Id) {
+        if let Some(value) = self.pages.get(id) {
+            // Nothing runs while a state is restored, so the slot is not being reused; a count at the most stays.
+            let _ = value.pins.try_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |pins| (pins != u8::MAX).then(|| pins + 1),
+            );
+        }
+    }
+
     fn is_persistable(&self) -> bool {
         C::PERSIST
     }
@@ -1783,7 +1806,7 @@ where
 #[cold]
 #[inline(never)]
 #[track_caller]
-fn panic_unless_pinned(pins: &std::sync::atomic::AtomicU16, name: &'static str) {
+fn panic_unless_pinned(pins: &std::sync::atomic::AtomicU8, name: &'static str) {
     if pins.load(std::sync::atomic::Ordering::Acquire) == 0 {
         panic_unvalidated(name);
     }
@@ -2271,8 +2294,6 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            let mut value = serializer.serialize_struct("Value,", 3)?;
-
             let Value {
                 fields,
                 lru,
@@ -2281,6 +2302,7 @@ mod persistence {
                 changed: _,
                 pins: _,
             } = self.0;
+            let mut value = serializer.serialize_struct("Value,", 3)?;
             let LruEntry {
                 prev: _,
                 next: _,
@@ -2398,8 +2420,8 @@ mod persistence {
                     fields: UnsafeCell::new(value.fields.0),
                     durability: AtomicDurability::new(value.durability),
                     changed: std::sync::atomic::AtomicBool::new(false),
-                    // Taken again where the values that hold the pins are restored.
-                    pins: std::sync::atomic::AtomicU16::new(0),
+                    // Taken again, once everything is restored, by the values that hold them (see `Zalsa::restore_pins`).
+                    pins: std::sync::atomic::AtomicU8::new(0),
                 };
 
                 // Initialize the slot, in the page that the saved state made for it.
@@ -2419,6 +2441,12 @@ mod persistence {
 
                 // Insert the newly allocated value into our ingredient.
                 (*ingredient).with_shard(shard_index, |mut locked| locked.insert(hash, value));
+            }
+
+            // The pinned links in what was read take their pins when everything is restored: what they name may not be yet.
+            if crate::restoring::any_pinned() {
+                let pinned = crate::restoring::take_pinned();
+                ingredient.restored_pins.lock().extend(pinned);
             }
 
             Ok(())

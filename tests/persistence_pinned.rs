@@ -1,0 +1,240 @@
+#![cfg(feature = "persistence")]
+
+//! A pin survives a save and a restore: the count is saved with the slot it is on, and a restored `Pinned` takes none of its own, so the
+//! child of a restored parent is not reused however much is interned around it, and a pin that is given back after the restore is the one
+//! that was saved.
+
+use salsa::{Database, Setter, Storage};
+
+#[path = "common/process.rs"]
+mod process;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct SameShard(u32);
+impl std::hash::Hash for SameShard {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u8(0);
+    }
+}
+
+trait Needs:
+    salsa::Database
+    + salsa::Identity<Is = Db>
+    + salsa::Has<Input>
+    + salsa::Has<Child<'static>>
+    + salsa::Has<Parent<'static>>
+    + salsa::Has<make>
+    + salsa::Has<churn>
+{
+}
+
+impl Needs for Db {}
+
+#[salsa::input(persist)]
+struct Input {
+    #[returns(copy)]
+    value: u32,
+}
+
+#[salsa::interned(persist, revisions = 1)]
+struct Child<'db> {
+    value: SameShard,
+}
+
+#[salsa::interned(persist, revisions = usize::MAX)]
+struct Parent<'db> {
+    child: salsa::Pinned<Child<'static>, Db>,
+}
+
+#[salsa::tracked(returns(copy))]
+fn make<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Parent<'static>, Db> {
+    let value = Input::value_in(query.slotted(input), query);
+    let child = Child::new_in(query, SameShard(value));
+    query.detach(Parent::new_in(query, query.pinning(child)).key())
+}
+
+#[salsa::tracked(returns(copy))]
+fn churn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let value = Input::value_in(query.slotted(input), query);
+    Child::new_in(query, SameShard(1_000 + value));
+    value
+}
+
+#[salsa::db(jars(Input, Child<'static>, Parent<'static>, make, churn))]
+#[derive(Clone, Default)]
+struct Db {
+    storage: Storage<Self>,
+}
+
+impl Database for Db {}
+
+/// Children are interned around the restored one for many revisions: it is not reused, and is read through its parent.
+fn churn_and_read(db: &mut Db, parent: u64, other: u64) {
+    let (parent, other) = salsa::with_session(db, |session| {
+        (
+            session.detach(
+                session
+                    .adopt_id::<Parent<'static>>(salsa::Id::from_bits(parent))
+                    .unwrap(),
+            ),
+            session
+                .detach(
+                    session
+                        .adopt_id::<Input>(salsa::Id::from_bits(other))
+                        .unwrap(),
+                )
+                .to_db(db),
+        )
+    })
+    .unwrap();
+    for step in 1..40u32 {
+        other.set_value(db).to(step);
+        salsa::with_session(db, |session| {
+            churn::in_session(session, session.adopt(other).unwrap());
+        })
+        .unwrap();
+        if step % 4 != 0 {
+            continue;
+        }
+        salsa::with_session(db, |session| {
+            let parent = session.slotted(session.attach::<Parent<'static>>(parent).unwrap());
+            let child = session
+                .slotted(session.open_pinned::<Child<'static>>(Parent::child_in(parent, session)));
+            assert_eq!(Child::value_in(child, session).0, 7, "step {step}");
+        })
+        .unwrap();
+    }
+}
+
+/// A database with a parent that pins a child, made in a query.
+fn made() -> (Db, u64, u64) {
+    let db = Db::default();
+    let (input, other) = salsa::with_session(&db, |session| {
+        (
+            session.detach(Input::new_in(session, 7).key()),
+            session.detach(Input::new_in(session, 0).key()),
+        )
+    })
+    .unwrap();
+    let parent = salsa::with_session(&db, |session| {
+        make::in_session(session, session.adopt(input.to_db(&db)).unwrap())
+    })
+    .unwrap();
+    (db, parent.id().as_bits(), other.id().as_bits())
+}
+
+#[test]
+fn a_pin_is_restored_with_the_slot_it_is_on() {
+    process::across_restart(
+        "a_pin_is_restored_with_the_slot_it_is_on",
+        || {
+            let (mut db, parent, other) = made();
+            let json =
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            (json, parent, other)
+        },
+        |(json, parent, other): (String, u64, u64)| {
+            let mut db = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut db,
+                &mut serde_json::Deserializer::from_str(&json),
+            )
+            .unwrap();
+            churn_and_read(&mut db, parent, other);
+        },
+    );
+}
+
+/// The same in a format that writes a value as a sequence, where the count of pins is a field that a value with none leaves out.
+#[test]
+fn a_pin_is_restored_in_a_format_of_sequences() {
+    process::across_restart(
+        "a_pin_is_restored_in_a_format_of_sequences",
+        || {
+            let (mut db, parent, other) = made();
+            let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            (bytes, parent, other)
+        },
+        |(bytes, parent, other): (Vec<u8>, u64, u64)| {
+            let mut db = Db::default();
+            salsa::PersistenceExt::deserialize(
+                &mut db,
+                &mut rmp_serde::Deserializer::new(bytes.as_slice()),
+            )
+            .unwrap();
+            churn_and_read(&mut db, parent, other);
+        },
+    );
+}
+
+/// An ingredient's number, and what it saved.
+type Segment = (u32, Vec<u8>);
+
+/// Collects the header and each ingredient as the bytes MessagePack writes.
+struct BytesSink<'a> {
+    header: &'a mut Vec<u8>,
+    segments: &'a mut Vec<Segment>,
+}
+
+impl salsa::SegmentSink for BytesSink<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        rmp_serde::encode::write(self.header, part)
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        let mut bytes = Vec::new();
+        rmp_serde::encode::write(&mut bytes, part)?;
+        self.segments.push((segment.index, bytes));
+        Ok(())
+    }
+}
+
+/// The same restored a segment at a time: the pins are taken once the last is, when what each names is restored.
+#[test]
+fn a_pin_is_restored_in_segments() {
+    process::across_restart(
+        "a_pin_is_restored_in_segments",
+        || {
+            let (mut db, parent, other) = made();
+            let mut header = Vec::new();
+            let mut segments = Vec::new();
+            salsa::PersistenceExt::save_segments(
+                &mut db,
+                &mut BytesSink {
+                    header: &mut header,
+                    segments: &mut segments,
+                },
+            )
+            .unwrap();
+            (header, segments, parent, other)
+        },
+        |(header, segments, parent, other): (Vec<u8>, Vec<Segment>, u64, u64)| {
+            let mut db = Db::default();
+            let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
+            // The parent's segment first, and the child's after: the pin is taken at the end, not as the parent is read.
+            for (index, bytes) in segments.iter().rev() {
+                salsa::PersistenceExt::restore_segment(
+                    &mut db,
+                    &header,
+                    *index,
+                    &mut rmp_serde::Deserializer::new(bytes.as_slice()),
+                )
+                .unwrap();
+            }
+            salsa::PersistenceExt::finish_segments(&mut db, header);
+            churn_and_read(&mut db, parent, other);
+        },
+    );
+}

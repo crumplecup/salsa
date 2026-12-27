@@ -318,3 +318,10 @@ Per op: `intern_hit` 220.2 (224.2), `lru_bump` 305.2 (309.2), `interned_fetch` 1
 instructions grouped by mnemonic (callgrind `--dump-instr=yes`, parsed against `objdump`) showed one more `mov` and a `lea` for an `add`: a
 register allocation change in the function that the hit path is inlined into, not work.
 
+`interned_persist` (new, `--features persistence`; `save <n> <file>` writes the state, `restore <n> <file>` reads it in a process of its own;
+`--toggle-collect='*timed*'`) against `06bc157e`, the tree before the pins were saved and restored: `restore` of 200, 2,000 and 4,000
+interned values is +87, +83 and +85 (a flat cost, not per slot), `save` of 2,000 is -2 and writes the same bytes. Counts in
+`checkpoints/2026-12-27-interned_persist.tsv`. Two things that did not work are worth keeping: writing the count of pins with each slot
+(+6 per slot to save and +15 to restore, because every slot is read), and a count of `u16` (its zero-initialisation was one store more per
+restored slot; as a `u8` it merges with the store of `changed`).
+

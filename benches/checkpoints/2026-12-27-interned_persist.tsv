@@ -1,0 +1,9 @@
+label	case	instructions (toggle-collect *timed*)
+06bc157e	save 2000	3110074
+06bc157e	restore 200	367542
+06bc157e	restore 2000	3461989
+06bc157e	restore 4000	6849379
+pin-restore	save 2000	3110072
+pin-restore	restore 200	367629
+pin-restore	restore 2000	3462072
+pin-restore	restore 4000	6849464

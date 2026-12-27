@@ -941,6 +941,24 @@ impl<Db: Database> Zalsa<Db> {
     }
 
     /// Every ingredient of this storage, in the order of their indices.
+    /// Takes the pins that the values restored into the ingredients hold: each pinned link that was decoded names a slot, which was restored
+    /// by now, and gets one more pin. Run once everything is restored, as that is when every value that holds a pin is known; a state with
+    /// none does nothing but look at each ingredient.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn restore_pins(&self) {
+        if !crate::restoring::any_pinned() {
+            return;
+        }
+        for ingredient in self.ingredients() {
+            for id in ingredient.take_restored_pins() {
+                if let Some(index) = self.table().initialized_ingredient_index(id) {
+                    self.ingredient_at(index).pin_restored(id);
+                }
+            }
+        }
+        crate::restoring::pins_taken();
+    }
+
     #[cfg(any(test, feature = "persistence", feature = "salsa_unstable"))]
     pub(crate) fn ingredients(
         &self,

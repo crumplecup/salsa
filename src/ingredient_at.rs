@@ -1984,6 +1984,80 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
+    pub(crate) fn take_restored_pins(&self) -> Vec<Id> {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, Db: Database> {
+            _o: Marker<'o, Db>,
+        }
+        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+            type Out<'a>
+                = Vec<Id>
+            where
+                Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                ingredient.take_restored_pins()
+            }
+            fn absent<'a>(self) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                <Vec<Id> as Absent>::absent()
+            }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+                self.jars,
+                slot,
+                Op {
+                    _o: ::std::marker::PhantomData,
+                },
+            ),
+            None => <Vec<Id> as Absent>::absent(),
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn pin_restored(&self, _id: Id) {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, Db: Database> {
+            id: Id,
+            _o: Marker<'o, Db>,
+        }
+        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+            type Out<'a>
+                = ()
+            where
+                Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                ingredient.pin_restored(self.id)
+            }
+            fn absent<'a>(self) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                <() as Absent>::absent()
+            }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+                self.jars,
+                slot,
+                Op {
+                    id: _id,
+                    _o: ::std::marker::PhantomData,
+                },
+            ),
+            None => <() as Absent>::absent(),
+        }
+    }
+
+    #[cfg(feature = "persistence")]
     pub(crate) fn collect_minimum_serialized_edges(
         &self,
         _reader: &crate::zalsa::MemoReader<'_, Db>,

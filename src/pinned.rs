@@ -48,6 +48,36 @@ impl<D: SalsaStructInDb, Db> Pinned<D, Db> {
     }
 }
 
+/// A pinned link is saved as its id: only the link of a struct that is saved itself is saved (`D: Serialize` is the struct's own proof that
+/// it is), so a file that holds a pin holds the slot it is on.
+#[cfg(feature = "persistence")]
+impl<D: serde::Serialize + SalsaStructInDb, Db> serde::Serialize for Pinned<D, Db> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.id.erase().serialize(serializer)
+    }
+}
+
+/// A pinned link is restored as the id it was saved as, and takes its pin once everything is restored (`Zalsa::restore_pins`): the slot it
+/// names may not be restored yet, and the count is the number of the links that hold it, which is only known then.
+#[cfg(feature = "persistence")]
+impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db> serde::Deserialize<'de>
+    for Pinned<D, Db>
+{
+    fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+        let id = <Id as serde::Deserialize>::deserialize(deserializer)?;
+        let Some(evidence) = crate::Restoring::current() else {
+            return Err(<De::Error as serde::de::Error>::custom(
+                "a pinned link is read only as part of a restored value",
+            ));
+        };
+        crate::restoring::note_pinned(id);
+        Ok(Self {
+            id: Id::of_restored(id, evidence),
+            _of: PhantomData,
+        })
+    }
+}
+
 impl<D: SalsaStructInDb, Db> PartialEq for Pinned<D, Db> {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id

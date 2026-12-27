@@ -217,16 +217,19 @@ The design that works is not "retain the children when the parent is retained" b
 field type. Where it is:
 
 - **The proof is the construction.** A `Pinned` is made only by `Lookup::into_owned` of a `Pinning`, which is made from a `Slotted` (the
-  child is retained now) with `Session::pinning`. The pin (a `u16` count on the child's `Value`, in what was padding) is taken where
+  child is retained now) with `Session::pinning`. The pin (a `u8` count on the child's `Value`, in what was padding) is taken where
   the parent's fields are made, which is once, and not where the parent is found again. A `Pinned` is neither `Clone` nor `Copy`
   (so `InternedData` is no longer `Clone`), so it is read by reference out of a retained parent.
 - **A pinned slot is not reused.** The scan for a stale slot passes it over and bumps it; `is_retained` counts it. The pin is given back
   where the parent's fields are dropped from a reused slot (`ReleasesPins<Db, C>`, written by the macro with a `where` clause for each
-  field written `Pinned<..>`). A count at `u16::MAX` is never released, which leaks the slot and never reuses it.
+  field written `Pinned<..>`). A count at `u8::MAX` is never released, which leaks the slot and never reuses it.
 - **The read asks nothing.** `Session::open_pinned(&Pinned)` is infallible and its guard (`guard_admitted`) asserts in a debug build only.
   `interned_pinned_link` and `interned_pin_released` each fail with their half removed.
-- **Not done.** Persisting a struct with a `Pinned` field does not compile (no serde impls; restoring must pin again, in an order that has
-  the child's slot restored). Only interned children are `PINNABLE` (`const` assert in `Pinning::new`); a tracked child's liveness is its
+- **Persisting.** A `Pinned` is saved as its id and the count is not saved: a restored `Pinned` notes the slot it names as it is decoded, and
+  `Zalsa::restore_pins` (at the end of a database restore, either visitor, and in `finish_segments`) takes one pin per note, once every slot
+  is there. The count is exact, the format does not change, and a state with no `Pinned` pays 85 instructions in all (a flag is checked).
+  Saving the count with each slot was tried first and cost +6 per slot to save and +15 to restore, which is why it is not that.
+- **Not done.** Only interned children are `PINNABLE` (`const` assert in `Pinning::new`); a tracked child's liveness is its
   creator query's. A `Pinned` that is a field of a type the macro does not see through (`Option<Pinned>`, an alias) keeps its pin.
 - **Cost.** `struct_path` per op against `260bb7e9`: `intern_hit` 220.2 against 224.2, `lru_bump` 305.2 against 309.2, fetch, field,
   held and attached unchanged or lower; `creation` timed `intern_distinct_many` 253,572 against 255,616 and `intern_same_many` 71,737

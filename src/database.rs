@@ -951,6 +951,8 @@ mod persistence {
         fn finish_segments(&mut self, mut header: SegmentHeader) {
             let zalsa = self.zalsa_mut();
             zalsa.runtime_mut().deserialize_from(&mut header.runtime);
+            // Every slot of every segment is restored: the values that hold pins take them.
+            zalsa.restore_pins();
             // What the ingredients hold now is what the state holds.
             for ingredient in zalsa.ingredients() {
                 ingredient.mark_restored();
@@ -1373,6 +1375,8 @@ mod persistence {
                 .next_element_seed(DeserializeIngredients(self.0))?
                 .ok_or_else(|| de::Error::invalid_length(3, &self))?;
 
+            // Every slot is restored: the values that hold pins take them.
+            self.0.restore_pins();
             self.0.runtime_mut().deserialize_from(&mut runtime);
             Ok(())
         }
@@ -1444,6 +1448,8 @@ mod persistence {
             let mut runtime = runtime.ok_or_else(|| serde::de::Error::missing_field("runtime"))?;
             let () = ingredients.ok_or_else(|| serde::de::Error::missing_field("ingredients"))?;
             debug_assert!(pages_restored, "the ingredients came after the pages");
+            // Every slot is restored: the values that hold pins take them.
+            self.0.restore_pins();
 
             self.0.runtime_mut().deserialize_from(&mut runtime);
 

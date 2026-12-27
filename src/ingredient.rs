@@ -346,6 +346,21 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     ) {
     }
 
+    /// The slots that the pinned links in the values just restored into this ingredient name, which take their pins once everything is
+    /// restored. Nothing for an ingredient that has no fields that hold pins.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn take_restored_pins(&self) -> Vec<Id> {
+        Vec::new()
+    }
+
+    /// Takes a pin on the slot `id` names, which a value that was restored holds. Nothing for an ingredient whose slots are not pinned.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn pin_restored(&self, id: Id) {
+        let _ = id;
+    }
+
     /// The keys that got a memo for the first time while recording.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]

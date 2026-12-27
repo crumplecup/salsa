@@ -141,6 +141,12 @@ path = "benches/creation.rs"
 harness = false
 
 [[bench]]
+name = "interned_persist"
+path = "benches/interned_persist.rs"
+harness = false
+required-features = ["persistence"]
+
+[[bench]]
 name = "field_access"
 path = "benches/field_access.rs"
 harness = false

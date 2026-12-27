@@ -12,6 +12,41 @@ use std::marker::PhantomData;
 
 thread_local! {
     static DECODING: Cell<bool> = const { Cell::new(false) };
+
+    /// The slots that the pinned links decoded on this thread name, which take their pins once all of the state is restored: what a slot is
+    /// pinned by is only known when every value that holds a pin on it is.
+    static PINNED: std::cell::RefCell<Vec<crate::Id>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether a pinned link was decoded that has not taken its pin yet: a restore of a state with none (nearly all) looks at nothing else.
+/// There is one storage in the process, so this is not of a storage.
+#[cfg(feature = "persistence")]
+static ANY_PINNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Notes that a pinned link to `id` was decoded: its pin is taken after everything is restored.
+#[cfg(feature = "persistence")]
+pub(crate) fn note_pinned(id: crate::Id) {
+    ANY_PINNED.store(true, std::sync::atomic::Ordering::Relaxed);
+    PINNED.with(|pinned| pinned.borrow_mut().push(id));
+}
+
+/// Whether a pinned link was decoded that is yet to take its pin.
+#[cfg(feature = "persistence")]
+#[inline(always)]
+pub(crate) fn any_pinned() -> bool {
+    ANY_PINNED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Says that the pinned links decoded so far have taken their pins (or have been handed to the ingredients that will).
+#[cfg(feature = "persistence")]
+pub(crate) fn pins_taken() {
+    ANY_PINNED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The slots that the pinned links decoded since the last call name.
+#[cfg(feature = "persistence")]
+pub(crate) fn take_pinned() -> Vec<crate::Id> {
+    PINNED.with(|pinned| std::mem::take(&mut *pinned.borrow_mut()))
 }
 
 /// Evidence that the value that is being decoded on this thread is the value of a memo, or the fields of an
