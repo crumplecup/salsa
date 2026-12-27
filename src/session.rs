@@ -208,6 +208,15 @@ impl<D: SalsaStructInDb, Db> std::fmt::Debug for Detached<D, Db> {
 }
 
 impl<D: SalsaStructInDb, Db> Detached<D, Db> {
+    /// The link of an id that a [`Pinned`](crate::Pinned) holds, which is a real slot of the storage `Db` names.
+    #[inline(always)]
+    pub(crate) fn of_id(id: Id<D::Shape>) -> Self {
+        Self {
+            id,
+            _of: PhantomData,
+        }
+    }
+
     /// The id, for a key that is kept as a number.
     pub fn id(self) -> Id {
         self.id.erase()
@@ -1020,7 +1029,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         key: Key,
     ) -> Branded<'s, 'b, C::Struct<'s>>
     where
-        C: crate::interned::Configuration,
+        C: crate::interned::Configuration + crate::interned::ReleasesPins<Db, C>,
         C::Struct<'s>: crate::salsa_struct::SalsaStructInDb<
                 Shape = crate::table::column::One<crate::interned::Value<C>>,
             >,
@@ -1062,7 +1071,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         key: Key,
     ) -> Slotted<'s, 'b, C::Struct<'s>>
     where
-        C: crate::interned::Configuration,
+        C: crate::interned::Configuration + crate::interned::ReleasesPins<Db, C>,
         C::Struct<'s>: SlotStruct
             + ResolveIn<Db>
             + SalsaStructInDb<Shape = crate::table::column::One<crate::interned::Value<C>>>,
@@ -1157,6 +1166,32 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     ) -> Detached<S::Static, <Db as crate::Identity>::Is> {
         Detached {
             id: key.id,
+            _of: PhantomData,
+        }
+    }
+
+    /// The slot that `slotted` found, to be given to a value that holds it pinned (as the field of an interned struct that is a
+    /// [`Pinned`](crate::Pinned)): the slot is not reused while that value is. The pin is taken where the value is made.
+    #[inline]
+    pub fn pinning<S: Detachable + SlotStruct>(
+        &self,
+        slotted: Slotted<'s, 'b, S>,
+    ) -> crate::Pinning<'s, S, <Db as crate::Identity>::Is> {
+        crate::Pinning::new(slotted)
+    }
+
+    /// The key of the slot a [`Pinned`](crate::Pinned) names, which is retained for as long as the value that holds it is: it is read by
+    /// reference out of a value this session has, so nothing of the slot is looked for.
+    #[inline]
+    pub fn open_pinned<S: Detachable + crate::salsa_struct::InDb<Db>>(
+        &self,
+        pinned: &'s crate::Pinned<S::Static, <Db as crate::Identity>::Is>,
+    ) -> Branded<'s, 'b, S> {
+        let id = pinned.tag();
+        Branded {
+            id,
+            guard: S::guard_admitted(self.zalsa, id),
+            _brand: Brand(PhantomData),
             _of: PhantomData,
         }
     }

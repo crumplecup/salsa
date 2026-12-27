@@ -342,6 +342,7 @@ mod revision;
 pub mod rows;
 #[cfg(feature = "persistence")]
 pub use persist::{Loading, Persist, Saving, Serde};
+mod pinned;
 mod runtime;
 mod salsa_struct;
 mod scratch;
@@ -442,6 +443,7 @@ pub use self::ownership::{
     owner_index_layout, owner_index_stats, register_query_ownership, retire_owned_values,
     try_retire_owned_values,
 };
+pub use self::pinned::{Pinned, Pinning};
 #[cfg(feature = "persistence")]
 pub use self::restore::{
     DependencyRestoreError, RestoreError, RestoreErrorKind, RestoreStateError,
@@ -517,6 +519,7 @@ pub mod plumbing {
     pub use crate::interned::{HashEqLike, Lookup};
     pub use crate::key::DatabaseKeyIndex;
     pub use crate::memo_ingredient_indices::IngredientIndices;
+    pub use crate::pinned::ReleaseIn;
     pub use crate::revision::{AtomicRevision, Revision};
     pub use crate::runtime::{Runtime, Stamp, stamp};
     pub use crate::salsa_struct::{
@@ -611,7 +614,9 @@ pub mod plumbing {
     }
 
     pub mod interned {
-        pub use crate::interned::{Configuration, IngredientImpl, JarImpl, Resolved, Value};
+        pub use crate::interned::{
+            Configuration, IngredientImpl, JarImpl, ReleasesPins, Resolved, Value,
+        };
     }
 
     pub mod function {

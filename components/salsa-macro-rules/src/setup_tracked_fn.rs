@@ -220,6 +220,12 @@ macro_rules! setup_tracked_fn {
                         }
                     }
 
+                    // The key of a function has no field that is pinned.
+                    impl<Db: $zalsa::Database> $zalsa::interned::ReleasesPins<Db, $Configuration> for $Configuration {
+                        #[inline(always)]
+                        fn release_pins(_fields: &<Self as $zalsa::interned::Configuration>::Fields, _zalsa: &$zalsa::Zalsa<Db>) {}
+                    }
+
                     impl $zalsa::interned::Configuration for $Configuration {
                         const LOCATION: $zalsa::Location = $zalsa::Location {
                             file: file!(),

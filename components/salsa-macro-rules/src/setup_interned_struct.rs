@@ -56,6 +56,9 @@ macro_rules! setup_interned_struct {
         // Indices for each field from 0..N -- must be unsuffixed (e.g., `0`, `1`).
         field_indices: [$($field_index:tt),*],
 
+        // The fields that are a `Pinned`, which give their pin back where the value is dropped from a slot that is reused.
+        pinned: [$($pinned_ty:ty => $pinned_index:tt),*],
+
         // Indexed types for each field (T0, T1, ...)
         field_indexed_tys: [$($indexed_ty:ident),*],
 
@@ -300,8 +303,28 @@ macro_rules! setup_interned_struct {
                 }
             }
 
+            impl<$($param: $($bounds)*,)* $Db> $zalsa_struct::ReleasesPins<$Db, $StructWithStatic> for $StructWithStatic
+            where
+                $Db: $zalsa::Database,
+                $($pinned_ty: $zalsa::ReleaseIn<$Db>,)*
+            {
+                #[inline(always)]
+                fn release_pins(fields: &<Self as $zalsa_struct::Configuration>::Fields, zalsa: &$zalsa::Zalsa<$Db>) {
+                    let _ = (fields, zalsa);
+                    $( $zalsa::ReleaseIn::release(&fields.$pinned_index, zalsa); )*
+                }
+            }
+
             impl<$($db_lt_arg,)? $($param: $($bounds)*),*> $zalsa::SlotStruct for $Struct<$($db_lt_arg,)? $($param),*> {
                 type Resolved<'s> = $zalsa_struct::Resolved<'s, $StructWithStatic>;
+
+                // Pinned by a value that names it, which is then not reused while that value is: this kind's slots are.
+                const PINNABLE: bool = true;
+
+                #[inline(always)]
+                fn pin(resolved: Self::Resolved<'_>) {
+                    resolved.pin();
+                }
             }
 
             impl<$($db_lt_arg,)? $($param: $($bounds)*,)* $Db> $zalsa::ResolveIn<$Db> for $Struct<$($db_lt_arg,)? $($param),*>
@@ -311,6 +334,11 @@ macro_rules! setup_interned_struct {
                 #[inline]
                 fn resolve(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<<Self as $zalsa::SalsaStructInDb>::Shape>) -> Self::Resolved<'_> {
                     <$StructWithStatic>::ingredient(zalsa).resolve_admitted(zalsa, tag)
+                }
+
+                #[inline]
+                fn unpin(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<<Self as $zalsa::SalsaStructInDb>::Shape>) {
+                    <$StructWithStatic>::ingredient(zalsa).unpin(zalsa, tag)
                 }
 
                 #[inline]
@@ -335,6 +363,11 @@ macro_rules! setup_interned_struct {
                 #[inline]
                 fn guard(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<Self::Shape>) -> $zalsa::SlotGuard<'_, Self::Shape> {
                     <$StructWithStatic>::ingredient(zalsa).guard(zalsa, tag)
+                }
+
+                #[inline]
+                fn guard_admitted(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<Self::Shape>) -> $zalsa::SlotGuard<'_, Self::Shape> {
+                    <$StructWithStatic>::ingredient(zalsa).guard_admitted(zalsa, tag)
                 }
 
                 #[inline]
@@ -382,6 +415,7 @@ macro_rules! setup_interned_struct {
                 ) -> $zalsa::Slotted<$db_lt, 'b, Self>
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$StructWithStatic>>,
+                    $StructWithStatic: $zalsa_struct::ReleasesPins<$Db, $StructWithStatic>,
                     $(
                         $field_ty: $zalsa::HashEqLike<$indexed_ty>,
                     )*

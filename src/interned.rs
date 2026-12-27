@@ -79,8 +79,21 @@ pub trait Configuration: Sized + 'static {
         D: plumbing::serde::Deserializer<'de>;
 }
 
-pub trait InternedData: Sized + Eq + Hash + Clone + Sync + Send {}
-impl<T: Eq + Hash + Clone + Sync + Send> InternedData for T {}
+/// Gives back the pins that the fields of a value hold, where the value is dropped from a slot that is reused. Written by the macro: for a
+/// struct with no field that is a [`Pinned`](crate::Pinned) it is for every database and does nothing; for one with, it is for the
+/// databases of the identity that the `Pinned` fields name, which the `where` clause says.
+///
+/// It is for the configuration `C` itself (`C: ReleasesPins<Db, C>`) and is not a subtrait of `Configuration`: a bound that has the
+/// configuration of a struct with type parameters as a supertrait hides the impl of `Configuration` the struct's own associated types
+/// come from.
+pub trait ReleasesPins<Db: Database, C: Configuration> {
+    fn release_pins(fields: &C::Fields, zalsa: &Zalsa<Db>);
+}
+
+/// What the fields of an interned struct are. Not `Clone`: a [`Pinned`](crate::Pinned) field is not, which is what makes the pin it
+/// holds the one that is given back where the value that holds it is dropped.
+pub trait InternedData: Sized + Eq + Hash + Sync + Send {}
+impl<T: Eq + Hash + Sync + Send> InternedData for T {}
 
 pub struct JarImpl<C: Configuration> {
     phantom: PhantomData<C>,
@@ -162,6 +175,17 @@ impl<'db, C: Configuration> Resolved<'db, C> {
         Self(value)
     }
 
+    /// Takes a pin on the slot: it is retained for `'db`, so the scan for a stale slot is not choosing it, and it is not reused until the
+    /// pin is given back. A count at the most stays: the slot is leaked, not reused.
+    #[inline]
+    pub fn pin(self) {
+        let _ = self.0.pins.try_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |pins| (pins != u16::MAX).then(|| pins + 1),
+        );
+    }
+
     /// The slot.
     #[cfg(any(feature = "salsa_unstable", all(test, feature = "persistence")))]
     pub(super) fn value(self) -> &'db Value<C> {
@@ -209,6 +233,12 @@ where
     /// the fields or the durability are written, which is all that is saved besides a stamp every save writes alike.
     #[cfg(feature = "persistence")]
     changed: std::sync::atomic::AtomicBool,
+
+    /// How many values hold a [`Pinned`](crate::Pinned) link to this slot. A slot that is pinned is not reused: it is taken for retained
+    /// where the revision does not say so, and the scan for a stale slot passes it over. A pin is taken by one that holds proof that the slot
+    /// is retained at that moment (so the scan is not choosing it), and released where the value that holds it is dropped. A count that
+    /// reaches the most is never released, which leaks the slot rather than reusing it.
+    pins: std::sync::atomic::AtomicU16,
 
     /// The interned fields for this value.
     ///
@@ -465,6 +495,7 @@ where
         key: Key,
     ) -> Id<crate::table::column::One<Value<C>>>
     where
+        C: ReleasesPins<Db, C>,
         Key: Hash,
         // We'd want the following predicate, but this currently implies `'static` due to a rustc
         // bug
@@ -629,6 +660,8 @@ where
             value.durability.store(durability);
             value.lru.last_interned_at.store(last_interned_at);
 
+            // The pins the old fields held are given back before they go: what they named can be reused from here on.
+            <C as ReleasesPins<Db, C>>::release_pins(&old_fields, zalsa);
             drop(old_fields);
 
             zalsa.event(|| {
@@ -690,6 +723,7 @@ where
                 },
                 fields: UnsafeCell::new(fields),
                 durability: AtomicDurability::new(durability),
+                pins: std::sync::atomic::AtomicU16::new(0),
                 #[cfg(feature = "persistence")]
                 changed: std::sync::atomic::AtomicBool::new(true),
             },
@@ -782,6 +816,23 @@ where
         guard
     }
 
+    /// The guard of a slot that something has proved retained, as a pin that a retained value holds does: not asked again, a debug build
+    /// asserts it.
+    #[inline(always)]
+    pub fn guard_admitted<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        tag: Id<crate::table::column::One<Value<C>>>,
+    ) -> crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>> {
+        let (value, guard) = self.pages.at_guarded(tag);
+        debug_assert!(
+            value.is_retained(zalsa.current_revision()) && value.lru.id.is(tag),
+            "a pinned slot of `{}` is not retained",
+            C::DEBUG_NAME,
+        );
+        guard
+    }
+
     /// The guard of the slot `tag` names, for a link that is not a value that a verified memo gave: the door of a kind whose slots are
     /// reused. It does not wait for a lock (a writer may hold the shard while it cleans a slot up), so it lets in only a slot that is
     /// already retained for this revision, which is what keeps it from being reused until the next.
@@ -867,6 +918,27 @@ where
             C::DEBUG_NAME,
         );
         Resolved::retained(value)
+    }
+
+    /// Gives back a pin that was taken on the slot `tag` names, by a value that is rid of it. The slot was not reused while it was held.
+    pub fn unpin<Db: Database>(
+        &self,
+        zalsa: &Zalsa<Db>,
+        tag: Id<crate::table::column::One<Value<C>>>,
+    ) {
+        let _ = zalsa;
+        let value = self.pages.at(tag);
+        debug_assert!(
+            value.lru.id.is(tag),
+            "a pinned slot of `{}` was reused",
+            C::DEBUG_NAME
+        );
+        // A count at the most is never given back, and a count of none has nothing to give back.
+        let _ = value.pins.try_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |pins| (pins != u16::MAX && pins != 0).then(|| pins - 1),
+        );
     }
 
     /// Finds the slot of `id`, which is validated in the current revision, for what reads its fields.
@@ -1184,6 +1256,16 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
             // We should never reuse a value that was accessed in the current revision.
             assert!(last_interned_at < current_revision);
+
+            // A slot that a value holds a pin on is not reused: it is as if it were interned now, and goes to the front.
+            if value.is_pinned() {
+                value.lru.last_interned_at.store(current_revision);
+                self.bump(&Member {
+                    value,
+                    brand: PhantomData,
+                });
+                continue;
+            }
 
             let old_id = value.lru.id.load();
             let member = Member {
@@ -1619,6 +1701,13 @@ where
         C::REVISIONS == IMMORTAL
             || self.lru.last_interned_at.load() >= current_revision
             || !is_reusable::<C>(self.durability.load())
+            || self.is_pinned()
+    }
+
+    /// Whether a value holds a pin on this slot, which is then not reused.
+    #[inline(always)]
+    fn is_pinned(&self) -> bool {
+        self.pins.load(std::sync::atomic::Ordering::Acquire) != 0
     }
 
     /// Assert that this slot cannot be reused while its fields or memos are borrowed.
@@ -1630,6 +1719,7 @@ where
         if C::REVISIONS != IMMORTAL
             && self.lru.last_interned_at.load() < current_revision
             && is_reusable::<C>(self.durability.load())
+            && !self.is_pinned()
         {
             panic_unvalidated(C::DEBUG_NAME);
         }
@@ -2126,6 +2216,7 @@ mod persistence {
                 durability,
                 shard: _,
                 changed: _,
+                pins: _,
             } = self.0;
             let LruEntry {
                 prev: _,
@@ -2244,6 +2335,8 @@ mod persistence {
                     fields: UnsafeCell::new(value.fields.0),
                     durability: AtomicDurability::new(value.durability),
                     changed: std::sync::atomic::AtomicBool::new(false),
+                    // Taken again where the values that hold the pins are restored.
+                    pins: std::sync::atomic::AtomicU16::new(0),
                 };
 
                 // Initialize the slot, in the page that the saved state made for it.

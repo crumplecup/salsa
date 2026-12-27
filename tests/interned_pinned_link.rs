@@ -1,0 +1,106 @@
+//! A link kept in a field of an interned struct names a slot that can be reused. The parent holds a pin on it: while the parent's slot
+//! is alive, the child's is not reused, so a link read from the parent is live without anything being looked at where it is opened.
+
+use salsa::Setter;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SameShard(u32);
+impl std::hash::Hash for SameShard {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u8(0);
+    }
+}
+
+#[salsa::input]
+struct Input {
+    #[returns(copy)]
+    value: u32,
+}
+
+/// Reused after one revision without a read.
+#[salsa::interned(revisions = 1)]
+struct Child<'db> {
+    value: SameShard,
+}
+
+/// Never reused, so it is retained in every revision: the child it names is only as live as the pin it holds.
+#[salsa::interned(revisions = usize::MAX)]
+struct Parent<'db> {
+    child: salsa::Pinned<Child<'static>, TestDb>,
+}
+
+trait Needs:
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Input>
+    + salsa::Has<Child<'static>>
+    + salsa::Has<Parent<'static>>
+    + salsa::Has<make>
+    + salsa::Has<churn>
+{
+}
+
+#[salsa::db(jars(Input, Child<'static>, Parent<'static>, make, churn))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+impl salsa::Database for TestDb {}
+impl Needs for TestDb {}
+
+/// Interns inside a query, which is what makes a child that can be reused, and a parent that names it.
+#[salsa::tracked(returns(copy))]
+fn make<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Parent<'static>, TestDb> {
+    let value = Input::value_in(query.slotted(input), query);
+    let child = Child::new_in(query, SameShard(value));
+    query.detach(Parent::new_in(query, query.pinning(child)).key())
+}
+
+/// Interns children that nothing reads, so that slots are reused.
+#[salsa::tracked(returns(copy))]
+fn churn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let value = Input::value_in(query.slotted(input), query);
+    Child::new_in(query, SameShard(1_000 + value));
+    value
+}
+
+#[test]
+fn a_link_in_a_field_names_a_slot_that_is_not_reused() {
+    let mut db = TestDb::default();
+    let (input, other) = salsa::with_session(&db, |session| {
+        (
+            session.detach(Input::new_in(session, 7).key()).to_db(&db),
+            session.detach(Input::new_in(session, 0).key()).to_db(&db),
+        )
+    })
+    .unwrap();
+    // The parent is made once; what keeps it is this handle, and nothing verifies `make` again.
+    let parent = salsa::with_session(&db, |session| {
+        make::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap();
+
+    for step in 1..40u32 {
+        other.set_value(&mut db).to(step);
+        salsa::with_session(&db, |session| {
+            churn::in_session(session, session.adopt(other).unwrap());
+        })
+        .unwrap();
+        if step % 4 != 0 {
+            continue;
+        }
+        salsa::with_session(&db, |session| {
+            let parent = session.slotted(session.attach::<Parent<'static>>(parent).unwrap());
+            let child = session
+                .slotted(session.open_pinned::<Child<'static>>(Parent::child_in(parent, session)));
+            assert_eq!(Child::value_in(child, session).0, 7, "step {step}");
+        })
+        .unwrap();
+    }
+}

@@ -82,6 +82,18 @@ impl FateOf for CanBeGone<true> {
 /// read-locked), and it is held for as long as the session is, which the revision does not outlast.
 pub trait SlotStruct: SalsaStructInDb + crate::id::AsId {
     type Resolved<'s>: Copy;
+
+    /// Whether a slot of this kind can be pinned: held by a value that names it (see [`Pinned`](crate::Pinned)), so that it is not
+    /// reused while that value is. Only a kind whose slots are reused can be, and a pin on any other would hold nothing, so it is
+    /// refused where it is made.
+    const PINNABLE: bool = false;
+
+    /// Takes a pin on the slot that was found: it is retained for `'s`, which is what lets the pin be taken, and is not reused after
+    /// until the pin is given back (`ResolveIn::unpin`). Nothing for a kind that is not `PINNABLE`.
+    #[inline(always)]
+    fn pin(resolved: Self::Resolved<'_>) {
+        let _ = resolved;
+    }
 }
 
 /// A slot struct of a database that has its jar: where its slot is found, which is what a database that lacks the jar cannot say.
@@ -93,6 +105,13 @@ pub trait ResolveIn<Db: Database>: SlotStruct + InDb<Db> {
     /// Finds the slot of `id`, or nothing if `id` names no slot of this kind in the storage (it is of another database) or the slot is
     /// not there to be read: the way to a slot for an id that nothing has proved.
     fn resolve_if_of(zalsa: &Zalsa<Db>, id: Id) -> Option<Self::Resolved<'_>>;
+
+    /// Gives back a pin on the slot `tag` names, which a [`Pinned`](crate::Pinned) took and the value that holds it is now rid of.
+    /// Nothing for a kind that is not `PINNABLE`.
+    #[inline(always)]
+    fn unpin(zalsa: &Zalsa<Db>, tag: Id<Self::Shape>) {
+        let _ = (zalsa, tag);
+    }
 }
 
 /// A salsa struct of a database that has everything the struct is: for a struct, its jar, and for a supertype, the jars of all of its
@@ -108,6 +127,13 @@ pub trait InDb<Db: Database>: SalsaStructInDb {
 
     /// Return the guard of the slot of `id`, which the columns of the queries are read with.
     fn guard(zalsa: &Zalsa<Db>, tag: Id<Self::Shape>) -> SlotGuard<'_, Self::Shape>;
+
+    /// The guard of a slot that something has proved retained (a [`Pinned`](crate::Pinned) read from a value that is): not asked again, a
+    /// debug build asserts it. What a kind cannot be proved of is asked, which is the default.
+    #[inline(always)]
+    fn guard_admitted(zalsa: &Zalsa<Db>, tag: Id<Self::Shape>) -> SlotGuard<'_, Self::Shape> {
+        Self::guard(zalsa, tag)
+    }
 
     /// The guard of the slot `id` names, or why it names none now: the way to a slot for a caller that has no proof that `id` is
     /// not stale, which for a kind that is never gone is always the guard.

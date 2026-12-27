@@ -141,6 +141,14 @@ impl Macro {
         let generate_debug_impl = salsa_struct.generate_debug_impl();
         let has_lifetime = salsa_struct.generate_lifetime();
         let revisions = salsa_struct.revisions();
+        // The fields written as `Pinned<..>` give their pin back where the value is dropped from a slot that is reused. One written any
+        // other way (an alias, or inside another type) keeps its pin, which leaves the slot it names unreused.
+        let pinned: Vec<_> = field_tys
+            .iter()
+            .zip(&field_indices)
+            .filter(|(ty, _)| is_pinned(ty))
+            .map(|(ty, index)| quote!(#ty => #index))
+            .collect();
 
         let (db_lt_arg, cfg, interior_lt) = if has_lifetime {
             (
@@ -193,6 +201,7 @@ impl Macro {
                     field_getters_in: [#(#field_session_getter_ids),*],
                     field_tys: [#(#field_tys),*],
                     field_indices: [#(#field_indices),*],
+                    pinned: [#(#pinned),*],
                     field_indexed_tys: [#(#field_indexed_tys),*],
                     field_attrs: [#([#(#field_unused_attrs),*]),*],
                     num_fields: #num_fields,
@@ -210,4 +219,9 @@ impl Macro {
             },
         ))
     }
+}
+
+/// Whether the type is written as `Pinned<..>`, by whatever path.
+fn is_pinned(ty: &syn::Type) -> bool {
+    matches!(ty, syn::Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == "Pinned"))
 }
