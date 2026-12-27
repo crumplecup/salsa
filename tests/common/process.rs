@@ -16,6 +16,8 @@ use std::process::Command;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use tracing_subscriber::layer::SubscriberExt as _;
+
 const PART: &str = "SALSA_TEST_PART";
 const CASE: &str = "SALSA_TEST_CASE";
 
@@ -170,6 +172,7 @@ pub fn across_restarts<C: Serialize + DeserializeOwned>(
     let carried = |n: usize| file(test, case.as_deref(), &n.to_string());
     let index = part().unwrap_or(0);
     let before = (index > 0).then(|| read(&carried(index - 1)));
+    let _trace = trace_from_env();
     let made = stage(index, before);
     write(&carried(index), &made);
     if index == 0 {
@@ -210,4 +213,45 @@ where
         Carried::Restored(restored) => restored,
         Carried::Saved(_) => unreachable!("the last stage restores"),
     }
+}
+
+// Salsa's diagnostic events, written to stderr for the targets that `SALSA_TEST_TRACE` names (a comma-separated list of target
+// prefixes, such as `salsa::stale,salsa::discard`). A test that does not ask is not changed by it; one that does shows why a query ran
+// again (`salsa::stale` names the edge that changed) or what was deleted (`salsa::discard`), which is what to look at before adding a
+// print to the library. Each stage of a test that restarts installs it for the stage it runs.
+
+const TRACE: &str = "SALSA_TEST_TRACE";
+
+struct TracePrinter(Vec<String>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for TracePrinter {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let target = event.metadata().target();
+        if !self.0.iter().any(|prefix| target.starts_with(prefix)) {
+            return;
+        }
+        struct Line(String);
+        impl tracing::field::Visit for Line {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0 += &format!(" {}={value:?}", field.name());
+            }
+        }
+        let mut line = Line(target.to_owned());
+        event.record(&mut line);
+        eprintln!("[trace] {}", line.0);
+    }
+}
+
+/// The subscriber for the targets that `SALSA_TEST_TRACE` names, set for this thread for as long as the guard is held; nothing if it
+/// names none.
+pub fn trace_from_env() -> Option<tracing::subscriber::DefaultGuard> {
+    let targets = std::env::var(TRACE).ok()?;
+    let targets: Vec<String> = targets
+        .split(',')
+        .map(|target| target.trim().to_owned())
+        .filter(|target| !target.is_empty())
+        .collect();
+    (!targets.is_empty()).then(|| {
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(TracePrinter(targets)))
+    })
 }

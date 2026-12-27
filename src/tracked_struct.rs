@@ -1540,14 +1540,45 @@ where
     ) -> VerifyResult {
         // Any change to a tracked struct results in a new ID generation, so what a query depends on is its tracked fields, and the
         // struct itself only where a link to it was opened outside of what its creator governs (`Self::report_open`): then the
-        // dependency is that the struct is still there, which a deleted one, or one whose slot was reused, is not.
+        // dependency is that the struct is still there, which a deleted one, or one whose slot was reused, is not (a dormant one is).
         let zalsa = db.zalsa();
         let input = input.erase();
+        // Dormant is not gone: a struct restored from a state waits for its creator to confirm it, and a creator that was found
+        // unchanged (by its fingerprint) never does, though the struct is as it was. What this says is that the struct was not deleted
+        // or replaced, which is `existence`.
         VerifyResult::changed_if(
-            !self
-                .metadata(zalsa.table(), input)
-                .is_some_and(|metadata| metadata.is_present(input)),
+            self.metadata(zalsa.table(), input)
+                .is_none_or(|metadata| metadata.existence(input) != crate::Existence::Exists),
         )
+    }
+
+    #[cfg(feature = "persistence")]
+    fn collect_minimum_serialized_edges(
+        &self,
+        _reader: &crate::zalsa::MemoReader<'_, Db>,
+        edge: crate::zalsa_local::QueryEdge,
+        serialized_edges: &mut crate::hash::FxIndexSet<crate::zalsa_local::QueryEdge>,
+        _flattener: &mut crate::flatten::EdgeFlattener,
+    ) -> bool {
+        // An edge to the struct (`Self::report_open`) that is not saved with the struct (one that is saved is kept as it is, by the reader
+        // of the edge, which asks whether the dependency is persistable): there is no struct to ask after a restore, and a memo that
+        // keeps an edge to what is not restored is not restored itself. What covers the reader is the query that made the struct, which
+        // is an edge of the reader's too (the link was read from it), as it was before the struct had an edge.
+        let _ = (edge, serialized_edges);
+        true
+    }
+
+    fn flatten_cycle_head_dependencies(
+        &self,
+        _zalsa: &Zalsa<Db>,
+        id: Id<Self::Key>,
+        flattened_input_outputs: &mut crate::hash::FxIndexSet<crate::zalsa_local::QueryEdge>,
+        _seen: &mut crate::hash::FxHashSet<DatabaseKeyIndex>,
+    ) -> bool {
+        flattened_input_outputs.insert(crate::zalsa_local::QueryEdge::input(
+            self.database_key_index(id),
+        ));
+        true
     }
 
     fn delete_stale(
