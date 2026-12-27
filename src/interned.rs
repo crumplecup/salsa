@@ -583,96 +583,128 @@ where
                 return id;
             }
 
-            // Fill up the table for the first few revisions without attempting garbage collection.
-            if !self.revision_queue.is_primed() {
-                return self.intern_id_cold(key, zalsa, zalsa_local, &mut locked, hash);
-            }
-
-            // Otherwise, try to reuse a stale slot.
-            let Some(mut stale) = locked.oldest_stale(&self.revision_queue, current_revision)
-            else {
-                // If we could not find a stale slot, we are forced to allocate a new one.
-                return self.intern_id_cold(key, zalsa, zalsa_local, &mut locked, hash);
+            // Fill up the table for the first few revisions without attempting garbage collection. Once it is full, reusing a stale slot is
+            // its own function, so that the path that finds a value again does not share registers with it.
+            let key = if self.revision_queue.is_primed() {
+                match self.intern_id_reuse(
+                    key,
+                    zalsa,
+                    zalsa_local,
+                    &mut locked,
+                    hash,
+                    current_revision,
+                ) {
+                    Ok(id) => return id,
+                    Err(key) => key,
+                }
+            } else {
+                key
             };
-            let value = stale.member.value;
-
-            // Record the durability of the current query on the interned value.
-            let (durability, last_interned_at) = zalsa_local
-                .active_query()
-                .map(|(_, stamp)| (stamp.durability, current_revision))
-                // If there is no active query this durability does not actually matter.
-                // `last_interned_at` needs to be `Revision::MAX`, see the `intern_access_in_different_revision` test.
-                .unwrap_or((Durability::MAX, Revision::max()));
-
-            // Assemble and hash the replacement before mutating the existing slot. Both operations
-            // can invoke user code and panic.
-            let new_fields = key.into_owned();
-
-            let old_hash = locked.hash_of(&stale.member);
-
-            let index = self.database_key_index(stale.new_id.erase());
-
-            // Record a dependency on the new value if its slot can be reused.
-            //
-            // See `intern_id_cold` for why we need to use `current_revision` here.
-            report_tracked_read_if_reusable::<C>(zalsa_local, index, current_revision, durability);
-
-            // Reserve space while the old slot is still intact. Resizing can invoke user hashing, so
-            // doing it before mutating the slot leaves the old value reachable if that panics. Once
-            // capacity is available, replacing the pointer entry cannot invoke user code.
-            locked.reserve();
-
-            // Clear the old memos before publishing either a current revision or a non-reusable
-            // durability. If a callback panics, the old fields, ID and key-map entry remain intact;
-            // `clear_memos` drops the remaining memos during unwinding.
-            locked.clear_memos(zalsa, &mut stale);
-
-            // Remove the value from the LRU list.
-            locked.unlink(&stale.member);
-
-            // Remove the previous value from the key map.
-            //
-            // The pointer stays the same when a slot is reused, but the fields and thus the hash can
-            // change, so we need to re-insert it. The old and new hashes map to the same shard, because
-            // we selected the LRU list based on the new fields.
-            locked.forget(old_hash, &stale.member);
-
-            self.touched.touch();
-            // Replace the fields without dropping the previous value until the slot is consistent.
-            let old_fields = locked.replace_fields(&stale, new_fields);
-
-            locked.set_id(&stale);
-
-            locked.remember(hash, &stale.member);
-
-            if is_reusable::<C>(durability) {
-                // Move the value to the front of the LRU list.
-                locked.push_front(&stale.member);
-            }
-
-            // Either atomic can allow a reader to access the slot without locking. Publish only
-            // after the new fields, empty memo table and LRU membership are consistent. Doing this
-            // before dropping the old fields also leaves a valid slot if their destructor panics.
-            #[cfg(feature = "persistence")]
-            value
-                .changed
-                .store(true, std::sync::atomic::Ordering::Release);
-            value.durability.store(durability);
-            value.lru.last_interned_at.store(last_interned_at);
-
-            // The pins the old fields held are given back before they go: what they named can be reused from here on.
-            <C as ReleasesPins<Db, C>>::release_pins(&old_fields, zalsa);
-            drop(old_fields);
-
-            zalsa.event(|| {
-                Event::new(EventKind::DidReuseInternedValue {
-                    key: index,
-                    revision: current_revision,
-                })
-            });
-
-            stale.new_id
+            // The one place a new slot is allocated, so that it is inlined here.
+            self.intern_id_cold(key, zalsa, zalsa_local, &mut locked, hash)
         })
+    }
+
+    /// Interns a value that was not found, in a table that is full, in a stale slot: the key is given back if there is none.
+    #[inline(never)]
+    fn intern_id_reuse<'db, Key, Db: Database>(
+        &'db self,
+        key: Key,
+        zalsa: &'db Zalsa<Db>,
+        zalsa_local: &'db ZalsaLocal,
+        locked: &mut Locked<'_, 'db, C>,
+        hash: u64,
+        current_revision: Revision,
+    ) -> Result<Id<crate::table::column::One<Value<C>>>, Key>
+    where
+        C: ReleasesPins<Db, C>,
+        Key: Hash,
+        C::Fields: HashEqLike<Key>,
+        Key: Lookup<C::Fields>,
+    {
+        // Otherwise, try to reuse a stale slot.
+        let Some(mut stale) = locked.oldest_reusable(&self.revision_queue, current_revision) else {
+            // If we could not find a stale slot, we are forced to allocate a new one.
+            return Err(key);
+        };
+        let value = stale.member.value;
+
+        // Record the durability of the current query on the interned value.
+        let (durability, last_interned_at) = zalsa_local
+            .active_query()
+            .map(|(_, stamp)| (stamp.durability, current_revision))
+            // If there is no active query this durability does not actually matter.
+            // `last_interned_at` needs to be `Revision::MAX`, see the `intern_access_in_different_revision` test.
+            .unwrap_or((Durability::MAX, Revision::max()));
+
+        // Assemble and hash the replacement before mutating the existing slot. Both operations
+        // can invoke user code and panic.
+        let new_fields = key.into_owned();
+
+        let old_hash = locked.hash_of(&stale.member);
+
+        let index = self.database_key_index(stale.new_id.erase());
+
+        // Record a dependency on the new value if its slot can be reused.
+        //
+        // See `intern_id_cold` for why we need to use `current_revision` here.
+        report_tracked_read_if_reusable::<C>(zalsa_local, index, current_revision, durability);
+
+        // Reserve space while the old slot is still intact. Resizing can invoke user hashing, so
+        // doing it before mutating the slot leaves the old value reachable if that panics. Once
+        // capacity is available, replacing the pointer entry cannot invoke user code.
+        locked.reserve();
+
+        // Clear the old memos before publishing either a current revision or a non-reusable
+        // durability. If a callback panics, the old fields, ID and key-map entry remain intact;
+        // `clear_memos` drops the remaining memos during unwinding.
+        locked.clear_memos(zalsa, &mut stale);
+
+        // Remove the value from the LRU list.
+        locked.unlink(&stale.member);
+
+        // Remove the previous value from the key map.
+        //
+        // The pointer stays the same when a slot is reused, but the fields and thus the hash can
+        // change, so we need to re-insert it. The old and new hashes map to the same shard, because
+        // we selected the LRU list based on the new fields.
+        locked.forget(old_hash, &stale.member);
+
+        self.touched.touch();
+        // Replace the fields without dropping the previous value until the slot is consistent.
+        let old_fields = locked.replace_fields(&stale, new_fields);
+
+        locked.set_id(&stale);
+
+        locked.remember(hash, &stale.member);
+
+        if is_reusable::<C>(durability) {
+            // Move the value to the front of the LRU list.
+            locked.push_front(&stale.member);
+        }
+
+        // Either atomic can allow a reader to access the slot without locking. Publish only
+        // after the new fields, empty memo table and LRU membership are consistent. Doing this
+        // before dropping the old fields also leaves a valid slot if their destructor panics.
+        #[cfg(feature = "persistence")]
+        value
+            .changed
+            .store(true, std::sync::atomic::Ordering::Release);
+        value.durability.store(durability);
+        value.lru.last_interned_at.store(last_interned_at);
+
+        // The pins the old fields held are given back before they go: what they named can be reused from here on.
+        <C as ReleasesPins<Db, C>>::release_pins(&old_fields, zalsa);
+        drop(old_fields);
+
+        zalsa.event(|| {
+            Event::new(EventKind::DidReuseInternedValue {
+                key: index,
+                revision: current_revision,
+            })
+        });
+
+        Ok(stale.new_id)
     }
 
     /// The cold path for interning a value, allocating a new slot.
@@ -1233,6 +1265,37 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
         }
     }
 
+    /// [`Self::oldest_stale`] that is not pinned: a slot that a value holds a pin on is not reused, and the scan goes on past it. A scan of
+    /// its own and out of line, which the path that finds a value again does not share a function with.
+    #[inline(always)]
+    fn oldest_reusable(
+        &mut self,
+        revision_queue: &RevisionQueue,
+        current_revision: Revision,
+    ) -> Option<Stale<'g, 'db, C>> {
+        loop {
+            let stale = self.oldest_stale(revision_queue, current_revision)?;
+            if !self.passed_over_if_pinned(stale.member.value, current_revision) {
+                return Some(stale);
+            }
+        }
+    }
+
+    /// Passes over a value if it is pinned, which says whether it was: it is as if it were interned now, and goes to the front. Out of line,
+    /// as pinned values are rare and the scan is inlined where values are interned.
+    #[inline(never)]
+    fn passed_over_if_pinned(&mut self, value: &'db Value<C>, current_revision: Revision) -> bool {
+        if !value.is_pinned() {
+            return false;
+        }
+        value.lru.last_interned_at.store(current_revision);
+        self.bump(&Member {
+            value,
+            brand: PhantomData,
+        });
+        true
+    }
+
     /// The least recently used value that can be reused and has not been read in the current revision, if any,
     /// with the id that it would have if it were. A value that cannot be given another id is taken out of the
     /// list.
@@ -1256,16 +1319,6 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
             // We should never reuse a value that was accessed in the current revision.
             assert!(last_interned_at < current_revision);
-
-            // A slot that a value holds a pin on is not reused: it is as if it were interned now, and goes to the front.
-            if value.is_pinned() {
-                value.lru.last_interned_at.store(current_revision);
-                self.bump(&Member {
-                    value,
-                    brand: PhantomData,
-                });
-                continue;
-            }
 
             let old_id = value.lru.id.load();
             let member = Member {
@@ -1719,10 +1772,20 @@ where
         if C::REVISIONS != IMMORTAL
             && self.lru.last_interned_at.load() < current_revision
             && is_reusable::<C>(self.durability.load())
-            && !self.is_pinned()
         {
-            panic_unvalidated(C::DEBUG_NAME);
+            panic_unless_pinned(&self.pins, C::DEBUG_NAME);
         }
+    }
+}
+
+/// A slot that is not retained by the revision or its durability is let in if it is pinned, which is rare: so it is asked here and not in
+/// the check, which is on every door.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn panic_unless_pinned(pins: &std::sync::atomic::AtomicU16, name: &'static str) {
+    if pins.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        panic_unvalidated(name);
     }
 }
 

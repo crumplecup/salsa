@@ -210,3 +210,27 @@ Wanted: a link in a field of an interned struct (jung's `Path { name: Detached<N
   two-step validation above, in `intern_id`, `ValidatedSlot` and `maybe_changed_after`. The cheap alternative (revive a same-generation
   unretained link under the shard lock inside `Query::attach`, with the edge it already records) gives jung the use in queries and
   keeps `Session::attach` refusing; it is a check, not a token.
+
+### Field edge retention, built as a pin (2026-12-27)
+
+The design that works is not "retain the children when the parent is retained" but "the parent holds the child": `Pinned<D, Db>` as a
+field type. Where it is:
+
+- **The proof is the construction.** A `Pinned` is made only by `Lookup::into_owned` of a `Pinning`, which is made from a `Slotted` (the
+  child is retained now) with `Session::pinning`. The pin (a `u16` count on the child's `Value`, in what was padding) is taken where
+  the parent's fields are made, which is once, and not where the parent is found again. A `Pinned` is neither `Clone` nor `Copy`
+  (so `InternedData` is no longer `Clone`), so it is read by reference out of a retained parent.
+- **A pinned slot is not reused.** The scan for a stale slot passes it over and bumps it; `is_retained` counts it. The pin is given back
+  where the parent's fields are dropped from a reused slot (`ReleasesPins<Db, C>`, written by the macro with a `where` clause for each
+  field written `Pinned<..>`). A count at `u16::MAX` is never released, which leaks the slot and never reuses it.
+- **The read asks nothing.** `Session::open_pinned(&Pinned)` is infallible and its guard (`guard_admitted`) asserts in a debug build only.
+  `interned_pinned_link` and `interned_pin_released` each fail with their half removed.
+- **Not done.** Persisting a struct with a `Pinned` field does not compile (no serde impls; restoring must pin again, in an order that has
+  the child's slot restored). Only interned children are `PINNABLE` (`const` assert in `Pinning::new`); a tracked child's liveness is its
+  creator query's. A `Pinned` that is a field of a type the macro does not see through (`Option<Pinned>`, an alias) keeps its pin.
+- **Cost.** `struct_path` per op against `260bb7e9`: `intern_hit` 220.2 against 224.2, `lru_bump` 305.2 against 309.2, fetch, field,
+  held and attached unchanged or lower; `creation` timed `intern_distinct_many` 253,572 against 255,616 and `intern_same_many` 71,737
+  against 73,016. Getting there took three findings worth keeping: (1) the check for a pinned slot in the reuse scan cost +1 on the hit
+  path whatever its shape, because the scan was inlined into the same function; (2) splitting slot reuse into its own out-of-line function
+  (`intern_id_reuse`, returning the key if there is no stale slot) is what gave the hit path its registers back; (3) `intern_id_cold` must
+  keep exactly one call site, or it stops being inlined and every allocation pays about 10.

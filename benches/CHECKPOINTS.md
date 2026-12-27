@@ -307,3 +307,14 @@ Times are one run each, and the difference between them is within what a run var
 34.7 M hits and 1.59 M runs. 72% of the reads that running queries made were repeats of one they had made, and
 72.6% of all hits were made by `InferenceResult::for_body`. The per-query breakdown is printed by `analysis-stats` as
 `METRIC:` lines. A build with that feature is not for comparing instruction counts: the counters take locks.
+
+## 2026-12-27: the pin, against `260bb7e9` (typed-layout)
+
+`struct_path` and `creation` built at `CARGO_PROFILE_BENCH_CODEGEN_UNITS=1` from `260bb7e9` (worktree, removed) and from the tree with the
+pin; binaries in `checkpoint-bins/2026-12-27/`. `struct_path` counts are `struct_path` rows labeled `pinned` in
+`checkpoints/2026-12-24-struct_path.tsv`; `creation` counts (`--toggle-collect='*timed*'`) are in `checkpoints/2026-12-27-creation.tsv`.
+Per op: `intern_hit` 220.2 (224.2), `lru_bump` 305.2 (309.2), `interned_fetch` 142.2 and `interned_field` 58.2 (both unchanged).
+`intern_distinct_many` 253,572 (255,616), `intern_same_many` 71,737 (73,016). The way a +1 per op on the hit path was found: the executed
+instructions grouped by mnemonic (callgrind `--dump-instr=yes`, parsed against `objdump`) showed one more `mov` and a `lea` for an `add`: a
+register allocation change in the function that the hit path is inlined into, not work.
+

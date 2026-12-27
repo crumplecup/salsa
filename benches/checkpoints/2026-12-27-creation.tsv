@@ -1,0 +1,5 @@
+label	case	instructions (toggle-collect *timed*)
+260bb7e9	intern_distinct_many	255616
+260bb7e9	intern_same_many	73016
+pinned	intern_distinct_many	253572
+pinned	intern_same_many	71737

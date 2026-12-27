@@ -63,3 +63,15 @@ resolve-admitted	struct_path intern_hit	1	57421
 resolve-admitted	struct_path intern_hit	5	286989
 resolve-admitted	struct_path lru_bump	1	77704
 resolve-admitted	struct_path lru_bump	5	394282
+pinned	struct_path interned_fetch	1	36439
+pinned	struct_path interned_fetch	5	182063
+pinned	struct_path interned_field	1	14929
+pinned	struct_path interned_field	5	74513
+pinned	struct_path intern_hit	1	56397
+pinned	struct_path intern_hit	5	281869
+pinned	struct_path lru_bump	1	76682
+pinned	struct_path lru_bump	5	389172
+pinned	struct_path held	1	18951
+pinned	struct_path held	5	83706
+pinned	struct_path attached	1	31239
+pinned	struct_path attached	5	145146
