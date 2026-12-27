@@ -337,6 +337,11 @@ macro_rules! setup_tracked_struct {
                 }
 
                 #[inline]
+                fn retain_for_query(zalsa: &$zalsa::Zalsa<$Db>, zalsa_local: &$zalsa::ZalsaLocal, tag: $zalsa::Id<Self::Shape>) {
+                    $Configuration::ingredient_(zalsa).report_open(zalsa_local, tag)
+                }
+
+                #[inline]
                 fn try_guard(zalsa: &$zalsa::Zalsa<$Db>, tag: $zalsa::Id<Self::Shape>) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
                     $Configuration::ingredient_(zalsa).try_guard(zalsa, tag)
                 }

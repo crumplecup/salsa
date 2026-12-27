@@ -792,6 +792,27 @@ where
         self.value(id).map(SlotMetadata::of)
     }
 
+    /// What a running query depends on when it opens the slot of a link that it holds: that the struct is still there. A field it reads
+    /// is a dependency of its own, but a struct read through its untracked fields, or only opened, has none: a link that is kept
+    /// outside what its creator governs (in an interned struct, say) would leave the query with nothing to say that the struct was
+    /// deleted. The edge is on the struct, which is answered by [`Self::existence`] alone: it never changed in itself, so it does not make
+    /// what reads it newer than it is.
+    #[inline]
+    pub fn report_open(
+        &self,
+        zalsa_local: &ZalsaLocal,
+        id: Id<crate::table::column::One<Value<C>>>,
+    ) {
+        let id = id.erase();
+        if let Some(value) = self.value(id) {
+            zalsa_local.report_tracked_read_simple(
+                self.database_key_index(id),
+                value.durability.load(),
+                Revision::start(),
+            );
+        }
+    }
+
     /// Returns the database key index for a tracked struct with the given id.
     pub fn database_key_index<K>(&self, id: Id<K>) -> DatabaseKeyIndex {
         DatabaseKeyIndex::new(self.ingredient_index, id.erase())
@@ -1513,19 +1534,20 @@ where
 
     fn maybe_changed_after(
         &self,
-        _db: &Db,
-        _input: Id<Self::Key>,
+        db: &Db,
+        input: Id<Self::Key>,
         _revision: Revision,
     ) -> VerifyResult {
-        // Any change to a tracked struct results in a new ID generation, so there
-        // are no direct dependencies on the struct, only on its tracked fields.
-        // Nothing makes an edge to a tracked struct: what is read of one is a field. If one is found, what it holds is not known, which is
-        // what changed means: the query that has the edge runs again.
-        debug_assert!(
-            false,
-            "nothing should ever depend on a tracked struct directly"
-        );
-        VerifyResult::changed()
+        // Any change to a tracked struct results in a new ID generation, so what a query depends on is its tracked fields, and the
+        // struct itself only where a link to it was opened outside of what its creator governs (`Self::report_open`): then the
+        // dependency is that the struct is still there, which a deleted one, or one whose slot was reused, is not.
+        let zalsa = db.zalsa();
+        let input = input.erase();
+        VerifyResult::changed_if(
+            !self
+                .metadata(zalsa.table(), input)
+                .is_some_and(|metadata| metadata.is_present(input)),
+        )
     }
 
     fn delete_stale(

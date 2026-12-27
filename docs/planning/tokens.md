@@ -237,3 +237,20 @@ field type. Where it is:
   path whatever its shape, because the scan was inlined into the same function; (2) splitting slot reuse into its own out-of-line function
   (`intern_id_reuse`, returning the key if there is no stale slot) is what gave the hit path its registers back; (3) `intern_id_cold` must
   keep exactly one call site, or it stops being inlined and every allocation pays about 10.
+
+## Tracked children: a link is a dependency on the struct being there (2026-12-27)
+
+A tracked struct cannot be pinned: it is deleted when its creator runs again and does not make it, which is a statement about the
+program's data, not a reclamation to postpone. So for a link to a tracked struct the type says what is true (`Detached` opens to
+`Result<_, Gone>`), and the query that opened it has to depend on the answer.
+
+What was found, by a test (`tests/tracked_stale_link.rs`, with the events of the run in its failure message): a query that read a link
+kept in an interned field, then read an *untracked* field of the child, recorded no edge at all (`edges=0`, durability `NEVER_CHANGE`),
+so it was never run again when the child was deleted. A tracked field was fine: its read is an edge, and a deleted struct fails it.
+`retain_for_query` was nothing for a tracked struct on the ground that its field reads are the dependencies; an untracked field, or no
+field, is not one. Now `Query::attach` of a tracked struct records an edge on the struct (`IngredientImpl::report_open`), whose
+`maybe_changed_after` is "no longer there" (deleted, replaced, or dormant); its `changed_at` is the start revision, so a struct that is
+made again unchanged does not make its readers newer than they are. Only the attach of a link costs anything; a tracked field read,
+and a struct reached through its creator's memo, are as they were.
+
+Still ahead: the creator as a zero-sized marker on the link (`Detached<T, Db, By<f>>`), so that the creator of a link is in its type.
