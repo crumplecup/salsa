@@ -367,47 +367,48 @@ pub struct Query<'s, 'b, Db: Database, M = Anyone> {
     _by: PhantomData<fn() -> M>,
 }
 
-/// The two forms that the body of a tracked function can be given its query in: the one that says nothing of which function is
-/// running, and the one that says it is `F`. Which the body is given is the one its signature names, found by [`Queries::pick`]; both are
-/// built from the same parts, and the one that is not picked is not there once the body is compiled.
+/// What a tracked function's body is given its query from: the borrowed parts, and which function is running. The body is given the
+/// form of the query that its signature names (the one that says nothing of which function is running, or the one that says it is `F`),
+/// found by [`Queries::pick`], which builds that one and no other.
 #[doc(hidden)]
 pub struct Queries<'s, 'b, Db: Database, F> {
-    anyone: Query<'s, 'b, Db, Anyone>,
-    by: Query<'s, 'b, Db, By<F>>,
+    db: &'s Db,
+    zalsa: &'s Zalsa<Db>,
+    zalsa_local: &'s DbLocal<Db>,
+    running: crate::DatabaseKeyIndex,
+    _by: PhantomData<fn() -> (F, Brand<'b>)>,
 }
 
 /// A form of the query of [`Queries`]: for the code that the macros write.
 #[doc(hidden)]
 pub trait PickQuery<Q> {
-    fn pick(&self) -> &Q;
+    fn pick(&self) -> Q;
 }
 
 impl<'s, 'b, Db: Database, F> PickQuery<Query<'s, 'b, Db, Anyone>> for Queries<'s, 'b, Db, F> {
     #[inline(always)]
-    fn pick(&self) -> &Query<'s, 'b, Db, Anyone> {
-        &self.anyone
+    fn pick(&self) -> Query<'s, 'b, Db, Anyone> {
+        self.query()
     }
 }
 
 impl<'s, 'b, Db: Database, F> PickQuery<Query<'s, 'b, Db, By<F>>> for Queries<'s, 'b, Db, F> {
     #[inline(always)]
-    fn pick(&self) -> &Query<'s, 'b, Db, By<F>> {
-        &self.by
+    fn pick(&self) -> Query<'s, 'b, Db, By<F>> {
+        self.query()
     }
 }
 
 impl<'s, 'b, Db: Database, F> Queries<'s, 'b, Db, F> {
     /// The query in the form that `Q` is, which the signature of the body says.
     #[inline(always)]
-    pub fn pick<Q>(&self) -> &Q
+    pub fn pick<Q>(&self) -> Q
     where
         Self: PickQuery<Q>,
     {
         PickQuery::pick(self)
     }
-}
 
-impl<'s, 'b, Db: Database, F> Queries<'s, 'b, Db, F> {
     /// [`Query::reopen`], for the arguments of a query that has several, which are read before the body is given its query.
     #[doc(hidden)]
     #[inline]
@@ -415,7 +416,21 @@ impl<'s, 'b, Db: Database, F> Queries<'s, 'b, Db, F> {
     where
         S: Detachable + crate::salsa_struct::InDb<Db>,
     {
-        self.anyone.reopen(key)
+        self.query::<Anyone>().reopen(key)
+    }
+
+    #[inline(always)]
+    fn query<M>(&self) -> Query<'s, 'b, Db, M> {
+        Query {
+            session: Session {
+                db: self.db,
+                zalsa: self.zalsa,
+                zalsa_local: self.zalsa_local,
+                _brand: Brand(PhantomData),
+            },
+            running: self.running,
+            _by: PhantomData,
+        }
     }
 
     #[inline(always)]
@@ -425,23 +440,12 @@ impl<'s, 'b, Db: Database, F> Queries<'s, 'b, Db, F> {
         zalsa_local: &'s DbLocal<Db>,
         running: crate::DatabaseKeyIndex,
     ) -> Self {
-        let session = || Session {
+        Self {
             db,
             zalsa,
             zalsa_local,
-            _brand: Brand(PhantomData),
-        };
-        Self {
-            anyone: Query {
-                session: session(),
-                running,
-                _by: PhantomData,
-            },
-            by: Query {
-                session: session(),
-                running,
-                _by: PhantomData,
-            },
+            running,
+            _by: PhantomData,
         }
     }
 }
@@ -452,6 +456,27 @@ impl<'s, 'b, Db: Database, M> std::ops::Deref for Query<'s, 'b, Db, M> {
     #[inline(always)]
     fn deref(&self) -> &Session<'s, 'b, Db> {
         &self.session
+    }
+}
+
+impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
+    /// [`Session::intern_slotted`], as the running query's: what is interned is given back as the proof that the query interned it
+    /// (`Made`), which interning in a session is not.
+    #[inline]
+    pub fn intern_made<C, Key>(
+        &self,
+        ingredient: fn(&'s Zalsa<Db>) -> &'s crate::interned::IngredientImpl<C>,
+        key: Key,
+    ) -> Made<'s, 'b, C::Struct<'s>>
+    where
+        C: crate::interned::Configuration + crate::interned::ReleasesPins<Db, C>,
+        C::Struct<'s>: SlotStruct
+            + ResolveIn<Db>
+            + SalsaStructInDb<Shape = crate::table::column::One<crate::interned::Value<C>>>,
+        Key: std::hash::Hash + crate::interned::Lookup<C::Fields>,
+        C::Fields: crate::interned::HashEqLike<Key>,
+    {
+        Made(self.session.intern_slotted(ingredient, key))
     }
 }
 

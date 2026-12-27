@@ -128,6 +128,7 @@ impl Macro {
         let type_bounds: Vec<_> = generics.type_params().map(|p| &p.bounds).collect();
         let new_fn = salsa_struct.constructor_name();
         let new_fn_in = quote::format_ident!("{}_in", new_fn);
+        let new_fn_made = quote::format_ident!("{}_made", new_fn);
         let field_ids = salsa_struct.field_ids();
         let field_indices = salsa_struct.field_indices();
         let num_fields = salsa_struct.num_fields();
@@ -141,6 +142,9 @@ impl Macro {
         let generate_debug_impl = salsa_struct.generate_debug_impl();
         let has_lifetime = salsa_struct.generate_lifetime();
         let revisions = salsa_struct.revisions();
+        // A value that is never reclaimed is the one written `revisions = usize::MAX`, as that is: any other way of writing the same number
+        // (a constant, say) is taken to be reclaimed, which is the side that asks more of a link to it.
+        let immortal = salsa_struct.revisions().any(is_usize_max);
         // The fields written as `Pinned<..>` give their pin back where the value is dropped from a slot that is reused. One written any
         // other way (an alias, or inside another type) keeps its pin, which leaves the slot it names unreused.
         let pinned: Vec<_> = field_tys
@@ -195,6 +199,8 @@ impl Macro {
                     interior_lt: #interior_lt,
                     new_fn: #new_fn,
                     new_fn_in: #new_fn_in,
+                    new_fn_made: #new_fn_made,
+                    immortal: #immortal,
                     field_options: [#(#field_options),*],
                     field_ids: [#(#field_ids),*],
                     field_getters: [#(#field_vis #field_getter_ids),*],
@@ -224,4 +230,22 @@ impl Macro {
 /// Whether the type is written as `Pinned<..>`, by whatever path.
 fn is_pinned(ty: &syn::Type) -> bool {
     matches!(ty, syn::Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == "Pinned"))
+}
+
+/// Whether `expr` is written `usize::MAX`.
+fn is_usize_max(expr: &syn::Expr) -> bool {
+    let syn::Expr::Path(path) = expr else {
+        return false;
+    };
+    let path = &path.path;
+    path.leading_colon.is_none()
+        && path.segments.len() == 2
+        && path
+            .segments
+            .first()
+            .is_some_and(|segment| segment.ident == "usize" && segment.arguments.is_none())
+        && path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "MAX" && segment.arguments.is_none())
 }

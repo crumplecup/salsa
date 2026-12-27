@@ -89,12 +89,12 @@ fn make_some<'db, 'b>(
 #[salsa::tracked(returns(clone))]
 #[inline(never)]
 fn make_names<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make_names>>,
     seed: salsa::Branded<'db, 'b, Seed>,
-) -> Vec<salsa::Detached<Name<'static>, TestDb>> {
+) -> Vec<salsa::Detached<Name<'static>, TestDb, salsa::By<make_names>>> {
     let _ = Seed::value_in(query.slotted(seed), query);
     (0..COUNT)
-        .map(|i| query.detach(Name::new_in(query, i).key()))
+        .map(|i| query.detach_made(Name::new_made(query, i)))
         .collect()
 }
 

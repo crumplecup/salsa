@@ -270,10 +270,15 @@ with a message about locks). Now it is in the types:
   a tracked struct accepts `By<f>` out of `By<f>` and nothing else. The wrong creator, and a link that says nothing, are compile errors
   (`tests/compile-fail/open_of_a_link_from_another_read.rs`, `open_of_an_unmarked_link.rs`), with the trait diagnostic naming `make` and `pass`.
 
-How a tracked function's body is given its `Query`: `Run::in_query` hands the macro a pair (`Queries`: the `Anyone` form and the `By<f>` form,
-built from the same borrowed parts) and the macro picks the one the signature's type names, so the signatures users write do not change and
-the form not picked is not in the compiled body. Cost against the commit before, `wide_queries`: `executed` -412 (8 functions) and
+How a tracked function's body is given its `Query`: `Run::in_query` hands the macro the borrowed parts (`Queries`) and the macro `pick`s the form the signature's type
+names (`Anyone` or `By<f>`), building that one and no other, so the signatures users write do not change. The first version built both and relied on
+the optimizer to drop the unused one: it left +13 instructions in each execution of a query with several arguments, and building one is exactly
+neutral. Cost against the commit before, `wide_queries`: `executed` -412 (8 functions) and
 -8,000 (128), `nested` -916 (`benches/CHECKPOINTS.md`).
 
-Not done: interned structs have no `Made` (what interned them in the query is an edge, not a token), so a reclaimable interned link is still
-opened by the earlier convention; and a function in an `impl` (a tracked method) names itself in `By<..>` as the macros name it.
+Interned structs follow the same rule when they can be reclaimed (2026-12-27): `OpensFrom` for one is `By<f>` out of `By<f>`, and `Query::intern_made`
+(the `new_made` of the struct, as `new_in` is for a session) gives the `Made` that says the running query interned it, so `detach_made` gives the
+`By<f>` link. A struct is taken to be never reclaimed only when it is written `revisions = usize::MAX` (the macro reads the tokens: a type cannot
+come from the flag, as a generic struct cannot have its parameters in a const generic), and then it opens from any link, as an input does. A
+constant that is `usize::MAX` is taken for reclaimed, which asks more of a link and is the safe side. A tracked method names itself in
+`By<..>` as the lifted function is named (`Input_made_by_a_method`), which `tests/tracked_open_of_a_kept_link.rs` has a case for.

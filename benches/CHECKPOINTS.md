@@ -331,3 +331,9 @@ what they hold: `executed` of 8 functions -412, of 128 -8,000 (about 62 instruct
 the same borrowed parts and the form that is not picked is not there once the body is compiled. Counts in `checkpoints/2026-12-27-wide_queries.tsv`;
 binaries in `checkpoint-bins/2026-12-27/wide_queries-{8e42b5b3,marker}.default`.
 
+`struct_path` `held` and `attached` (`--toggle-collect='*held_rounds*'`, default features, one codegen unit) with the body's `Query` built only in the form
+its signature names (`Queries::pick`), against `8e42b5b3`, the commit before links and reads said who made what they hold: identical (held 18,959 and 83,754
+at 1 and 5 rounds, attached 145,194 at 5). The first version built both forms and left them to the optimizer: +30 over five rounds in the execution of a query
+with several arguments (+13 each). Against `06bc157e` all three are +8, +48 and +48, and are already so at `8e42b5b3`: they came with an earlier commit and
+are 0.06% of a round. Counts in `checkpoints/2026-12-27-struct_path.tsv`; binaries in `checkpoint-bins/2026-12-27/struct_path-{8e42b5b3,marker-lazy}.default`.
+

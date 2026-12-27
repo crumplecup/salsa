@@ -47,11 +47,11 @@ impl Needs for TestDb {}
 /// Interns inside a query, which is what makes a value that can be reused, and hands out a link to it.
 #[salsa::tracked(returns(copy))]
 fn producer<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, impl Needs, salsa::By<producer>>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Value<'static>, TestDb> {
+) -> salsa::Detached<Value<'static>, TestDb, salsa::By<producer>> {
     let value = Input::value_in(query.slotted(input), query);
-    query.detach(Value::new_in(query, SameShard(value)).key())
+    query.detach_made(Value::new_made(query, SameShard(value)))
 }
 
 /// Interns values that nothing reads, so that slots are reused.

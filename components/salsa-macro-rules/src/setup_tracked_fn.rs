@@ -487,9 +487,9 @@ macro_rules! setup_tracked_fn {
                             $zalsa::macro_if! {
                                 if $needs_interner {
                                     let ($($input_id),*): ($($interned_input_ty),*) = run.input();
-                                    run.in_query_keyless::<$fn_name, _>(|$db| $inner($db.pick(), $($($query_arg)*),*))
+                                    run.in_query_keyless::<$fn_name, _>(|$db| $inner(&$db.pick(), $($($query_arg)*),*))
                                 } else {
-                                    run.in_query::<$fn_name, _>(|$db, $($input_id),*| $inner($db.pick(), $($input_id),*))
+                                    run.in_query::<$fn_name, _>(|$db, $($input_id),*| $inner(&$db.pick(), $($input_id),*))
                                 }
                             }
                         } else {

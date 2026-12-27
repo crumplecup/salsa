@@ -38,6 +38,12 @@ macro_rules! setup_interned_struct {
         // The name of the constructor in a session
         new_fn_in: $new_fn_in:ident,
 
+        // The name of the constructor in a query, which gives the proof that the query interned the value
+        new_fn_made: $new_fn_made:ident,
+
+        // Whether the value is never reclaimed (`revisions = usize::MAX`, written so)
+        immortal: $immortal:tt,
+
         // A series of option tuples; see `setup_tracked_struct` macro
         field_options: [$($field_option:tt),*],
 
@@ -296,14 +302,28 @@ macro_rules! setup_interned_struct {
                         type At<'db> = $Struct<'db, $($param),*>;
                     }
 
-                    impl<__B, __R, $($param: $($bounds)*),*> $zalsa::OpensFrom<__B, __R> for $Struct<'_, $($param),*> {}
+                    $zalsa::macro_if! {
+                        if $immortal {
+                            impl<__B, __R, $($param: $($bounds)*),*> $zalsa::OpensFrom<__B, __R> for $Struct<'_, $($param),*> {}
+                        } else {
+                            /// A value that is reclaimed leaves its slot to another, so a link to one is opened with nothing looked at
+                            /// only when it says which function interned it and the value it is in was read from that function.
+                            impl<__F, $($param: $($bounds)*),*> $zalsa::OpensFrom<$zalsa::By<__F>, $zalsa::By<__F>> for $Struct<'_, $($param),*> {}
+                        }
+                    }
                 } else {
                     impl<$($param: $($bounds)*),*> $zalsa::Detachable for $Struct<$($param),*> {
                         type Static = $Struct<$($param),*>;
                         type At<'db> = $Struct<$($param),*>;
                     }
 
-                    impl<__B, __R, $($param: $($bounds)*),*> $zalsa::OpensFrom<__B, __R> for $Struct<$($param),*> {}
+                    $zalsa::macro_if! {
+                        if $immortal {
+                            impl<__B, __R, $($param: $($bounds)*),*> $zalsa::OpensFrom<__B, __R> for $Struct<$($param),*> {}
+                        } else {
+                            impl<__F, $($param: $($bounds)*),*> $zalsa::OpensFrom<$zalsa::By<__F>, $zalsa::By<__F>> for $Struct<$($param),*> {}
+                        }
+                    }
                 }
             }
 
@@ -425,6 +445,26 @@ macro_rules! setup_interned_struct {
                     )*
                 {
                     session.intern_slotted::<$StructWithStatic, _>(
+                        <$StructWithStatic>::ingredient::<$Db>,
+                        StructKey($($field_id,)* ::std::marker::PhantomData::<fn() -> (&$db_lt (), $StructWithStatic)>),
+                    )
+                }
+
+                /// Interns the value in the running query that `query` is the proof of, and gives back the proof that the query interned it
+                /// ([`salsa::Made`]), which is also its key and its slot: what a link that says which function interned it is made from.
+                #[allow(non_snake_case)]
+                pub fn $new_fn_made<'b, $Db, __M, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
+                    query: &$zalsa::Query<$db_lt, 'b, $Db, __M>,
+                    $($field_id: $indexed_ty),*
+                ) -> $zalsa::Made<$db_lt, 'b, Self>
+                where
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$StructWithStatic>>,
+                    $StructWithStatic: $zalsa_struct::ReleasesPins<$Db, $StructWithStatic>,
+                    $(
+                        $field_ty: $zalsa::HashEqLike<$indexed_ty>,
+                    )*
+                {
+                    query.intern_made::<$StructWithStatic, _>(
                         <$StructWithStatic>::ingredient::<$Db>,
                         StructKey($($field_id,)* ::std::marker::PhantomData::<fn() -> (&$db_lt (), $StructWithStatic)>),
                     )

@@ -24,10 +24,12 @@ trait Needs:
     + salsa::Has<Child<'static>>
     + salsa::Has<make>
     + salsa::Has<use_it>
+    + salsa::Has<Input_made_by_a_method>
+    + salsa::Has<use_the_method>
 {
 }
 
-#[salsa::db(jars(Input, Child<'static>, make, use_it))]
+#[salsa::db(jars(Input, Child<'static>, make, use_it, Input_made_by_a_method, use_the_method))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -57,6 +59,50 @@ fn use_it<'db, 'b>(
     let link = make::in_query(query, input).some()?;
     let child = query.open::<Child<'static>>(link);
     Some(*Child::value_in(query.slotted(child), query))
+}
+
+#[salsa::tracked]
+impl Input {
+    /// A tracked method is a function of the module named after the type and the method, and that name is what the link says made it.
+    #[salsa::tracked(returns(copy))]
+    fn made_by_a_method<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs, salsa::By<Input_made_by_a_method>>,
+        this: salsa::Branded<'db, 'b, Input>,
+    ) -> Option<salsa::Detached<Child<'static>, TestDb, salsa::By<Input_made_by_a_method>>> {
+        let value = Input::value_in(query.slotted(this), query);
+        (value != 0).then(|| query.detach_made(Child::new_in(query, value)))
+    }
+}
+
+/// Opens the link in what it read from the method.
+#[salsa::tracked(returns(copy))]
+fn use_the_method<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> Option<u32> {
+    let link = Input_made_by_a_method::in_query(query, input).some()?;
+    let child = query.open::<Child<'static>>(link);
+    Some(*Child::value_in(query.slotted(child), query))
+}
+
+#[test]
+fn a_link_made_by_a_tracked_method_is_opened_from_a_read_of_the_method() {
+    let mut db = TestDb::default();
+    let input = salsa::with_session(&db, |session| {
+        session.detach(Input::new_in(session, 3).key()).to_db(&db)
+    })
+    .unwrap();
+    let ask = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            use_the_method::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+    assert_eq!(ask(&db), Some(3));
+    input.set_value(&mut db).to(0);
+    assert_eq!(ask(&db), None);
+    input.set_value(&mut db).to(9);
+    assert_eq!(ask(&db), Some(9));
 }
 
 #[test]

@@ -1,0 +1,26 @@
+error[E0277]: the trait bound `Value<'static>: salsa::plumbing::OpensFrom<Anyone, By<give>>` is not satisfied
+  --> tests/compile-fail/open_of_a_reclaimed_value_from_an_unmarked_link.rs:31:42
+   |
+31 |     let _ = query.open::<Value<'static>>(link);
+   |                   ----                   ^^^^ unsatisfied trait bound
+   |                   |
+   |                   required by a bound introduced by this call
+   |
+help: the trait `OpensFrom<Anyone, By<give>>` is not implemented for `Value<'static>`
+      but trait `OpensFrom<By<give>, By<give>>` is implemented for `Value<'_>`
+  --> tests/compile-fail/open_of_a_reclaimed_value_from_an_unmarked_link.rs:16:1
+   |
+16 | #[salsa::interned(revisions = 1)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `By<give>`, found `Anyone`
+   = note: required for `Seared<'_, '_, Detached<Value<'static>, TestDb>, By<give>>` to implement `salsa::plumbing::Held<'_, '_, Value<'static>, TestDb>`
+note: required by a bound in `Query::<'s, 'b, Db, M>::open`
+  --> src/session.rs
+   |
+   | impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
+...
+   |     pub fn open<S: Detachable + crate::salsa_struct::InDb<Db>>(
+   |         &self,
+   |         held: impl Held<'s, 'b, S, <Db as crate::Identity>::Is>,
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'s, 'b, Db, M>::open`
+   = note: this error originates in the macro `salsa::plumbing::setup_interned_struct` which comes from the expansion of the attribute macro `salsa::interned` (in Nightly builds, run with -Z macro-backtrace for more info)

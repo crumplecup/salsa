@@ -1,0 +1,11 @@
+label	case	rounds	instructions
+06bc157e	struct_path held	1	18951
+06bc157e	struct_path held	5	83706
+06bc157e	struct_path attached	5	145146
+8e42b5b3	struct_path held	1	18959
+8e42b5b3	struct_path held	5	83754
+8e42b5b3	struct_path attached	5	145194
+marker-eager-pair	struct_path held	5	83784
+marker-lazy-pair	struct_path held	1	18959
+marker-lazy-pair	struct_path held	5	83754
+marker-lazy-pair	struct_path attached	5	145194
