@@ -192,3 +192,21 @@ What jung found, a link to a reused interned slot, is one fact missing from the 
   type states yet (`interned_held_link` drives it for 60 revisions with slots reused, in a debug build). A link kept in the field of
   another interned struct is not retained by that struct: it needs the edge followed (fields traced), and until then it is `Loose`.
 
+
+### Field edge retention: what was tried and why it is not "retain the children when the parent is retained" (2026-12-27)
+
+Wanted: a link in a field of an interned struct (jung's `Path { name: Detached<Name, Is> }`) is `Held` when the parent is.
+
+- **Refusing the link at compile time is wrong.** Tried making `Detached` `!Unpin` for a struct that can be gone, and requiring `Unpin` of
+  the fields of an interned struct or an input. It is a real proof, and it rejects exactly what jung and `cycle_tracked_own_input` do
+  (an interned struct holding a link to a tracked struct or a reclaimed interned value). Backed out (diff kept outside the repo).
+- **Retained parent does not imply live child.** The parent's slot is validated when it is hit, which can be revisions after the child it
+  names was last validated: the child's slot may already be another's. So walking the fields at the parent's validation can find a
+  child that is gone, and then the parent is no longer a value that can be `Held` at all. A retained-parent token has to be made
+  by a step that proves each child under that child's own shard lock, and the parent's lock cannot be held across it (two interned
+  structs that hold links to each other's kinds would lock in opposite orders). So the parent's validation becomes: copy the links out,
+  release, retain each child, then validate the parent, and treat a failure as a miss. That changes what an intern hit is.
+- **Not started.** It needs a link-visiting trait over `Fields` (the `trace_body`/`derive(Immutable)` machinery is the model) and the
+  two-step validation above, in `intern_id`, `ValidatedSlot` and `maybe_changed_after`. The cheap alternative (revive a same-generation
+  unretained link under the shard lock inside `Query::attach`, with the edge it already records) gives jung the use in queries and
+  keeps `Session::attach` refusing; it is a check, not a token.
