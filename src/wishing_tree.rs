@@ -174,6 +174,10 @@ mod core {
         /// The head of the stack of slots that were given back: a version (so that a slot that is popped and pushed again is not mistaken
         /// for the one that was read) in the high half, and the slot's index plus one in the low half, which is zero for no slot.
         head: AtomicU64,
+        /// The slots that are dead: given up while a reader of their value could not be ruled out, and not yet swept (same shape as `head`).
+        /// A slot is on one stack or on none, so the link of a slot serves whichever it is on.
+        #[cfg(test)]
+        dead: AtomicU64,
         /// The slots never given out are the ones from this index on.
         fresh: AtomicU32,
         /// Whose pool it is: the tags it makes are of this brand, and no other pool's tag is taken by it.
@@ -190,6 +194,8 @@ mod core {
                 spare_cells: std::array::from_fn(|_| C::vacant()),
                 spare_link: AtomicU32::new(0),
                 head: AtomicU64::new(0),
+                #[cfg(test)]
+                dead: AtomicU64::new(0),
                 fresh: AtomicU32::new(0),
                 _brand: PhantomData,
             }
@@ -279,18 +285,71 @@ mod core {
 
         /// Gives a slot back to the stack. Only a tag can be given, and it is moved: nobody holds the slot after.
         pub fn push(&self, tag: Tag<C, B, SLOTS, LEN>) {
-            let mut head = self.head.load(Relaxed);
+            self.push_on(&self.head, tag);
+        }
+
+        /// Puts a slot on the stack that has `head`.
+        fn push_on(&self, onto: &AtomicU64, tag: Tag<C, B, SLOTS, LEN>) {
+            let mut head = onto.load(Relaxed);
             loop {
                 self.link(tag.index).store(head as u32, Relaxed);
                 let version = (head >> 32).wrapping_add(1);
                 let next = (version << 32) | (u64::from(tag.index.0) + 1);
-                match self
-                    .head
-                    .compare_exchange_weak(head, next, Release, Relaxed)
-                {
+                match onto.compare_exchange_weak(head, next, Release, Relaxed) {
                     Ok(_) => return,
                     Err(seen) => head = seen,
                 }
+            }
+        }
+
+        #[cfg(test)]
+        /// Gives the slot at `index` to the dead, for a word whose holder was made to forget it: the value in the slot is not dropped
+        /// until the pool is swept ([`Self::sweep`]), which needs the pool exclusively, so that no reader of the value can be alive.
+        pub(super) fn bury(&self, index: u32) {
+            let Some(at) = Index::<SLOTS>::new(index & (SLOTS as u32 - 1)) else {
+                return;
+            };
+            if self.chunk(at).is_some() {
+                self.push_on(
+                    &self.dead,
+                    Tag {
+                        index: at,
+                        _of: PhantomData,
+                    },
+                );
+            }
+        }
+
+        #[cfg(test)]
+        /// Empties the slots of the dead and gives them to the stack to be dealt again, and says how many. The pool is borrowed
+        /// exclusively: what a reader holds is borrowed from it, so no value that is dropped here is read.
+        pub fn sweep(&mut self) -> usize {
+            let mut swept = 0;
+            loop {
+                let head = *self.dead.get_mut();
+                let Some(top) = (head as u32).checked_sub(1) else {
+                    return swept;
+                };
+                let Some(index) = Index::<SLOTS>::new(top) else {
+                    *self.dead.get_mut() = 0;
+                    return swept;
+                };
+                let below = self.link(index).load(Relaxed);
+                *self.dead.get_mut() = (((head >> 32).wrapping_add(1)) << 32) | u64::from(below);
+                if let Some(chunk) = self
+                    .chunks
+                    .get_mut(index.get() / CHUNK)
+                    .and_then(std::sync::OnceLock::get_mut)
+                {
+                    for cell in &mut chunk.cells[index.get() & (CHUNK - 1)] {
+                        cell.clear();
+                    }
+                }
+                self.push(Tag {
+                    index,
+                    _of: PhantomData,
+                });
+                swept += 1;
             }
         }
 
@@ -456,6 +515,23 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
             owner.forget();
             let index = word.0 & ((1 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT) - 1);
             self.take_back(index);
+        }
+    }
+}
+
+#[cfg(test)]
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
+    /// Takes the list of `owner` back for the dead, for cells that hold a value that is dropped: the exchange is the one of
+    /// [`Pool::take_from`] (the owner is shown exclusively and forgets the word), and the slot waits for [`Pool::sweep`] to be emptied
+    /// and dealt again. Nothing can read the value meanwhile: no place names its slot.
+    pub fn bury_from<K>(&self, owner: &mut K)
+    where
+        K: Keeps<C, B, SLOTS, LEN>,
+    {
+        if let Some(word) = owner.kept() {
+            owner.forget();
+            let index = word.0 & ((1 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT) - 1);
+            self.bury(index);
         }
     }
 }
@@ -717,6 +793,12 @@ impl<T: Send + Sync, B, const SLOTS: usize> Grant<'_, Once<T>, B, SLOTS, 1> {
 
 #[cfg(test)]
 impl<T: Send + Sync, B, const SLOTS: usize> Pool<Once<T>, B, SLOTS, 1> {
+    /// The value of the slot that a word names, read where there is no tag.
+    #[inline(always)]
+    pub fn get_at(&self, word: Word<Once<T>, B, SLOTS, 1>) -> Option<&T> {
+        self.list_at(word).first()?.0.get()
+    }
+
     /// The value of a list that [`Grant::place`] made.
     #[inline(always)]
     pub fn get<'p>(&'p self, stored: &'p Stored<Once<T>, B, SLOTS, 1>) -> Option<&'p T> {
@@ -838,6 +920,93 @@ mod tests {
         assert!(lane.grant(&pool).is_err());
         assert_eq!(pool.items(&a).collect::<Vec<_>>(), [(1, 1)]);
         assert_eq!(pool.items(&b).collect::<Vec<_>>(), [(2, 2)]);
+    }
+
+    type Held8 = Word<Once<std::sync::Arc<()>>, Brand, 8, 1>;
+
+    /// A place that keeps the word of a value.
+    struct ValueKeeper(Option<Held8>);
+
+    impl Keeps<Once<std::sync::Arc<()>>, Brand, 8, 1> for ValueKeeper {
+        fn kept(&self) -> Option<Held8> {
+            self.0
+        }
+
+        fn forget(&mut self) {
+            self.0 = None;
+        }
+    }
+
+    /// A value that is given up while a reader could not be ruled out is dead: still there, named by no place, and dropped when the pool is
+    /// swept, which takes the pool exclusively. Then its slot is dealt again, once.
+    #[test]
+    fn a_buried_value_is_dropped_by_the_sweep_and_its_slot_is_dealt_again_once() {
+        let mut pool = Pool::<Once<std::sync::Arc<()>>, Brand, 8, 1>::new();
+        let mut lane = Lane::new();
+        let value = std::sync::Arc::new(());
+        let word = lane.grant(&pool).unwrap().place(value.clone()).into_word();
+        assert!(pool.get_at(word).is_some());
+        assert_eq!(std::sync::Arc::strong_count(&value), 2);
+
+        let mut keeper = ValueKeeper(Some(word));
+        pool.bury_from(&mut keeper);
+        pool.bury_from(&mut keeper);
+        assert!(keeper.0.is_none());
+        // Dead and not dropped: nothing reads it, and nothing that holds the pool shared can drop it.
+        assert_eq!(std::sync::Arc::strong_count(&value), 2);
+
+        assert_eq!(pool.sweep(), 1);
+        assert_eq!(std::sync::Arc::strong_count(&value), 1);
+        assert_eq!(pool.sweep(), 0);
+
+        // The slot is dealt once: the pool deals 8 values in all, and one of them is this slot again.
+        let mut dealt = 0;
+        let mut kept = Vec::new();
+        lane.release(&pool);
+        while let Ok(grant) = lane.grant(&pool) {
+            kept.push(grant.place(std::sync::Arc::new(())));
+            dealt += 1;
+        }
+        assert_eq!(dealt, 8);
+    }
+
+    /// Values buried by many threads at once are all swept, and each is dropped once.
+    #[test]
+    fn values_buried_on_many_threads_are_all_swept() {
+        const THREADS: usize = 4;
+        const EACH: usize = 200;
+        let mut pool = Pool::<Once<std::sync::Arc<()>>, Brand, 1024, 1>::new();
+        let value = std::sync::Arc::new(());
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    let mut lane = Lane::new();
+                    for _ in 0..EACH {
+                        let word = lane.grant(&pool).unwrap().place(value.clone()).into_word();
+                        let mut keeper = SizedKeeper(Some(word));
+                        pool.bury_from(&mut keeper);
+                    }
+                    lane.release(&pool);
+                });
+            }
+        });
+        assert_eq!(std::sync::Arc::strong_count(&value), 1 + THREADS * EACH);
+        assert_eq!(pool.sweep(), THREADS * EACH);
+        assert_eq!(std::sync::Arc::strong_count(&value), 1);
+    }
+
+    type Held1024 = Word<Once<std::sync::Arc<()>>, Brand, 1024, 1>;
+
+    struct SizedKeeper(Option<Held1024>);
+
+    impl Keeps<Once<std::sync::Arc<()>>, Brand, 1024, 1> for SizedKeeper {
+        fn kept(&self) -> Option<Held1024> {
+            self.0
+        }
+
+        fn forget(&mut self) {
+            self.0 = None;
+        }
     }
 
     #[test]
