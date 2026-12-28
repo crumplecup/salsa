@@ -131,7 +131,7 @@ mod core {
     }
 
     /// How many slots one allocation holds. A power of two, so that the position in a chunk is a mask.
-    const CHUNK: usize = 256;
+    const CHUNK: usize = 4096;
 
     /// The cells of `CHUNK` slots, and the link of each.
     struct Chunk<C: Cell, const LEN: usize> {
@@ -881,9 +881,9 @@ mod tests {
     /// Storage is allocated a chunk at a time as slots are first dealt: lists across several chunks are each their own, and read back whole.
     #[test]
     fn slots_across_many_chunks_are_distinct() {
-        let pool = Pool::<Pair, Brand, 1024, 2>::new();
+        let pool = Pool::<Pair, Brand, 16384, 2>::new();
         let mut lane = Lane::new();
-        let lists: Vec<_> = (0..1000)
+        let lists: Vec<_> = (0..9000)
             .map(|i| {
                 lane.grant(&pool)
                     .unwrap()
@@ -896,7 +896,7 @@ mod tests {
                 [(i, i + 1), (i + 2, i + 3)]
             );
         }
-        assert_eq!(pool.chunks_made(), 4);
+        assert_eq!(pool.chunks_made(), 3);
     }
 
     /// A write-once cell holds a value that is dropped: recycling takes the list back, which drops it, and the slot is dealt again empty.

@@ -10,3 +10,7 @@ one list is one slice of cells, in a pool or in an allocation (pooled8); output 
 one list is one slice of cells, in a pool or in an allocation (pooled8); output kind kept	verify_edges 5	1827236
 one list is one slice of cells, in a pool or in an allocation (pooled8); output kind kept	wide_queries executed 8	3289037
 one list is one slice of cells, in a pool or in an allocation (pooled8); output kind kept	wide_queries nested 8	3122700
+chunk of 4096 slots (pooled9); creation input_create_many 0 whole process: reading2 534409, chunk256 615586, chunk1024 564776, chunk4096 545590	verify_edges 1	1111959
+chunk of 4096 slots (pooled9); creation input_create_many 0 whole process: reading2 534409, chunk256 615586, chunk1024 564776, chunk4096 545590	verify_edges 5	1757119
+chunk of 4096 slots (pooled9); creation input_create_many 0 whole process: reading2 534409, chunk256 615586, chunk1024 564776, chunk4096 545590	wide_queries executed 8	3208165
+chunk of 4096 slots (pooled9); creation input_create_many 0 whole process: reading2 534409, chunk256 615586, chunk1024 564776, chunk4096 545590	wide_queries nested 8	3045361
