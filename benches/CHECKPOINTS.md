@@ -343,3 +343,5 @@ The +48 that `struct_path` `held` has over `06bc157e` (83,706 to 83,754 over fiv
 (`intern_distinct_many` 253,572, `intern_same_many` 71,737). So the 44 is an inlining and layout effect in the body of one query, not a cost per intern
 or per open, and the `u8` stays. Counts in `checkpoints/2026-12-27-pin-count-width.tsv` and `2026-12-27-struct_path.tsv`.
 
+
+The allocation primitive of the edge lists (`SliceWithHeader` and its builder) moved from `zalsa_local.rs` to `slice_with_header.rs` with no change in behaviour: `verify_edges` 5 rounds minus 1 round is 643,236 before and after (the whole process differs by a flat +108), `wide_queries` `executed 8` -444 and `nested 8` -964 (layout). Default features, one codegen unit; counts in `checkpoints/2026-12-27-slice_with_header.tsv`, binaries in `checkpoint-bins/2026-12-27/{verify_edges,wide_queries}-slice-{head,work}.default`.

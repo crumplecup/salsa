@@ -1,0 +1,9 @@
+label	case	instructions (whole process)
+HEAD 1d669979	verify_edges 1	1183319
+HEAD 1d669979	verify_edges 5	1826555
+HEAD 1d669979	wide_queries executed 8	3656723
+HEAD 1d669979	wide_queries nested 8	3193841
+slice_with_header module	verify_edges 1	1183427
+slice_with_header module	verify_edges 5	1826663
+slice_with_header module	wide_queries executed 8	3656279
+slice_with_header module	wide_queries nested 8	3192877
