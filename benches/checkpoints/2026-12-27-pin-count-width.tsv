@@ -1,0 +1,9 @@
+label	case	instructions
+u8	interned_persist save 2000	3110074
+u8	interned_persist restore 2000	3462074
+u16	interned_persist save 2000	3110074
+u16	interned_persist restore 2000	3464074
+u8	creation intern_distinct_many	253572
+u16	creation intern_distinct_many	253572
+u8	creation intern_same_many	71737
+u16	creation intern_same_many	71737

@@ -337,3 +337,9 @@ at 1 and 5 rounds, attached 145,194 at 5). The first version built both forms an
 with several arguments (+13 each). Against `06bc157e` all three are +8, +48 and +48, and are already so at `8e42b5b3`: they came with an earlier commit and
 are 0.06% of a round. Counts in `checkpoints/2026-12-27-struct_path.tsv`; binaries in `checkpoint-bins/2026-12-27/struct_path-{8e42b5b3,marker-lazy}.default`.
 
+The +48 that `struct_path` `held` has over `06bc157e` (83,706 to 83,754 over five rounds) is +44 from `5ac33631` (the pin count as a `u8`) and +4 from
+`06b2d6b7` (the edge to a tracked struct). Putting the count back to `u16` at the head gives 83,710 in `held`, but costs one instruction per restored slot
+(`interned_persist` restore of 2,000: 3,462,074 as `u8`, 3,464,074 as `u16`; save is the same), and `creation` is identical in both widths
+(`intern_distinct_many` 253,572, `intern_same_many` 71,737). So the 44 is an inlining and layout effect in the body of one query, not a cost per intern
+or per open, and the `u8` stays. Counts in `checkpoints/2026-12-27-pin-count-width.tsv` and `2026-12-27-struct_path.tsv`.
+
