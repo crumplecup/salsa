@@ -123,13 +123,43 @@ mod core {
         }
     }
 
-    /// Every slot of a class, made once.
+    /// How many slots one allocation holds. A power of two, so that the position in a chunk is a mask.
+    const CHUNK: usize = 256;
+
+    /// The cells of `CHUNK` slots, and the link of each.
+    struct Chunk<C: Cell, const LEN: usize> {
+        cells: Box<[[C; LEN]; CHUNK]>,
+        links: Box<[AtomicU32; CHUNK]>,
+    }
+
+    impl<C: Cell, const LEN: usize> Chunk<C, LEN> {
+        fn new() -> Self {
+            let cells: Vec<[C; LEN]> = (0..CHUNK)
+                .map(|_| std::array::from_fn(|_| C::vacant()))
+                .collect();
+            let links: Vec<AtomicU32> = (0..CHUNK).map(|_| AtomicU32::new(0)).collect();
+            Self {
+                cells: cells
+                    .into_boxed_slice()
+                    .try_into()
+                    .unwrap_or_else(|_| unreachable!("there are CHUNK of them")),
+                links: links
+                    .into_boxed_slice()
+                    .try_into()
+                    .unwrap_or_else(|_| unreachable!("there are CHUNK of them")),
+            }
+        }
+    }
+
+    /// Every slot of a class, made once, in chunks that are allocated when the first slot of one is first dealt: a tag is made only for a
+    /// slot whose chunk is there, so what a tag names is found. (A lookup that finds none, which is not a state that can be reached, is
+    /// answered with the pool's spare cells, so that nothing here can panic.)
     pub struct Pool<C: Cell, const SLOTS: usize, const LEN: usize> {
-        slots: Box<[[C; LEN]; SLOTS]>,
-        /// The next slot in the stack of slots that were given back, for each slot: it is written only by the thread that pushes the slot.
-        links: Box<[AtomicU32; SLOTS]>,
-        /// The head of that stack: a version (so that a slot that is popped and pushed again is not mistaken for the one that was read) in
-        /// the high half, and the slot's index plus one in the low half, which is zero for no slot.
+        chunks: Box<[std::sync::OnceLock<Chunk<C, LEN>>]>,
+        spare_cells: [C; LEN],
+        spare_link: AtomicU32,
+        /// The head of the stack of slots that were given back: a version (so that a slot that is popped and pushed again is not mistaken
+        /// for the one that was read) in the high half, and the slot's index plus one in the low half, which is zero for no slot.
         head: AtomicU64,
         /// The slots never given out are the ones from this index on.
         fresh: AtomicU32,
@@ -138,40 +168,74 @@ mod core {
     impl<C: Cell, const SLOTS: usize, const LEN: usize> Pool<C, SLOTS, LEN> {
         pub fn new() -> Self {
             let () = Index::<SLOTS>::OK;
-            let slots: Vec<[C; LEN]> = (0..SLOTS)
-                .map(|_| std::array::from_fn(|_| C::vacant()))
-                .collect();
-            let links: Vec<AtomicU32> = (0..SLOTS).map(|_| AtomicU32::new(0)).collect();
             Self {
-                slots: slots
-                    .into_boxed_slice()
-                    .try_into()
-                    .unwrap_or_else(|_| unreachable!("there are SLOTS of them")),
-                links: links
-                    .into_boxed_slice()
-                    .try_into()
-                    .unwrap_or_else(|_| unreachable!("there are SLOTS of them")),
+                chunks: (0..SLOTS.div_ceil(CHUNK))
+                    .map(|_| std::sync::OnceLock::new())
+                    .collect(),
+                spare_cells: std::array::from_fn(|_| C::vacant()),
+                spare_link: AtomicU32::new(0),
                 head: AtomicU64::new(0),
                 fresh: AtomicU32::new(0),
+            }
+        }
+
+        /// How many chunks have been allocated.
+        #[cfg(test)]
+        pub fn chunks_made(&self) -> usize {
+            self.chunks.iter().filter(|c| c.get().is_some()).count()
+        }
+
+        /// The chunk that holds slot `index`, if it has been made.
+        #[inline(always)]
+        fn chunk(&self, index: Index<SLOTS>) -> Option<&Chunk<C, LEN>> {
+            self.chunks.get(index.get() / CHUNK)?.get()
+        }
+
+        /// The link of a slot.
+        #[inline(always)]
+        fn link(&self, index: Index<SLOTS>) -> &AtomicU32 {
+            match self.chunk(index) {
+                Some(chunk) => &chunk.links[index.get() & (CHUNK - 1)],
+                None => &self.spare_link,
+            }
+        }
+
+        /// Makes the chunk that holds `index`. The chunk is built before it is set, so that what is done where others wait is a store.
+        #[cold]
+        fn ensure(&self, index: u32) {
+            if let Some(slot) = self.chunks.get(index as usize / CHUNK)
+                && slot.get().is_none()
+            {
+                let _ = slot.set(Chunk::new());
             }
         }
 
         /// The cells of the slot a tag names.
         #[inline(always)]
         pub fn cells<'p>(&'p self, tag: &Tag<C, SLOTS, LEN>) -> &'p [C; LEN] {
-            &self.slots[tag.index.get()]
+            match self.chunk(tag.index) {
+                Some(chunk) => &chunk.cells[tag.index.get() & (CHUNK - 1)],
+                None => &self.spare_cells,
+            }
         }
 
         /// The cells of the slot a tag names, to be changed: there is no one else that can reach them.
         pub fn cells_mut<'p>(&'p mut self, tag: &Tag<C, SLOTS, LEN>) -> &'p mut [C; LEN] {
-            &mut self.slots[tag.index.get()]
+            match self
+                .chunks
+                .get_mut(tag.index.get() / CHUNK)
+                .and_then(std::sync::OnceLock::get_mut)
+            {
+                Some(chunk) => &mut chunk.cells[tag.index.get() & (CHUNK - 1)],
+                None => &mut self.spare_cells,
+            }
         }
 
         /// Gives a slot back to the stack. Only a tag can be given, and it is moved: nobody holds the slot after.
         pub fn push(&self, tag: Tag<C, SLOTS, LEN>) {
             let mut head = self.head.load(Relaxed);
             loop {
-                self.links[tag.index.get()].store(head as u32, Relaxed);
+                self.link(tag.index).store(head as u32, Relaxed);
                 let version = (head >> 32).wrapping_add(1);
                 let next = (version << 32) | (u64::from(tag.index.0) + 1);
                 match self
@@ -190,7 +254,7 @@ mod core {
             loop {
                 let top = (head as u32).checked_sub(1)?;
                 let index = Index::<SLOTS>::new(top)?;
-                let below = self.links[index.get()].load(Relaxed);
+                let below = self.link(index).load(Relaxed);
                 let version = (head >> 32).wrapping_add(1);
                 let next = (version << 32) | u64::from(below);
                 match self.head.compare_exchange_weak(head, next, AcqRel, Acquire) {
@@ -213,9 +277,13 @@ mod core {
                     (fresh < SLOTS as u32).then(|| fresh.saturating_add(n).min(SLOTS as u32))
                 })
                 .unwrap_or(SLOTS as u32);
+            let end = first.saturating_add(n).min(SLOTS as u32);
+            for chunk in (first as usize / CHUNK)..end.div_ceil(CHUNK as u32) as usize {
+                self.ensure((chunk * CHUNK) as u32);
+            }
             Segment {
                 next: first,
-                end: first.saturating_add(n).min(SLOTS as u32),
+                end,
                 _of: PhantomData,
             }
         }
@@ -644,6 +712,23 @@ mod tests {
         // The slot is dealt again.
         let again = lane.grant().unwrap().fill([(9, 9)]);
         assert_eq!(pool.items(&again).collect::<Vec<_>>(), [(9, 9)]);
+    }
+
+    /// Storage is allocated a chunk at a time as slots are first dealt: lists across several chunks are each their own, and read back whole.
+    #[test]
+    fn slots_across_many_chunks_are_distinct() {
+        let pool = Pool::<Pair, 1024, 2>::new();
+        let mut lane = Lane::new(&pool);
+        let lists: Vec<_> = (0..1000)
+            .map(|i| lane.grant().unwrap().fill([(i, i + 1), (i + 2, i + 3)]))
+            .collect();
+        for (i, list) in (0u32..).zip(&lists) {
+            assert_eq!(
+                pool.items(list).collect::<Vec<_>>(),
+                [(i, i + 1), (i + 2, i + 3)]
+            );
+        }
+        assert_eq!(pool.chunks_made(), 4);
     }
 
     /// A write-once cell holds a value that is dropped: recycling takes the list back, which drops it, and the slot is dealt again empty.

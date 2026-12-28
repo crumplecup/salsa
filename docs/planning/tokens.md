@@ -366,3 +366,9 @@ What it cannot say: Rust types are affine, not linear. A `Stored` that is droppe
 and counted by the pool being full early). The funnel to close that is on the memo side: the sites that free memos under `Expired`
 (`free_all`, `release`, `reclaim`) take `&mut Pool` and hand each memo's `Stored` to `recycle`, and a memo is made only with a `Stored` it
 has to give back. That is the next step (`DeletedEntries<T>` gets a trait on `T` for it), after the extras pool lives in the storage.
+
+The pool grows (2026-12-27): `SLOTS` is the most a pool can address; storage is allocated in chunks of 256 slots as `fresh` first reaches
+them, so a pool that is sized for the worst case costs nothing until it is used (an ingredient, or a storage, can have one without
+preallocating). A tag is made only for a slot whose chunk exists, so a lookup finds it; the one that could not is answered with the pool's
+spare cells and link rather than a panic. The one place a thread can wait is the install of a chunk (`OnceLock::set` of a chunk that was
+built first), once per 256 slots; grants, retires and reads are lock-free. Not measured yet: `cells` now finds a chunk before the slot.
