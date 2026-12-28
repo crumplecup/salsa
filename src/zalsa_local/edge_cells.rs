@@ -32,6 +32,16 @@ pub(crate) struct PackedCell {
     metadata: AtomicU32,
 }
 
+impl PackedCell {
+    /// A cell that holds `edge`, for a list that is not in a pool.
+    pub(crate) fn new(edge: PackedQueryEdge) -> Self {
+        Self {
+            index: AtomicU32::new(keep(edge.index)),
+            metadata: AtomicU32::new(edge.metadata),
+        }
+    }
+}
+
 impl crate::wishing_tree::Overwrite for PackedCell {}
 
 impl Cell for PackedCell {
@@ -66,6 +76,17 @@ pub(crate) struct WideCell {
     ingredient: AtomicU32,
 }
 
+impl WideCell {
+    /// A cell that holds `edge`, for a list that is not in a pool.
+    pub(crate) fn new(edge: QueryEdge) -> Self {
+        Self {
+            index: AtomicU32::new(keep(edge.index)),
+            generation: AtomicU32::new(edge.generation),
+            ingredient: AtomicU32::new(edge.ingredient.as_u32()),
+        }
+    }
+}
+
 impl crate::wishing_tree::Overwrite for WideCell {}
 
 impl Cell for WideCell {
@@ -84,7 +105,8 @@ impl Cell for WideCell {
         QueryEdge {
             index: unkeep(self.index.load(Relaxed)),
             generation: self.generation.load(Relaxed),
-            ingredient: IngredientIndex::from_stored(self.ingredient.load(Relaxed)),
+            // The kind of the edge is the tag bit of its ingredient: it is kept, as it was written.
+            ingredient: IngredientIndex::from_stored_tagged(self.ingredient.load(Relaxed)),
         }
     }
 
@@ -119,6 +141,21 @@ mod tests {
         let wide = WideCell::vacant().load();
         assert_eq!(wide.index.get(), 1);
         assert_eq!(wide.generation, 0);
+    }
+
+    /// What kind an edge is rides in its ingredient: an output stays an output when it is kept in a cell, in a pool or in an allocation.
+    #[test]
+    fn an_output_is_still_an_output_when_it_is_kept() {
+        let input = edge(3, 7, 5);
+        let output = QueryEdge {
+            ingredient: input.ingredient.with_tag(true),
+            ..input
+        };
+        assert_eq!(input.kind(), super::super::QueryEdgeKind::Input);
+        assert_eq!(output.kind(), super::super::QueryEdgeKind::Output);
+        assert_eq!(WideCell::new(output).load(), output);
+        assert_eq!(WideCell::new(output).load().kind(), output.kind());
+        assert_eq!(WideCell::new(input).load().kind(), input.kind());
     }
 
     #[test]

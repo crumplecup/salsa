@@ -376,7 +376,7 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Stored<C, B, SLOTS, LEN> 
 }
 
 /// A list as one number, for a place that has room for a number and not for a tag (the metadata of an origin): the slot, and the length.
-/// A word is made only by giving up the list ([`Held::into_word`]), and is read by [`Pool::items_at`], which needs no tag and so makes
+/// A word is made only by giving up the list ([`Held::into_word`]), and is read by [`Pool::list_at`], which needs no tag and so makes
 /// none. It is `Copy` because it owns nothing: the slot is the one the list had, and is given back by [`Pool::recycle_word`], once, by
 /// whoever kept the word.
 pub struct Word<C: Cell, B, const SLOTS: usize, const LEN: usize>(u32, PhantomData<fn() -> (C, B)>);
@@ -430,49 +430,14 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Held<Stored<C, B, SLOTS, 
     }
 }
 
-/// The items of a list that a word names, in the order they were written.
-pub struct Items<'p, C: Cell> {
-    cells: std::slice::Iter<'p, C>,
-}
-
-impl<C: Cell> Iterator for Items<'_, C> {
-    type Item = C::Item;
-
-    #[inline(always)]
-    fn next(&mut self) -> Option<C::Item> {
-        self.cells.next().map(C::load)
-    }
-
-    #[inline(always)]
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.cells.size_hint()
-    }
-}
-
-impl<C: Cell> DoubleEndedIterator for Items<'_, C> {
-    #[inline(always)]
-    fn next_back(&mut self) -> Option<C::Item> {
-        self.cells.next_back().map(C::load)
-    }
-}
-
-impl<C: Cell> ExactSizeIterator for Items<'_, C> {}
-
-impl<C: Cell> std::iter::FusedIterator for Items<'_, C> {}
-
 impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
-    /// The items of the list a word names.
+    /// The cells of the list a word names, in the order they were written: a slice, so that a list read from here is read as one that
+    /// lives anywhere else.
     #[inline(always)]
-    pub fn items_at(&self, word: Word<C, B, SLOTS, LEN>) -> Items<'_, C> {
+    pub fn list_at(&self, word: Word<C, B, SLOTS, LEN>) -> &[C] {
         let () = Word::<C, B, SLOTS, LEN>::OK;
         let index = word.0 & ((1 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT) - 1);
-        Items {
-            cells: self
-                .cells_at(index)
-                .get(..word.len())
-                .unwrap_or_default()
-                .iter(),
-        }
+        self.cells_at(index).get(..word.len()).unwrap_or_default()
     }
 
     /// Gives the slot of a list back to be dealt again. The pool is borrowed exclusively, so nothing reads the list.
@@ -862,8 +827,14 @@ mod tests {
             .into_word();
         assert_eq!(word.len(), 2);
         let word = Word::from_bits(word.bits());
-        assert_eq!(pool.items_at(word).collect::<Vec<_>>(), [(1, 2), (3, 4)]);
-        assert_eq!(pool.items_at(word).next_back(), Some((3, 4)));
+        assert_eq!(
+            pool.list_at(word)
+                .iter()
+                .map(Cell::load)
+                .collect::<Vec<_>>(),
+            [(1, 2), (3, 4)]
+        );
+        assert_eq!(pool.list_at(word).last().map(Cell::load), Some((3, 4)));
         pool.recycle_word(word);
         let again = lane.grant(&pool).unwrap().fill([(9, 9)]);
         assert_eq!(pool.items(&again).collect::<Vec<_>>(), [(9, 9)]);

@@ -6,3 +6,7 @@ origin as one match; Items sliced once (pooled3 -> pooled5)	verify_edges 1	11869
 origin as one match; Items sliced once (pooled3 -> pooled5)	verify_edges 5	1850533
 origin as one match; Items sliced once (pooled3 -> pooled5)	wide_queries executed 8	3298241
 origin as one match; Items sliced once (pooled3 -> pooled5)	wide_queries nested 8	3131904
+one list is one slice of cells, in a pool or in an allocation (pooled8); output kind kept	verify_edges 1	1183100
+one list is one slice of cells, in a pool or in an allocation (pooled8); output kind kept	verify_edges 5	1827236
+one list is one slice of cells, in a pool or in an allocation (pooled8); output kind kept	wide_queries executed 8	3289037
+one list is one slice of cells, in a pool or in an allocation (pooled8); output kind kept	wide_queries nested 8	3122700

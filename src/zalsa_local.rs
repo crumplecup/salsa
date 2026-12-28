@@ -1,5 +1,6 @@
 use crate::Database;
 use crate::slice_with_header::SliceWithHeader;
+use crate::wishing_tree::Cell;
 use std::cell::RefCell;
 use std::fmt;
 use std::fmt::Formatter;
@@ -831,7 +832,7 @@ impl<Db: Database> QueryRevisions<Db> {
     ) -> QueryOriginRef<'a> {
         #[cfg(feature = "persistence")]
         if let Some(edges) = self.contributors_held() {
-            return QueryOriginRef::Derived(QueryEdges::wide(edges));
+            return QueryOriginRef::Derived(QueryEdges::plain(edges));
         }
         self.origin(reading)
     }
@@ -1736,7 +1737,7 @@ impl<'a> QueryOriginRef<'a> {
     pub(crate) const fn edges(self) -> QueryEdges<'a> {
         match self {
             QueryOriginRef::Derived(edges) | QueryOriginRef::DerivedUntracked(edges) => edges,
-            QueryOriginRef::Assigned(_) => QueryEdges::wide(&[]),
+            QueryOriginRef::Assigned(_) => QueryEdges::plain(&[]),
         }
     }
 }
@@ -1870,8 +1871,8 @@ unsafe impl<Db: Database> Send for OriginAndExtra<Db>
 where
     Id: Send,
     QueryRevisionsExtraInner<Db>: Send,
-    PackedQueryEdge: Send,
-    QueryEdge: Send,
+    edge_cells::PackedCell: Send,
+    edge_cells::WideCell: Send,
 {
 }
 
@@ -1880,8 +1881,8 @@ unsafe impl<Db: Database> Sync for OriginAndExtra<Db>
 where
     Id: Sync,
     QueryRevisionsExtraInner<Db>: Sync,
-    PackedQueryEdge: Sync,
-    QueryEdge: Sync,
+    edge_cells::PackedCell: Sync,
+    edge_cells::WideCell: Sync,
 {
 }
 
@@ -2092,17 +2093,18 @@ impl<Db: Database> OriginAndExtra<Db> {
                     packed
                         .initialized_slice()
                         .iter()
-                        .copied()
-                        .map(PackedQueryEdge::edge),
+                        .map(Cell::load)
+                        .map(PackedQueryEdge::edge)
+                        .map(edge_cells::WideCell::new),
                 );
                 drop(packed);
-                wide.push(edge);
-                wide.extend(input_outputs);
+                wide.push(edge_cells::WideCell::new(edge));
+                wide.extend(input_outputs.map(edge_cells::WideCell::new));
                 let allocation = wide.finish(header).into_raw();
                 return (QueryEdgeLayout::Wide, allocation, metadata);
             };
 
-            packed.push(edge);
+            packed.push(edge_cells::PackedCell::new(edge));
         }
 
         let allocation = packed.finish(header).into_raw();
@@ -2148,36 +2150,43 @@ impl<Db: Database> OriginAndExtra<Db> {
                 }
                 QueryOriginKind::Derived | QueryOriginKind::DerivedUntracked => {
                     let allocation = self.payload.allocation;
-                    let edges = match (layout, tag.layout()) {
-                        (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Packed) => {
-                            QueryEdges::packed(
-                                SliceWithHeader::<(), PackedQueryEdge>::slice(allocation, length)
+                    let edges =
+                        match (layout, tag.layout()) {
+                            (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Packed) => {
+                                QueryEdges::packed(
+                                    SliceWithHeader::<(), edge_cells::PackedCell>::slice(
+                                        allocation, length,
+                                    )
                                     .as_ref(),
-                            )
-                        }
-                        (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Wide) => {
-                            QueryEdges::wide(
-                                SliceWithHeader::<(), QueryEdge>::slice(allocation, length)
+                                )
+                            }
+                            (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Wide) => {
+                                QueryEdges::wide(
+                                    SliceWithHeader::<(), edge_cells::WideCell>::slice(
+                                        allocation, length,
+                                    )
                                     .as_ref(),
-                            )
-                        }
-                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Packed) => {
-                            QueryEdges::packed(
-                                SliceWithHeader::<QueryRevisionsExtraInner<Db>, PackedQueryEdge>::slice(
-                                    allocation, length,
                                 )
-                                .as_ref(),
-                            )
-                        }
-                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Wide) => {
-                            QueryEdges::wide(
-                                SliceWithHeader::<QueryRevisionsExtraInner<Db>, QueryEdge>::slice(
-                                    allocation, length,
+                            }
+                            (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Packed) => {
+                                QueryEdges::packed(
+                                    SliceWithHeader::<
+                                        QueryRevisionsExtraInner<Db>,
+                                        edge_cells::PackedCell,
+                                    >::slice(allocation, length)
+                                    .as_ref(),
                                 )
-                                .as_ref(),
-                            )
-                        }
-                    };
+                            }
+                            (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Wide) => {
+                                QueryEdges::wide(
+                                    SliceWithHeader::<
+                                        QueryRevisionsExtraInner<Db>,
+                                        edge_cells::WideCell,
+                                    >::slice(allocation, length)
+                                    .as_ref(),
+                                )
+                            }
+                        };
                     let extra = match layout {
                         OriginAndExtraLayout::WithExtra => {
                             Some(allocation.cast::<QueryRevisionsExtraInner<Db>>().as_ref())
@@ -2313,8 +2322,8 @@ impl<Db: Database> OriginAndExtra<Db> {
             Decoded::Pooled { edges, untracked } => {
                 let pools = reading.pools();
                 let edges = match edges {
-                    PooledEdges::Packed(word) => QueryEdges::pooled_packed(&pools.packed, word),
-                    PooledEdges::Wide(word) => QueryEdges::pooled_wide(&pools.wide, word),
+                    PooledEdges::Packed(word) => QueryEdges::packed(pools.packed.list_at(word)),
+                    PooledEdges::Wide(word) => QueryEdges::wide(pools.wide.list_at(word)),
                 };
                 if untracked {
                     QueryOriginRef::DerivedUntracked(edges)
@@ -2353,8 +2362,10 @@ impl<Db: Database> OriginAndExtra<Db> {
             (OriginAndExtraLayout::WithExtra, QueryOriginKind::Assigned, _) => {
                 std::mem::size_of::<AssignedOriginAndExtra<Db>>()
             }
-            (_, _, QueryEdgeLayout::Packed) => self.derived_allocation_size::<PackedQueryEdge>(),
-            (_, _, QueryEdgeLayout::Wide) => self.derived_allocation_size::<QueryEdge>(),
+            (_, _, QueryEdgeLayout::Packed) => {
+                self.derived_allocation_size::<edge_cells::PackedCell>()
+            }
+            (_, _, QueryEdgeLayout::Wide) => self.derived_allocation_size::<edge_cells::WideCell>(),
         };
 
         #[cfg(feature = "salsa_unstable")]
@@ -2366,7 +2377,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     }
 
     #[cfg(any(test, feature = "salsa_unstable"))]
-    const fn derived_allocation_size<E: Copy>(&self) -> usize {
+    const fn derived_allocation_size<E>(&self) -> usize {
         let length = self.metadata as usize;
         match self.tag.layout() {
             OriginAndExtraLayout::WithoutExtra => SliceWithHeader::<(), E>::layout(length).0.size(),
@@ -2404,23 +2415,31 @@ impl<Db: Database> Drop for OriginAndExtra<Db> {
                     let allocation = self.payload.allocation;
                     match (layout, edge_layout) {
                         (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Packed) => drop(
-                            SliceWithHeader::<(), PackedQueryEdge>::from_raw_parts(
+                            SliceWithHeader::<(), edge_cells::PackedCell>::from_raw_parts(
                                 allocation, length,
                             ),
                         ),
-                        (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Wide) => drop(
-                            SliceWithHeader::<(), QueryEdge>::from_raw_parts(allocation, length),
-                        ),
-                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Packed) => drop(
-                            SliceWithHeader::<QueryRevisionsExtraInner<Db>, PackedQueryEdge>::from_raw_parts(
+                        (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Wide) => {
+                            drop(SliceWithHeader::<(), edge_cells::WideCell>::from_raw_parts(
                                 allocation, length,
-                            ),
-                        ),
-                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Wide) => drop(
-                            SliceWithHeader::<QueryRevisionsExtraInner<Db>, QueryEdge>::from_raw_parts(
-                                allocation, length,
-                            ),
-                        ),
+                            ))
+                        }
+                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Packed) => {
+                            drop(SliceWithHeader::<
+                                QueryRevisionsExtraInner<Db>,
+                                edge_cells::PackedCell,
+                            >::from_raw_parts(
+                                allocation, length
+                            ))
+                        }
+                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Wide) => {
+                            drop(SliceWithHeader::<
+                                QueryRevisionsExtraInner<Db>,
+                                edge_cells::WideCell,
+                            >::from_raw_parts(
+                                allocation, length
+                            ))
+                        }
                     }
                 }
             }
@@ -2788,12 +2807,12 @@ pub struct QueryEdges<'a> {
 
 #[derive(Copy, Clone)]
 enum QueryEdgesData<'a> {
-    Packed(&'a [PackedQueryEdge]),
-    Wide(&'a [QueryEdge]),
-    /// A list in the pool of packed edges, which the word names.
-    PooledPacked(&'a crate::reading::PackedPool, PackedWord),
-    /// A list in the pool of wide edges.
-    PooledWide(&'a crate::reading::WidePool, WideWord),
+    /// Packed edges, in a pool or in an allocation.
+    Packed(&'a [edge_cells::PackedCell]),
+    /// Wide edges, in a pool or in an allocation.
+    Wide(&'a [edge_cells::WideCell]),
+    /// Edges that are not in cells: of an origin that is not stored.
+    Plain(&'a [QueryEdge]),
 }
 
 type PackedWord = crate::wishing_tree::Word<
@@ -2810,27 +2829,21 @@ type WideWord = crate::wishing_tree::Word<
 >;
 
 impl<'a> QueryEdges<'a> {
-    const fn packed(edges: &'a [PackedQueryEdge]) -> Self {
+    const fn packed(edges: &'a [edge_cells::PackedCell]) -> Self {
         QueryEdges {
             data: QueryEdgesData::Packed(edges),
         }
     }
 
-    pub(crate) const fn wide(edges: &'a [QueryEdge]) -> Self {
+    const fn wide(edges: &'a [edge_cells::WideCell]) -> Self {
         QueryEdges {
             data: QueryEdgesData::Wide(edges),
         }
     }
 
-    const fn pooled_packed(pool: &'a crate::reading::PackedPool, word: PackedWord) -> Self {
+    pub(crate) const fn plain(edges: &'a [QueryEdge]) -> Self {
         QueryEdges {
-            data: QueryEdgesData::PooledPacked(pool, word),
-        }
-    }
-
-    const fn pooled_wide(pool: &'a crate::reading::WidePool, word: WideWord) -> Self {
-        QueryEdges {
-            data: QueryEdgesData::PooledWide(pool, word),
+            data: QueryEdgesData::Plain(edges),
         }
     }
 
@@ -2838,8 +2851,7 @@ impl<'a> QueryEdges<'a> {
         match self.data {
             QueryEdgesData::Packed(edges) => edges.len(),
             QueryEdgesData::Wide(edges) => edges.len(),
-            QueryEdgesData::PooledPacked(_, word) => word.len(),
-            QueryEdgesData::PooledWide(_, word) => word.len(),
+            QueryEdgesData::Plain(edges) => edges.len(),
         }
     }
 
@@ -2848,12 +2860,7 @@ impl<'a> QueryEdges<'a> {
         match self.data {
             QueryEdgesData::Packed(edges) => std::mem::size_of_val(edges),
             QueryEdgesData::Wide(edges) => std::mem::size_of_val(edges),
-            QueryEdgesData::PooledPacked(..) => {
-                std::mem::size_of::<edge_cells::PackedCell>() * crate::reading::LIST
-            }
-            QueryEdgesData::PooledWide(..) => {
-                std::mem::size_of::<edge_cells::WideCell>() * crate::reading::LIST
-            }
+            QueryEdgesData::Plain(edges) => std::mem::size_of_val(edges),
         }
     }
 
@@ -2862,12 +2869,7 @@ impl<'a> QueryEdges<'a> {
         let data = match self.data {
             QueryEdgesData::Packed(edges) => QueryEdgeIterData::Packed(edges.iter()),
             QueryEdgesData::Wide(edges) => QueryEdgeIterData::Wide(edges.iter()),
-            QueryEdgesData::PooledPacked(pool, word) => {
-                QueryEdgeIterData::PooledPacked(pool.items_at(word))
-            }
-            QueryEdgesData::PooledWide(pool, word) => {
-                QueryEdgeIterData::PooledWide(pool.items_at(word))
-            }
+            QueryEdgesData::Plain(edges) => QueryEdgeIterData::Plain(edges.iter()),
         };
 
         QueryEdgeIter { data }
@@ -2875,25 +2877,22 @@ impl<'a> QueryEdges<'a> {
 
     pub(crate) fn iter_outputs(self) -> impl DoubleEndedIterator<Item = QueryEdge> + use<'a> {
         // Only a list of wide edges has an output: the packed layout is for inputs.
-        let (slice, pooled) = match self.data {
-            QueryEdgesData::Wide(edges) => (edges, None),
-            QueryEdgesData::PooledWide(pool, word) => (&[][..], Some(pool.items_at(word))),
-            QueryEdgesData::Packed(_) | QueryEdgesData::PooledPacked(..) => (&[][..], None),
+        let (plain, wide) = match self.data {
+            QueryEdgesData::Wide(edges) => (&[][..], edges),
+            QueryEdgesData::Plain(edges) => (edges, &[][..]),
+            QueryEdgesData::Packed(_) => (&[][..], &[][..]),
         };
 
-        slice
+        plain
             .iter()
             .copied()
-            .chain(pooled.into_iter().flatten())
+            .chain(wide.iter().map(Cell::load))
             .filter(|edge| matches!(edge.kind(), QueryEdgeKind::Output))
     }
 
     #[cfg(test)]
     const fn is_packed(self) -> bool {
-        matches!(
-            self.data,
-            QueryEdgesData::Packed(_) | QueryEdgesData::PooledPacked(..)
-        )
+        matches!(self.data, QueryEdgesData::Packed(_))
     }
 }
 
@@ -2902,10 +2901,9 @@ pub struct QueryEdgeIter<'a> {
 }
 
 enum QueryEdgeIterData<'a> {
-    Packed(std::slice::Iter<'a, PackedQueryEdge>),
-    Wide(std::slice::Iter<'a, QueryEdge>),
-    PooledPacked(crate::wishing_tree::Items<'a, edge_cells::PackedCell>),
-    PooledWide(crate::wishing_tree::Items<'a, edge_cells::WideCell>),
+    Packed(std::slice::Iter<'a, edge_cells::PackedCell>),
+    Wide(std::slice::Iter<'a, edge_cells::WideCell>),
+    Plain(std::slice::Iter<'a, QueryEdge>),
 }
 
 impl Iterator for QueryEdgeIter<'_> {
@@ -2914,10 +2912,11 @@ impl Iterator for QueryEdgeIter<'_> {
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         match &mut self.data {
-            QueryEdgeIterData::Packed(edges) => edges.next().copied().map(PackedQueryEdge::edge),
-            QueryEdgeIterData::Wide(edges) => edges.next().copied(),
-            QueryEdgeIterData::PooledPacked(edges) => edges.next().map(PackedQueryEdge::edge),
-            QueryEdgeIterData::PooledWide(edges) => edges.next(),
+            QueryEdgeIterData::Packed(edges) => {
+                edges.next().map(|cell| PackedQueryEdge::edge(cell.load()))
+            }
+            QueryEdgeIterData::Wide(edges) => edges.next().map(Cell::load),
+            QueryEdgeIterData::Plain(edges) => edges.next().copied(),
         }
     }
 
@@ -2930,12 +2929,11 @@ impl Iterator for QueryEdgeIter<'_> {
 impl DoubleEndedIterator for QueryEdgeIter<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
         match &mut self.data {
-            QueryEdgeIterData::Packed(edges) => {
-                edges.next_back().copied().map(PackedQueryEdge::edge)
-            }
-            QueryEdgeIterData::Wide(edges) => edges.next_back().copied(),
-            QueryEdgeIterData::PooledPacked(edges) => edges.next_back().map(PackedQueryEdge::edge),
-            QueryEdgeIterData::PooledWide(edges) => edges.next_back(),
+            QueryEdgeIterData::Packed(edges) => edges
+                .next_back()
+                .map(|cell| PackedQueryEdge::edge(cell.load())),
+            QueryEdgeIterData::Wide(edges) => edges.next_back().map(Cell::load),
+            QueryEdgeIterData::Plain(edges) => edges.next_back().copied(),
         }
     }
 }
@@ -2945,8 +2943,7 @@ impl ExactSizeIterator for QueryEdgeIter<'_> {
         match &self.data {
             QueryEdgeIterData::Packed(edges) => edges.len(),
             QueryEdgeIterData::Wide(edges) => edges.len(),
-            QueryEdgeIterData::PooledPacked(edges) => edges.len(),
-            QueryEdgeIterData::PooledWide(edges) => edges.len(),
+            QueryEdgeIterData::Plain(edges) => edges.len(),
         }
     }
 }
@@ -3574,9 +3571,9 @@ pub(crate) mod persistence {
         pub(crate) const fn as_ref(&self) -> QueryOriginRef<'_> {
             match self {
                 Self::Assigned(key) => QueryOriginRef::Assigned(*key),
-                Self::Derived(edges) => QueryOriginRef::Derived(QueryEdges::wide(edges)),
+                Self::Derived(edges) => QueryOriginRef::Derived(QueryEdges::plain(edges)),
                 Self::DerivedUntracked(edges) => {
-                    QueryOriginRef::DerivedUntracked(QueryEdges::wide(edges))
+                    QueryOriginRef::DerivedUntracked(QueryEdges::plain(edges))
                 }
                 Self::SharedDerived(..) | Self::SharedDerivedUntracked(..) => {
                     panic!("shared origins must be expanded before borrowing their edges")
@@ -4069,6 +4066,64 @@ mod tests {
             origin.origin(reading()).outputs().collect::<Vec<_>>(),
             vec![output.key()]
         );
+    }
+
+    /// The origin of `edges` as the pools of a storage make it, and what it reads back as: whether it is in a pool, the edges, and the
+    /// outputs.
+    fn pooled_origin(edges: &[QueryEdge]) -> (bool, Vec<QueryEdge>, Vec<DatabaseKeyIndex>) {
+        let pools = crate::reading::Pools::default();
+        let mut lanes = crate::reading::Lanes::default();
+        let origin = OriginAndExtra::<TestDb>::derived_in(
+            edges.iter().copied(),
+            false,
+            Default::default(),
+            &pools,
+            &mut lanes,
+        );
+        let reading = pools.reading();
+        let in_pool = origin.tag.in_pool();
+        let QueryOriginRef::Derived(read) = origin.origin(reading) else {
+            panic!("expected derived origin");
+        };
+        let outputs = origin.origin(reading).outputs().collect();
+        (in_pool, read.iter().collect(), outputs)
+    }
+
+    #[test]
+    fn a_pooled_origin_reads_back_the_edges_it_was_made_of() {
+        let input = QueryEdge::input(key(231, 10_842_122, 41));
+        let (in_pool, read, outputs) = pooled_origin(&[input, input]);
+        assert!(in_pool);
+        assert_eq!(read, vec![input, input]);
+        assert!(outputs.is_empty());
+    }
+
+    #[test]
+    fn a_pooled_origin_with_an_output_keeps_it_an_output() {
+        let input = QueryEdge::input(key(231, 10_842_122, 41));
+        let output = QueryEdge::output(key(232, 10_842_123, 42));
+        let (in_pool, read, outputs) = pooled_origin(&[input, output, input]);
+        assert!(in_pool);
+        assert_eq!(read, vec![input, output, input]);
+        assert_eq!(outputs, vec![output.key()]);
+    }
+
+    #[test]
+    fn a_pooled_origin_that_does_not_pack_moves_to_the_wide_pool_whole() {
+        let narrow = QueryEdge::input(key(231, 10_842_122, 41));
+        let wide = QueryEdge::input(key(232, 10_842_123, PackedQueryEdge::GENERATION_MASK + 1));
+        let (in_pool, read, _) = pooled_origin(&[narrow, narrow, wide, narrow]);
+        assert!(in_pool);
+        assert_eq!(read, vec![narrow, narrow, wide, narrow]);
+    }
+
+    #[test]
+    fn an_origin_of_more_edges_than_a_slot_holds_is_not_pooled() {
+        let input = QueryEdge::input(key(231, 10_842_122, 41));
+        let edges = vec![input; crate::reading::LIST + 1];
+        let (in_pool, read, _) = pooled_origin(&edges);
+        assert!(!in_pool);
+        assert_eq!(read, edges);
     }
 
     #[test]

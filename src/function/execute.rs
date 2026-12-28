@@ -349,7 +349,7 @@ fn search_kept<Db: Database>(
                     let captured = read.contributor_edges(zalsa);
                     let origin = match captured.as_deref() {
                         Some(edges) => crate::zalsa_local::QueryOriginRef::Derived(
-                            crate::zalsa_local::QueryEdges::wide(edges),
+                            crate::zalsa_local::QueryEdges::plain(edges),
                         ),
                         None => view.header.revisions.accumulator_origin(zalsa.reading()),
                     };
@@ -381,7 +381,7 @@ fn search_kept<Db: Database>(
                     let captured = read.contributor_edges(zalsa);
                     let origin = match captured.as_deref() {
                         Some(edges) => crate::zalsa_local::QueryOriginRef::Derived(
-                            crate::zalsa_local::QueryEdges::wide(edges),
+                            crate::zalsa_local::QueryEdges::plain(edges),
                         ),
                         None => view.header.revisions.accumulator_origin(zalsa.reading()),
                     };

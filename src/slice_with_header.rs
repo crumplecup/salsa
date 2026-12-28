@@ -21,13 +21,20 @@ use std::ptr::NonNull;
 /// `OriginAndExtra`. `OriginAndExtra` records the semantic origin and selects the concrete `H`
 /// and `T` encoded by its tag. Derived origins use `()` or `QueryRevisionsExtraInner` as the
 /// header and `PackedQueryEdge` or `QueryEdge` as the slice element.
-pub(crate) struct SliceWithHeader<H, T: Copy> {
+pub(crate) struct SliceWithHeader<H, T> {
     allocation: NonNull<()>,
     layout: Layout,
     marker: PhantomData<(H, T)>,
 }
 
-impl<H, T: Copy> SliceWithHeader<H, T> {
+impl<H, T> SliceWithHeader<H, T> {
+    /// The elements are never dropped: the allocation is freed without visiting them. That holds of any `T` that owns nothing, which
+    /// is checked where a `T` is first used, so a type with a destructor is not a type this can hold.
+    const ELEMENTS_NEED_NO_DROP: () = assert!(
+        !std::mem::needs_drop::<T>(),
+        "the elements of a slice with a header are freed without being dropped"
+    );
+
     /// Allocates storage for the header and slice, returning a builder that initializes the slice
     /// incrementally. Construction may switch from packed to wide edges, so the caller retains the
     /// header until it finishes the selected builder. The builder tracks the initialized prefix and
@@ -36,6 +43,7 @@ impl<H, T: Copy> SliceWithHeader<H, T> {
     /// using the layout encoded in its tag.
     #[inline]
     pub(crate) fn allocate(length: usize) -> SliceWithHeaderBuilder<H, T> {
+        let () = Self::ELEMENTS_NEED_NO_DROP;
         let (layout, slice_offset) = Self::layout(length);
         let allocation = if layout.size() == 0 {
             if std::mem::align_of::<H>() >= std::mem::align_of::<T>() {
@@ -93,6 +101,7 @@ impl<H, T: Copy> SliceWithHeader<H, T> {
     /// elements must be initialized, and the caller must transfer unique ownership of the
     /// allocation to the returned value.
     pub(crate) const unsafe fn from_raw_parts(allocation: NonNull<()>, length: usize) -> Self {
+        let () = Self::ELEMENTS_NEED_NO_DROP;
         SliceWithHeader {
             allocation,
             layout: Self::layout(length).0,
@@ -105,10 +114,10 @@ impl<H, T: Copy> SliceWithHeader<H, T> {
     }
 }
 
-impl<H, T: Copy> Drop for SliceWithHeader<H, T> {
+impl<H, T> Drop for SliceWithHeader<H, T> {
     fn drop(&mut self) {
-        // SAFETY: The allocation starts with an initialized `H` and is uniquely owned. `T` is
-        // `Copy`, so no slice elements require dropping.
+        // SAFETY: The allocation starts with an initialized `H` and is uniquely owned. No slice
+        // elements require dropping: `ELEMENTS_NEED_NO_DROP` holds of `T`.
         unsafe { ptr::drop_in_place(self.allocation.cast::<H>().as_ptr()) };
         if self.layout.size() != 0 {
             // SAFETY: `Drop` runs exactly once while the allocation is uniquely owned.
@@ -118,7 +127,7 @@ impl<H, T: Copy> Drop for SliceWithHeader<H, T> {
 }
 
 /// Builds a [`SliceWithHeader`] allocation while tracking its initialized prefix.
-pub(crate) struct SliceWithHeaderBuilder<H, T: Copy> {
+pub(crate) struct SliceWithHeaderBuilder<H, T> {
     allocation: NonNull<()>,
     slice: NonNull<T>,
     layout: Layout,
@@ -127,7 +136,7 @@ pub(crate) struct SliceWithHeaderBuilder<H, T: Copy> {
     marker: PhantomData<fn() -> H>,
 }
 
-impl<H, T: Copy> SliceWithHeaderBuilder<H, T> {
+impl<H, T> SliceWithHeaderBuilder<H, T> {
     #[inline]
     pub(crate) const fn push(&mut self, item: T) {
         assert!(
@@ -170,7 +179,7 @@ impl<H, T: Copy> SliceWithHeaderBuilder<H, T> {
     }
 }
 
-impl<H, T: Copy> Drop for SliceWithHeaderBuilder<H, T> {
+impl<H, T> Drop for SliceWithHeaderBuilder<H, T> {
     fn drop(&mut self) {
         if self.layout.size() != 0 {
             // SAFETY: `allocation` was created with `layout` and is still uniquely owned.

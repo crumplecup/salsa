@@ -265,6 +265,13 @@ impl IngredientIndex {
         Self(v & Self::MAX_INDEX, std::marker::PhantomData)
     }
 
+    /// The index that was stored as the `u32` of [`Self::as_u32`], with the tag bit it had: the way back for an index that is kept whole
+    /// (an edge, whose kind is its tag). Every bit pattern is an index and a tag, so nothing is asserted.
+    #[inline(always)]
+    pub(crate) const fn from_stored_tagged(v: u32) -> Self {
+        Self(v, std::marker::PhantomData)
+    }
+
     /// The index at a place of the layout of a database: its macro computes the place from the jars it names, as a constant.
     #[doc(hidden)]
     #[inline(always)]
