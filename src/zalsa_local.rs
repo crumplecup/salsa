@@ -915,12 +915,11 @@ impl<Db: Database> QueryRevisions<Db> {
 
     #[cfg(feature = "salsa_unstable")]
     pub(crate) fn allocation_size(&self, reading: crate::reading::Reading<'_>) -> usize {
-        let _ = reading;
-        self.allocation_size_held()
+        self.allocation_size_held(reading)
     }
 
     #[cfg(feature = "salsa_unstable")]
-    fn allocation_size_held(&self) -> usize {
+    fn allocation_size_held(&self, reading: crate::reading::Reading<'_>) -> usize {
         let QueryRevisions {
             changed_at: _,
             durability: _,
@@ -930,7 +929,7 @@ impl<Db: Database> QueryRevisions<Db> {
                 accumulated_inputs: _,
         } = self;
 
-        origin_and_extra.allocation_size()
+        origin_and_extra.allocation_size(reading)
     }
 }
 
@@ -1954,11 +1953,93 @@ impl<Db: Database>
     }
 }
 
+impl<Db: Database>
+    crate::wishing_tree::Keeps<
+        crate::wishing_tree::Once<Box<[edge_cells::PackedCell]>>,
+        crate::reading::Edges,
+        { crate::reading::LONGS },
+        1,
+    > for OriginAndExtra<Db>
+{
+    fn kept(&self) -> Option<LongPackedWord> {
+        match self.decode() {
+            Decoded::Pooled {
+                edges: PooledEdges::LongPacked(word),
+                ..
+            } => Some(word),
+            _ => None,
+        }
+    }
+
+    fn forget(&mut self) {
+        self.forget_list();
+    }
+}
+
+impl<Db: Database>
+    crate::wishing_tree::Keeps<
+        crate::wishing_tree::Once<Box<[edge_cells::WideCell]>>,
+        crate::reading::Edges,
+        { crate::reading::LONGS },
+        1,
+    > for OriginAndExtra<Db>
+{
+    fn kept(&self) -> Option<LongWideWord> {
+        match self.decode() {
+            Decoded::Pooled {
+                edges: PooledEdges::LongWide(word),
+                ..
+            } => Some(word),
+            _ => None,
+        }
+    }
+
+    fn forget(&mut self) {
+        self.forget_list();
+    }
+}
+
 /// The word of a list in the pools, of the pool its layout names.
 #[derive(Clone, Copy)]
 enum PooledEdges {
     Packed(PackedWord),
     Wide(WideWord),
+    LongPacked(LongPackedWord),
+    LongWide(LongWideWord),
+}
+
+impl PooledEdges {
+    /// The edges of a long list, which is rare: this is kept out of the way of the reads of the lists of a slot.
+    #[cold]
+    #[inline(never)]
+    fn read_long(self, pools: &crate::reading::Pools) -> QueryEdges<'_> {
+        match self {
+            Self::LongPacked(word) => QueryEdges::packed(
+                pools
+                    .long_packed
+                    .get_at(word)
+                    .map_or(&[][..], |list| &list[..]),
+            ),
+            Self::LongWide(word) => QueryEdges::wide(
+                pools
+                    .long_wide
+                    .get_at(word)
+                    .map_or(&[][..], |list| &list[..]),
+            ),
+            Self::Packed(_) | Self::Wide(_) => QueryEdges::packed(&[]),
+        }
+    }
+
+    /// The edges the word names, read from the pools: a slice of cells, as the edges of an origin that is not in a pool are. A word that
+    /// names no list reads as none.
+    #[inline(always)]
+    fn read(self, pools: &crate::reading::Pools) -> QueryEdges<'_> {
+        match self {
+            Self::Packed(word) => QueryEdges::packed(pools.packed.list_at(word)),
+            Self::Wide(word) => QueryEdges::wide(pools.wide.list_at(word)),
+            Self::LongPacked(_) | Self::LongWide(_) => self.read_long(pools),
+        }
+    }
 }
 
 /// What the payload of an [`OriginAndExtra`] is, read as its tag says.
@@ -2042,8 +2123,11 @@ impl<Db: Database> OriginAndExtra<Db> {
             DerivedOriginKind::Derived
         };
         let length = edges.len();
-        if extra.0.is_some() || length == 0 || length > crate::reading::LIST {
+        if extra.0.is_some() || length == 0 {
             return Self::new_derived_with_kind(edges, kind, extra);
+        }
+        if length > crate::reading::LIST {
+            return Self::long_in(edges, kind, extra, pools, lanes);
         }
         let Ok(grant) = lanes.packed.grant(&pools.packed) else {
             return Self::new_derived_with_kind(edges, kind, extra);
@@ -2057,7 +2141,12 @@ impl<Db: Database> OriginAndExtra<Db> {
             packed
         }));
         let Some(unpacked) = unpacked else {
-            return Self::pooled(kind, QueryEdgeLayout::Packed, packed.into_word().bits());
+            return Self::pooled(
+                kind,
+                QueryEdgeLayout::Packed,
+                false,
+                packed.into_word().bits(),
+            );
         };
         let before = pools.packed.items(&packed).map(PackedQueryEdge::edge);
         let Ok(grant) = lanes.wide.grant(&pools.wide) else {
@@ -2067,7 +2156,7 @@ impl<Db: Database> OriginAndExtra<Db> {
         };
         let wide = grant.fill(before.chain([unpacked]).chain(edges));
         lanes.packed.retire(&pools.packed, packed);
-        Self::pooled(kind, QueryEdgeLayout::Wide, wide.into_word().bits())
+        Self::pooled(kind, QueryEdgeLayout::Wide, false, wide.into_word().bits())
     }
 
     /// A derived origin of no edges and no extra data, which is an allocation of no size: what a list of none is made as by
@@ -2087,10 +2176,68 @@ impl<Db: Database> OriginAndExtra<Db> {
         }
     }
 
+    /// An origin of a list of more edges than a slot holds, which is made as one boxed slice of cells and is the value of a slot of the
+    /// pools of long lists; or, if there is no slot to give, the allocation it always was.
+    #[cold]
+    #[inline(never)]
+    fn long_in<I>(
+        mut edges: I,
+        kind: DerivedOriginKind,
+        extra: QueryRevisionsExtra<Db>,
+        pools: &crate::reading::Pools,
+        lanes: &mut crate::reading::Lanes,
+    ) -> Self
+    where
+        I: ExactSizeIterator<Item = QueryEdge>,
+    {
+        let mut packed: Vec<edge_cells::PackedCell> = Vec::with_capacity(edges.len());
+        let mut unpacked = None;
+        for edge in edges.by_ref() {
+            match PackedQueryEdge::new(edge) {
+                Some(edge) => packed.push(edge_cells::PackedCell::new(edge)),
+                None => {
+                    unpacked = Some(edge);
+                    break;
+                }
+            }
+        }
+        let Some(unpacked) = unpacked else {
+            return match lanes.long_packed.grant(&pools.long_packed) {
+                Ok(grant) => {
+                    let word = grant.place(packed.into_boxed_slice()).into_word();
+                    Self::pooled(kind, QueryEdgeLayout::Packed, true, word.bits())
+                }
+                Err(_) => {
+                    let all: Vec<QueryEdge> = packed
+                        .iter()
+                        .map(|cell| PackedQueryEdge::edge(cell.load()))
+                        .collect();
+                    Self::new_derived_with_kind(all.into_iter(), kind, extra)
+                }
+            };
+        };
+        let wide: Vec<edge_cells::WideCell> = packed
+            .iter()
+            .map(|cell| edge_cells::WideCell::new(PackedQueryEdge::edge(cell.load())))
+            .chain([edge_cells::WideCell::new(unpacked)])
+            .chain(edges.map(edge_cells::WideCell::new))
+            .collect();
+        match lanes.long_wide.grant(&pools.long_wide) {
+            Ok(grant) => {
+                let word = grant.place(wide.into_boxed_slice()).into_word();
+                Self::pooled(kind, QueryEdgeLayout::Wide, true, word.bits())
+            }
+            Err(_) => {
+                let all: Vec<QueryEdge> = wide.iter().map(Cell::load).collect();
+                Self::new_derived_with_kind(all.into_iter(), kind, extra)
+            }
+        }
+    }
+
     /// An origin of a list in the pools, which `word` names.
-    fn pooled(kind: DerivedOriginKind, layout: QueryEdgeLayout, word: u32) -> Self {
+    fn pooled(kind: DerivedOriginKind, layout: QueryEdgeLayout, long: bool, word: u32) -> Self {
         Self {
-            tag: OriginAndExtraTag::pooled(kind, layout),
+            tag: OriginAndExtraTag::pooled(kind, layout, long),
             // The payload is not read for an origin in the pools: it is the filler that is a value of the field.
             payload: OriginAndExtraPayload {
                 index: Id::clamped(0),
@@ -2222,16 +2369,21 @@ impl<Db: Database> OriginAndExtra<Db> {
                     if self.tag.in_pool() =>
                 {
                     let untracked = matches!(tag.kind(), QueryOriginKind::DerivedUntracked);
-                    match tag.layout() {
-                        QueryEdgeLayout::Packed => Decoded::Pooled {
-                            edges: PooledEdges::Packed(PackedWord::from_bits(self.metadata)),
-                            untracked,
-                        },
-                        QueryEdgeLayout::Wide => Decoded::Pooled {
-                            edges: PooledEdges::Wide(WideWord::from_bits(self.metadata)),
-                            untracked,
-                        },
-                    }
+                    let edges = match (tag.layout(), self.tag.long()) {
+                        (QueryEdgeLayout::Packed, false) => {
+                            PooledEdges::Packed(PackedWord::from_bits(self.metadata))
+                        }
+                        (QueryEdgeLayout::Wide, false) => {
+                            PooledEdges::Wide(WideWord::from_bits(self.metadata))
+                        }
+                        (QueryEdgeLayout::Packed, true) => {
+                            PooledEdges::LongPacked(LongPackedWord::from_bits(self.metadata))
+                        }
+                        (QueryEdgeLayout::Wide, true) => {
+                            PooledEdges::LongWide(LongWideWord::from_bits(self.metadata))
+                        }
+                    };
+                    Decoded::Pooled { edges, untracked }
                 }
                 QueryOriginKind::Derived | QueryOriginKind::DerivedUntracked => {
                     let allocation = self.payload.allocation;
@@ -2320,15 +2472,7 @@ impl<Db: Database> OriginAndExtra<Db> {
         let Decoded::Pooled { edges, untracked } = self.decode() else {
             return;
         };
-        let list: Vec<QueryEdge> = match edges {
-            PooledEdges::Packed(word) => pools
-                .packed
-                .list_at(word)
-                .iter()
-                .map(|cell| PackedQueryEdge::edge(cell.load()))
-                .collect(),
-            PooledEdges::Wide(word) => pools.wide.list_at(word).iter().map(Cell::load).collect(),
-        };
+        let list: Vec<QueryEdge> = edges.read(pools).iter().collect();
         let kind = if untracked {
             DerivedOriginKind::DerivedUntracked
         } else {
@@ -2405,9 +2549,12 @@ impl<Db: Database> OriginAndExtra<Db> {
         if !self.tag.in_pool() {
             return;
         }
-        match self.tag.origin().layout() {
-            QueryEdgeLayout::Packed => pools.packed.take_from(self),
-            QueryEdgeLayout::Wide => pools.wide.take_from(self),
+        match (self.tag.origin().layout(), self.tag.long()) {
+            (QueryEdgeLayout::Packed, false) => pools.packed.take_from(self),
+            (QueryEdgeLayout::Wide, false) => pools.wide.take_from(self),
+            // A boxed slice is a value that is dropped, so the slot is buried and dropped when the pools are swept.
+            (QueryEdgeLayout::Packed, true) => pools.long_packed.bury_from(self),
+            (QueryEdgeLayout::Wide, true) => pools.long_wide.bury_from(self),
         }
     }
 
@@ -2452,14 +2599,24 @@ impl<Db: Database> OriginAndExtra<Db> {
 
     #[inline(always)]
     fn origin<'a>(&'a self, reading: crate::reading::Reading<'a>) -> QueryOriginRef<'a> {
+        // The list of a slot is what is read most: it is chosen by the bits of the tag, with no value made of which pool it is in.
+        if self.tag.pooled_short() {
+            let pools = reading.pools();
+            let edges = if self.tag.wide_bit() {
+                QueryEdges::wide(pools.wide.list_at(WideWord::from_bits(self.metadata)))
+            } else {
+                QueryEdges::packed(pools.packed.list_at(PackedWord::from_bits(self.metadata)))
+            };
+            return if self.tag.untracked_bit() {
+                QueryOriginRef::DerivedUntracked(edges)
+            } else {
+                QueryOriginRef::Derived(edges)
+            };
+        }
         let ingredient = IngredientIndex::from_stored(self.metadata);
         match self.decode() {
             Decoded::Pooled { edges, untracked } => {
-                let pools = reading.pools();
-                let edges = match edges {
-                    PooledEdges::Packed(word) => QueryEdges::packed(pools.packed.list_at(word)),
-                    PooledEdges::Wide(word) => QueryEdges::wide(pools.wide.list_at(word)),
-                };
+                let edges = edges.read(reading.pools());
                 if untracked {
                     QueryOriginRef::DerivedUntracked(edges)
                 } else {
@@ -2486,19 +2643,18 @@ impl<Db: Database> OriginAndExtra<Db> {
     }
 
     #[cfg(any(test, feature = "salsa_unstable"))]
-    fn allocation_size(&self) -> usize {
+    fn allocation_size(&self, reading: crate::reading::Reading<'_>) -> usize {
         let tag = self.tag.origin();
-        if self.tag.in_pool() {
+        if let Decoded::Pooled { edges, .. } = self.decode() {
             // The cells of the list are what the allocation of the list was: they are the memo's to count. The cells a slot has beyond them
             // and the tables of the pools are not any one memo's.
             return match tag.layout() {
                 QueryEdgeLayout::Packed => {
                     std::mem::size_of::<edge_cells::PackedCell>()
-                        * PackedWord::from_bits(self.metadata).len()
+                        * edges.read(reading.pools()).len()
                 }
                 QueryEdgeLayout::Wide => {
-                    std::mem::size_of::<edge_cells::WideCell>()
-                        * WideWord::from_bits(self.metadata).len()
+                    std::mem::size_of::<edge_cells::WideCell>() * edges.read(reading.pools()).len()
                 }
             };
         }
@@ -2600,16 +2756,15 @@ impl<Db: Database> std::fmt::Debug for OriginAndExtra<Db> {
         // What is printed has no pools to read a list in them from: for such a list it says how long it is.
         let origin = match self.origin_or_pooled() {
             Ok(origin) => origin,
-            Err((PooledEdges::Packed(word), _)) => {
+            Err((edges, _)) => {
+                let (long, len) = match edges {
+                    PooledEdges::Packed(word) => (false, Some(word.len())),
+                    PooledEdges::Wide(word) => (false, Some(word.len())),
+                    PooledEdges::LongPacked(_) | PooledEdges::LongWide(_) => (true, None),
+                };
                 return f
-                    .debug_struct("InPool")
-                    .field("edges", &word.len())
-                    .finish();
-            }
-            Err((PooledEdges::Wide(word), _)) => {
-                return f
-                    .debug_struct("InPool")
-                    .field("edges", &word.len())
+                    .debug_struct(if long { "InPoolLong" } else { "InPool" })
+                    .field("edges", &len)
                     .finish();
             }
         };
@@ -2638,6 +2793,9 @@ enum OriginAndExtraLayout {
 /// allocation. A derived origin that is so has no extra data (it has it, or has its edges there).
 const IN_POOL: u8 = 0b10000;
 
+/// With [`IN_POOL`]: the list is of more edges than a slot of the lists holds, and is one value of a pool of boxed slices.
+const LONG: u8 = 0b100000;
+
 /// The origin tag and whether the origin has extra revision data, as the one combination of them that an origin can have. The
 /// discriminants are the origin's byte with the extra bit (`0b1000`) set when there is extra data.
 #[derive(Clone, Copy)]
@@ -2659,6 +2817,10 @@ enum OriginAndExtraTag {
     DerivedWidePooled = QueryOriginTag::DerivedWide as u8 | IN_POOL,
     DerivedUntrackedPooled = QueryOriginTag::DerivedUntracked as u8 | IN_POOL,
     DerivedUntrackedWidePooled = QueryOriginTag::DerivedUntrackedWide as u8 | IN_POOL,
+    DerivedLong = QueryOriginTag::Derived as u8 | IN_POOL | LONG,
+    DerivedWideLong = QueryOriginTag::DerivedWide as u8 | IN_POOL | LONG,
+    DerivedUntrackedLong = QueryOriginTag::DerivedUntracked as u8 | IN_POOL | LONG,
+    DerivedUntrackedWideLong = QueryOriginTag::DerivedUntrackedWide as u8 | IN_POOL | LONG,
 }
 
 impl OriginAndExtraTag {
@@ -2669,8 +2831,45 @@ impl OriginAndExtraTag {
         self as u8 & IN_POOL != 0
     }
 
-    /// A derived origin whose edges are in the pools.
-    const fn pooled(kind: DerivedOriginKind, layout: QueryEdgeLayout) -> Self {
+    /// Whether the edges are a list of a slot of the pools: one test of the byte.
+    #[inline(always)]
+    const fn pooled_short(self) -> bool {
+        self as u8 & (IN_POOL | LONG) == IN_POOL
+    }
+
+    /// Whether the edges are of the wide layout: the bit of the byte that the layout is. (Of a derived origin; an assigned one has none.)
+    #[inline(always)]
+    const fn wide_bit(self) -> bool {
+        self as u8 & QueryEdgeLayout::Wide as u8 != 0
+    }
+
+    /// Whether the origin is derived with untracked reads: of a derived origin, the low bit of the kind is whether it was tracked.
+    #[inline(always)]
+    const fn untracked_bit(self) -> bool {
+        self as u8 & 1 == 0
+    }
+
+    /// Whether the edges are in the pools as one value of a pool of boxed slices.
+    const fn long(self) -> bool {
+        self as u8 & LONG != 0
+    }
+
+    /// A derived origin whose edges are in the pools, as a list of the pools of lists or as a long one.
+    const fn pooled(kind: DerivedOriginKind, layout: QueryEdgeLayout, long: bool) -> Self {
+        match (kind, layout, long) {
+            (DerivedOriginKind::Derived, QueryEdgeLayout::Packed, true) => Self::DerivedLong,
+            (DerivedOriginKind::Derived, QueryEdgeLayout::Wide, true) => Self::DerivedWideLong,
+            (DerivedOriginKind::DerivedUntracked, QueryEdgeLayout::Packed, true) => {
+                Self::DerivedUntrackedLong
+            }
+            (DerivedOriginKind::DerivedUntracked, QueryEdgeLayout::Wide, true) => {
+                Self::DerivedUntrackedWideLong
+            }
+            (kind, layout, false) => Self::pooled_in_a_slot(kind, layout),
+        }
+    }
+
+    const fn pooled_in_a_slot(kind: DerivedOriginKind, layout: QueryEdgeLayout) -> Self {
         match (kind, layout) {
             (DerivedOriginKind::Derived, QueryEdgeLayout::Packed) => Self::DerivedPooled,
             (DerivedOriginKind::Derived, QueryEdgeLayout::Wide) => Self::DerivedWidePooled,
@@ -2712,19 +2911,46 @@ impl OriginAndExtraTag {
         }
     }
 
+    /// The origin tag: the low three bits of the byte, which every variant has as the discriminant of the [`QueryOriginTag`] it is made
+    /// of, read from a table that the mask indexes, so that the read is a load and not a test of each of the variants.
+    #[inline(always)]
     const fn origin(self) -> QueryOriginTag {
+        Self::ORIGINS[(self as u8 & Self::ORIGIN_MASK) as usize]
+    }
+
+    const ORIGIN_MASK: u8 = 0b111;
+
+    /// The origin tag of each value of the low bits: the values that no tag has are never read, and are the first.
+    const ORIGINS: [QueryOriginTag; 8] = {
+        let mut table = [QueryOriginTag::Assigned; 8];
+        table[QueryOriginTag::Assigned as usize] = QueryOriginTag::Assigned;
+        table[QueryOriginTag::Derived as usize] = QueryOriginTag::Derived;
+        table[QueryOriginTag::DerivedWide as usize] = QueryOriginTag::DerivedWide;
+        table[QueryOriginTag::DerivedUntracked as usize] = QueryOriginTag::DerivedUntracked;
+        table[QueryOriginTag::DerivedUntrackedWide as usize] = QueryOriginTag::DerivedUntrackedWide;
+        table
+    };
+
+    /// The origin tag by the variant it is of: what [`Self::origin`] must say for each.
+    #[cfg(test)]
+    const fn origin_by_variant(self) -> QueryOriginTag {
         match self {
             Self::Assigned | Self::AssignedExtra => QueryOriginTag::Assigned,
-            Self::Derived | Self::DerivedExtra | Self::DerivedPooled => QueryOriginTag::Derived,
-            Self::DerivedWide | Self::DerivedWideExtra | Self::DerivedWidePooled => {
-                QueryOriginTag::DerivedWide
+            Self::Derived | Self::DerivedExtra | Self::DerivedPooled | Self::DerivedLong => {
+                QueryOriginTag::Derived
             }
-            Self::DerivedUntracked | Self::DerivedUntrackedExtra | Self::DerivedUntrackedPooled => {
-                QueryOriginTag::DerivedUntracked
-            }
+            Self::DerivedWide
+            | Self::DerivedWideExtra
+            | Self::DerivedWidePooled
+            | Self::DerivedWideLong => QueryOriginTag::DerivedWide,
+            Self::DerivedUntracked
+            | Self::DerivedUntrackedExtra
+            | Self::DerivedUntrackedPooled
+            | Self::DerivedUntrackedLong => QueryOriginTag::DerivedUntracked,
             Self::DerivedUntrackedWide
             | Self::DerivedUntrackedWideExtra
-            | Self::DerivedUntrackedWidePooled => QueryOriginTag::DerivedUntrackedWide,
+            | Self::DerivedUntrackedWidePooled
+            | Self::DerivedUntrackedWideLong => QueryOriginTag::DerivedUntrackedWide,
         }
     }
 }
@@ -2968,6 +3194,18 @@ type PackedWord = crate::wishing_tree::Word<
     crate::reading::Edges,
     { crate::reading::LISTS },
     { crate::reading::LIST },
+>;
+type LongPackedWord = crate::wishing_tree::Word<
+    crate::wishing_tree::Once<Box<[edge_cells::PackedCell]>>,
+    crate::reading::Edges,
+    { crate::reading::LONGS },
+    1,
+>;
+type LongWideWord = crate::wishing_tree::Word<
+    crate::wishing_tree::Once<Box<[edge_cells::WideCell]>>,
+    crate::reading::Edges,
+    { crate::reading::LONGS },
+    1,
 >;
 type WideWord = crate::wishing_tree::Word<
     edge_cells::WideCell,
@@ -4368,13 +4606,124 @@ mod tests {
         assert_eq!(read, vec![narrow, narrow, wide, narrow]);
     }
 
+    /// The origin tag is read from the low bits of the byte by a table: for every tag that an origin can have it is what the variant says.
     #[test]
-    fn an_origin_of_more_edges_than_a_slot_holds_is_not_pooled() {
+    fn the_origin_tag_read_from_the_bits_is_the_one_of_every_variant() {
+        use OriginAndExtraTag as T;
+        for tag in [
+            T::Assigned,
+            T::AssignedExtra,
+            T::Derived,
+            T::DerivedExtra,
+            T::DerivedWide,
+            T::DerivedWideExtra,
+            T::DerivedUntracked,
+            T::DerivedUntrackedExtra,
+            T::DerivedUntrackedWide,
+            T::DerivedUntrackedWideExtra,
+            T::DerivedPooled,
+            T::DerivedWidePooled,
+            T::DerivedUntrackedPooled,
+            T::DerivedUntrackedWidePooled,
+            T::DerivedLong,
+            T::DerivedWideLong,
+            T::DerivedUntrackedLong,
+            T::DerivedUntrackedWideLong,
+        ] {
+            assert_eq!(tag.origin() as u8, tag.origin_by_variant() as u8);
+            if tag.in_pool() {
+                let origin = tag.origin();
+                assert_eq!(tag.pooled_short(), !tag.long());
+                assert_eq!(
+                    tag.wide_bit(),
+                    matches!(origin.layout(), QueryEdgeLayout::Wide)
+                );
+                assert_eq!(
+                    tag.untracked_bit(),
+                    matches!(origin.kind(), QueryOriginKind::DerivedUntracked)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_origin_of_more_edges_than_a_slot_holds_is_a_long_list_in_the_pools() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let edges = vec![input; crate::reading::LIST + 1];
-        let (in_pool, read, _) = pooled_origin(&edges);
-        assert!(!in_pool);
-        assert_eq!(read, edges);
+        let pools = crate::reading::Pools::default();
+        let mut lanes = crate::reading::Lanes::default();
+        let origin = pooled_in(&pools, &mut lanes, &edges);
+        assert!(origin.tag.long());
+        let QueryOriginRef::Derived(read) = origin.origin(pools.reading()) else {
+            panic!("expected derived origin");
+        };
+        assert!(read.is_packed());
+        assert_eq!(read.iter().collect::<Vec<_>>(), edges);
+        std::mem::forget(origin);
+    }
+
+    #[test]
+    fn a_long_list_that_does_not_pack_is_a_long_wide_list_with_every_edge_in_order() {
+        let narrow = QueryEdge::input(key(231, 10_842_122, 41));
+        let wide = QueryEdge::input(key(232, 10_842_123, PackedQueryEdge::GENERATION_MASK + 1));
+        let output = QueryEdge::output(key(233, 10_842_124, 43));
+        let mut edges = vec![narrow; 12];
+        edges[7] = wide;
+        edges[10] = output;
+        let pools = crate::reading::Pools::default();
+        let mut lanes = crate::reading::Lanes::default();
+        let origin = pooled_in(&pools, &mut lanes, &edges);
+        assert!(origin.tag.long());
+        let QueryOriginRef::Derived(read) = origin.origin(pools.reading()) else {
+            panic!("expected derived origin");
+        };
+        assert!(!read.is_packed());
+        assert_eq!(read.iter().collect::<Vec<_>>(), edges);
+        assert_eq!(
+            origin.origin(pools.reading()).outputs().collect::<Vec<_>>(),
+            vec![output.key()]
+        );
+        std::mem::forget(origin);
+    }
+
+    /// A long list is a value that is dropped: it is buried when its origin gives it back, is not lost, and is dropped by the sweep, after
+    /// which its slot is dealt again.
+    #[test]
+    fn a_long_list_that_is_given_back_is_buried_and_dropped_by_the_sweep() {
+        let mut pools = crate::reading::Pools::default();
+        let mut lanes = crate::reading::Lanes::default();
+        let input = QueryEdge::input(key(231, 10_842_122, 41));
+        let edges = vec![input; 20];
+        let before = lost();
+        let mut origin = pooled_in(&pools, &mut lanes, &edges);
+        let slot = origin.metadata;
+        origin.give_back(&pools);
+        assert!(!origin.tag.in_pool());
+        drop(origin);
+        assert_eq!(lost() - before, 0);
+        pools.sweep();
+        lanes.release(&pools);
+        let again = pooled_in(&pools, &mut lanes, &edges);
+        let dealt = again.metadata;
+        assert_eq!(dealt, slot);
+        std::mem::forget(again);
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn a_detached_long_list_keeps_its_edges_without_a_slot_of_the_pools() {
+        let pools = crate::reading::Pools::default();
+        let mut lanes = crate::reading::Lanes::default();
+        let input = QueryEdge::input(key(231, 10_842_122, 41));
+        let edges = vec![input; 20];
+        let mut origin = pooled_in(&pools, &mut lanes, &edges);
+        origin.detach(&pools);
+        assert!(!origin.tag.in_pool());
+        let alone = crate::reading::Pools::default();
+        let QueryOriginRef::Derived(read) = origin.origin(alone.reading()) else {
+            panic!("expected derived origin");
+        };
+        assert_eq!(read.iter().collect::<Vec<_>>(), edges);
     }
 
     #[test]
@@ -4439,7 +4788,7 @@ mod tests {
             assert!(edges.is_packed());
             assert!(edges.iter().next().is_none());
             assert_eq!(
-                origin.allocation_size(),
+                origin.allocation_size(reading()),
                 SliceWithHeader::<QueryRevisionsExtraInner<TestDb>, PackedQueryEdge>::layout(0)
                     .0
                     .size()
@@ -4458,7 +4807,7 @@ mod tests {
         origin.with_extra(reading(), |extra| extra.cycle_converged = true);
 
         assert_eq!(
-            origin.allocation_size(),
+            origin.allocation_size(reading()),
             SliceWithHeader::<QueryRevisionsExtraInner<TestDb>, PackedQueryEdge>::layout(2)
                 .0
                 .size()
@@ -4488,7 +4837,7 @@ mod tests {
             vec![input]
         );
         assert_eq!(
-            origin.allocation_size(),
+            origin.allocation_size(reading()),
             SliceWithHeader::<QueryRevisionsExtraInner<TestDb>, PackedQueryEdge>::layout(1)
                 .0
                 .size()
@@ -4509,7 +4858,7 @@ mod tests {
             vec![input]
         );
         assert_eq!(
-            origin.allocation_size(),
+            origin.allocation_size(reading()),
             SliceWithHeader::<QueryRevisionsExtraInner<TestDb>, QueryEdge>::layout(1)
                 .0
                 .size()
@@ -4524,7 +4873,7 @@ mod tests {
         origin.with_extra(reading(), |extra| extra.cycle_converged = true);
 
         assert_eq!(
-            origin.allocation_size(),
+            origin.allocation_size(reading()),
             size_of::<AssignedOriginAndExtra<TestDb>>()
         );
         assert!(origin.extra().unwrap().cycle_converged);

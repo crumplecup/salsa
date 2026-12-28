@@ -1187,6 +1187,7 @@ impl<Db: Database> Zalsa<Db> {
             &mut ResetForNewRevision(self.store.runtime.table_mut(), &mut self.store.pools),
             &mut |()| {},
         );
+        self.store.pools.sweep();
 
         new_revision
     }
@@ -1673,6 +1674,7 @@ impl<Db: Database> Zalsa<Db> {
             &mut ResetForNewRevision(self.store.runtime.table_mut(), &mut self.store.pools),
             &mut |()| {},
         );
+        self.store.pools.sweep();
     }
 
     #[inline]

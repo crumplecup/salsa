@@ -76,9 +76,13 @@ fn top<'db, 'b>(
 }
 
 fn set_up() -> (TestDb, Cells, Tick) {
+    set_up_with(MIDDLE)
+}
+
+fn set_up_with(count: usize) -> (TestDb, Cells, Tick) {
     let db = TestDb::default();
     let (cells, tick) = salsa::with_session(&db, |session| {
-        let list = (0..MIDDLE)
+        let list = (0..count)
             .map(|value| session.detach(Cell::new_in(session, value).key()))
             .collect();
         let cells = session
@@ -112,6 +116,21 @@ fn a_query_that_runs_again_each_revision_loses_no_slot() {
     }
     let lost = salsa::lost_slots() - before;
     println!("lost after 20 revisions of a query that runs again: {lost}");
+    assert_eq!(lost, 0);
+}
+
+/// More edges than a slot of the pools holds: the list is one boxed slice in a pool of its own, buried when the query runs again and
+/// dropped when the next revision begins.
+#[test]
+fn a_query_with_a_long_list_that_runs_again_each_revision_loses_no_slot() {
+    let (mut db, cells, tick) = set_up_with(40);
+    let before = salsa::lost_slots();
+    for round in 0..20 {
+        tick.set_value(&mut db).to(round + 1);
+        black_box(fetch(&db, cells, tick));
+    }
+    let lost = salsa::lost_slots() - before;
+    println!("lost after 20 revisions of a query with a long list: {lost}");
     assert_eq!(lost, 0);
 }
 

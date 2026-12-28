@@ -8,7 +8,7 @@
 //!
 //! The brand is the storage's: a `Reading` of one storage is not accepted for a memo of another (see `Zalsa::reading`). (For now the brand
 //! is one type, [`Edges`], for every storage; the generative brand of `prototypes/brand` is to replace it.)
-use crate::wishing_tree::{Lane, Pool};
+use crate::wishing_tree::{Lane, Once, Pool};
 use crate::zalsa_local::edge_cells::{PackedCell, WideCell};
 
 /// The brand of the pools of edges.
@@ -20,16 +20,32 @@ pub(crate) const LISTS: usize = 1 << 20;
 /// How many edges a list in the pool has at most: a longer one is kept where it always was.
 pub(crate) const LIST: usize = 8;
 
+/// How many slots of a pool of long lists a chunk of it has: a chunk is made when its first slot is dealt, and a long list is rare.
+pub(crate) const LONG_CHUNK: usize = 256;
+
+/// How many lists longer than [`LIST`] a pool can address: these are rare, and a pool of fewer has a table of fewer chunks to make and drop
+/// for each storage.
+pub(crate) const LONGS: usize = 1 << 14;
+
 pub(crate) type PackedPool = Pool<PackedCell, Edges, LISTS, LIST>;
 pub(crate) type WidePool = Pool<WideCell, Edges, LISTS, LIST>;
 pub(crate) type PackedLane = Lane<PackedCell, Edges, LISTS, LIST>;
 pub(crate) type WideLane = Lane<WideCell, Edges, LISTS, LIST>;
+
+/// A list of more than [`LIST`] edges is one slot, which holds the list as a boxed slice of the cells: written once, read by reference, and
+/// dropped when the pool is swept.
+pub(crate) type LongPackedPool = Pool<Once<Box<[PackedCell]>>, Edges, LONGS, 1, LONG_CHUNK>;
+pub(crate) type LongWidePool = Pool<Once<Box<[WideCell]>>, Edges, LONGS, 1, LONG_CHUNK>;
+pub(crate) type LongPackedLane = Lane<Once<Box<[PackedCell]>>, Edges, LONGS, 1, LONG_CHUNK>;
+pub(crate) type LongWideLane = Lane<Once<Box<[WideCell]>>, Edges, LONGS, 1, LONG_CHUNK>;
 
 /// The pools of a storage: the lists of edges that its memos hold, which a memo names by a word and a reader finds here.
 #[derive(Default)]
 pub struct Pools {
     pub(crate) packed: PackedPool,
     pub(crate) wide: WidePool,
+    pub(crate) long_packed: LongPackedPool,
+    pub(crate) long_wide: LongWidePool,
 }
 
 impl Pools {
@@ -38,6 +54,13 @@ impl Pools {
     pub(crate) const fn reading(&self) -> Reading<'_> {
         Reading { pools: self }
     }
+
+    /// Drops the values of the slots that were given up while a reader could not be ruled out, and deals the slots again. The pools are
+    /// borrowed exclusively, which is the proof that none of those values is read.
+    pub(crate) fn sweep(&mut self) {
+        self.long_packed.sweep();
+        self.long_wide.sweep();
+    }
 }
 
 /// The slots a thread has been dealt from each pool.
@@ -45,6 +68,8 @@ impl Pools {
 pub(crate) struct Lanes {
     pub(crate) packed: PackedLane,
     pub(crate) wide: WideLane,
+    pub(crate) long_packed: LongPackedLane,
+    pub(crate) long_wide: LongWideLane,
 }
 
 impl Lanes {
@@ -52,6 +77,8 @@ impl Lanes {
     pub(crate) fn release(&mut self, pools: &Pools) {
         self.packed.release(&pools.packed);
         self.wide.release(&pools.wide);
+        self.long_packed.release(&pools.long_packed);
+        self.long_wide.release(&pools.long_wide);
     }
 }
 

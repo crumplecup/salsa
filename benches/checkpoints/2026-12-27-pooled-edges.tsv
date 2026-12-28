@@ -18,3 +18,7 @@ slots given back where an origin is replaced, discarded or put in a layer (poole
 slots given back where an origin is replaced, discarded or put in a layer (pooled12)	verify_edges 5	1757059
 slots given back where an origin is replaced, discarded or put in a layer (pooled12)	wide_queries executed 8	3207980
 slots given back where an origin is replaced, discarded or put in a layer (pooled12)	wide_queries nested 8	3045223
+lists of more than 8 edges are boxed slices in a pool of their own (long8)	verify_edges 1	1120177
+lists of more than 8 edges are boxed slices in a pool of their own (long8)	verify_edges 5	1766685
+lists of more than 8 edges are boxed slices in a pool of their own (long8)	wide_queries executed 8	3212516
+lists of more than 8 edges are boxed slices in a pool of their own (long8)	wide_queries nested 8	3085560
