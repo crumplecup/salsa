@@ -379,3 +379,8 @@ tag of one pool is not accepted by another of a different brand, at no cost. In 
 length in hand 54,287 per pass; through `Pool::items` 71,685. So 17 per list (about 2 per edge of 8), of which about 9 is the chunk lookup (the
 pool before chunks was +8). The verify loop is 693 per edge, so it is 0.3% of an 8-edge list's verify. The branch that remains is std's
 `OnceLock::get`; there is no safe way to say "this chunk is there" to std.
+
+Lane without the pool (2026-12-27): a `Lane` held `&'p Pool`, which cannot live in a thread's handle beside the storage that owns the pool (it would
+borrow from its own sibling). A lane is now only its free tags, and `grant`, `retire` and `release` are shown the pool; the brand says it is the pool
+of these tags. A lane no longer gives its slots back by `Drop` (it cannot reach the pool): the handle that owns it calls `release` when it is dropped,
+which is one place. `recycle(&mut Pool)` is the stronger for it: no lane borrows the pool, so exclusion is of readers alone.

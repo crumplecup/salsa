@@ -132,16 +132,16 @@ mod tests {
     #[test]
     fn edges_make_the_trip_through_the_pool_as_both_layouts() {
         let wide: Pool<WideCell, Brand, 8, 4> = Pool::new();
-        let mut lane = Lane::new(&wide);
+        let mut lane = Lane::new();
         let edges = [edge(3, 7, 5), edge(4, 0xFFFFF, 6)];
-        let stored = lane.grant().unwrap().fill(edges);
+        let stored = lane.grant(&wide).unwrap().fill(edges);
         let got: Vec<_> = wide.items(&stored).collect();
         assert_eq!(got, edges);
 
         let packed: Pool<PackedCell, Brand, 8, 4> = Pool::new();
-        let mut lane = Lane::new(&packed);
+        let mut lane = Lane::new();
         let edges = [PackedQueryEdge::new(edge(3, 7, 5)).unwrap()];
-        let stored = lane.grant().unwrap().fill(edges);
+        let stored = lane.grant(&packed).unwrap().fill(edges);
         let got: Vec<_> = packed.items(&stored).map(PackedQueryEdge::edge).collect();
         assert_eq!(got, [edge(3, 7, 5)]);
     }
