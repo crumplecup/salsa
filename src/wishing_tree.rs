@@ -99,6 +99,13 @@ mod core {
         _of: PhantomData<fn() -> (C, B)>,
     }
 
+    impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Tag<C, B, SLOTS, LEN> {
+        /// The index of the slot, for a word.
+        pub(super) fn index_bits(&self) -> u32 {
+            self.index.0
+        }
+    }
+
     /// A run of slots that no other run holds a slot of: what one update of the counter of never-used slots handed to one caller. It is the
     /// proof that the tags it gives are disjoint from every other tag, and it gives each once.
     pub struct Segment<C: Cell, B, const SLOTS: usize, const LEN: usize> {
@@ -234,6 +241,38 @@ mod core {
             }
         }
 
+        /// The cells of the slot at `index`, as a word names it: any index is read as a slot (it is masked), and one whose chunk was never
+        /// made is the spare cells, so a word that was not made by this pool reads as nothing and is not a fault.
+        #[inline(always)]
+        pub fn cells_at(&self, index: u32) -> &[C; LEN] {
+            match Index::<SLOTS>::new(index & (SLOTS as u32 - 1)).and_then(|at| self.chunk(at)) {
+                Some(chunk) => &chunk.cells[index as usize & (CHUNK - 1)],
+                None => &self.spare_cells,
+            }
+        }
+
+        /// Gives the slot at `index` back, emptied, for a word that was made of a list this pool holds and that nothing reads: the pool is
+        /// borrowed exclusively, and what a reader holds is borrowed from it. This is the one place a tag is made from a number, and it
+        /// is made at once for the stack, which is where a tag from a pop would be.
+        pub fn take_back(&mut self, index: u32) {
+            let Some(at) = Index::<SLOTS>::new(index & (SLOTS as u32 - 1)) else {
+                return;
+            };
+            if let Some(chunk) = self
+                .chunks
+                .get_mut(at.get() / CHUNK)
+                .and_then(std::sync::OnceLock::get_mut)
+            {
+                for cell in &mut chunk.cells[at.get() & (CHUNK - 1)] {
+                    cell.clear();
+                }
+                self.push(Tag {
+                    index: at,
+                    _of: PhantomData,
+                });
+            }
+        }
+
         /// Gives a slot back to the stack. Only a tag can be given, and it is moved: nobody holds the slot after.
         pub fn push(&self, tag: Tag<C, B, SLOTS, LEN>) {
             let mut head = self.head.load(Relaxed);
@@ -330,6 +369,109 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Stored<C, B, SLOTS, LEN> 
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// A list as one number, for a place that has room for a number and not for a tag (the metadata of an origin): the slot, and the length.
+/// A word is made only by giving up the list ([`Held::into_word`]), and is read by [`Pool::items_at`], which needs no tag and so makes
+/// none. It is `Copy` because it owns nothing: the slot is the one the list had, and is given back by [`Pool::recycle_word`], once, by
+/// whoever kept the word.
+pub struct Word<C: Cell, B, const SLOTS: usize, const LEN: usize>(u32, PhantomData<fn() -> (C, B)>);
+
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Clone for Word<C, B, SLOTS, LEN> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Copy for Word<C, B, SLOTS, LEN> {}
+
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Word<C, B, SLOTS, LEN> {
+    /// Bits of the word that hold the length: the slot is below `2^28`, and a length is below `16`.
+    const LEN_SHIFT: u32 = 28;
+    const OK: () = assert!(
+        SLOTS <= 1 << Self::LEN_SHIFT && LEN < 1 << (32 - Self::LEN_SHIFT),
+        "a word holds a slot below 2^28 and a length below 16"
+    );
+
+    /// The word as a number, to keep where there is room for one.
+    #[inline(always)]
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// A word that was kept as a number. A number that no list made reads as a list of whatever the cells hold, which is a value
+    /// and not a fault.
+    #[inline(always)]
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits, PhantomData)
+    }
+
+    /// How many items the list has.
+    #[inline(always)]
+    pub const fn len(self) -> usize {
+        (self.0 >> Self::LEN_SHIFT) as usize
+    }
+}
+
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Held<Stored<C, B, SLOTS, LEN>> {
+    /// Gives the list up for a number: the slot is still the list's, and is named by the word until it is given back.
+    #[inline]
+    pub fn into_word(self) -> Word<C, B, SLOTS, LEN> {
+        let () = Word::<C, B, SLOTS, LEN>::OK;
+        let Stored { tag, len } = self.0;
+        Word(
+            tag.index_bits() | (len.0 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT),
+            PhantomData,
+        )
+    }
+}
+
+/// The items of a list that a word names, in the order they were written.
+pub struct Items<'p, C: Cell> {
+    cells: std::iter::Take<std::slice::Iter<'p, C>>,
+}
+
+impl<C: Cell> Iterator for Items<'_, C> {
+    type Item = C::Item;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<C::Item> {
+        self.cells.next().map(C::load)
+    }
+
+    #[inline(always)]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.cells.size_hint()
+    }
+}
+
+impl<C: Cell> DoubleEndedIterator for Items<'_, C> {
+    #[inline(always)]
+    fn next_back(&mut self) -> Option<C::Item> {
+        self.cells.next_back().map(C::load)
+    }
+}
+
+impl<C: Cell> ExactSizeIterator for Items<'_, C> {}
+
+impl<C: Cell> std::iter::FusedIterator for Items<'_, C> {}
+
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
+    /// The items of the list a word names.
+    #[inline(always)]
+    pub fn items_at(&self, word: Word<C, B, SLOTS, LEN>) -> Items<'_, C> {
+        let () = Word::<C, B, SLOTS, LEN>::OK;
+        let index = word.0 & ((1 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT) - 1);
+        Items {
+            cells: self.cells_at(index).iter().take(word.len()),
+        }
+    }
+
+    /// Gives the slot of a list back to be dealt again. The pool is borrowed exclusively, so nothing reads the list.
+    pub fn recycle_word(&mut self, word: Word<C, B, SLOTS, LEN>) {
+        let index = word.0 & ((1 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT) - 1);
+        self.take_back(index);
     }
 }
 
@@ -689,6 +831,24 @@ mod tests {
         assert!(lane.grant(&pool).is_err());
         assert_eq!(pool.items(&a).collect::<Vec<_>>(), [(1, 1)]);
         assert_eq!(pool.items(&b).collect::<Vec<_>>(), [(2, 2)]);
+    }
+
+    #[test]
+    fn a_list_as_a_word_is_read_and_given_back() {
+        let mut pool = Small::new();
+        let mut lane = Lane::new();
+        let word = lane
+            .grant(&pool)
+            .unwrap()
+            .fill([(1, 2), (3, 4)])
+            .into_word();
+        assert_eq!(word.len(), 2);
+        let word = Word::from_bits(word.bits());
+        assert_eq!(pool.items_at(word).collect::<Vec<_>>(), [(1, 2), (3, 4)]);
+        assert_eq!(pool.items_at(word).next_back(), Some((3, 4)));
+        pool.recycle_word(word);
+        let again = lane.grant(&pool).unwrap().fill([(9, 9)]);
+        assert_eq!(pool.items(&again).collect::<Vec<_>>(), [(9, 9)]);
     }
 
     #[test]
