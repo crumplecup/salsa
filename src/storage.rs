@@ -105,6 +105,8 @@ impl<Db: HasStorage> Drop for Storage<Db> {
     fn drop(&mut self) {
         self.zalsa_local
             .record_unfilled_pages(self.handle.zalsa_impl.table());
+        self.zalsa_local
+            .release_lanes(self.handle.zalsa_impl.reading().pools());
     }
 }
 

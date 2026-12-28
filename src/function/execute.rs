@@ -64,7 +64,7 @@ fn adopt_read_into<Db: Database>(
             let had_snapshot = revisions.contribution_snapshot().is_some();
             // A scalar match can refresh diagnostics through its original
             // contributors even when the historical snapshot no longer matches.
-            revisions.set_contribution_snapshot(None);
+            revisions.set_contribution_snapshot(None, zalsa.reading());
             if let Some(snapshot) = matched_snapshot {
                 // Ordinary scalar boundaries must remain boundaries: changes
                 // below an equal-valued child need not execute this parent.
@@ -89,12 +89,15 @@ fn adopt_read_into<Db: Database>(
                         .collect()
                 };
                 revisions.set_reads_preserving_extra(reads.into_iter());
-                revisions.set_contributors(if scalar_keys_are_live {
-                    contributors.map(std::sync::Arc::from)
-                } else {
-                    Some(std::sync::Arc::from([]))
-                });
-                revisions.set_contribution_snapshot(Some(snapshot));
+                revisions.set_contributors(
+                    if scalar_keys_are_live {
+                        contributors.map(std::sync::Arc::from)
+                    } else {
+                        Some(std::sync::Arc::from([]))
+                    },
+                    zalsa.reading(),
+                );
+                revisions.set_contribution_snapshot(Some(snapshot), zalsa.reading());
                 *saved = None;
                 accumulated_inputs =
                     crate::accumulator::accumulated_map::InputAccumulatedValues::Any;
@@ -112,12 +115,12 @@ fn adopt_read_into<Db: Database>(
                         })
                         .collect();
                     revisions.set_reads_preserving_extra(reads.into_iter());
-                    revisions.set_contributors(Some(std::sync::Arc::from(edges)));
+                    revisions.set_contributors(Some(std::sync::Arc::from(edges)), zalsa.reading());
                 } else {
                     // Live output owners still belong in native validation:
                     // their creator must refresh before any output is read.
                     revisions.set_reads_preserving_extra(edges.into_iter().map(|edge| edge.key()));
-                    revisions.set_contributors(None);
+                    revisions.set_contributors(None, zalsa.reading());
                 }
             }
             if had_snapshot && revisions.contribution_snapshot().is_none() {
@@ -141,7 +144,7 @@ fn adopt_read_into<Db: Database>(
         // A kept memo's previous publication was superseded. Its canonical
         // ownership declaration still applies, but needs fresh reverse links.
         let ownership = revisions.ownership().map(|owner| owner.copy_declaration());
-        revisions.set_ownership(ownership);
+        revisions.set_ownership(ownership, zalsa.reading());
     } else {
         // Without accumulator graphs, depend on the compared keys: unsaved
         // queries in the original graph may no longer have memos.
@@ -744,7 +747,9 @@ where
         }
 
         #[cfg(not(feature = "persistence"))]
-        completed_query.revisions.discard_edges_if_never_change();
+        completed_query
+            .revisions
+            .discard_edges_if_never_change(zalsa.reading());
 
         let new_memo = Memo::new(
             Some(new_value),
@@ -789,7 +794,10 @@ where
 
         // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
         // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
-        (new_value, active_query.pop(IterationStamp::default()))
+        (
+            new_value,
+            active_query.pop(IterationStamp::default(), zalsa.reading().pools()),
+        )
     }
 
     pub(super) fn execute_maybe_iterate<R: super::Recovery<C>>(
@@ -874,7 +882,10 @@ where
             // `CompletedQuery` into and out of the enum returned by `try_complete_query`.
             // Later iterations must advance the stamp even if no cycle heads remain.
             if iteration.is_initial_iteration() && !active_query.has_cycle_heads() {
-                break (new_value, active_query.pop(IterationStamp::default()));
+                break (
+                    new_value,
+                    active_query.pop(IterationStamp::default(), zalsa.reading().pools()),
+                );
             }
 
             let (mut active_query, cycle_heads, outer_cycle, cycle_iteration) =
@@ -1331,7 +1342,9 @@ fn try_complete_query<'db, Db: Database>(
             })
         };
 
-        return QueryExecutionOutcome::Completed(active_query.pop(iteration));
+        return QueryExecutionOutcome::Completed(
+            active_query.pop(iteration, zalsa.reading().pools()),
+        );
     }
 
     let (max_iteration, depends_on_self) =
@@ -1454,6 +1467,7 @@ impl<C: super::Inputs> Drop for PoisonProvisionalIfPanicking<'_, C> {
             let revisions = crate::zalsa_local::Building::empty().into_fixpoint_initial(
                 self.ingredient.function_key(self.id),
                 IterationStamp::initial(self.ingredient.zalsa().runtime().cancellation_count()),
+                self.ingredient.zalsa().reading(),
             );
 
             let memo = Memo::new(None, self.ingredient.zalsa().current_revision(), revisions);
@@ -1649,7 +1663,7 @@ fn complete_cycle_participant<Db: Database>(
         .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
     completed_query
         .revisions
-        .set_cycle_heads(cycle_heads, iteration);
+        .set_cycle_heads(cycle_heads, iteration, zalsa.reading());
 
     completed_query
 }
@@ -1693,7 +1707,7 @@ fn try_complete_cycle_head<Db: Database>(
 
         completed_query
             .revisions
-            .set_cycle_heads(cycle_heads, max_iteration);
+            .set_cycle_heads(cycle_heads, max_iteration, zalsa.reading());
         // Store whether this cycle has converged, so that the outer cycle can check it.
         completed_query
             .revisions
@@ -1795,7 +1809,7 @@ fn try_complete_cycle_head<Db: Database>(
     cycle_heads.update_iteration_count_mut(me, iteration);
     completed_query
         .revisions
-        .set_cycle_heads(cycle_heads, iteration);
+        .set_cycle_heads(cycle_heads, iteration, zalsa.reading());
     completed_query
         .revisions
         .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);

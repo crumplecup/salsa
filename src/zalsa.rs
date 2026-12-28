@@ -987,9 +987,10 @@ impl<Db: Database> Zalsa<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn drain_deferred_memos(&mut self) -> usize {
         let mut drained = 0;
-        self.store
-            .ingredients_vec
-            .visit_each_mut(&mut DrainDeferredMemos, &mut |count| drained += count);
+        self.store.ingredients_vec.visit_each_mut(
+            &mut DrainDeferredMemos(&mut self.store.pools),
+            &mut |count| drained += count,
+        );
         drained
     }
 
@@ -1176,7 +1177,7 @@ impl<Db: Database> Zalsa<Db> {
         let _span = crate::tracing::debug_span!("new_revision", ?new_revision).entered();
 
         self.store.ingredients_vec.visit_each_mut(
-            &mut ResetForNewRevision(self.store.runtime.table_mut(), self.store.pools.reading()),
+            &mut ResetForNewRevision(self.store.runtime.table_mut(), &mut self.store.pools),
             &mut |()| {},
         );
 
@@ -1662,7 +1663,7 @@ impl<Db: Database> Zalsa<Db> {
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!("evict_lru").entered();
         self.store.ingredients_vec.visit_each_mut(
-            &mut ResetForNewRevision(self.store.runtime.table_mut(), self.store.pools.reading()),
+            &mut ResetForNewRevision(self.store.runtime.table_mut(), &mut self.store.pools),
             &mut |()| {},
         );
     }
@@ -1935,7 +1936,7 @@ impl<Db: Database> crate::storage_layout::Visitor<Db> for IsAccumulator {
 }
 
 /// What a new revision does to each ingredient that has something to reset.
-struct ResetForNewRevision<'t>(&'t mut crate::table::Table, crate::reading::Reading<'t>);
+struct ResetForNewRevision<'t>(&'t mut crate::table::Table, &'t mut crate::reading::Pools);
 
 impl<Db: Database> crate::storage_layout::VisitorMut<Db> for ResetForNewRevision<'_> {
     type Out = ();
@@ -1983,14 +1984,14 @@ impl<Db: Database> crate::storage_layout::Visitor<Db> for StructOwner {
 
 /// What an ingredient holds that was given up while its memos were borrowed, and is let go of now.
 #[cfg(feature = "persistence")]
-struct DrainDeferredMemos;
+struct DrainDeferredMemos<'p>(&'p mut crate::reading::Pools);
 
 #[cfg(feature = "persistence")]
-impl<Db: Database> crate::storage_layout::VisitorMut<Db> for DrainDeferredMemos {
+impl<Db: Database> crate::storage_layout::VisitorMut<Db> for DrainDeferredMemos<'_> {
     type Out = usize;
 
     fn ingredient<I: Ingredient<Db>>(&mut self, ingredient: &mut I) -> usize {
-        ingredient.drain_deferred_memos()
+        ingredient.drain_deferred_memos(self.0)
     }
 
     fn absent(&mut self) -> usize {

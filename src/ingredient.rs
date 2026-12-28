@@ -441,12 +441,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// `&'db`-references to internal values. The backing memory for those values can only be freed once an `&mut`-reference to the
     /// database is created.
     #[doc(hidden)]
-    fn reset_for_new_revision(
-        &mut self,
-        _table: &mut Table,
-        _reading: crate::reading::Reading<'_>,
-    ) {
-    }
+    fn reset_for_new_revision(&mut self, _table: &mut Table, _pools: &mut crate::reading::Pools) {}
 
     /// The columns of the queries that have memos in the slots of this ingredient, which its pages share: for an ingredient that owns pages of
     /// the table (the inputs, the interned and the tracked structs). The others (functions, fields, accumulators, the keyed and row ingredients)
@@ -568,7 +563,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
 
     #[cfg(feature = "persistence")]
     /// Free superseded allocations at an exclusive boundary without a revision or LRU pass.
-    fn drain_deferred_memos(&mut self) -> usize {
+    fn drain_deferred_memos(&mut self, _pools: &mut crate::reading::Pools) -> usize {
         0
     }
 

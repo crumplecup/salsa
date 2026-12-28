@@ -1,0 +1,4 @@
+Pooled edges (reading2 -> pooled3)	verify_edges 1	1191314
+Pooled edges (reading2 -> pooled3)	verify_edges 5	1872418
+Pooled edges (reading2 -> pooled3)	wide_queries executed 8	3324883
+Pooled edges (reading2 -> pooled3)	wide_queries nested 8	3148178

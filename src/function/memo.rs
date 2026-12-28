@@ -432,7 +432,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     }
 
     #[inline]
-    pub(crate) fn origin(&self, reading: crate::reading::Reading<'_>) -> QueryOriginRef<'_> {
+    pub(crate) fn origin<'a>(&'a self, reading: crate::reading::Reading<'a>) -> QueryOriginRef<'a> {
         self.revisions.origin(reading)
     }
 
@@ -603,9 +603,13 @@ impl<Db: crate::Database> MemoHeader<Db> {
     }
 }
 
-/// A memo holds nothing in any pool yet: it is dropped as it is retired.
+/// A memo that is retired gives back the slots it holds in the pools, and is dropped.
 impl<C: Configuration> super::delete::Retire for Memo<C> {
-    type Pools = ();
+    type Pools = crate::reading::Pools;
+
+    fn retire(self: Box<Self>, pools: &mut crate::reading::Pools) {
+        self.header.revisions.give_back(pools);
+    }
 }
 
 impl<C: Configuration> Memo<C> {

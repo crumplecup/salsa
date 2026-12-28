@@ -229,6 +229,7 @@ mod core {
             }
         }
 
+        #[cfg(test)]
         /// The cells of the slot a tag names, to be changed: there is no one else that can reach them.
         pub fn cells_mut<'p>(&'p mut self, tag: &Tag<C, B, SLOTS, LEN>) -> &'p mut [C; LEN] {
             match self
@@ -360,12 +361,14 @@ pub struct Stored<C: Cell, B, const SLOTS: usize, const LEN: usize> {
 }
 
 impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Stored<C, B, SLOTS, LEN> {
+    #[cfg(test)]
     /// How many items the list has.
     #[inline(always)]
     pub fn len(&self) -> usize {
         self.len.get()
     }
 
+    #[cfg(test)]
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -476,6 +479,7 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
 }
 
 impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
+    #[cfg(test)]
     /// Takes a list back, emptying its cells and giving its slot to the stack to be dealt again. The pool is borrowed exclusively, and
     /// what a reader of a list holds is borrowed from the pool, so none is alive: the list is the last thing that names its slot.
     pub fn recycle(&mut self, shared: Shared<Stored<C, B, SLOTS, LEN>>) {
@@ -508,6 +512,7 @@ impl<T> Held<T> {
         Self(value, PhantomData)
     }
 
+    #[cfg(test)]
     /// Hands it over to another thread: it can be sent, and nothing can be done with it until it [lands](InFlight::land).
     #[inline]
     pub fn post(self) -> InFlight<T> {
@@ -525,6 +530,7 @@ impl<T> std::ops::Deref for Held<T> {
 }
 
 impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Held<Stored<C, B, SLOTS, LEN>> {
+    #[cfg(test)]
     /// Makes it readable by every thread, and by none for writing: a list that is stored in a memo.
     #[inline]
     pub fn publish(self) -> Shared<Stored<C, B, SLOTS, LEN>> {
@@ -532,9 +538,11 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Held<Stored<C, B, SLOTS, 
     }
 }
 
+#[cfg(test)]
 /// What is on its way from one thread to another: it can be sent, and there is nothing to do with it but [`land`](InFlight::land) it.
 pub struct InFlight<T>(T);
 
+#[cfg(test)]
 impl<T> InFlight<T> {
     /// Takes it into the hands of the thread that has `lane`. A lane is not `Send`, so showing one says which thread is receiving.
     #[inline]
@@ -546,10 +554,12 @@ impl<T> InFlight<T> {
     }
 }
 
+#[cfg(test)]
 /// What every thread may read and none may write: `Send` and `Sync`, read by reference. It goes back to being held only with a
 /// [`Quiescent`], which says nobody is reading.
 pub struct Shared<T>(T);
 
+#[cfg(test)]
 impl<T> std::ops::Deref for Shared<T> {
     type Target = T;
 
@@ -559,6 +569,7 @@ impl<T> std::ops::Deref for Shared<T> {
     }
 }
 
+#[cfg(test)]
 impl<T> Shared<T> {
     /// Takes it back into the hands of whoever has the proof that no reader remains.
     #[inline]
@@ -567,10 +578,12 @@ impl<T> Shared<T> {
     }
 }
 
+#[cfg(test)]
 /// The proof that nothing is reading what was shared: an exclusive borrow of whatever owns every reader of it (for edge lists, the
 /// storage at the end of a revision, when nothing runs). While it is held the owner cannot be borrowed, so no reader can start.
 pub struct Quiescent<'o>(PhantomData<&'o mut ()>);
 
+#[cfg(test)]
 impl<'o> Quiescent<'o> {
     pub fn of<Owner>(_owner: &'o mut Owner) -> Self {
         Self(PhantomData)
@@ -593,8 +606,9 @@ const HELD: usize = 2 * BATCH as usize;
 /// the brand says it is the pool of these tags. A lane is given back with [`Lane::release`], which a thread that is done calls.
 pub struct Lane<C: Cell, B, const SLOTS: usize, const LEN: usize> {
     held: Vec<Tag<C, B, SLOTS, LEN>>,
-    /// A lane is a thread's: it is not `Send`, which is what makes showing one the proof of which thread is acting.
-    _thread: PhantomData<*const ()>,
+    /// A lane is a thread's: it is not `Sync`, so a reference to one is on the thread that owns it, which is what makes showing one the
+    /// proof of which thread is acting. It is `Send`, because a handle that owns one moves from thread to thread whole.
+    _thread: PhantomData<std::cell::Cell<()>>,
 }
 
 impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Lane<C, B, SLOTS, LEN> {
@@ -618,18 +632,14 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Lane<C, B, SLOTS, LEN> {
     /// A slot to write a list to. The lane is the thread's own, so this takes nothing from the pool unless the lane has run out.
     #[inline]
     pub fn grant<'g>(
-        &'g mut self,
+        &mut self,
         pool: &'g Pool<C, B, SLOTS, LEN>,
     ) -> Result<Grant<'g, C, B, SLOTS, LEN>, Full> {
         if self.held.is_empty() {
             self.refill(pool);
         }
         let tag = self.held.pop().ok_or(Full)?;
-        Ok(Grant {
-            lane: self,
-            pool,
-            tag,
-        })
+        Ok(Grant { pool, tag })
     }
 
     /// Gives a list's slot back, where it is dealt again. Whoever holds the `Stored` is the only one that can: it is moved here.
@@ -673,15 +683,16 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Default for Lane<C, B, SL
 /// of it with no check that it is there.
 #[must_use = "a grant that is dropped loses its slot: fill it, or cancel it"]
 pub struct Grant<'g, C: Cell, B, const SLOTS: usize, const LEN: usize> {
-    lane: &'g mut Lane<C, B, SLOTS, LEN>,
     pool: &'g Pool<C, B, SLOTS, LEN>,
     tag: Tag<C, B, SLOTS, LEN>,
 }
 
+#[cfg(test)]
 /// A cell that is written once, with a value of any kind: what a slot of one holds is one value, made at its grant and read by reference
 /// until the slot is recycled. The items it holds are none: it is read by [`Pool::get`].
 pub struct Once<T>(std::sync::OnceLock<T>);
 
+#[cfg(test)]
 impl<T: Send + Sync> Cell for Once<T> {
     type Item = ();
 
@@ -698,6 +709,7 @@ impl<T: Send + Sync> Cell for Once<T> {
     }
 }
 
+#[cfg(test)]
 impl<T: Send + Sync, B, const SLOTS: usize> Grant<'_, Once<T>, B, SLOTS, 1> {
     /// Writes the value to the slot. The slot is vacant: it was never used, or it was recycled, which empties it.
     #[inline]
@@ -710,6 +722,7 @@ impl<T: Send + Sync, B, const SLOTS: usize> Grant<'_, Once<T>, B, SLOTS, 1> {
     }
 }
 
+#[cfg(test)]
 impl<T: Send + Sync, B, const SLOTS: usize> Pool<Once<T>, B, SLOTS, 1> {
     /// The value of a list that [`Grant::place`] made.
     #[inline(always)]
@@ -734,9 +747,10 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Grant<'_, C, B, SLOTS, LE
     }
 
     /// Gives the slot back unwritten.
+    #[cfg(test)]
     #[inline]
-    pub fn cancel(self) {
-        self.lane.keep(self.pool, self.tag);
+    pub fn cancel(self, lane: &mut Lane<C, B, SLOTS, LEN>) {
+        lane.keep(self.pool, self.tag);
     }
 }
 
@@ -824,7 +838,7 @@ mod tests {
         let pool = Pool::<Pair, Brand, 2, 4>::new();
         let mut lane = Lane::new();
         for _ in 0..10 {
-            lane.grant(&pool).unwrap().cancel();
+            lane.grant(&pool).unwrap().cancel(&mut lane);
         }
         let a = lane.grant(&pool).unwrap().fill([(1, 1)]);
         let b = lane.grant(&pool).unwrap().fill([(2, 2)]);
@@ -856,7 +870,7 @@ mod tests {
         let pool = Small::new();
         {
             let mut lane = Lane::new();
-            lane.grant(&pool).unwrap().cancel();
+            lane.grant(&pool).unwrap().cancel(&mut lane);
             // The lane took a batch (all eight were never given out) and holds seven.
             lane.release(&pool);
         }

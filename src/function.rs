@@ -283,7 +283,7 @@ pub(crate) struct CertifyView<'db, Db: crate::Database> {
 
 #[cfg(feature = "persistence")]
 impl<'db, Db: crate::Database> CertifyView<'db, Db> {
-    pub(crate) fn new(memo: ErasedMemo<'db, Db>, zalsa: &Zalsa<Db>) -> Self {
+    pub(crate) fn new(memo: ErasedMemo<'db, Db>, zalsa: &'db Zalsa<Db>) -> Self {
         let header = memo.header();
         // A memo that is provisional, or was part of a cycle, is not shown unchanged by what it read.
         let settled = !header.may_be_provisional()
@@ -1225,8 +1225,8 @@ where
         Some(memo.header.provisional_status(zalsa.reading()))
     }
 
-    fn reset_for_new_revision(&mut self, table: &mut Table, reading: crate::reading::Reading<'_>) {
-        self.reset(table, reading);
+    fn reset_for_new_revision(&mut self, table: &mut Table, pools: &mut crate::reading::Pools) {
+        self.reset(table, pools);
     }
 
     #[cfg(feature = "persistence")]
@@ -1317,8 +1317,8 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn drain_deferred_memos(&mut self) -> usize {
-        self.deleted_entries.clear(&mut ())
+    fn drain_deferred_memos(&mut self, pools: &mut crate::reading::Pools) -> usize {
+        self.deleted_entries.clear(pools)
     }
 
     #[cfg(feature = "persistence")]
@@ -1587,7 +1587,8 @@ impl<C> IngredientImpl<C>
 where
     C: Inputs,
 {
-    fn reset(&mut self, table: &mut Table, reading: crate::reading::Reading<'_>) {
+    fn reset(&mut self, table: &mut Table, pools: &mut crate::reading::Pools) {
+        let reading = pools.reading();
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if let Some(reads) = self.contribution_reads.get_mut() {
             reads.clear();
@@ -1618,7 +1619,7 @@ where
             );
         }
 
-        self.deleted_entries.clear(&mut ());
+        self.deleted_entries.clear(pools);
     }
 }
 

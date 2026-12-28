@@ -503,6 +503,7 @@ impl QueryStack {
         &mut self,
         key: crate::cycle::FunctionKey,
         iteration: IterationStamp,
+        dealing: Option<(&crate::reading::Pools, &mut crate::reading::Lanes)>,
         #[cfg(debug_assertions)] push_len: usize,
         #[cfg(feature = "accumulator")] accumulated: AccumulatedMap<Db>,
     ) -> CompletedQuery<Db> {
@@ -517,7 +518,7 @@ impl QueryStack {
             #[cfg(feature = "accumulator")]
             accumulated,
         );
-        completion.finish_edges(active_query.input_outputs.drain())
+        completion.finish_edges(active_query.input_outputs.drain(), dealing)
     }
 
     pub(crate) fn pop_detached_completion<Db: Database>(
@@ -580,16 +581,22 @@ impl<Db: Database> QueryCompletion<Db> {
         // This preserves the dependency order of `drain(..)` while using a plain slice iterator
         // and bypassing `drain`'s generic index-removal bookkeeping. For a full drain, that
         // bookkeeping clears the hash table; there are no remaining indices to rebuild.
-        let completed = self.finish_edges(input_outputs.iter().copied());
+        let completed = self.finish_edges(input_outputs.iter().copied(), None);
         clear_input_outputs(input_outputs);
         completed
     }
 
-    fn finish_edges(self, edges: impl ExactSizeIterator<Item = QueryEdge>) -> CompletedQuery<Db> {
-        let origin_and_extra = if self.untracked_read {
-            OriginAndExtra::derived_untracked(edges, self.extra)
-        } else {
-            OriginAndExtra::derived(edges, self.extra)
+    fn finish_edges(
+        self,
+        edges: impl ExactSizeIterator<Item = QueryEdge>,
+        dealing: Option<(&crate::reading::Pools, &mut crate::reading::Lanes)>,
+    ) -> CompletedQuery<Db> {
+        let origin_and_extra = match dealing {
+            Some((pools, lanes)) => {
+                OriginAndExtra::derived_in(edges, self.untracked_read, self.extra, pools, lanes)
+            }
+            None if self.untracked_read => OriginAndExtra::derived_untracked(edges, self.extra),
+            None => OriginAndExtra::derived(edges, self.extra),
         };
         CompletedQuery {
             revisions: crate::zalsa_local::Building::begin(QueryRevisions {

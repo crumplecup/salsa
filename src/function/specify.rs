@@ -152,12 +152,16 @@ where
             stale_tracked_structs: Vec::new(),
         };
         #[cfg(feature = "persistence")]
-        completed_query.revisions.set_ownership(ownership);
+        completed_query
+            .revisions
+            .set_ownership(ownership, zalsa.reading());
         if is_provisional {
             // Assigned memos aren't cycle heads, so only their inherited head stamps matter.
-            completed_query
-                .revisions
-                .set_cycle_heads(cycle_heads, Default::default());
+            completed_query.revisions.set_cycle_heads(
+                cycle_heads,
+                Default::default(),
+                zalsa.reading(),
+            );
         }
 
         if let Some(old_memo) = old_memo {

@@ -298,7 +298,6 @@ mod save;
 mod slice_with_header;
 #[cfg(feature = "persistence")]
 mod variants;
-#[cfg(test)]
 mod wishing_tree;
 #[cfg(feature = "persistence")]
 pub use certify::CertifyReport;

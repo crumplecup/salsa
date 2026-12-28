@@ -2011,7 +2011,10 @@ mod tests {
             entry.insert(&zalsa_local, id);
         }
 
-        let completed = frame.pop(Default::default());
+        let completed = frame.pop(
+            Default::default(),
+            crate::reading::Pools::default().reading().pools(),
+        );
         assert!(completed.stale_tracked_structs.is_empty());
         let ids = completed.revisions.tracked_struct_ids();
         assert_eq!(ids.len(), 31);

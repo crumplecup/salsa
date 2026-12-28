@@ -27,7 +27,7 @@ fn unkeep(kept: u32) -> NonZeroU32 {
 }
 
 /// A [`PackedQueryEdge`]: the index and the word that holds the generation and the ingredient.
-pub(super) struct PackedCell {
+pub(crate) struct PackedCell {
     index: AtomicU32,
     metadata: AtomicU32,
 }
@@ -60,7 +60,7 @@ impl Cell for PackedCell {
 }
 
 /// A [`QueryEdge`]: its three words.
-pub(super) struct WideCell {
+pub(crate) struct WideCell {
     index: AtomicU32,
     generation: AtomicU32,
     ingredient: AtomicU32,

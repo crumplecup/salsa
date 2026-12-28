@@ -38,7 +38,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         let mut stale_outputs = old_outputs.collect::<FxIndexSet<_>>();
 
         // Preserve any outputs that were recreated in the current revision.
-        for new_output in completed_query.revisions.origin().outputs() {
+        for new_output in completed_query.revisions.origin(zalsa.reading()).outputs() {
             stale_outputs.swap_remove(&new_output);
         }
 
