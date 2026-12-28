@@ -14,8 +14,9 @@ use crate::zalsa_local::edge_cells::{PackedCell, WideCell};
 /// The brand of the pools of edges.
 pub(crate) struct Edges;
 
-/// How many lists of edges a pool can address.
-pub(crate) const LISTS: usize = 1 << 20;
+/// How many lists of edges a pool can address: every slot a word can name. The directory of a pool grows as slots are dealt, so this is
+/// room and not memory.
+pub(crate) const LISTS: usize = 1 << 28;
 
 /// How many edges a list in the pool has at most: a longer one is kept where it always was.
 pub(crate) const LIST: usize = 8;
@@ -23,9 +24,8 @@ pub(crate) const LIST: usize = 8;
 /// How many slots of a pool of long lists a chunk of it has: a chunk is made when its first slot is dealt, and a long list is rare.
 pub(crate) const LONG_CHUNK: usize = 256;
 
-/// How many lists longer than [`LIST`] a pool can address: these are rare, and a pool of fewer has a table of fewer chunks to make and drop
-/// for each storage.
-pub(crate) const LONGS: usize = 1 << 14;
+/// How many lists longer than [`LIST`] a pool can address, which is as many as a word can name (these are rare, and the chunks are small).
+pub(crate) const LONGS: usize = 1 << 28;
 
 pub(crate) type PackedPool = Pool<PackedCell, Edges, LISTS, LIST>;
 pub(crate) type WidePool = Pool<WideCell, Edges, LISTS, LIST>;
@@ -58,9 +58,9 @@ impl Lists {
 /// The brand of the pool of extras.
 pub(crate) struct Extras;
 
-/// How many extras a pool can address, and how many a chunk of it has: they are the memos that create tracked structs or take part in a cycle,
-/// so fewer than the lists; the chunks are small because an extra is large.
-pub(crate) const EXTRAS: usize = 1 << 16;
+/// How many extras a pool can address, and how many a chunk of it has: they are the memos that create tracked structs or take part in a cycle;
+/// the chunks are small because an extra is large.
+pub(crate) const EXTRAS: usize = 1 << 28;
 pub(crate) const EXTRA_CHUNK: usize = 256;
 
 type Extra<Db> = crate::zalsa_local::QueryRevisionsExtraInner<Db>;

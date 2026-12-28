@@ -469,5 +469,17 @@ Measured in instructions against `cea00966` (typed1; `benches/checkpoints/2026-1
 `tracked_create_many` 176,892 -> 177,688 (+796, once per database: the first slot of the pool of extras, a chunk of 256 values), `tracked_reuse_many`
 121,971 -> 121,977. A chunk of 64 and a pool of 1<<14 did not change the +796, so it is the grant and not the size.
 
-What is left, in order: growth (a pool that cannot be full; it also cuts the table of 256 chunks that is made for every database), then the heap origin
+### Growth (2026-12-28, built)
+
+A pool's table of chunks was one entry per chunk of the whole number space (256 entries for the lists), made and dropped for every database, and it
+fixed the capacity. It is now a `Directory`: the first 16 chunks are in the pool itself, and segment `k` is a table of `16 << k` chunks made when its
+first chunk is wanted (`c.ilog2() - 4` and a subtraction find it). Every level is a `OnceLock`, so nothing a reader holds moves, and there is no lock on
+the read path and no `unsafe`. `LISTS`, `LONGS` and `EXTRAS` are all `1 << 28`, every slot a word can name; creating a pool no longer allocates.
+
+Instructions against `cea00966` (typed1): `verify_edges` one round -0.2%, five rounds -0.47%; wide queries executed -0.17%, nested -0.17%;
+`creation` `tracked_create_many` 176,892 -> 178,655 (+1.0%, of which about 800 is the first slot of the pool of extras, and about 770 shows in
+`TrackedValue::new_in`, which I did not chase), `tracked_reuse_many` +0.22%. Forcing `MemoHeader::new` and `Memo::new` inline was needed: with the larger pool
+the compiler stopped inlining `MemoHeader::new`, and the by-value copy of `Building` cost 38 instructions in each of 1,024 executions.
+
+What is left, in order: the heap origin
 (`SliceWithHeader`, the union payload, `Send`/`Sync`) removed, with `Box<AssignedOriginAndExtra>` for an assigned origin that has an extra.

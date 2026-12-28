@@ -420,6 +420,7 @@ pub struct MemoHeader<Db: crate::Database> {
 }
 
 impl<Db: crate::Database> MemoHeader<Db> {
+    #[inline(always)]
     fn new(
         revision_now: Revision,
         revisions: crate::zalsa_local::Building<Db>,
@@ -643,6 +644,7 @@ impl<C: Configuration> Memo<C> {
         }
     }
 
+    #[inline(always)]
     pub(super) fn new(
         value: Option<C::Output>,
         revision_now: Revision,

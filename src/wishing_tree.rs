@@ -142,6 +142,104 @@ mod core {
         links: Box<[AtomicU32; CH]>,
     }
 
+    /// Where the chunks of a pool are found, which grows as slots are dealt and never moves what it has: the first `FIRST` are in the pool
+    /// itself (no allocation to make the pool, and no pointer to follow to one of them), and then each segment is a table of twice as many
+    /// as the one before, made when its first chunk is wanted. Every level is write-once, so a chunk that a reader has is where it was.
+    struct Directory<C: Cell, const LEN: usize, const CH: usize> {
+        first: [std::sync::OnceLock<Chunk<C, LEN, CH>>; FIRST],
+        more: [Table<C, LEN, CH>; SEGMENTS],
+    }
+
+    /// A table of chunks, made when its first chunk is wanted.
+    type Table<C, const LEN: usize, const CH: usize> =
+        std::sync::OnceLock<Box<[std::sync::OnceLock<Chunk<C, LEN, CH>>]>>;
+
+    /// How many chunks are in the pool itself: a power of two.
+    const FIRST: usize = 16;
+
+    /// How many segments there can be: the segment `k` holds the chunks from `FIRST << k` to `FIRST << (k + 1)`, so these hold `FIRST << SEGMENTS`
+    /// chunks, which is more than a pool of chunks of 256 slots has room for in the 2^28 slots of a word.
+    const SEGMENTS: usize = 20;
+
+    impl<C: Cell, const LEN: usize, const CH: usize> Directory<C, LEN, CH> {
+        fn new() -> Self {
+            Self {
+                first: std::array::from_fn(|_| std::sync::OnceLock::new()),
+                more: std::array::from_fn(|_| std::sync::OnceLock::new()),
+            }
+        }
+
+        /// The place of chunk number `c`, which is only a place to look: the chunk is there if it was made. (A number with no place is not one
+        /// that is dealt.)
+        #[inline(always)]
+        fn place(&self, c: usize) -> Option<&std::sync::OnceLock<Chunk<C, LEN, CH>>> {
+            if c < FIRST {
+                return self.first.get(c);
+            }
+            let k = (c.ilog2() - FIRST.ilog2()) as usize;
+            self.more.get(k)?.get()?.get(c - (FIRST << k))
+        }
+
+        #[inline(always)]
+        fn get(&self, c: usize) -> Option<&Chunk<C, LEN, CH>> {
+            self.place(c)?.get()
+        }
+
+        fn get_mut(&mut self, c: usize) -> Option<&mut Chunk<C, LEN, CH>> {
+            if c < FIRST {
+                return self.first.get_mut(c)?.get_mut();
+            }
+            let k = (c.ilog2() - FIRST.ilog2()) as usize;
+            self.more
+                .get_mut(k)?
+                .get_mut()?
+                .get_mut(c - (FIRST << k))?
+                .get_mut()
+        }
+
+        /// Makes chunk number `c`, and the segment it is in if that is not there. Both are built before they are set, so that what is done
+        /// where others wait is a store.
+        #[cold]
+        fn ensure(&self, c: usize) {
+            if c < FIRST {
+                if let Some(slot) = self.first.get(c)
+                    && slot.get().is_none()
+                {
+                    let _ = slot.set(Chunk::new());
+                }
+                return;
+            }
+            let k = (c.ilog2() - FIRST.ilog2()) as usize;
+            let Some(segment) = self.more.get(k) else {
+                return;
+            };
+            if segment.get().is_none() {
+                let _ = segment.set(
+                    (0..FIRST << k)
+                        .map(|_| std::sync::OnceLock::new())
+                        .collect(),
+                );
+            }
+            if let Some(slot) = segment.get().and_then(|table| table.get(c - (FIRST << k)))
+                && slot.get().is_none()
+            {
+                let _ = slot.set(Chunk::new());
+            }
+        }
+
+        /// How many chunks have been made.
+        #[cfg(test)]
+        fn made(&self) -> usize {
+            self.first.iter().filter(|c| c.get().is_some()).count()
+                + self
+                    .more
+                    .iter()
+                    .filter_map(|segment| segment.get())
+                    .map(|table| table.iter().filter(|c| c.get().is_some()).count())
+                    .sum::<usize>()
+        }
+    }
+
     impl<C: Cell, const LEN: usize, const CH: usize> Chunk<C, LEN, CH> {
         fn new() -> Self {
             let cells: Vec<[C; LEN]> = (0..CH)
@@ -165,7 +263,7 @@ mod core {
     /// slot whose chunk is there, so what a tag names is found. (A lookup that finds none, which is not a state that can be reached, is
     /// answered with the pool's spare cells, so that nothing here can panic.)
     pub struct Pool<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize = 4096> {
-        chunks: Box<[std::sync::OnceLock<Chunk<C, LEN, CH>>]>,
+        chunks: Directory<C, LEN, CH>,
         spare_cells: [C; LEN],
         spare_link: AtomicU32,
         /// The head of the stack of slots that were given back: a version (so that a slot that is popped and pushed again is not mistaken
@@ -188,9 +286,7 @@ mod core {
             let () = Index::<SLOTS>::OK;
             let () = Self::CHUNK_IS_A_POWER_OF_TWO;
             Self {
-                chunks: (0..SLOTS.div_ceil(CH))
-                    .map(|_| std::sync::OnceLock::new())
-                    .collect(),
+                chunks: Directory::new(),
                 spare_cells: std::array::from_fn(|_| C::vacant()),
                 spare_link: AtomicU32::new(0),
                 head: AtomicU64::new(0),
@@ -203,13 +299,13 @@ mod core {
         /// How many chunks have been allocated.
         #[cfg(test)]
         pub fn chunks_made(&self) -> usize {
-            self.chunks.iter().filter(|c| c.get().is_some()).count()
+            self.chunks.made()
         }
 
         /// The chunk that holds slot `index`, if it has been made.
         #[inline(always)]
         fn chunk(&self, index: Index<SLOTS>) -> Option<&Chunk<C, LEN, CH>> {
-            self.chunks.get(index.get() / CH)?.get()
+            self.chunks.get(index.get() / CH)
         }
 
         /// The link of a slot.
@@ -224,11 +320,7 @@ mod core {
         /// Makes the chunk that holds `index`. The chunk is built before it is set, so that what is done where others wait is a store.
         #[cold]
         fn ensure(&self, index: u32) {
-            if let Some(slot) = self.chunks.get(index as usize / CH)
-                && slot.get().is_none()
-            {
-                let _ = slot.set(Chunk::new());
-            }
+            self.chunks.ensure(index as usize / CH);
         }
 
         /// The cells of the slot a tag names.
@@ -243,11 +335,7 @@ mod core {
         #[cfg(test)]
         /// The cells of the slot a tag names, to be changed: there is no one else that can reach them.
         pub fn cells_mut<'p>(&'p mut self, tag: &Tag<C, B, SLOTS, LEN>) -> &'p mut [C; LEN] {
-            match self
-                .chunks
-                .get_mut(tag.index.get() / CH)
-                .and_then(std::sync::OnceLock::get_mut)
-            {
+            match self.chunks.get_mut(tag.index.get() / CH) {
                 Some(chunk) => &mut chunk.cells[tag.index.get() & (CH - 1)],
                 None => &mut self.spare_cells,
             }
@@ -327,10 +415,7 @@ mod core {
             f: impl FnOnce(&mut [C; LEN]) -> R,
         ) -> Option<R> {
             let at = Index::<SLOTS>::new(index & (SLOTS as u32 - 1))?;
-            let chunk = self
-                .chunks
-                .get_mut(at.get() / CH)
-                .and_then(std::sync::OnceLock::get_mut)?;
+            let chunk = self.chunks.get_mut(at.get() / CH)?;
             let taken = f(&mut chunk.cells[at.get() & (CH - 1)]);
             self.push(Tag {
                 index: at,
@@ -354,11 +439,7 @@ mod core {
                 };
                 let below = self.link(index).load(Relaxed);
                 *self.dead.get_mut() = (((head >> 32).wrapping_add(1)) << 32) | u64::from(below);
-                if let Some(chunk) = self
-                    .chunks
-                    .get_mut(index.get() / CH)
-                    .and_then(std::sync::OnceLock::get_mut)
-                {
+                if let Some(chunk) = self.chunks.get_mut(index.get() / CH) {
                     for cell in &mut chunk.cells[index.get() & (CH - 1)] {
                         cell.clear();
                     }
@@ -1180,6 +1261,74 @@ mod tests {
             );
         }
         assert_eq!(pool.chunks_made(), 3);
+    }
+
+    /// The directory grows as slots are dealt: lists that cross from the chunks held by the pool into segment after segment of the
+    /// directory are each their own, read back whole, and exactly the chunks that were reached are made.
+    #[test]
+    fn a_pool_grows_through_the_segments_of_its_directory() {
+        const SMALL: usize = 4;
+        let pool = Pool::<Pair, Brand, 65536, 2, SMALL>::new();
+        assert_eq!(pool.chunks_made(), 0);
+        let mut lane = Lane::new();
+        let lists: Vec<_> = (0..5_000u32)
+            .map(|i| {
+                lane.grant(&pool)
+                    .unwrap()
+                    .fill([(i, i + 1), (i + 2, i + 3)])
+            })
+            .collect();
+        for (i, list) in (0u32..).zip(&lists) {
+            assert_eq!(
+                pool.items(list).collect::<Vec<_>>(),
+                [(i, i + 1), (i + 2, i + 3)]
+            );
+        }
+        // The lane takes slots a batch at a time, so the chunks made are those of the slots it took, and no more than a batch beyond.
+        assert!(pool.chunks_made() >= 5_000usize.div_ceil(SMALL));
+        assert!(pool.chunks_made() < 5_000usize.div_ceil(SMALL) + 64);
+    }
+
+    /// A word that names a slot in a segment that was never made reads as nothing, and cannot make one.
+    #[test]
+    fn a_word_into_a_segment_that_was_never_made_reads_nothing() {
+        let pool = Pool::<Once<u32>, Brand, 1048576, 1, 4>::new();
+        let far = Word::<Once<u32>, Brand, 1048576, 1>::from_bits(900_000);
+        assert!(pool.get_at(far).is_none());
+        assert_eq!(pool.chunks_made(), 0);
+    }
+
+    /// Threads that deal slots at once make the chunks and segments between them, each once: every list is read back as it was written.
+    #[test]
+    fn threads_that_grow_the_directory_together_do_not_share_a_slot() {
+        const THREADS: u32 = 4;
+        const EACH: u32 = 3_000;
+        let pool = Pool::<Pair, Brand, 65536, 2, 4>::new();
+        let read_back: Vec<u32> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..THREADS)
+                .map(|thread| {
+                    let pool = &pool;
+                    scope.spawn(move || {
+                        let mut lane = Lane::new();
+                        let lists: Vec<_> = (0..EACH)
+                            .map(|i| {
+                                let id = thread * EACH + i;
+                                (id, lane.grant(pool).unwrap().fill([(id, 1), (id, 2)]))
+                            })
+                            .collect();
+                        // A slot that another thread was dealt too would show what it wrote.
+                        lists
+                            .iter()
+                            .filter(|(id, list)| {
+                                pool.items(list).collect::<Vec<_>>() == [(*id, 1), (*id, 2)]
+                            })
+                            .count() as u32
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(read_back, vec![EACH; THREADS as usize]);
     }
 
     /// A write-once cell holds a value that is dropped: recycling takes the list back, which drops it, and the slot is dealt again empty.

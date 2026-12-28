@@ -30,3 +30,7 @@ the extra data of a memo is a slot of a pool of its own (extras3)	verify_edges 1
 the extra data of a memo is a slot of a pool of its own (extras3)	verify_edges 5	1762301
 the extra data of a memo is a slot of a pool of its own (extras3)	wide_queries executed 8	3201156
 the extra data of a memo is a slot of a pool of its own (extras3)	wide_queries nested 8	3083582
+pools grow: a directory of chunks that is made as slots are dealt, 2^28 slots a pool (grow2)	verify_edges 1	1117976
+pools grow: a directory of chunks that is made as slots are dealt, 2^28 slots a pool (grow2)	verify_edges 5	1758312
+pools grow: a directory of chunks that is made as slots are dealt, 2^28 slots a pool (grow2)	wide_queries executed 8	3207188
+pools grow: a directory of chunks that is made as slots are dealt, 2^28 slots a pool (grow2)	wide_queries nested 8	3080436
