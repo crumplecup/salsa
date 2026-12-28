@@ -1446,6 +1446,9 @@ enum DerivedOriginKind {
     DerivedUntracked = QueryOriginKind::DerivedUntracked as u8,
 }
 
+#[cfg(test)]
+mod edge_cells;
+
 #[derive(Clone, Copy)]
 #[repr(u8)]
 enum QueryEdgeLayout {

@@ -305,7 +305,11 @@ module (test-only until it is wired; `#![forbid(unsafe_code)]`):
   +1 instruction an edge against a plain slice, and the tree's index +8 a list; a grant, a write and a retire of 8 edges was about 68
   instructions against about 419 for `collect` into a `Box` and free (the heap figure includes the iterator, so the real gain is smaller).
 
-Not done: the cells for `PackedQueryEdge` and `QueryEdge`, the extra header (it has `Drop` and is mutated in place, so it is not a slot of words),
-the tag of an origin as an enum of typed tags, a compile-time gate that swaps the heap implementation for this, and the heap fallback for lists
+Done since: the cells (`zalsa_local/edge_cells.rs`, `#![forbid(unsafe_code)]`): a word for each field of an edge, with the index kept as one less so
+that a load is `NonZeroU32::MIN.saturating_add(raw)` and an empty cell decodes to an edge and not to a panic.
+
+Not done: the extra header (it has `Drop` and is mutated in place, so it is not a slot of words),
+the tag of an origin as an enum of typed tags (the constraint is that a memo's revisions are exactly three words, so `OriginAndExtra` must stay
+13 bytes: a byte of tag and three `u32`s: the edges' tag, their length, and a tag of the extra), a compile-time gate that swaps the heap implementation for this, and the heap fallback for lists
 longer than a slot.
 
