@@ -499,8 +499,20 @@ Restore is the same: a saved memo deserializes to `DetachedMemo` (a saved origin
 is installed (`restore_memo`, and `decode_kept` for the kept results of a state; a kept result that is dropped is retired). `Memo::restored` and the
 heap-origin constructor for saved origins are gone.
 
-Left of the heap origin: the derived and assigned constructors that still make an allocation of the origin (pool exhaustion fallback, assigned with
-extra), then removing the allocation origin and the union.
+### The heap origin is gone (2026-12-28, built)
 
-What is left, in order: the heap origin
-(`SliceWithHeader`, the union payload, `Send`/`Sync`) removed, with `Box<AssignedOriginAndExtra>` for an assigned origin that has an extra.
+With layers and restore holding memos that own what they hold, nothing needs an origin that is an allocation. `OriginAndExtra` is now a tag, a
+payload that is an `Id`, and a `u32`: plain words that every bit pattern is a value of, so there is no union to read as the tag says, no
+`SliceWithHeader`, no `Send`/`Sync` impl, and no `unsafe` in `zalsa_local.rs`. `src/slice_with_header.rs` is deleted.
+
+- **A pool that has no slot ends the process** (`Lane::deal`). A pool addresses `2^28` slots and grows as slots are dealt, so this is the one way a
+  grant can fail, and it was only ever answered by the heap list. `derived_in`, `long_in` and `put_extra` are infallible.
+- **The origin of no edges has no allocation**: `DerivedEmpty` and `DerivedUntrackedEmpty` are tags of their own (the dangling pointer of an
+  allocation of no size was the payload).
+- **An assigned origin with extra data is a slot of a pool of its own** (`AssignedExtras`, `AssignedExtra { key, extra }`): the origin has room
+  for the word and not for the key beside it. It has its own brand, lane (`ExtraLanes` holds both) and `Keeps` impl, so the word of one cannot be
+  read in the other. Its `forget` leaves an origin of no edges (the key was in the slot): whoever gives the slot back is retiring the origin.
+- **The tag is one byte**: 22 origins, each its own variant; `has_extra` is the one bit `SLOT_EXTRA`.
+- `QueryCompletion::finish` (the flattened result of a cycle) is dealt slots like any other completion, from the lanes of the thread.
+
+Test: `assigned_origin_with_extra_keeps_the_key`, and the lost-slot counts of the extras and detached tests, which now cover every origin there is.

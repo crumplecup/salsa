@@ -42,3 +42,7 @@ layers hold memos that own what they hold: DetachedMemo (detached1)	verify_edges
 layers hold memos that own what they hold: DetachedMemo (detached1)	verify_edges 5	1756953
 layers hold memos that own what they hold: DetachedMemo (detached1)	wide_queries executed 8	3204221
 layers hold memos that own what they hold: DetachedMemo (detached1)	wide_queries nested 8	3079213
+the heap origin is gone: plain words, a tag of 22 origins, a pool for assigned extras (noheap7)	verify_edges 1	1115887
+the heap origin is gone: plain words, a tag of 22 origins, a pool for assigned extras (noheap7)	verify_edges 5	1764547
+the heap origin is gone: plain words, a tag of 22 origins, a pool for assigned extras (noheap7)	wide_queries executed 8	3213143
+the heap origin is gone: plain words, a tag of 22 origins, a pool for assigned extras (noheap7)	wide_queries nested 8	3097827

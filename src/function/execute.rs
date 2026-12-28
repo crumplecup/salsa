@@ -1864,8 +1864,12 @@ pub(super) fn complete_cycle_query<Db: Database>(
     );
 
     seen.clear();
+    let lanes = detached_query.lanes();
     let completion = detached_query.pop_completion(iteration, true);
-    let completed_query = completion.finish(&mut flattened);
+    let completed_query = completion.finish(
+        &mut flattened,
+        (&zalsa.store.pools, &mut lanes.borrow_mut()),
+    );
     #[cfg(feature = "accumulator")]
     assert!(
         completed_query

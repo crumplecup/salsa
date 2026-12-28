@@ -436,7 +436,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn origin<'a>(
         &'a self,
         reading: crate::reading::Reading<'a, Db>,

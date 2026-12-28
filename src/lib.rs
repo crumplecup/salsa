@@ -305,7 +305,6 @@ pub use frozen::{Frozen, NoInteriorMutability};
 pub use restoring::Restoring;
 #[cfg(feature = "persistence")]
 mod save;
-mod slice_with_header;
 #[cfg(feature = "persistence")]
 mod variants;
 mod wishing_tree;

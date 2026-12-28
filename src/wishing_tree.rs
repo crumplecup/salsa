@@ -793,6 +793,20 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Lane<C, 
         Ok(Grant { pool, tag })
     }
 
+    /// A slot to write a list to, or the end of the process if the pool has none to give. A pool has `SLOTS` slots, which is more than
+    /// the memory of a machine holds lists (the directory of a pool grows as slots are dealt, and a word names `2^28` of them), so this is
+    /// the one way a grant can fail and there is nothing a caller could do with the failure: a pool that is full is a storage that is.
+    #[inline]
+    pub fn deal<'g>(
+        &mut self,
+        pool: &'g Pool<C, B, SLOTS, LEN, CH>,
+    ) -> Grant<'g, C, B, SLOTS, LEN, CH> {
+        match self.grant(pool) {
+            Ok(grant) => grant,
+            Err(Full) => std::process::abort(),
+        }
+    }
+
     /// Gives a list's slot back, where it is dealt again. Whoever holds the `Stored` is the only one that can: it is moved here.
     #[inline]
     pub fn retire(

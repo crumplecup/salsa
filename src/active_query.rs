@@ -503,7 +503,7 @@ impl QueryStack {
         &mut self,
         key: crate::cycle::FunctionKey,
         iteration: IterationStamp,
-        dealing: Option<(&crate::reading::Lists, &mut crate::reading::Lanes)>,
+        dealing: (&crate::reading::Lists, &mut crate::reading::Lanes),
         #[cfg(debug_assertions)] push_len: usize,
         #[cfg(feature = "accumulator")] accumulated: AccumulatedMap<Db>,
     ) -> CompletedQuery<Db> {
@@ -576,12 +576,16 @@ pub(crate) struct QueryCompletion<Db: crate::Database> {
 impl<Db: Database> QueryCompletion<Db> {
     /// Builds the [`CompletedQuery`] from the given edges, leaving `input_outputs` empty
     /// for reuse.
-    pub(crate) fn finish(self, input_outputs: &mut FxIndexSet<QueryEdge>) -> CompletedQuery<Db> {
+    pub(crate) fn finish(
+        self,
+        input_outputs: &mut FxIndexSet<QueryEdge>,
+        dealing: (&crate::reading::Lists, &mut crate::reading::Lanes),
+    ) -> CompletedQuery<Db> {
         // `QueryEdge` is `Copy`, so copy the edges in their existing order, then clear the set.
         // This preserves the dependency order of `drain(..)` while using a plain slice iterator
         // and bypassing `drain`'s generic index-removal bookkeeping. For a full drain, that
         // bookkeeping clears the hash table; there are no remaining indices to rebuild.
-        let completed = self.finish_edges(input_outputs.iter().copied(), None);
+        let completed = self.finish_edges(input_outputs.iter().copied(), dealing);
         clear_input_outputs(input_outputs);
         completed
     }
@@ -589,18 +593,10 @@ impl<Db: Database> QueryCompletion<Db> {
     fn finish_edges(
         self,
         edges: impl ExactSizeIterator<Item = QueryEdge>,
-        dealing: Option<(&crate::reading::Lists, &mut crate::reading::Lanes)>,
+        (pools, lanes): (&crate::reading::Lists, &mut crate::reading::Lanes),
     ) -> CompletedQuery<Db> {
         let extra = self.extra;
-        let origin_and_extra = match dealing {
-            Some((pools, lanes)) => {
-                OriginAndExtra::derived_in(edges, self.untracked_read, pools, lanes)
-            }
-            None if self.untracked_read => {
-                OriginAndExtra::derived_untracked(edges, QueryRevisionsExtra::default())
-            }
-            None => OriginAndExtra::derived(edges, QueryRevisionsExtra::default()),
-        };
+        let origin_and_extra = OriginAndExtra::derived_in(edges, self.untracked_read, pools, lanes);
         CompletedQuery {
             revisions: crate::zalsa_local::Building::begin(
                 QueryRevisions {

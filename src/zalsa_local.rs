@@ -1,5 +1,4 @@
 use crate::Database;
-use crate::slice_with_header::SliceWithHeader;
 use crate::wishing_tree::Cell;
 use std::cell::RefCell;
 use std::fmt;
@@ -7,7 +6,6 @@ use std::fmt::Formatter;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::panic::UnwindSafe;
-use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -527,8 +525,8 @@ pub struct DbLocal<Db: Database> {
     core: ZalsaLocal,
     #[cfg(feature = "accumulator")]
     staged: RefCell<Vec<(usize, AccumulatedMap<Db>)>>,
-    /// The slots of the pool of extras that this thread has been dealt (the pool of extras is of the database, so the lane is).
-    extra_lane: RefCell<crate::reading::ExtraLane<Db>>,
+    /// The slots of the pools of extras that this thread has been dealt (the pools of extras are of the database, so the lanes are).
+    extra_lanes: RefCell<crate::reading::ExtraLanes<Db>>,
     _db: PhantomData<fn() -> Db>,
 }
 
@@ -556,7 +554,7 @@ impl<Db: Database> DbLocal<Db> {
             core: ZalsaLocal::new(),
             #[cfg(feature = "accumulator")]
             staged: RefCell::new(Vec::new()),
-            extra_lane: RefCell::new(crate::reading::ExtraLane::default()),
+            extra_lanes: RefCell::new(crate::reading::ExtraLanes::default()),
             _db: PhantomData,
         }
     }
@@ -569,14 +567,14 @@ impl<Db: Database> DbLocal<Db> {
     ) -> crate::reading::Publishing<'a, Db> {
         crate::reading::Publishing {
             pools: &zalsa.store.pools,
-            lane: &self.extra_lane,
+            lanes: &self.extra_lanes,
         }
     }
 
     /// Gives back the slots of the pools this thread has been dealt, for the handle that is done.
     pub(crate) fn release_all_lanes(&self, pools: &crate::reading::Pools<Db>) {
         self.core.release_lanes(pools);
-        self.extra_lane.borrow_mut().release(&pools.extras);
+        self.extra_lanes.borrow_mut().release(pools);
     }
 }
 
@@ -875,7 +873,7 @@ impl<Db: Database> QueryRevisions<Db> {
     }
 
     /// Returns the semantic origin of this query.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn origin<'a>(
         &'a self,
         reading: crate::reading::Reading<'a, Db>,
@@ -1351,10 +1349,7 @@ impl<Db: Database> QueryRevisions<Db> {
         Self {
             changed_at: Revision::start(),
             durability: Durability::MAX,
-            origin_and_extra: OriginAndExtra::derived(
-                std::iter::empty(),
-                QueryRevisionsExtra::default(),
-            ),
+            origin_and_extra: OriginAndExtra::without_edges(DerivedOriginKind::Derived),
             #[cfg(feature = "accumulator")]
             accumulated_inputs: Default::default(),
             flags: crate::sync::atomic::AtomicU8::new(u8::from(true)),
@@ -1541,7 +1536,7 @@ impl<Db: Database> Building<Db> {
         reading: crate::reading::Reading<'_, Db>,
     ) {
         self.revisions.origin_and_extra.replace(
-            OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(None)),
+            OriginAndExtra::derived_with(keys.map(QueryEdge::input), false, reading.pools()),
             reading.pools(),
         );
     }
@@ -1555,7 +1550,7 @@ impl<Db: Database> Building<Db> {
     ) {
         self.extra = QueryRevisionsExtra(None);
         self.revisions.origin_and_extra.replace(
-            OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(None)),
+            OriginAndExtra::derived_with(keys.map(QueryEdge::input), false, reading.pools()),
             reading.pools(),
         );
     }
@@ -1755,11 +1750,7 @@ impl<Db: Database> DetachedRevisions<Db> {
         let mut origin = match self.origin {
             DetachedOrigin::Assigned(key) => OriginAndExtra::assigned(key),
             DetachedOrigin::Derived { untracked, edges } => {
-                let mut lanes = crate::reading::Lanes::default();
-                let origin =
-                    OriginAndExtra::derived_in(edges.iter().copied(), untracked, pools, &mut lanes);
-                lanes.release(pools);
-                origin
+                OriginAndExtra::derived_with(edges.iter().copied(), untracked, pools)
             }
         };
         if let Some(extra) = self.extra.0 {
@@ -1886,23 +1877,6 @@ enum QueryOriginTag {
 }
 
 impl QueryOriginTag {
-    const fn assigned() -> Self {
-        Self::Assigned
-    }
-
-    const fn derived(kind: DerivedOriginKind, layout: QueryEdgeLayout) -> Self {
-        match (kind, layout) {
-            (DerivedOriginKind::Derived, QueryEdgeLayout::Packed) => Self::Derived,
-            (DerivedOriginKind::Derived, QueryEdgeLayout::Wide) => Self::DerivedWide,
-            (DerivedOriginKind::DerivedUntracked, QueryEdgeLayout::Packed) => {
-                Self::DerivedUntracked
-            }
-            (DerivedOriginKind::DerivedUntracked, QueryEdgeLayout::Wide) => {
-                Self::DerivedUntrackedWide
-            }
-        }
-    }
-
     const fn kind(self) -> QueryOriginKind {
         match self {
             Self::Assigned => QueryOriginKind::Assigned,
@@ -1926,50 +1900,26 @@ crate::layout::size_is!(OriginAndExtraTag, 1);
 
 /// Stores a query origin and optional revision data in one packed value.
 ///
-/// The tag determines how `payload` and `metadata` must be interpreted:
+/// The tag determines how `payload` and `metadata` are read:
 ///
-/// | Origin   | Extra | `payload`                                       | `metadata`          |
-/// |----------|-------|-------------------------------------------------|---------------------|
-/// | Assigned | No    | Assigning query's [`Id`]                        | [`IngredientIndex`] |
-/// | Assigned | Yes   | `Box<AssignedOriginAndExtra>`                   | [`IngredientIndex`] |
-/// | Derived  | No    | `SliceWithHeader<(), E>`                       | Edge count          |
-/// | Derived  | Yes   | `SliceWithHeader<QueryRevisionsExtraInner, E>` | Edge count          |
+/// | Origin                       | `payload`                              | `metadata`            |
+/// |------------------------------|----------------------------------------|-----------------------|
+/// | Assigned                     | Assigning query's [`Id`]               | [`IngredientIndex`]   |
+/// | Assigned, with extra data    | The word of a slot of the assigned pool | none                  |
+/// | Derived, no edges            | none                                   | none                  |
+/// | Derived, no edges, extra     | The word of a slot of the extras       | none                  |
+/// | Derived, edges in the pools  | The word of the extras, if it has some | The word of the list  |
 ///
-/// `E` is [`PackedQueryEdge`] or [`QueryEdge`], as recorded by [`QueryOriginTag`]. Assigned origins
-/// without extra data require no allocation. Assigned origins with extra data use a regular box.
-/// Derived origins always allocate their edge slice, placing the extra data in the same allocation
-/// as the edges when it exists.
-///
-/// These combinations are invariants of the type: all accesses to the payload, allocation header,
-/// and edge slice rely on the tag accurately describing the initialized representation.
+/// Every field is a plain value that every bit pattern is a value of: the tag is an enum of exactly the origins there are, and what a word
+/// names is looked up in the pools it is of, where one that names nothing reads as nothing. Nothing is an allocation of the origin, so the
+/// origin owns nothing but words, which the pools own the slots of: the slots are given back where the origin is retired or replaced
+/// ([`Self::give_back`]).
 #[repr(Rust, packed)]
 pub(crate) struct OriginAndExtra<Db: Database> {
     tag: OriginAndExtraTag,
-    payload: OriginAndExtraPayload,
+    payload: Id,
     metadata: u32,
     _db: PhantomData<fn() -> Db>,
-}
-
-/// SAFETY: [`OriginAndExtra`] uses its tag and metadata to maintain the active payload field and its
-/// allocation layout. Assigned origins contain an `Id`, directly or after an extra header. Derived
-/// origins own an allocation containing packed or wide edges, optionally after an extra header.
-unsafe impl<Db: Database> Send for OriginAndExtra<Db>
-where
-    Id: Send,
-    QueryRevisionsExtraInner<Db>: Send,
-    edge_cells::PackedCell: Send,
-    edge_cells::WideCell: Send,
-{
-}
-
-/// SAFETY: Same as above, and shared access to every active value or allocation is `Sync`.
-unsafe impl<Db: Database> Sync for OriginAndExtra<Db>
-where
-    Id: Sync,
-    QueryRevisionsExtraInner<Db>: Sync,
-    edge_cells::PackedCell: Sync,
-    edge_cells::WideCell: Sync,
-{
 }
 
 /// The origin keeps the word of its extra data, if that is a slot of the pool of extras: one place, which every reader of it is borrowed
@@ -1992,6 +1942,27 @@ impl<Db: Database>
 
     fn forget(&mut self) {
         self.forget_extra();
+    }
+}
+
+/// The origin keeps the word of its key and extra data, if it is an assigned origin whose extra data is a slot of the pool of assigned extras.
+impl<Db: Database>
+    crate::wishing_tree::Keeps<
+        crate::wishing_tree::Once<crate::reading::AssignedExtra<Db>>,
+        crate::reading::AssignedExtras,
+        { crate::reading::EXTRAS },
+        1,
+    > for OriginAndExtra<Db>
+{
+    fn kept(&self) -> Option<crate::reading::AssignedWord<Db>> {
+        match self.decode() {
+            Decoded::AssignedEx(word) => Some(word),
+            _ => None,
+        }
+    }
+
+    fn forget(&mut self) {
+        self.forget_assigned();
     }
 }
 
@@ -2142,12 +2113,12 @@ impl PooledEdges {
     }
 }
 
-/// What the payload of an [`OriginAndExtra`] is, read as its tag says.
-enum Decoded<'a, Db: Database> {
-    /// An assigned origin with no extra data: the index is held in the payload.
+/// What an [`OriginAndExtra`] is, read as its tag says.
+enum Decoded<Db: Database> {
+    /// An assigned origin with no extra data: the key is the payload and the metadata.
     Direct(Id),
-    /// An assigned origin with extra data.
-    Assigned(&'a AssignedOriginAndExtra<Db>),
+    /// An assigned origin whose key and extra data are the slot of the pool of assigned extras that the word names.
+    AssignedEx(crate::reading::AssignedWord<Db>),
     /// A derived origin whose edges are in the pools: the word that names them, and the word of its extra data if that is in the pool of extras.
     Pooled {
         edges: PooledEdges,
@@ -2159,62 +2130,49 @@ enum Decoded<'a, Db: Database> {
         untracked: bool,
         extra: crate::reading::ExtraWord<Db>,
     },
-    /// A derived origin: its edges, and the extra data in front of them if it has any.
-    Edges {
-        edges: QueryEdges<'a>,
-        extra: Option<&'a QueryRevisionsExtraInner<Db>>,
-        untracked: bool,
-    },
+    /// A derived origin of no edges and no extra data.
+    Empty { untracked: bool },
 }
 
 impl<Db: Database> OriginAndExtra<Db> {
-    #[inline]
-    pub(crate) fn derived<I>(input_outputs: I, extra: QueryRevisionsExtra<Db>) -> Self
-    where
-        I: ExactSizeIterator<Item = QueryEdge>,
-    {
-        Self::new_derived_with_kind(input_outputs, DerivedOriginKind::Derived, extra)
-    }
-
-    #[inline]
-    pub(crate) fn derived_untracked<I>(input_outputs: I, extra: QueryRevisionsExtra<Db>) -> Self
-    where
-        I: ExactSizeIterator<Item = QueryEdge>,
-    {
-        Self::new_derived_with_kind(input_outputs, DerivedOriginKind::DerivedUntracked, extra)
-    }
-
     pub(crate) const fn assigned(key: DatabaseKeyIndex) -> Self {
         Self {
-            tag: OriginAndExtraTag::without_extra(QueryOriginTag::assigned()),
-            payload: OriginAndExtraPayload {
-                index: key.key_index(),
-            },
+            tag: OriginAndExtraTag::Assigned,
+            payload: key.key_index(),
             metadata: key.ingredient_index().as_u32(),
             _db: PhantomData,
         }
     }
 
-    fn assigned_with_extra(key: DatabaseKeyIndex, extra: QueryRevisionsExtraInner<Db>) -> Self {
-        let allocation = NonNull::from(Box::leak(Box::new(AssignedOriginAndExtra::<Db> {
-            extra,
-            index: key.key_index(),
-        })));
+    /// An assigned origin whose key and extra data are the slot that `word` names.
+    const fn assigned_with_word(word: crate::reading::AssignedWord<Db>) -> Self {
         Self {
-            tag: OriginAndExtraTag::with_extra(QueryOriginTag::assigned()),
-            payload: OriginAndExtraPayload {
-                allocation: allocation.cast(),
-            },
-            metadata: key.ingredient_index().as_u32(),
+            tag: OriginAndExtraTag::AssignedEx,
+            payload: Id::clamped(word.bits()),
+            metadata: 0,
             _db: PhantomData,
         }
     }
 
-    /// A derived origin with its edges in the pools if they fit a list and the pool has a slot, and where they always were if not.
+    /// An assigned origin of `key` with the extra data in a slot of the pool of assigned extras that `lane` deals.
+    fn assigned_in(
+        key: DatabaseKeyIndex,
+        extra: QueryRevisionsExtraInner<Db>,
+        pools: &crate::reading::Pools<Db>,
+        lane: &mut crate::reading::AssignedLane<Db>,
+    ) -> Self {
+        let word = lane
+            .deal(&pools.assigned)
+            .place(crate::reading::AssignedExtra { key, extra })
+            .into_word();
+        Self::assigned_with_word(word)
+    }
+
+    /// A derived origin with its edges in the pools: a list of a slot if they fit one, and a long one if they do not. A pool that has no slot
+    /// to give ends the process (see [`Lane::deal`](crate::wishing_tree::Lane::deal)).
     ///
-    /// Only a list with no extra data is kept so: the extra header is allocated with it. The edges are written to the slot of packed
-    /// edges first, and if one of them is not packable the list is written again, from what was written and what is left, to the slot
-    /// of wide ones (so the edges are walked once, and nothing is allocated on either path).
+    /// The edges are written to the slot of packed edges first, and if one of them is not packable the list is written again, from what
+    /// was written and what is left, to the slot of wide ones (so the edges are walked once, and nothing is allocated on either path).
     #[inline]
     pub(crate) fn derived_in<I>(
         mut edges: I,
@@ -2225,11 +2183,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     where
         I: ExactSizeIterator<Item = QueryEdge>,
     {
-        let kind = if untracked {
-            DerivedOriginKind::DerivedUntracked
-        } else {
-            DerivedOriginKind::Derived
-        };
+        let kind = Self::kind_of(untracked);
         let length = edges.len();
         if length == 0 {
             return Self::without_edges(kind);
@@ -2237,9 +2191,7 @@ impl<Db: Database> OriginAndExtra<Db> {
         if length > crate::reading::LIST {
             return Self::long_in(edges, kind, pools, lanes);
         }
-        let Ok(grant) = lanes.packed.grant(&pools.packed) else {
-            return Self::new_derived_without_extra(edges, kind);
-        };
+        let grant = lanes.packed.deal(&pools.packed);
         let mut unpacked = None;
         let packed = grant.fill(edges.by_ref().map_while(|edge| {
             let packed = PackedQueryEdge::new(edge);
@@ -2258,11 +2210,7 @@ impl<Db: Database> OriginAndExtra<Db> {
             );
         };
         let before = pools.packed.items(&packed).map(PackedQueryEdge::edge);
-        let Ok(grant) = lanes.wide.grant(&pools.wide) else {
-            let all: Vec<QueryEdge> = before.chain([unpacked]).chain(edges).collect();
-            lanes.packed.retire(&pools.packed, packed);
-            return Self::new_derived_without_extra(all.into_iter(), kind);
-        };
+        let grant = lanes.wide.deal(&pools.wide);
         let wide = grant.fill(before.chain([unpacked]).chain(edges));
         lanes.packed.retire(&pools.packed, packed);
         Self::pooled(
@@ -2274,25 +2222,35 @@ impl<Db: Database> OriginAndExtra<Db> {
         )
     }
 
-    /// A derived origin of no edges and no extra data, which is an allocation of no size: what a list of none is made as by
-    /// [`Self::new_derived_without_extra`], without the iterator.
-    fn without_edges(kind: DerivedOriginKind) -> Self {
+    /// A derived origin with its edges in the pools, with the slots of lanes that are made for it and given back after: for what is not a
+    /// thread running queries (a restore, a layer, a kept result that is installed).
+    #[cfg(feature = "persistence")]
+    pub(crate) fn derived_with<I>(
+        edges: I,
+        untracked: bool,
+        pools: &crate::reading::Pools<Db>,
+    ) -> Self
+    where
+        I: ExactSizeIterator<Item = QueryEdge>,
+    {
+        let mut lanes = crate::reading::Lanes::default();
+        let origin = Self::derived_in(edges, untracked, pools, &mut lanes);
+        lanes.release(pools);
+        origin
+    }
+
+    /// A derived origin of no edges and no extra data, which holds nothing.
+    const fn without_edges(kind: DerivedOriginKind) -> Self {
         Self {
-            tag: OriginAndExtraTag::without_extra(QueryOriginTag::derived(
-                kind,
-                QueryEdgeLayout::Packed,
-            )),
-            // The address that an allocation of no size has (`SliceWithHeader::allocate`): the header is `()`, whose alignment is less.
-            payload: OriginAndExtraPayload {
-                allocation: NonNull::<edge_cells::PackedCell>::dangling().cast(),
-            },
+            tag: OriginAndExtraTag::empty(kind),
+            payload: Id::clamped(0),
             metadata: 0,
             _db: PhantomData,
         }
     }
 
     /// An origin of a list of more edges than a slot holds, which is made as one boxed slice of cells and is the value of a slot of the
-    /// pools of long lists; or, if there is no slot to give, the allocation it always was.
+    /// pools of long lists.
     #[cold]
     #[inline(never)]
     fn long_in<I>(
@@ -2316,19 +2274,12 @@ impl<Db: Database> OriginAndExtra<Db> {
             }
         }
         let Some(unpacked) = unpacked else {
-            return match lanes.long_packed.grant(&pools.long_packed) {
-                Ok(grant) => {
-                    let word = grant.place(packed.into_boxed_slice()).into_word();
-                    Self::pooled(kind, QueryEdgeLayout::Packed, true, word.bits(), None)
-                }
-                Err(_) => {
-                    let all: Vec<QueryEdge> = packed
-                        .iter()
-                        .map(|cell| PackedQueryEdge::edge(cell.load()))
-                        .collect();
-                    Self::new_derived_without_extra(all.into_iter(), kind)
-                }
-            };
+            let word = lanes
+                .long_packed
+                .deal(&pools.long_packed)
+                .place(packed.into_boxed_slice())
+                .into_word();
+            return Self::pooled(kind, QueryEdgeLayout::Packed, true, word.bits(), None);
         };
         let wide: Vec<edge_cells::WideCell> = packed
             .iter()
@@ -2336,16 +2287,12 @@ impl<Db: Database> OriginAndExtra<Db> {
             .chain([edge_cells::WideCell::new(unpacked)])
             .chain(edges.map(edge_cells::WideCell::new))
             .collect();
-        match lanes.long_wide.grant(&pools.long_wide) {
-            Ok(grant) => {
-                let word = grant.place(wide.into_boxed_slice()).into_word();
-                Self::pooled(kind, QueryEdgeLayout::Wide, true, word.bits(), None)
-            }
-            Err(_) => {
-                let all: Vec<QueryEdge> = wide.iter().map(Cell::load).collect();
-                Self::new_derived_without_extra(all.into_iter(), kind)
-            }
-        }
+        let word = lanes
+            .long_wide
+            .deal(&pools.long_wide)
+            .place(wide.into_boxed_slice())
+            .into_word();
+        Self::pooled(kind, QueryEdgeLayout::Wide, true, word.bits(), None)
     }
 
     /// An origin of a list in the pools, which `word` names.
@@ -2360,9 +2307,7 @@ impl<Db: Database> OriginAndExtra<Db> {
             tag: OriginAndExtraTag::pooled(kind, layout, long, extra.is_some()),
             // The payload of an origin in the pools is the word of its extra data if that is in the pool of extras, and the filler that is
             // a value of the field if it has none.
-            payload: OriginAndExtraPayload {
-                index: Id::clamped(extra.map_or(0, crate::reading::ExtraWord::bits)),
-            },
+            payload: Id::clamped(extra.map_or(0, crate::reading::ExtraWord::bits)),
             metadata: word,
             _db: PhantomData,
         }
@@ -2372,137 +2317,29 @@ impl<Db: Database> OriginAndExtra<Db> {
     fn empty_with_extra(kind: DerivedOriginKind, extra: crate::reading::ExtraWord<Db>) -> Self {
         Self {
             tag: OriginAndExtraTag::empty_with_slot_extra(kind),
-            payload: OriginAndExtraPayload {
-                index: Id::clamped(extra.bits()),
-            },
+            payload: Id::clamped(extra.bits()),
             metadata: 0,
             _db: PhantomData,
         }
     }
 
-    #[inline]
-    fn new_derived_with_kind<I>(
-        input_outputs: I,
-        kind: DerivedOriginKind,
-        extra: QueryRevisionsExtra<Db>,
-    ) -> Self
-    where
-        I: ExactSizeIterator<Item = QueryEdge>,
-    {
-        match extra.0 {
-            Some(extra) => Self::new_derived_with_extra(input_outputs, kind, extra),
-            None => Self::new_derived_without_extra(input_outputs, kind),
-        }
-    }
-
-    #[inline]
-    fn new_derived_without_extra(
-        input_outputs: impl ExactSizeIterator<Item = QueryEdge>,
-        kind: DerivedOriginKind,
-    ) -> Self {
-        // SAFETY: The returned allocation uses `()` as its header. The tag records that there is no
-        // extra header and records the returned edge layout.
-        let (edge_layout, allocation, metadata) =
-            unsafe { Self::allocate_derived_with_header(input_outputs, ()) };
-        Self {
-            tag: OriginAndExtraTag::without_extra(QueryOriginTag::derived(kind, edge_layout)),
-            payload: OriginAndExtraPayload { allocation },
-            metadata,
-            _db: PhantomData,
-        }
-    }
-
-    #[inline]
-    fn new_derived_with_extra(
-        input_outputs: impl ExactSizeIterator<Item = QueryEdge>,
-        kind: DerivedOriginKind,
-        extra: QueryRevisionsExtraInner<Db>,
-    ) -> Self {
-        // SAFETY: The returned allocation uses `QueryRevisionsExtraInner` as its header. The tag
-        // records that extra data is present and records the returned edge layout.
-        let (edge_layout, allocation, metadata) =
-            unsafe { Self::allocate_derived_with_header(input_outputs, extra) };
-        Self {
-            tag: OriginAndExtraTag::with_extra(QueryOriginTag::derived(kind, edge_layout)),
-            payload: OriginAndExtraPayload { allocation },
-            metadata,
-            _db: PhantomData,
-        }
-    }
-
-    /// Allocates and initializes a derived origin with a header and inline edge slice.
-    ///
-    /// # Safety
-    ///
-    /// The returned pointer owns a completed `SliceWithHeader<H, E>` allocation, where `E` is
-    /// selected by the returned edge layout. The caller must immediately store it in an
-    /// [`OriginAndExtra`] whose tag records both whether `H` is `()` or
-    /// `QueryRevisionsExtraInner` and the returned edge layout, and whose metadata is the returned
-    /// length.
-    #[inline]
-    unsafe fn allocate_derived_with_header<H, I>(
-        mut input_outputs: I,
-        header: H,
-    ) -> (QueryEdgeLayout, NonNull<()>, u32)
-    where
-        I: ExactSizeIterator<Item = QueryEdge>,
-    {
-        let length = input_outputs.len();
-        let metadata = u32::try_from(length)
-            .expect("exceeded more than `u32::MAX` query edges; this should never happen");
-        let mut packed = SliceWithHeader::allocate(length);
-        for edge in input_outputs.by_ref() {
-            let Some(edge) = PackedQueryEdge::new(edge) else {
-                let mut wide = SliceWithHeader::allocate(length);
-                wide.extend(
-                    packed
-                        .initialized_slice()
-                        .iter()
-                        .map(Cell::load)
-                        .map(PackedQueryEdge::edge)
-                        .map(edge_cells::WideCell::new),
-                );
-                drop(packed);
-                wide.push(edge_cells::WideCell::new(edge));
-                wide.extend(input_outputs.map(edge_cells::WideCell::new));
-                let allocation = wide.finish(header).into_raw();
-                return (QueryEdgeLayout::Wide, allocation, metadata);
-            };
-
-            packed.push(edge_cells::PackedCell::new(edge));
-        }
-
-        let allocation = packed.finish(header).into_raw();
-        (QueryEdgeLayout::Packed, allocation, metadata)
-    }
-
-    /// Reads the payload as the tag says it is: the one place that borrows what the payload points to, so that [`Self::origin`] and
-    /// [`Self::extra`] are matches on what is read and not each a copy of the tag's meaning.
+    /// What the tag says the origin is, and the words that it holds.
     #[inline(always)]
-    const fn decode(&self) -> Decoded<'_, Db> {
+    fn decode(&self) -> Decoded<Db> {
         let tag = self.tag.origin();
-        let layout = self.tag.layout();
-        let length = self.metadata as usize;
-        // SAFETY: The tag says which field of the payload is initialized and what the allocation is, whichever way it was made: an
-        // assigned origin without extra data has the index in the payload; with extra data it owns an `AssignedOriginAndExtra`; a derived
-        // origin owns an allocation of the header the layout names (the extra data, first, or none) and `length` edges of the layout the
-        // tag names. `self` owns the allocation and the result borrows from `self`. An origin whose extra data is a slot of the pool has the
-        // word of the slot in the payload as an index, which the tag says (`slot_extra`) and `pooled` and `empty_with_slot_extra` write.
-        unsafe {
-            match tag.kind() {
-                QueryOriginKind::Assigned => match layout {
-                    OriginAndExtraLayout::WithoutExtra => Decoded::Direct(self.payload.index),
-                    OriginAndExtraLayout::WithExtra => Decoded::Assigned(
-                        self.payload
-                            .allocation
-                            .cast::<AssignedOriginAndExtra<Db>>()
-                            .as_ref(),
-                    ),
-                },
-                QueryOriginKind::Derived | QueryOriginKind::DerivedUntracked
-                    if self.tag.in_pool() =>
-                {
-                    let untracked = matches!(tag.kind(), QueryOriginKind::DerivedUntracked);
+        match tag.kind() {
+            QueryOriginKind::Assigned => {
+                if self.tag.slot_extra() {
+                    Decoded::AssignedEx(crate::reading::AssignedWord::<Db>::from_bits(
+                        self.payload.index(),
+                    ))
+                } else {
+                    Decoded::Direct(self.payload)
+                }
+            }
+            QueryOriginKind::Derived | QueryOriginKind::DerivedUntracked => {
+                let untracked = matches!(tag.kind(), QueryOriginKind::DerivedUntracked);
+                if self.tag.in_pool() {
                     let edges = match (tag.layout(), self.tag.long()) {
                         (QueryEdgeLayout::Packed, false) => {
                             PooledEdges::Packed(PackedWord::from_bits(self.metadata))
@@ -2519,7 +2356,7 @@ impl<Db: Database> OriginAndExtra<Db> {
                     };
                     let extra = if self.tag.slot_extra() {
                         Some(crate::reading::ExtraWord::<Db>::from_bits(
-                            self.payload.index.index(),
+                            self.payload.index(),
                         ))
                     } else {
                         None
@@ -2529,73 +2366,19 @@ impl<Db: Database> OriginAndExtra<Db> {
                         untracked,
                         extra,
                     }
-                }
-                QueryOriginKind::Derived | QueryOriginKind::DerivedUntracked
-                    if self.tag.slot_extra() =>
-                {
+                } else if self.tag.slot_extra() {
                     Decoded::EmptyEx {
-                        untracked: matches!(tag.kind(), QueryOriginKind::DerivedUntracked),
-                        extra: crate::reading::ExtraWord::<Db>::from_bits(
-                            self.payload.index.index(),
-                        ),
+                        untracked,
+                        extra: crate::reading::ExtraWord::<Db>::from_bits(self.payload.index()),
                     }
-                }
-                QueryOriginKind::Derived | QueryOriginKind::DerivedUntracked => {
-                    let allocation = self.payload.allocation;
-                    let edges =
-                        match (layout, tag.layout()) {
-                            (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Packed) => {
-                                QueryEdges::packed(
-                                    SliceWithHeader::<(), edge_cells::PackedCell>::slice(
-                                        allocation, length,
-                                    )
-                                    .as_ref(),
-                                )
-                            }
-                            (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Wide) => {
-                                QueryEdges::wide(
-                                    SliceWithHeader::<(), edge_cells::WideCell>::slice(
-                                        allocation, length,
-                                    )
-                                    .as_ref(),
-                                )
-                            }
-                            (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Packed) => {
-                                QueryEdges::packed(
-                                    SliceWithHeader::<
-                                        QueryRevisionsExtraInner<Db>,
-                                        edge_cells::PackedCell,
-                                    >::slice(allocation, length)
-                                    .as_ref(),
-                                )
-                            }
-                            (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Wide) => {
-                                QueryEdges::wide(
-                                    SliceWithHeader::<
-                                        QueryRevisionsExtraInner<Db>,
-                                        edge_cells::WideCell,
-                                    >::slice(allocation, length)
-                                    .as_ref(),
-                                )
-                            }
-                        };
-                    let extra = match layout {
-                        OriginAndExtraLayout::WithExtra => {
-                            Some(allocation.cast::<QueryRevisionsExtraInner<Db>>().as_ref())
-                        }
-                        OriginAndExtraLayout::WithoutExtra => None,
-                    };
-                    Decoded::Edges {
-                        edges,
-                        extra,
-                        untracked: matches!(tag.kind(), QueryOriginKind::DerivedUntracked),
-                    }
+                } else {
+                    Decoded::Empty { untracked }
                 }
             }
         }
     }
 
-    /// The extra data of the origin, wherever it is: in the allocation it has, or a slot of the pool of extras that `reading` reads.
+    /// The extra data of the origin: a slot of one of the pools of extras that `reading` reads.
     #[inline(always)]
     fn extra<'a>(
         &'a self,
@@ -2615,37 +2398,14 @@ impl<Db: Database> OriginAndExtra<Db> {
         reading: crate::reading::Reading<'a, Db>,
     ) -> Option<&'a QueryRevisionsExtraInner<Db>> {
         match self.decode() {
-            Decoded::Direct(_) => None,
-            Decoded::Assigned(assigned) => Some(&assigned.extra),
-            Decoded::Edges { extra, .. } => extra,
+            Decoded::Direct(_) | Decoded::Empty { .. } => None,
+            Decoded::AssignedEx(word) => reading
+                .pools()
+                .assigned
+                .get_at(word)
+                .map(|assigned| &assigned.extra),
             Decoded::Pooled { extra, .. } => reading.pools().extras.get_at(extra?),
             Decoded::EmptyEx { extra, .. } => reading.pools().extras.get_at(extra),
-        }
-    }
-
-    /// The extra data, if it is in an allocation of the origin: what can be read without the pools.
-    fn heap_extra(&self) -> Option<&QueryRevisionsExtraInner<Db>> {
-        match self.decode() {
-            Decoded::Assigned(assigned) => Some(&assigned.extra),
-            Decoded::Edges { extra, .. } => extra,
-            _ => None,
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    const fn extra_mut(&mut self) -> Option<&mut QueryRevisionsExtraInner<Db>> {
-        match self.tag.layout() {
-            OriginAndExtraLayout::WithExtra => {
-                // Every allocation with extra data puts that data first.
-                // SAFETY: The allocation is uniquely borrowed through `self`.
-                Some(unsafe {
-                    self.payload
-                        .allocation
-                        .cast::<QueryRevisionsExtraInner<Db>>()
-                        .as_mut()
-                })
-            }
-            OriginAndExtraLayout::WithoutExtra => None,
         }
     }
 
@@ -2655,100 +2415,93 @@ impl<Db: Database> OriginAndExtra<Db> {
         *self = replacement;
     }
 
-    /// Puts the extra data of revisions that are published where the origin has room for it: a slot of the pool of extras that the word in
-    /// the payload names, if the edges are in the pools (or there are none) and the thread is dealt a slot; and if not, in an allocation
-    /// of the origin, where it always was (the payload of an origin whose edges are in an allocation is that allocation).
+    /// Puts the extra data of revisions that are published in a slot of a pool of extras that the word in the payload names: of the pool of
+    /// extras for a derived origin, and of the pool of assigned extras (which holds the key besides) for an assigned one. The slot is dealt
+    /// to this thread by its lanes. Extra data the origin has already is given back first.
     fn put_extra(
         &mut self,
         extra: QueryRevisionsExtraInner<Db>,
         publishing: crate::reading::Publishing<'_, Db>,
     ) {
-        let crate::reading::Publishing { pools, lane } = publishing;
-        let listed = match self.decode() {
-            Decoded::Pooled { extra: None, .. } => Some(true),
-            Decoded::Edges { extra: None, .. } if self.metadata == 0 => Some(false),
-            _ => None,
-        };
-        let granted = listed.and_then(|listed| {
-            let grant = lane.borrow_mut().grant(&pools.extras).ok()?;
-            Some((listed, grant))
-        });
-        let Some((listed, grant)) = granted else {
-            self.with_heap_extra(extra, pools.reading());
-            return;
-        };
-        let word = grant.place(extra).into_word();
-        let held = if listed {
-            self.with_slot_extra(word)
-        } else {
-            Self::empty_with_extra(Self::kind_of(self.is_derived_untracked()), word)
+        let crate::reading::Publishing { pools, lanes } = publishing;
+        let lanes = &mut *lanes.borrow_mut();
+        let held = match self.decode() {
+            Decoded::Direct(id) => {
+                let key = DatabaseKeyIndex::new(IngredientIndex::from_stored(self.metadata), id);
+                Self::assigned_in(key, extra, pools, &mut lanes.assigned)
+            }
+            Decoded::AssignedEx(word) => {
+                let Some(key) = pools.assigned.get_at(word).map(|assigned| assigned.key) else {
+                    return;
+                };
+                pools.assigned.bury_from(self);
+                Self::assigned_in(key, extra, pools, &mut lanes.assigned)
+            }
+            Decoded::Pooled {
+                edges,
+                untracked,
+                extra: old,
+            } => {
+                if old.is_some() {
+                    pools.extras.bury_from(self);
+                }
+                let word = lanes.extras.deal(&pools.extras).place(extra).into_word();
+                let (layout, long, list) = edges.parts();
+                Self::pooled(Self::kind_of(untracked), layout, long, list, Some(word))
+            }
+            Decoded::Empty { untracked } => {
+                let word = lanes.extras.deal(&pools.extras).place(extra).into_word();
+                Self::empty_with_extra(Self::kind_of(untracked), word)
+            }
+            Decoded::EmptyEx { untracked, .. } => {
+                pools.extras.bury_from(self);
+                let word = lanes.extras.deal(&pools.extras).place(extra).into_word();
+                Self::empty_with_extra(Self::kind_of(untracked), word)
+            }
         };
         // What the origin held is held by the new one: the list is named by it, and an origin of no edges holds nothing.
         std::mem::forget(std::mem::replace(self, held));
     }
 
-    /// This origin, which has its edges in the pools, with the slot of extra data that `word` names.
-    fn with_slot_extra(&self, word: crate::reading::ExtraWord<Db>) -> Self {
-        match self.decode() {
-            Decoded::Pooled {
-                edges, untracked, ..
-            } => {
-                let (layout, long, list) = edges.parts();
-                Self::pooled(Self::kind_of(untracked), layout, long, list, Some(word))
-            }
-            _ => Self::empty_with_extra(Self::kind_of(self.is_derived_untracked()), word),
-        }
-    }
-
-    /// Puts the extra data in an allocation of the origin, which is made again for it with the same edges.
-    fn with_heap_extra(
-        &mut self,
-        extra: QueryRevisionsExtraInner<Db>,
-        reading: crate::reading::Reading<'_, Db>,
-    ) {
-        let replacement = match self.origin(reading) {
-            QueryOriginRef::Assigned(key) => Self::assigned_with_extra(key, extra),
-            QueryOriginRef::Derived(edges) => {
-                Self::derived(edges.iter(), QueryRevisionsExtra(Some(extra)))
-            }
-            QueryOriginRef::DerivedUntracked(edges) => {
-                Self::derived_untracked(edges.iter(), QueryRevisionsExtra(Some(extra)))
-            }
-        };
-        self.replace(replacement, reading.pools());
-    }
-
-    /// Takes the extra data out of an origin that is to be made again. If it is in the pool, it is copied (the memo is read through a
-    /// shared reference to the pools, so the value cannot be moved out) and its slot is buried; if it is in an allocation of the origin,
-    /// it is moved out, and what is left is an empty one.
+    /// Takes the extra data out of an origin that is to be made again: it is copied (the memo is read through a shared reference to the
+    /// pools, so the value cannot be moved out) and its slot is buried.
     #[cfg(feature = "persistence")]
     fn take_extra(&mut self, reading: crate::reading::Reading<'_, Db>) -> QueryRevisionsExtra<Db> {
-        let pooled = match self.decode() {
+        let pools = reading.pools();
+        let copy = match self.decode() {
             Decoded::Pooled {
                 extra: Some(word), ..
             }
-            | Decoded::EmptyEx { extra: word, .. } => Some(word),
-            _ => None,
+            | Decoded::EmptyEx { extra: word, .. } => {
+                let copy = pools
+                    .extras
+                    .get_at(word)
+                    .map(QueryRevisionsExtraInner::duplicate);
+                pools.extras.bury_from(self);
+                copy
+            }
+            Decoded::AssignedEx(word) => {
+                let copy = pools
+                    .assigned
+                    .get_at(word)
+                    .map(|assigned| assigned.extra.duplicate());
+                pools.assigned.bury_from(self);
+                copy
+            }
+            Decoded::Direct(_) | Decoded::Pooled { extra: None, .. } | Decoded::Empty { .. } => {
+                None
+            }
         };
-        if let Some(word) = pooled {
-            let copy = reading
-                .pools()
-                .extras
-                .get_at(word)
-                .map(QueryRevisionsExtraInner::duplicate);
-            reading.pools().extras.bury_from(self);
-            return QueryRevisionsExtra(copy);
-        }
-        QueryRevisionsExtra(
-            self.extra_mut()
-                .map(|extra| std::mem::replace(extra, QueryRevisionsExtraInner::empty())),
-        )
+        QueryRevisionsExtra(copy)
     }
 
     #[cfg(not(feature = "persistence"))]
     fn clear_edges(&mut self, pools: &crate::reading::Pools<Db>) {
-        // Avoid rebuilding the allocation when there are no edges to remove.
-        if self.metadata == 0 {
+        // Avoid writing the origin again when there are no edges to remove.
+        if matches!(
+            self.decode(),
+            Decoded::Empty { .. } | Decoded::EmptyEx { .. }
+        ) {
             return;
         }
 
@@ -2772,7 +2525,10 @@ impl<Db: Database> OriginAndExtra<Db> {
     /// origin forget it. The extra data, a value that is dropped, is buried, and dropped when the pools are swept.
     fn give_back(&mut self, pools: &crate::reading::Pools<Db>) {
         if self.tag.slot_extra() {
-            pools.extras.bury_from(self);
+            match self.decode() {
+                Decoded::AssignedEx(_) => pools.assigned.bury_from(self),
+                _ => pools.extras.bury_from(self),
+            }
         }
         if !self.tag.in_pool() {
             return;
@@ -2821,44 +2577,25 @@ impl<Db: Database> OriginAndExtra<Db> {
         std::mem::forget(std::mem::replace(self, held));
     }
 
+    /// An assigned origin whose key and extra data are a slot of the pool of assigned extras holds it no more. The key was in the slot, so
+    /// what is left is an origin that holds nothing (the one of no edges): the caller that gives the slot back is retiring or replacing
+    /// the origin, and one that means to keep it makes it again from the key it read.
+    fn forget_assigned(&mut self) {
+        if !matches!(self.decode(), Decoded::AssignedEx(_)) {
+            return;
+        }
+        // The word is the pool's to take, which the caller does.
+        std::mem::forget(std::mem::replace(
+            self,
+            Self::without_edges(DerivedOriginKind::Derived),
+        ));
+    }
+
     const fn kind_of(untracked: bool) -> DerivedOriginKind {
         if untracked {
             DerivedOriginKind::DerivedUntracked
         } else {
             DerivedOriginKind::Derived
-        }
-    }
-
-    /// The origin, or the list that holds its edges if it has them in the pools, which only a reader that has them can follow.
-    fn origin_or_pooled(&self) -> Result<QueryOriginRef<'_>, (PooledEdges, bool)> {
-        let ingredient = IngredientIndex::from_stored(self.metadata);
-        match self.decode() {
-            Decoded::Pooled {
-                edges, untracked, ..
-            } => Err((edges, untracked)),
-            Decoded::EmptyEx {
-                untracked: false, ..
-            } => Ok(QueryOriginRef::Derived(QueryEdges::plain(&[]))),
-            Decoded::EmptyEx {
-                untracked: true, ..
-            } => Ok(QueryOriginRef::DerivedUntracked(QueryEdges::plain(&[]))),
-            Decoded::Direct(index) => Ok(QueryOriginRef::Assigned(DatabaseKeyIndex::new(
-                ingredient, index,
-            ))),
-            Decoded::Assigned(assigned) => Ok(QueryOriginRef::Assigned(DatabaseKeyIndex::new(
-                ingredient,
-                assigned.index,
-            ))),
-            Decoded::Edges {
-                edges,
-                untracked: false,
-                ..
-            } => Ok(QueryOriginRef::Derived(edges)),
-            Decoded::Edges {
-                edges,
-                untracked: true,
-                ..
-            } => Ok(QueryOriginRef::DerivedUntracked(edges)),
         }
     }
 
@@ -2878,6 +2615,17 @@ impl<Db: Database> OriginAndExtra<Db> {
                 QueryOriginRef::Derived(edges)
             };
         }
+        self.origin_decoded(reading)
+    }
+
+    /// The origin that is not a list of a slot, which is decoded from the tag: kept out of line, so that the read of a list of a slot is
+    /// what is inlined into the verification.
+    #[cold]
+    #[inline(never)]
+    fn origin_decoded<'a>(
+        &'a self,
+        reading: crate::reading::Reading<'a, Db>,
+    ) -> QueryOriginRef<'a> {
         let ingredient = IngredientIndex::from_stored(self.metadata);
         match self.decode() {
             Decoded::Pooled {
@@ -2890,39 +2638,30 @@ impl<Db: Database> OriginAndExtra<Db> {
                     QueryOriginRef::Derived(edges)
                 }
             }
-            Decoded::EmptyEx { untracked, .. } => {
+            Decoded::Empty { untracked } | Decoded::EmptyEx { untracked, .. } => {
                 if untracked {
-                    QueryOriginRef::DerivedUntracked(QueryEdges::plain(&[]))
+                    QueryOriginRef::DerivedUntracked(QueryEdges::packed(&[]))
                 } else {
-                    QueryOriginRef::Derived(QueryEdges::plain(&[]))
+                    QueryOriginRef::Derived(QueryEdges::packed(&[]))
                 }
             }
             Decoded::Direct(index) => {
                 QueryOriginRef::Assigned(DatabaseKeyIndex::new(ingredient, index))
             }
-            Decoded::Assigned(assigned) => {
-                QueryOriginRef::Assigned(DatabaseKeyIndex::new(ingredient, assigned.index))
-            }
-            Decoded::Edges {
-                edges,
-                untracked: false,
-                ..
-            } => QueryOriginRef::Derived(edges),
-            Decoded::Edges {
-                edges,
-                untracked: true,
-                ..
-            } => QueryOriginRef::DerivedUntracked(edges),
+            // A word that names no slot reads as an origin of no edges, as one that names no list does.
+            Decoded::AssignedEx(word) => reading.pools().assigned.get_at(word).map_or(
+                QueryOriginRef::Derived(QueryEdges::packed(&[])),
+                |assigned| QueryOriginRef::Assigned(assigned.key),
+            ),
         }
     }
 
     #[cfg(any(test, feature = "salsa_unstable"))]
     fn allocation_size(&self, reading: crate::reading::Reading<'_, Db>) -> usize {
-        let tag = self.tag.origin();
         let memory = if let Decoded::Pooled { edges, .. } = self.decode() {
             // The cells of the list are what the allocation of the list was: they are the memo's to count. The cells a slot has beyond them
             // and the tables of the pools are not any one memo's.
-            match tag.layout() {
+            match self.tag.origin().layout() {
                 QueryEdgeLayout::Packed => {
                     std::mem::size_of::<edge_cells::PackedCell>()
                         * edges.read(reading.pools()).len()
@@ -2932,24 +2671,19 @@ impl<Db: Database> OriginAndExtra<Db> {
                 }
             }
         } else {
-            match (self.tag.layout(), tag.kind(), tag.layout()) {
-                (OriginAndExtraLayout::WithoutExtra, QueryOriginKind::Assigned, _) => 0,
-                (OriginAndExtraLayout::WithExtra, QueryOriginKind::Assigned, _) => {
-                    std::mem::size_of::<AssignedOriginAndExtra<Db>>()
-                }
-                (_, _, QueryEdgeLayout::Packed) => {
-                    self.derived_allocation_size::<edge_cells::PackedCell>()
-                }
-                (_, _, QueryEdgeLayout::Wide) => {
-                    self.derived_allocation_size::<edge_cells::WideCell>()
-                }
-            }
+            0
         };
         // The extra data of a slot is a value of its own, which the memo counts as it counted the header of the allocation it was in.
-        let memory = if self.tag.slot_extra() {
-            memory + std::mem::size_of::<QueryRevisionsExtraInner<Db>>()
-        } else {
-            memory
+        let memory = match self.decode() {
+            Decoded::AssignedEx(_) => {
+                memory + std::mem::size_of::<crate::reading::AssignedExtra<Db>>()
+            }
+            Decoded::EmptyEx { .. } | Decoded::Pooled { extra: Some(_), .. } => {
+                memory + std::mem::size_of::<QueryRevisionsExtraInner<Db>>()
+            }
+            Decoded::Direct(_) | Decoded::Empty { .. } | Decoded::Pooled { extra: None, .. } => {
+                memory
+            }
         };
 
         #[cfg(feature = "salsa_unstable")]
@@ -2959,77 +2693,16 @@ impl<Db: Database> OriginAndExtra<Db> {
 
         memory
     }
-
-    #[cfg(any(test, feature = "salsa_unstable"))]
-    const fn derived_allocation_size<E>(&self) -> usize {
-        let length = self.metadata as usize;
-        match self.tag.layout() {
-            OriginAndExtraLayout::WithoutExtra => SliceWithHeader::<(), E>::layout(length).0.size(),
-            OriginAndExtraLayout::WithExtra => {
-                SliceWithHeader::<QueryRevisionsExtraInner<Db>, E>::layout(length)
-                    .0
-                    .size()
-            }
-        }
-    }
 }
 
 impl<Db: Database> Drop for OriginAndExtra<Db> {
     fn drop(&mut self) {
-        // A list in the pools is the pools': its slot is given back where the origin is retired or replaced ([`Self::give_back`]), and an
-        // origin that is dropped holding one has lost it: the slot is not dealt again for as long as the pools live.
+        // A list or an extra in the pools is the pools': its slot is given back where the origin is retired or replaced
+        // ([`Self::give_back`]), and an origin that is dropped holding one has lost it: the slot is not dealt again for as long as the pools
+        // live. (Counted in builds with debug assertions, which is where the tests that say a workload loses none run.)
+        #[cfg(debug_assertions)]
         if self.tag.in_pool() || self.tag.slot_extra() {
-            #[cfg(debug_assertions)]
             crate::reading::LOST_SLOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return;
-        }
-        let tag = self.tag.origin();
-        match (tag.kind(), self.tag.layout(), tag.layout()) {
-            (QueryOriginKind::Assigned, OriginAndExtraLayout::WithoutExtra, _) => {}
-            (QueryOriginKind::Assigned, OriginAndExtraLayout::WithExtra, _) => {
-                // SAFETY: Indirect assigned origins use `Box<AssignedOriginAndExtra>`.
-                let allocation = unsafe { self.payload.allocation };
-                // SAFETY: The allocation was created by `Box::into_raw` for this type.
-                drop(unsafe {
-                    Box::from_raw(allocation.cast::<AssignedOriginAndExtra<Db>>().as_ptr())
-                });
-            }
-            (QueryOriginKind::Derived | QueryOriginKind::DerivedUntracked, layout, edge_layout) => {
-                let length = self.metadata as usize;
-                // SAFETY: Derived origins initialize `payload.allocation`, and the tag records the
-                // header and edge layout used to create that allocation.
-                unsafe {
-                    let allocation = self.payload.allocation;
-                    match (layout, edge_layout) {
-                        (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Packed) => drop(
-                            SliceWithHeader::<(), edge_cells::PackedCell>::from_raw_parts(
-                                allocation, length,
-                            ),
-                        ),
-                        (OriginAndExtraLayout::WithoutExtra, QueryEdgeLayout::Wide) => {
-                            drop(SliceWithHeader::<(), edge_cells::WideCell>::from_raw_parts(
-                                allocation, length,
-                            ))
-                        }
-                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Packed) => {
-                            drop(SliceWithHeader::<
-                                QueryRevisionsExtraInner<Db>,
-                                edge_cells::PackedCell,
-                            >::from_raw_parts(
-                                allocation, length
-                            ))
-                        }
-                        (OriginAndExtraLayout::WithExtra, QueryEdgeLayout::Wide) => {
-                            drop(SliceWithHeader::<
-                                QueryRevisionsExtraInner<Db>,
-                                edge_cells::WideCell,
-                            >::from_raw_parts(
-                                allocation, length
-                            ))
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -3037,39 +2710,31 @@ impl<Db: Database> Drop for OriginAndExtra<Db> {
 impl<Db: Database> std::fmt::Debug for OriginAndExtra<Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // What is printed has no pools to read a list in them from: for such a list it says how long it is.
-        let origin = match self.origin_or_pooled() {
-            Ok(origin) => origin,
-            Err((edges, _)) => {
+        let ingredient = IngredientIndex::from_stored(self.metadata);
+        match self.decode() {
+            Decoded::Pooled { edges, .. } => {
                 let (long, len) = match edges {
                     PooledEdges::Packed(word) => (false, Some(word.len())),
                     PooledEdges::Wide(word) => (false, Some(word.len())),
                     PooledEdges::LongPacked(_) | PooledEdges::LongWide(_) => (true, None),
                 };
-                return f
-                    .debug_struct(if long { "InPoolLong" } else { "InPool" })
+                f.debug_struct(if long { "InPoolLong" } else { "InPool" })
                     .field("edges", &len)
-                    .finish();
+                    .finish()
             }
-        };
-        if let Some(extra) = self.heap_extra() {
-            f.debug_struct("OriginAndExtra<Db>")
-                .field("origin", &origin)
-                .field("extra", extra)
-                .finish()
-        } else {
-            origin.fmt(f)
+            Decoded::AssignedEx(_) => f.debug_struct("AssignedInPool").finish(),
+            Decoded::Direct(index) => {
+                QueryOriginRef::Assigned(DatabaseKeyIndex::new(ingredient, index)).fmt(f)
+            }
+            Decoded::Empty { untracked } | Decoded::EmptyEx { untracked, .. } => {
+                if untracked {
+                    QueryOriginRef::DerivedUntracked(QueryEdges::packed(&[])).fmt(f)
+                } else {
+                    QueryOriginRef::Derived(QueryEdges::packed(&[])).fmt(f)
+                }
+            }
         }
     }
-}
-
-#[derive(Clone, Copy)]
-#[repr(u8)]
-enum OriginAndExtraLayout {
-    /// The origin has no extra revision data.
-    WithoutExtra = 0b0000,
-
-    /// The origin's allocation begins with extra revision data.
-    WithExtra = 0b1000,
 }
 
 /// The bit of the origin's byte that says its edges are a list in the pools of the storage, which its metadata names, and not an
@@ -3084,22 +2749,14 @@ const LONG: u8 = 0b100000;
 const SLOT_EXTRA: u8 = 0b1000000;
 
 /// The origin tag and whether the origin has extra revision data, as the one combination of them that an origin can have. The
-/// discriminants are the origin's byte with the extra bit (`0b1000`) set when there is extra data.
+/// discriminants are the origin's byte: the kind in the low bits, and the bits above them that say where the edges and the extra data are.
 #[derive(Clone, Copy)]
 #[repr(u8)]
 enum OriginAndExtraTag {
     Assigned = QueryOriginTag::Assigned as u8,
-    AssignedExtra = QueryOriginTag::Assigned as u8 | OriginAndExtraLayout::WithExtra as u8,
-    Derived = QueryOriginTag::Derived as u8,
-    DerivedExtra = QueryOriginTag::Derived as u8 | OriginAndExtraLayout::WithExtra as u8,
-    DerivedWide = QueryOriginTag::DerivedWide as u8,
-    DerivedWideExtra = QueryOriginTag::DerivedWide as u8 | OriginAndExtraLayout::WithExtra as u8,
-    DerivedUntracked = QueryOriginTag::DerivedUntracked as u8,
-    DerivedUntrackedExtra =
-        QueryOriginTag::DerivedUntracked as u8 | OriginAndExtraLayout::WithExtra as u8,
-    DerivedUntrackedWide = QueryOriginTag::DerivedUntrackedWide as u8,
-    DerivedUntrackedWideExtra =
-        QueryOriginTag::DerivedUntrackedWide as u8 | OriginAndExtraLayout::WithExtra as u8,
+    AssignedEx = QueryOriginTag::Assigned as u8 | SLOT_EXTRA,
+    DerivedEmpty = QueryOriginTag::Derived as u8,
+    DerivedUntrackedEmpty = QueryOriginTag::DerivedUntracked as u8,
     DerivedPooled = QueryOriginTag::Derived as u8 | IN_POOL,
     DerivedWidePooled = QueryOriginTag::DerivedWide as u8 | IN_POOL,
     DerivedUntrackedPooled = QueryOriginTag::DerivedUntracked as u8 | IN_POOL,
@@ -3123,24 +2780,30 @@ enum OriginAndExtraTag {
 }
 
 impl OriginAndExtraTag {
-    const WITH_EXTRA_MASK: u8 = OriginAndExtraLayout::WithExtra as u8;
-
     /// Whether the edges are in the pools.
     const fn in_pool(self) -> bool {
         self as u8 & IN_POOL != 0
     }
 
-    /// Whether there is extra data, in an allocation of the origin or in a slot of the pool of extras: two bits of the byte, and what the
-    /// readers of the extra data (every verification reads them) test before they decode anything.
+    /// Whether there is extra data, which is a slot of a pool: the one bit of the byte that says so, and what the readers of the extra data
+    /// (every verification reads them) test before they decode anything.
     #[inline(always)]
     const fn has_extra(self) -> bool {
-        self as u8 & (Self::WITH_EXTRA_MASK | SLOT_EXTRA) != 0
+        self as u8 & SLOT_EXTRA != 0
     }
 
-    /// Whether the extra data is a slot of the pool of extras.
+    /// Whether the extra data is a slot of a pool of extras.
     #[inline(always)]
     const fn slot_extra(self) -> bool {
-        self as u8 & SLOT_EXTRA != 0
+        self.has_extra()
+    }
+
+    /// A derived origin of no edges and no extra data.
+    const fn empty(kind: DerivedOriginKind) -> Self {
+        match kind {
+            DerivedOriginKind::Derived => Self::DerivedEmpty,
+            DerivedOriginKind::DerivedUntracked => Self::DerivedUntrackedEmpty,
+        }
     }
 
     /// A derived origin of no edges whose extra data is a slot of the pool of extras.
@@ -3213,35 +2876,6 @@ impl OriginAndExtraTag {
         }
     }
 
-    const fn without_extra(origin: QueryOriginTag) -> Self {
-        match origin {
-            QueryOriginTag::Assigned => Self::Assigned,
-            QueryOriginTag::Derived => Self::Derived,
-            QueryOriginTag::DerivedWide => Self::DerivedWide,
-            QueryOriginTag::DerivedUntracked => Self::DerivedUntracked,
-            QueryOriginTag::DerivedUntrackedWide => Self::DerivedUntrackedWide,
-        }
-    }
-
-    const fn with_extra(origin: QueryOriginTag) -> Self {
-        match origin {
-            QueryOriginTag::Assigned => Self::AssignedExtra,
-            QueryOriginTag::Derived => Self::DerivedExtra,
-            QueryOriginTag::DerivedWide => Self::DerivedWideExtra,
-            QueryOriginTag::DerivedUntracked => Self::DerivedUntrackedExtra,
-            QueryOriginTag::DerivedUntrackedWide => Self::DerivedUntrackedWideExtra,
-        }
-    }
-
-    /// Whether the origin has extra data: the one bit of the byte that says so, which every value of this type has right.
-    const fn layout(self) -> OriginAndExtraLayout {
-        if self as u8 & Self::WITH_EXTRA_MASK == 0 {
-            OriginAndExtraLayout::WithoutExtra
-        } else {
-            OriginAndExtraLayout::WithExtra
-        }
-    }
-
     /// The origin tag: the low three bits of the byte, which every variant has as the discriminant of the [`QueryOriginTag`] it is made
     /// of, read from a table that the mask indexes, so that the read is a load and not a test of each of the variants.
     #[inline(always)]
@@ -3266,50 +2900,29 @@ impl OriginAndExtraTag {
     #[cfg(test)]
     const fn origin_by_variant(self) -> QueryOriginTag {
         match self {
-            Self::Assigned | Self::AssignedExtra => QueryOriginTag::Assigned,
-            Self::Derived
-            | Self::DerivedExtra
+            Self::Assigned | Self::AssignedEx => QueryOriginTag::Assigned,
+            Self::DerivedEmpty
             | Self::DerivedPooled
             | Self::DerivedLong
             | Self::DerivedEmptyEx
             | Self::DerivedPooledEx
             | Self::DerivedLongEx => QueryOriginTag::Derived,
-            Self::DerivedWide
-            | Self::DerivedWideExtra
-            | Self::DerivedWidePooled
+            Self::DerivedWidePooled
             | Self::DerivedWideLong
             | Self::DerivedWidePooledEx
             | Self::DerivedWideLongEx => QueryOriginTag::DerivedWide,
-            Self::DerivedUntracked
-            | Self::DerivedUntrackedExtra
+            Self::DerivedUntrackedEmpty
             | Self::DerivedUntrackedPooled
             | Self::DerivedUntrackedLong
             | Self::DerivedUntrackedEmptyEx
             | Self::DerivedUntrackedPooledEx
             | Self::DerivedUntrackedLongEx => QueryOriginTag::DerivedUntracked,
-            Self::DerivedUntrackedWide
-            | Self::DerivedUntrackedWideExtra
-            | Self::DerivedUntrackedWidePooled
+            Self::DerivedUntrackedWidePooled
             | Self::DerivedUntrackedWideLong
             | Self::DerivedUntrackedWidePooledEx
             | Self::DerivedUntrackedWideLongEx => QueryOriginTag::DerivedUntrackedWide,
         }
     }
-}
-
-/// The payload of [`OriginAndExtra`].
-union OriginAndExtraPayload {
-    /// The allocation storing derived edges and, for origins with extra data, that data.
-    allocation: NonNull<()>,
-
-    /// The identity of the assigning query for a directly stored assigned origin.
-    index: Id,
-}
-
-#[repr(C)]
-struct AssignedOriginAndExtra<Db: Database> {
-    extra: QueryRevisionsExtraInner<Db>,
-    index: Id,
 }
 
 /// An input or output query edge.
@@ -3822,7 +3435,7 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
             stack.pop_into_revisions::<Db>(
                 self.database_key_index,
                 iteration,
-                Some((pools, &mut lanes)),
+                (pools, &mut lanes),
                 #[cfg(debug_assertions)]
                 self.push_len,
                 #[cfg(feature = "accumulator")]
@@ -3875,9 +3488,14 @@ pub(crate) struct DetachedQuery<'me, Db: Database> {
     input_outputs: DetachedInputOutputs,
 }
 
-impl<Db: Database> DetachedQuery<'_, Db> {
+impl<'me, Db: Database> DetachedQuery<'me, Db> {
     pub(crate) fn input_outputs(&self) -> &[QueryEdge] {
         self.input_outputs.input_outputs()
+    }
+
+    /// The slots of the pools of lists that this thread has been dealt, which the edges of the query are written to.
+    pub(crate) fn lanes(&self) -> &'me RefCell<crate::reading::Lanes> {
+        &self.guard.local_state.lanes
     }
 
     pub(crate) fn pop_completion(
@@ -4570,75 +4188,14 @@ mod tests {
 
     use std::mem::size_of;
 
-    use super::{
-        DerivedOriginKind, OriginAndExtraLayout, OriginAndExtraTag, QueryEdgeLayout,
-        QueryOriginKind, QueryOriginTag,
-    };
-
-    /// Every origin there can be is one value of the tag, which says back what it was made from, in the byte it always had: kind in
-    /// `0b011`, wide edges `0b100`, extra data `0b1000`.
-    #[test]
-    fn an_origin_tag_says_back_what_it_was_made_from() {
-        let mut seen = std::collections::BTreeSet::new();
-        let derived = [
-            (DerivedOriginKind::Derived, QueryOriginKind::Derived),
-            (
-                DerivedOriginKind::DerivedUntracked,
-                QueryOriginKind::DerivedUntracked,
-            ),
-        ];
-        for extra in [false, true] {
-            let make = |origin| {
-                if extra {
-                    OriginAndExtraTag::with_extra(origin)
-                } else {
-                    OriginAndExtraTag::without_extra(origin)
-                }
-            };
-            let assigned = make(QueryOriginTag::assigned());
-            assert_eq!(
-                assigned.origin().kind() as u8,
-                QueryOriginKind::Assigned as u8
-            );
-            assert_eq!(
-                assigned.origin().layout() as u8,
-                QueryEdgeLayout::Packed as u8
-            );
-            assert_eq!(assigned.layout() as u8 != 0, extra);
-            assert_eq!(assigned as u8, 0b01 | (u8::from(extra) << 3));
-            assert!(seen.insert(assigned as u8));
-            for (kind, said) in derived {
-                for layout in [QueryEdgeLayout::Packed, QueryEdgeLayout::Wide] {
-                    let tag = make(QueryOriginTag::derived(kind, layout));
-                    assert_eq!(tag.origin().kind() as u8, said as u8);
-                    assert_eq!(tag.origin().layout() as u8, layout as u8);
-                    assert_eq!(
-                        tag.layout() as u8,
-                        if extra {
-                            OriginAndExtraLayout::WithExtra as u8
-                        } else {
-                            OriginAndExtraLayout::WithoutExtra as u8
-                        }
-                    );
-                    assert_eq!(
-                        tag as u8,
-                        said as u8 | layout as u8 | (u8::from(extra) << 3)
-                    );
-                    assert!(seen.insert(tag as u8));
-                }
-            }
-        }
-        assert_eq!(seen.len(), 10, "there are ten origins, each its own byte");
-    }
+    use super::{OriginAndExtraTag, QueryEdgeLayout, QueryOriginKind, SLOT_EXTRA};
 
     #[cfg(feature = "persistence")]
     use super::QueryEdgeKind;
+    #[cfg(not(shuttle))]
+    use super::QueryRevisionsExtraInner;
     #[cfg(feature = "persistence")]
     use super::persistence::PersistentQueryOrigin;
-    #[cfg(not(shuttle))]
-    use super::{
-        AssignedOriginAndExtra, QueryRevisionsExtra, QueryRevisionsExtraInner, SliceWithHeader,
-    };
     use super::{OriginAndExtra, PackedQueryEdge, QueryEdge, QueryOriginRef};
     use crate::{DatabaseKeyIndex, Id, IngredientIndex};
 
@@ -4749,9 +4306,9 @@ mod tests {
     fn query_origin_packs_edges_that_fit() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let other_input = QueryEdge::input(key(232, 10_842_123, 42));
-        let origin =
-            OriginAndExtra::<TestDb>::derived([input, other_input].into_iter(), Default::default());
-        let QueryOriginRef::Derived(edges) = origin.origin(reading()) else {
+        let pools = crate::reading::Pools::<TestDb>::default();
+        let origin = made(&pools, [input, other_input].into_iter(), false);
+        let QueryOriginRef::Derived(edges) = origin.origin(pools.reading()) else {
             panic!("expected derived origin");
         };
 
@@ -4763,11 +4320,11 @@ mod tests {
             vec![other_input, input]
         );
         assert_eq!(
-            origin.origin(reading()).inputs().collect::<Vec<_>>(),
+            origin.origin(pools.reading()).inputs().collect::<Vec<_>>(),
             vec![input.key(), other_input.key()]
         );
         assert_eq!(
-            origin.origin(reading()).outputs().collect::<Vec<_>>(),
+            origin.origin(pools.reading()).outputs().collect::<Vec<_>>(),
             vec![]
         );
     }
@@ -4776,9 +4333,9 @@ mod tests {
     fn query_origin_spills_all_edges_if_it_contains_an_output() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let output = QueryEdge::output(key(232, 10_842_123, 42));
-        let origin =
-            OriginAndExtra::<TestDb>::derived([input, output].into_iter(), Default::default());
-        let QueryOriginRef::Derived(edges) = origin.origin(reading()) else {
+        let pools = crate::reading::Pools::<TestDb>::default();
+        let origin = made(&pools, [input, output].into_iter(), false);
+        let QueryOriginRef::Derived(edges) = origin.origin(pools.reading()) else {
             panic!("expected derived origin");
         };
 
@@ -4786,11 +4343,11 @@ mod tests {
         assert_eq!(edges.allocation_size(), 2 * size_of::<QueryEdge>());
         assert_eq!(edges.iter().collect::<Vec<_>>(), vec![input, output]);
         assert_eq!(
-            origin.origin(reading()).inputs().collect::<Vec<_>>(),
+            origin.origin(pools.reading()).inputs().collect::<Vec<_>>(),
             vec![input.key()]
         );
         assert_eq!(
-            origin.origin(reading()).outputs().collect::<Vec<_>>(),
+            origin.origin(pools.reading()).outputs().collect::<Vec<_>>(),
             vec![output.key()]
         );
     }
@@ -4820,6 +4377,18 @@ mod tests {
         let origin =
             OriginAndExtra::<TestDb>::derived_in(edges.iter().copied(), false, pools, lanes);
         assert!(origin.tag.in_pool());
+        origin
+    }
+
+    /// An origin of `edges` made in `pools`, with lanes of its own that are given back.
+    fn made(
+        pools: &crate::reading::Pools<TestDb>,
+        edges: impl ExactSizeIterator<Item = QueryEdge>,
+        untracked: bool,
+    ) -> OriginAndExtra<TestDb> {
+        let mut lanes = crate::reading::Lanes::default();
+        let origin = OriginAndExtra::<TestDb>::derived_in(edges, untracked, pools, &mut lanes);
+        lanes.release(pools);
         origin
     }
 
@@ -4934,12 +4503,12 @@ mod tests {
                 &mut lanes,
             );
             if with_extra {
-                let lane = std::cell::RefCell::new(crate::reading::ExtraLane::default());
+                let lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
                 origin.put_extra(
                     converged_extra(),
                     crate::reading::Publishing {
                         pools: &pools,
-                        lane: &lane,
+                        lanes: &lanes,
                     },
                 );
             }
@@ -4973,12 +4542,12 @@ mod tests {
             let pools = crate::reading::Pools::<TestDb>::default();
             let mut origin = OriginAndExtra::<TestDb>::assigned(assigning);
             if with_extra {
-                let lane = std::cell::RefCell::new(crate::reading::ExtraLane::default());
+                let lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
                 origin.put_extra(
                     converged_extra(),
                     crate::reading::Publishing {
                         pools: &pools,
-                        lane: &lane,
+                        lanes: &lanes,
                     },
                 );
             }
@@ -5012,7 +4581,7 @@ mod tests {
     fn an_extra_put_on_a_pooled_origin_is_a_slot_of_the_pool_of_extras_and_both_are_given_back() {
         let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
-        let lane = std::cell::RefCell::new(crate::reading::ExtraLane::default());
+        let extra_lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let before = lost();
         let mut origin = pooled_in(&pools, &mut lanes, &[input, input]);
@@ -5020,7 +4589,7 @@ mod tests {
             converged_extra(),
             crate::reading::Publishing {
                 pools: &pools,
-                lane: &lane,
+                lanes: &extra_lanes,
             },
         );
         // The edges and the extra data are both in the pools: nothing of the origin is an allocation.
@@ -5039,14 +4608,14 @@ mod tests {
     #[test]
     fn an_extra_put_on_an_origin_of_no_edges_is_a_slot_of_the_pool_of_extras() {
         let pools = crate::reading::Pools::<TestDb>::default();
-        let lane = std::cell::RefCell::new(crate::reading::ExtraLane::default());
+        let lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
         let before = lost();
-        let mut origin = OriginAndExtra::<TestDb>::derived(std::iter::empty(), Default::default());
+        let mut origin = made(&pools, std::iter::empty(), false);
         origin.put_extra(
             converged_extra(),
             crate::reading::Publishing {
                 pools: &pools,
-                lane: &lane,
+                lanes: &lanes,
             },
         );
         assert!(!origin.tag.in_pool());
@@ -5061,14 +4630,14 @@ mod tests {
     #[test]
     fn an_extra_that_is_lost_with_its_origin_is_counted() {
         let pools = crate::reading::Pools::<TestDb>::default();
-        let lane = std::cell::RefCell::new(crate::reading::ExtraLane::default());
+        let lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
         let before = lost();
-        let mut origin = OriginAndExtra::<TestDb>::derived(std::iter::empty(), Default::default());
+        let mut origin = made(&pools, std::iter::empty(), false);
         origin.put_extra(
             converged_extra(),
             crate::reading::Publishing {
                 pools: &pools,
-                lane: &lane,
+                lanes: &lanes,
             },
         );
         drop(origin);
@@ -5103,21 +4672,19 @@ mod tests {
         assert_eq!(read, vec![narrow, narrow, wide, narrow]);
     }
 
-    /// The origin tag is read from the low bits of the byte by a table: for every tag that an origin can have it is what the variant says.
+    /// The origin tag is read from the low bits of the byte by a table: for every tag that an origin can have it is what the variant says,
+    /// and each has a byte of its own.
     #[test]
     fn the_origin_tag_read_from_the_bits_is_the_one_of_every_variant() {
         use OriginAndExtraTag as T;
+        let mut seen = std::collections::BTreeSet::new();
         for tag in [
             T::Assigned,
-            T::AssignedExtra,
-            T::Derived,
-            T::DerivedExtra,
-            T::DerivedWide,
-            T::DerivedWideExtra,
-            T::DerivedUntracked,
-            T::DerivedUntrackedExtra,
-            T::DerivedUntrackedWide,
-            T::DerivedUntrackedWideExtra,
+            T::AssignedEx,
+            T::DerivedEmpty,
+            T::DerivedUntrackedEmpty,
+            T::DerivedEmptyEx,
+            T::DerivedUntrackedEmptyEx,
             T::DerivedPooled,
             T::DerivedWidePooled,
             T::DerivedUntrackedPooled,
@@ -5126,7 +4693,17 @@ mod tests {
             T::DerivedWideLong,
             T::DerivedUntrackedLong,
             T::DerivedUntrackedWideLong,
+            T::DerivedPooledEx,
+            T::DerivedWidePooledEx,
+            T::DerivedUntrackedPooledEx,
+            T::DerivedUntrackedWidePooledEx,
+            T::DerivedLongEx,
+            T::DerivedWideLongEx,
+            T::DerivedUntrackedLongEx,
+            T::DerivedUntrackedWideLongEx,
         ] {
+            assert!(seen.insert(tag as u8), "each origin is its own byte");
+            assert_eq!(tag.has_extra(), tag as u8 & SLOT_EXTRA != 0);
             assert_eq!(tag.origin() as u8, tag.origin_by_variant() as u8);
             if tag.in_pool() {
                 let origin = tag.origin();
@@ -5141,6 +4718,7 @@ mod tests {
                 );
             }
         }
+        assert_eq!(seen.len(), 22, "there are twenty-two origins");
     }
 
     #[test]
@@ -5209,8 +4787,9 @@ mod tests {
     #[test]
     fn query_origin_packs_largest_supported_generation() {
         let input = QueryEdge::input(key(231, 10_842_122, PackedQueryEdge::GENERATION_MASK));
-        let origin = OriginAndExtra::<TestDb>::derived([input].into_iter(), Default::default());
-        let QueryOriginRef::Derived(edges) = origin.origin(reading()) else {
+        let pools = crate::reading::Pools::<TestDb>::default();
+        let origin = made(&pools, [input].into_iter(), false);
+        let QueryOriginRef::Derived(edges) = origin.origin(pools.reading()) else {
             panic!("expected derived origin");
         };
 
@@ -5222,9 +4801,9 @@ mod tests {
     fn query_origin_spills_all_edges_if_generation_does_not_fit() {
         let packed = QueryEdge::input(key(231, 10_842_122, 41));
         let wide = QueryEdge::input(key(232, 10_842_123, PackedQueryEdge::GENERATION_MASK + 1));
-        let origin =
-            OriginAndExtra::<TestDb>::derived([packed, wide].into_iter(), Default::default());
-        let QueryOriginRef::Derived(edges) = origin.origin(reading()) else {
+        let pools = crate::reading::Pools::<TestDb>::default();
+        let origin = made(&pools, [packed, wide].into_iter(), false);
+        let QueryOriginRef::Derived(edges) = origin.origin(pools.reading()) else {
             panic!("expected derived origin");
         };
 
@@ -5236,8 +4815,9 @@ mod tests {
     #[test]
     fn query_origin_spills_if_ingredient_does_not_fit() {
         let wide = QueryEdge::input(key(PackedQueryEdge::INGREDIENT_MASK + 1, 10_842_122, 41));
-        let origin = OriginAndExtra::<TestDb>::derived([wide].into_iter(), Default::default());
-        let QueryOriginRef::Derived(edges) = origin.origin(reading()) else {
+        let pools = crate::reading::Pools::<TestDb>::default();
+        let origin = made(&pools, [wide].into_iter(), false);
+        let QueryOriginRef::Derived(edges) = origin.origin(pools.reading()) else {
             panic!("expected derived origin");
         };
 
@@ -5252,14 +4832,12 @@ mod tests {
         let wide = QueryEdge::input(key(PackedQueryEdge::INGREDIENT_MASK + 1, 10_842_123, 42));
 
         for edge in [packed, wide] {
-            let mut origin = OriginAndExtra::<TestDb>::derived_untracked(
-                [edge].into_iter(),
-                QueryRevisionsExtra::default(),
-            );
+            let pools = crate::reading::Pools::<TestDb>::default();
+            let mut origin = made(&pools, [edge].into_iter(), true);
 
-            origin.clear_edges(&crate::reading::Pools::<TestDb>::default());
+            origin.clear_edges(&pools);
 
-            let QueryOriginRef::DerivedUntracked(edges) = origin.origin(reading()) else {
+            let QueryOriginRef::DerivedUntracked(edges) = origin.origin(pools.reading()) else {
                 panic!("expected untracked derived origin");
             };
             assert!(edges.is_packed());
@@ -5267,91 +4845,88 @@ mod tests {
         }
     }
 
+    /// The edges and the extra data of a derived origin are both slots of the pools, and the origin counts the cells of the one and the
+    /// value of the other.
     #[cfg(not(shuttle))]
     #[test]
-    fn stored_derived_origin_inlines_extra_before_packed_edges() {
+    fn a_derived_origin_with_extra_has_its_edges_and_its_extra_in_the_pools() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let other_input = QueryEdge::input(key(232, 10_842_123, 42));
-        let mut origin =
-            OriginAndExtra::<TestDb>::derived([input, other_input].into_iter(), Default::default());
-
-        origin.with_heap_extra(converged_extra(), reading());
+        let pools = crate::reading::Pools::<TestDb>::default();
+        let mut origin = made(&pools, [input, other_input].into_iter(), false);
+        pools.publishing_once(|publishing| origin.put_extra(converged_extra(), publishing));
 
         assert_eq!(
-            origin.allocation_size(reading()),
-            SliceWithHeader::<QueryRevisionsExtraInner<TestDb>, PackedQueryEdge>::layout(2)
-                .0
-                .size()
+            origin.allocation_size(pools.reading()),
+            2 * size_of::<super::edge_cells::PackedCell>()
+                + size_of::<QueryRevisionsExtraInner<TestDb>>()
         );
-        assert!(origin.extra(reading()).unwrap().cycle_converged);
+        assert!(origin.extra(pools.reading()).unwrap().cycle_converged);
         assert_eq!(
-            origin.origin(reading()).edges().iter().collect::<Vec<_>>(),
+            origin
+                .origin(pools.reading())
+                .edges()
+                .iter()
+                .collect::<Vec<_>>(),
             vec![input, other_input]
         );
+        origin.give_back(&pools);
     }
 
     #[cfg(not(shuttle))]
     #[test]
-    fn stored_derived_origin_builds_directly_with_extra() {
-        let input = QueryEdge::input(key(231, 10_842_122, 41));
-        let mut extra = QueryRevisionsExtraInner::empty();
-        extra.cycle_converged = true;
-
-        let origin = OriginAndExtra::<TestDb>::derived(
-            [input].into_iter(),
-            QueryRevisionsExtra(Some(extra)),
-        );
-
-        assert!(origin.extra(reading()).unwrap().cycle_converged);
-        assert_eq!(
-            origin.origin(reading()).edges().iter().collect::<Vec<_>>(),
-            vec![input]
-        );
-        assert_eq!(
-            origin.allocation_size(reading()),
-            SliceWithHeader::<QueryRevisionsExtraInner<TestDb>, PackedQueryEdge>::layout(1)
-                .0
-                .size()
-        );
-    }
-
-    #[cfg(not(shuttle))]
-    #[test]
-    fn stored_wide_origin_builds_directly_with_extra() {
+    fn a_wide_origin_with_extra_has_its_edges_and_its_extra_in_the_pools() {
         let input = QueryEdge::input(key(PackedQueryEdge::INGREDIENT_MASK + 1, 10_842_122, 41));
-        let origin = OriginAndExtra::<TestDb>::derived(
-            [input].into_iter(),
-            QueryRevisionsExtra(Some(QueryRevisionsExtraInner::empty())),
-        );
+        let pools = crate::reading::Pools::<TestDb>::default();
+        let mut origin = made(&pools, [input].into_iter(), false);
+        pools.publishing_once(|publishing| origin.put_extra(converged_extra(), publishing));
 
         assert_eq!(
-            origin.origin(reading()).edges().iter().collect::<Vec<_>>(),
+            origin
+                .origin(pools.reading())
+                .edges()
+                .iter()
+                .collect::<Vec<_>>(),
             vec![input]
         );
         assert_eq!(
-            origin.allocation_size(reading()),
-            SliceWithHeader::<QueryRevisionsExtraInner<TestDb>, QueryEdge>::layout(1)
-                .0
-                .size()
+            origin.allocation_size(pools.reading()),
+            size_of::<super::edge_cells::WideCell>()
+                + size_of::<QueryRevisionsExtraInner<TestDb>>()
         );
+        origin.give_back(&pools);
     }
 
+    /// An assigned origin with extra data is a slot of the pool of assigned extras, which holds its key beside the extra data: the origin
+    /// has room for the word of it and not for the key.
     #[cfg(not(shuttle))]
     #[test]
     fn assigned_origin_with_extra_keeps_the_key() {
         let key = key(231, 10_842_122, 41);
+        let pools = crate::reading::Pools::<TestDb>::default();
+        let before = lost();
         let mut origin = OriginAndExtra::<TestDb>::assigned(key);
-        origin.with_heap_extra(converged_extra(), reading());
+        pools.publishing_once(|publishing| origin.put_extra(converged_extra(), publishing));
 
+        assert!(origin.tag.slot_extra());
         assert_eq!(
-            origin.allocation_size(reading()),
-            size_of::<AssignedOriginAndExtra<TestDb>>()
+            origin.allocation_size(pools.reading()),
+            size_of::<crate::reading::AssignedExtra<TestDb>>()
         );
-        assert!(origin.extra(reading()).unwrap().cycle_converged);
-        let QueryOriginRef::Assigned(stored_key) = origin.origin(reading()) else {
+        assert!(origin.extra(pools.reading()).unwrap().cycle_converged);
+        let QueryOriginRef::Assigned(stored_key) = origin.origin(pools.reading()) else {
             panic!("expected assigned origin");
         };
         assert_eq!(stored_key, key);
+
+        // Given back, the slot is dealt again to the next one, and none is lost.
+        origin.give_back(&pools);
+        drop(origin);
+        assert_eq!(lost() - before, 0);
+        let mut again = OriginAndExtra::<TestDb>::assigned(key);
+        pools.publishing_once(|publishing| again.put_extra(converged_extra(), publishing));
+        assert!(again.extra(pools.reading()).unwrap().cycle_converged);
+        again.give_back(&pools);
     }
 
     #[cfg(feature = "persistence")]
@@ -5480,36 +5055,5 @@ mod tests {
         let id = Id::clamped(index).with_generation(generation);
 
         DatabaseKeyIndex::new(IngredientIndex::new(ingredient), id)
-    }
-
-    // A probe, not a test: the instructions to turn the edges of a finished query into its origin, by how they are fed in. Run
-    // under callgrind with `--toggle-collect='*timed_*'`, one variant to a run: `EDGE_VARIANT=drain EDGE_COUNT=16`.
-    #[inline(never)]
-    fn timed_drain(edges: &mut Vec<QueryEdge>) {
-        let origin = OriginAndExtra::<TestDb>::derived(edges.drain(..), Default::default());
-        std::hint::black_box(&origin);
-    }
-
-    #[inline(never)]
-    fn timed_slice(edges: &mut Vec<QueryEdge>) {
-        let origin = OriginAndExtra::<TestDb>::derived(edges.iter().copied(), Default::default());
-        std::hint::black_box(&origin);
-        edges.clear();
-    }
-
-    #[test]
-    #[ignore = "a probe for callgrind, see the comment on timed_drain"]
-    fn probe_edge_packing() {
-        let variant = std::env::var("EDGE_VARIANT").unwrap_or_default();
-        let count: u32 = std::env::var("EDGE_COUNT").map_or(16, |n| n.parse().unwrap());
-        let mut edges = Vec::new();
-        for _ in 0..1000 {
-            edges.extend((0..count).map(|i| QueryEdge::input(key(231, 10_842_122 + i, 41))));
-            match variant.as_str() {
-                "drain" => timed_drain(&mut edges),
-                "slice" => timed_slice(&mut edges),
-                other => panic!("no variant {other}"),
-            }
-        }
     }
 }

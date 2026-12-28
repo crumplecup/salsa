@@ -71,11 +71,51 @@ pub(crate) type ExtraPool<Db> = Pool<Once<Extra<Db>>, Extras, EXTRAS, 1, EXTRA_C
 pub(crate) type ExtraLane<Db> = Lane<Once<Extra<Db>>, Extras, EXTRAS, 1, EXTRA_CHUNK>;
 pub(crate) type ExtraWord<Db> = crate::wishing_tree::Word<Once<Extra<Db>>, Extras, EXTRAS, 1>;
 
+/// The brand of the pool of the extras of assigned origins.
+pub(crate) struct AssignedExtras;
+
+/// What an assigned origin with extra data holds, in a slot of its own: the origin has room for a word and not for a key besides it.
+pub(crate) struct AssignedExtra<Db: crate::storage_layout::HasJars> {
+    pub(crate) key: crate::DatabaseKeyIndex,
+    pub(crate) extra: Extra<Db>,
+}
+
+pub(crate) type AssignedPool<Db> =
+    Pool<Once<AssignedExtra<Db>>, AssignedExtras, EXTRAS, 1, EXTRA_CHUNK>;
+pub(crate) type AssignedLane<Db> =
+    Lane<Once<AssignedExtra<Db>>, AssignedExtras, EXTRAS, 1, EXTRA_CHUNK>;
+pub(crate) type AssignedWord<Db> =
+    crate::wishing_tree::Word<Once<AssignedExtra<Db>>, AssignedExtras, EXTRAS, 1>;
+
+/// The slots a thread has been dealt from the pools that hold the extra data of revisions.
+pub(crate) struct ExtraLanes<Db: crate::storage_layout::HasJars> {
+    pub(crate) extras: ExtraLane<Db>,
+    pub(crate) assigned: AssignedLane<Db>,
+}
+
+impl<Db: crate::storage_layout::HasJars> Default for ExtraLanes<Db> {
+    fn default() -> Self {
+        Self {
+            extras: ExtraLane::default(),
+            assigned: AssignedLane::default(),
+        }
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> ExtraLanes<Db> {
+    /// Gives every slot back, for a thread that is done.
+    pub(crate) fn release(&mut self, pools: &Pools<Db>) {
+        self.extras.release(&pools.extras);
+        self.assigned.release(&pools.assigned);
+    }
+}
+
 /// The pools of a storage: the lists of edges that its memos hold, which a memo names by a word and a reader finds here, and what is of
 /// its database.
 pub struct Pools<Db: crate::storage_layout::HasJars> {
     lists: Lists,
     pub(crate) extras: ExtraPool<Db>,
+    pub(crate) assigned: AssignedPool<Db>,
 }
 
 /// What is in the extras is state the database's queries read and write only through its own atomics and the exclusive borrows that publish
@@ -87,6 +127,7 @@ impl<Db: crate::storage_layout::HasJars> Default for Pools<Db> {
         Self {
             lists: Lists::default(),
             extras: ExtraPool::default(),
+            assigned: AssignedPool::default(),
         }
     }
 }
@@ -117,12 +158,12 @@ impl<Db: crate::storage_layout::HasJars> Pools<Db> {
     /// Publishes with the slots of a lane that is made for it and given back after: for a publisher that is not a thread running queries
     /// (a restore, a poisoned memo, a kept result that is adopted), which has no slots of its own.
     pub(crate) fn publishing_once<R>(&self, f: impl FnOnce(Publishing<'_, Db>) -> R) -> R {
-        let lane = std::cell::RefCell::new(ExtraLane::default());
+        let lanes = std::cell::RefCell::new(ExtraLanes::default());
         let out = f(Publishing {
             pools: self,
-            lane: &lane,
+            lanes: &lanes,
         });
-        lane.into_inner().release(&self.extras);
+        lanes.into_inner().release(self);
         out
     }
 
@@ -131,6 +172,7 @@ impl<Db: crate::storage_layout::HasJars> Pools<Db> {
     pub(crate) fn sweep(&mut self) {
         self.lists.sweep();
         self.extras.sweep();
+        self.assigned.sweep();
     }
 }
 
@@ -139,7 +181,7 @@ impl<Db: crate::storage_layout::HasJars> Pools<Db> {
 /// runs queries of, so the slot that is dealt is of the pool that a reader of the published revisions reads.
 pub(crate) struct Publishing<'a, Db: crate::storage_layout::HasJars> {
     pub(crate) pools: &'a Pools<Db>,
-    pub(crate) lane: &'a std::cell::RefCell<ExtraLane<Db>>,
+    pub(crate) lanes: &'a std::cell::RefCell<ExtraLanes<Db>>,
 }
 
 /// The slots a thread has been dealt from each pool.

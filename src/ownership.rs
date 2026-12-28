@@ -364,7 +364,10 @@ pub fn is_owner_root<Db: Database>(db: &Db, root: Id) -> bool {
 
 /// Read structural accounting without invoking queries or changing memo values.
 pub fn owner_index_stats(db: &mut impl Database) -> OwnerIndexStats {
-    db.zalsa_mut_for_inspection().store.owner_index.stats()
+    let zalsa = db.zalsa_mut_for_inspection();
+    // The extra data of memos that were displaced is dropped here, with the ownership it holds: the borrow is exclusive.
+    zalsa.store.pools.sweep();
+    zalsa.store.owner_index.stats()
 }
 
 pub(crate) type Resolvers<Db> = FxHashMap<IngredientIndex, Resolver<Db>>;
@@ -496,6 +499,8 @@ fn retire_owned_values_impl(
         deferred_released: zalsa.drain_deferred_memos(),
         ..OwnerRetirementReport::default()
     };
+    // The extra data of memos that were displaced is dropped here, with the ownership it holds: the borrow is exclusive.
+    zalsa.store.pools.sweep();
     let keys = {
         let mut state = zalsa
             .store
