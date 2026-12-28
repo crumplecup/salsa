@@ -14,3 +14,7 @@ chunk of 4096 slots (pooled9); creation input_create_many 0 whole process: readi
 chunk of 4096 slots (pooled9); creation input_create_many 0 whole process: reading2 534409, chunk256 615586, chunk1024 564776, chunk4096 545590	verify_edges 5	1757119
 chunk of 4096 slots (pooled9); creation input_create_many 0 whole process: reading2 534409, chunk256 615586, chunk1024 564776, chunk4096 545590	wide_queries executed 8	3208165
 chunk of 4096 slots (pooled9); creation input_create_many 0 whole process: reading2 534409, chunk256 615586, chunk1024 564776, chunk4096 545590	wide_queries nested 8	3045361
+slots given back where an origin is replaced, discarded or put in a layer (pooled12)	verify_edges 1	1111899
+slots given back where an origin is replaced, discarded or put in a layer (pooled12)	verify_edges 5	1757059
+slots given back where an origin is replaced, discarded or put in a layer (pooled12)	wide_queries executed 8	3207980
+slots given back where an origin is replaced, discarded or put in a layer (pooled12)	wide_queries nested 8	3045223

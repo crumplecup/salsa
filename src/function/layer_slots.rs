@@ -70,7 +70,7 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
                     let Some(access) = memos.mutation(key) else {
                         continue;
                     };
-                    let displaced = access.replace(
+                    let mut displaced = access.replace(
                         &self.column,
                         memo,
                         |new, old, owner_index, key, reading| {
@@ -86,12 +86,14 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
                             }
                         },
                     );
+                    detach(&mut displaced, memos);
                     self.entries.push((id, displaced));
                 }
                 None => {
-                    let displaced = memos
+                    let mut displaced = memos
                         .mutation(key)
                         .and_then(|access| access.take(&self.column));
+                    detach(&mut displaced, memos);
                     self.entries.push((id, displaced));
                 }
             }
@@ -110,5 +112,15 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
                 inbox.push((*id, read, memo));
             }
         }
+    }
+}
+
+/// A memo that goes into a layer holds no slot of the pools: the layer can outlive the storage, and is put back into slots later.
+fn detach<C: Configuration>(
+    memo: &mut Option<Box<Memo<C>>>,
+    memos: &ExclusiveMemos<'_, C::DbView>,
+) {
+    if let Some(memo) = memo {
+        memo.header.revisions.detach(memos.reading().pools());
     }
 }

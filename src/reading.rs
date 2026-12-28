@@ -76,3 +76,10 @@ impl<Db: crate::Database> crate::zalsa::Zalsa<Db> {
         self.store.pools.reading()
     }
 }
+
+/// How many slots of the pools were lost (counted in builds with debug assertions only, which is where the tests that say a workload loses
+/// none run; a release build does not pay for the count when a storage is dropped): held by an origin that was dropped without giving it back. A slot that is lost is not dealt again
+/// for as long as its pool lives, and the lists that find no slot are kept in allocations, so a loss is a cost and not a fault.
+#[cfg(debug_assertions)]
+pub(crate) static LOST_SLOTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);

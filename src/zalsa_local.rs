@@ -837,8 +837,14 @@ impl<Db: Database> QueryRevisions<Db> {
         self.origin(reading)
     }
 
+    /// Makes the edges of the revisions their own if they are in the pools, for revisions that are kept where the pools are not.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn detach(&mut self, pools: &crate::reading::Pools) {
+        self.origin_and_extra.detach(pools);
+    }
+
     /// Gives the slot of the list of edges back to the pools, for revisions that are retired.
-    pub(crate) fn give_back(&self, pools: &mut crate::reading::Pools) {
+    pub(crate) fn give_back(&mut self, pools: &crate::reading::Pools) {
         self.origin_and_extra.give_back(pools);
     }
 
@@ -1366,7 +1372,7 @@ impl<Db: Database> QueryRevisions<Db> {
             return;
         }
 
-        self.origin_and_extra.clear_edges();
+        self.origin_and_extra.clear_edges(reading.pools());
     }
 
     #[cfg(feature = "persistence")]
@@ -1387,20 +1393,29 @@ impl<Db: Database> QueryRevisions<Db> {
     fn set_reads_preserving_extra(
         &mut self,
         keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
+        reading: crate::reading::Reading<'_>,
     ) {
         let extra = self
             .origin_and_extra
             .extra_mut()
             .map(|extra| std::mem::replace(extra, QueryRevisionsExtraInner::empty()));
-        self.origin_and_extra =
-            OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(extra));
+        self.origin_and_extra.replace(
+            OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(extra)),
+            reading.pools(),
+        );
     }
 
     /// Say the memo read `keys` and nothing else: what a kept result is installed reading (see `crate::variants`).
     #[cfg(feature = "persistence")]
-    fn set_reads(&mut self, keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>) {
-        self.origin_and_extra =
-            OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(None));
+    fn set_reads(
+        &mut self,
+        keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
+        reading: crate::reading::Reading<'_>,
+    ) {
+        self.origin_and_extra.replace(
+            OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(None)),
+            reading.pools(),
+        );
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -1611,8 +1626,12 @@ impl<Db: Database> Building<Db> {
 
     #[cfg(feature = "persistence")]
     #[inline(always)]
-    pub(crate) fn set_reads(&mut self, keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>) {
-        self.0.set_reads(keys);
+    pub(crate) fn set_reads(
+        &mut self,
+        keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
+        reading: crate::reading::Reading<'_>,
+    ) {
+        self.0.set_reads(keys, reading);
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -1620,8 +1639,9 @@ impl<Db: Database> Building<Db> {
     pub(crate) fn set_reads_preserving_extra(
         &mut self,
         keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
+        reading: crate::reading::Reading<'_>,
     ) {
-        self.0.set_reads_preserving_extra(keys);
+        self.0.set_reads_preserving_extra(keys, reading);
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -2002,6 +2022,23 @@ impl<Db: Database> OriginAndExtra<Db> {
         Self::pooled(kind, QueryEdgeLayout::Wide, wide.into_word().bits())
     }
 
+    /// A derived origin of no edges and no extra data, which is an allocation of no size: what a list of none is made as by
+    /// [`Self::new_derived_without_extra`], without the iterator.
+    fn without_edges(kind: DerivedOriginKind) -> Self {
+        Self {
+            tag: OriginAndExtraTag::without_extra(QueryOriginTag::derived(
+                kind,
+                QueryEdgeLayout::Packed,
+            )),
+            // The address that an allocation of no size has (`SliceWithHeader::allocate`): the header is `()`, whose alignment is less.
+            payload: OriginAndExtraPayload {
+                allocation: NonNull::<edge_cells::PackedCell>::dangling().cast(),
+            },
+            metadata: 0,
+            _db: PhantomData,
+        }
+    }
+
     /// An origin of a list in the pools, which `word` names.
     fn pooled(kind: DerivedOriginKind, layout: QueryEdgeLayout, word: u32) -> Self {
         Self {
@@ -2228,6 +2265,37 @@ impl<Db: Database> OriginAndExtra<Db> {
         }
     }
 
+    #[cfg(feature = "persistence")]
+    /// Makes the list of this origin its own, if it is in the pools: the edges are copied to an allocation and the slot is given back, so
+    /// that the origin can be kept where the pools are not (a memo layer outlives the storage it was made from).
+    fn detach(&mut self, pools: &crate::reading::Pools) {
+        let Decoded::Pooled { edges, untracked } = self.decode() else {
+            return;
+        };
+        let list: Vec<QueryEdge> = match edges {
+            PooledEdges::Packed(word) => pools
+                .packed
+                .list_at(word)
+                .iter()
+                .map(|cell| PackedQueryEdge::edge(cell.load()))
+                .collect(),
+            PooledEdges::Wide(word) => pools.wide.list_at(word).iter().map(Cell::load).collect(),
+        };
+        let kind = if untracked {
+            DerivedOriginKind::DerivedUntracked
+        } else {
+            DerivedOriginKind::Derived
+        };
+        let held = Self::new_derived_with_kind(list.into_iter(), kind, QueryRevisionsExtra(None));
+        self.replace(held, pools);
+    }
+
+    /// Puts `replacement` in the place of this origin, giving back the slot of the list this one held.
+    fn replace(&mut self, replacement: Self, pools: &crate::reading::Pools) {
+        self.give_back(pools);
+        *self = replacement;
+    }
+
     /// Runs `f` on the extra header, which is made first if there is none.
     ///
     /// The header is given to `f` before it is installed, when it has to be made, so no look at the origin afterwards has to
@@ -2251,12 +2319,12 @@ impl<Db: Database> OriginAndExtra<Db> {
                 Self::derived_untracked(edges.iter(), QueryRevisionsExtra(Some(extra)))
             }
         };
-        *self = replacement;
+        self.replace(replacement, reading.pools());
         result
     }
 
     #[cfg(not(feature = "persistence"))]
-    fn clear_edges(&mut self) {
+    fn clear_edges(&mut self, pools: &crate::reading::Pools) {
         // Avoid rebuilding the allocation when there are no edges to remove.
         if self.metadata == 0 {
             return;
@@ -2272,22 +2340,34 @@ impl<Db: Database> OriginAndExtra<Db> {
         let extra = self
             .extra_mut()
             .map(|extra| std::mem::replace(extra, QueryRevisionsExtraInner::empty()));
-        *self = Self::new_derived_with_kind([].into_iter(), kind, QueryRevisionsExtra(extra));
+        self.replace(
+            Self::new_derived_with_kind([].into_iter(), kind, QueryRevisionsExtra(extra)),
+            pools,
+        );
     }
 
     const fn is_derived_untracked(&self) -> bool {
         matches!(self.tag.origin().kind(), QueryOriginKind::DerivedUntracked)
     }
 
-    /// Gives the slot of the list this origin holds in the pools back, if it holds one. The pools are borrowed exclusively, so no reader
-    /// of the list is left.
-    fn give_back(&self, pools: &mut crate::reading::Pools) {
-        if let Decoded::Pooled { edges, .. } = self.decode() {
-            match edges {
-                PooledEdges::Packed(word) => pools.packed.recycle_word(word),
-                PooledEdges::Wide(word) => pools.wide.recycle_word(word),
-            }
+    /// Gives the slot of the list this origin holds in the pools back, if it holds one, and leaves an origin of no edges in its place:
+    /// what names the list is taken out of the origin, so that the slot is given once, and nothing that reads this origin afterwards
+    /// finds a list that is not there. The origin is borrowed exclusively, so no reader of the list is left.
+    fn give_back(&mut self, pools: &crate::reading::Pools) {
+        let Decoded::Pooled { edges, untracked } = self.decode() else {
+            return;
+        };
+        match edges {
+            PooledEdges::Packed(word) => pools.packed.recycle_word(word),
+            PooledEdges::Wide(word) => pools.wide.recycle_word(word),
         }
+        let kind = if untracked {
+            DerivedOriginKind::DerivedUntracked
+        } else {
+            DerivedOriginKind::Derived
+        };
+        // What the origin held is given back, so there is nothing for its drop to count as lost.
+        std::mem::forget(std::mem::replace(self, Self::without_edges(kind)));
     }
 
     /// The origin, or the list that holds its edges if it has them in the pools, which only a reader that has them can follow.
@@ -2354,8 +2434,18 @@ impl<Db: Database> OriginAndExtra<Db> {
     fn allocation_size(&self) -> usize {
         let tag = self.tag.origin();
         if self.tag.in_pool() {
-            // The slot belongs to the pool, which is counted where it lives.
-            return 0;
+            // The cells of the list are what the allocation of the list was: they are the memo's to count. The cells a slot has beyond them
+            // and the tables of the pools are not any one memo's.
+            return match tag.layout() {
+                QueryEdgeLayout::Packed => {
+                    std::mem::size_of::<edge_cells::PackedCell>()
+                        * PackedWord::from_bits(self.metadata).len()
+                }
+                QueryEdgeLayout::Wide => {
+                    std::mem::size_of::<edge_cells::WideCell>()
+                        * WideWord::from_bits(self.metadata).len()
+                }
+            };
         }
         let memory = match (self.tag.layout(), tag.kind(), tag.layout()) {
             (OriginAndExtraLayout::WithoutExtra, QueryOriginKind::Assigned, _) => 0,
@@ -2392,8 +2482,11 @@ impl<Db: Database> OriginAndExtra<Db> {
 
 impl<Db: Database> Drop for OriginAndExtra<Db> {
     fn drop(&mut self) {
-        // A list in the pools is the pools': its slot is given back where the memo that held it is retired.
+        // A list in the pools is the pools': its slot is given back where the origin is retired or replaced ([`Self::give_back`]), and an
+        // origin that is dropped holding one has lost it: the slot is not dealt again for as long as the pools live.
         if self.tag.in_pool() {
+            #[cfg(debug_assertions)]
+            crate::reading::LOST_SLOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return;
         }
         let tag = self.tag.origin();
@@ -4089,6 +4182,109 @@ mod tests {
         (in_pool, read.iter().collect(), outputs)
     }
 
+    /// A pooled origin of `edges`, in pools that the caller keeps.
+    fn pooled_in(
+        pools: &crate::reading::Pools,
+        lanes: &mut crate::reading::Lanes,
+        edges: &[QueryEdge],
+    ) -> OriginAndExtra<TestDb> {
+        let origin = OriginAndExtra::<TestDb>::derived_in(
+            edges.iter().copied(),
+            false,
+            Default::default(),
+            pools,
+            lanes,
+        );
+        assert!(origin.tag.in_pool());
+        origin
+    }
+
+    /// The slots lost since the test began. Each test is a process of its own under nextest, so nothing else counts.
+    fn lost() -> usize {
+        crate::lost_slots()
+    }
+
+    #[test]
+    fn a_pooled_origin_that_is_dropped_is_a_lost_slot() {
+        let pools = crate::reading::Pools::default();
+        let mut lanes = crate::reading::Lanes::default();
+        let input = QueryEdge::input(key(231, 10_842_122, 41));
+        let before = lost();
+        drop(pooled_in(&pools, &mut lanes, &[input]));
+        assert_eq!(lost() - before, 1);
+    }
+
+    #[test]
+    fn a_pooled_origin_that_is_given_back_is_not_lost_and_is_given_once() {
+        let pools = crate::reading::Pools::default();
+        let mut lanes = crate::reading::Lanes::default();
+        let input = QueryEdge::input(key(231, 10_842_122, 41));
+        let before = lost();
+        let mut origin = pooled_in(&pools, &mut lanes, &[input, input]);
+        origin.give_back(&pools);
+        origin.give_back(&pools);
+        assert!(!origin.tag.in_pool());
+        let QueryOriginRef::Derived(edges) = origin.origin(pools.reading()) else {
+            panic!("expected derived origin");
+        };
+        assert_eq!(edges.len(), 0);
+        drop(origin);
+        assert_eq!(lost() - before, 0);
+    }
+
+    #[test]
+    fn a_slot_that_was_given_back_is_dealt_again() {
+        let pools = crate::reading::Pools::default();
+        let mut lanes = crate::reading::Lanes::default();
+        let input = QueryEdge::input(key(231, 10_842_122, 41));
+        let mut first = pooled_in(&pools, &mut lanes, &[input]);
+        let slot = first.metadata;
+        first.give_back(&pools);
+        // The slot went to the stack of the pool, and a lane that is out of slots takes what is there.
+        lanes.release(&pools);
+        let second = pooled_in(&pools, &mut lanes, &[input]);
+        assert_eq!(second.metadata & 0x0FFF_FFFF, slot & 0x0FFF_FFFF);
+        std::mem::forget(second);
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn a_detached_origin_keeps_its_edges_without_a_slot_of_the_pools() {
+        let pools = crate::reading::Pools::default();
+        let mut lanes = crate::reading::Lanes::default();
+        let input = QueryEdge::input(key(231, 10_842_122, 41));
+        let output = QueryEdge::output(key(232, 10_842_123, 42));
+        let before = lost();
+        let mut origin = pooled_in(&pools, &mut lanes, &[input, output]);
+        origin.detach(&pools);
+        assert!(!origin.tag.in_pool());
+        // What the origin reads is read without the pools: the origin is put where the pools are not.
+        let alone = crate::reading::Pools::default();
+        let QueryOriginRef::Derived(edges) = origin.origin(alone.reading()) else {
+            panic!("expected derived origin");
+        };
+        assert_eq!(edges.iter().collect::<Vec<_>>(), vec![input, output]);
+        drop(origin);
+        assert_eq!(lost() - before, 0);
+    }
+
+    #[test]
+    fn an_extra_header_put_on_a_pooled_origin_gives_its_slot_back() {
+        let pools = crate::reading::Pools::default();
+        let mut lanes = crate::reading::Lanes::default();
+        let input = QueryEdge::input(key(231, 10_842_122, 41));
+        let before = lost();
+        let mut origin = pooled_in(&pools, &mut lanes, &[input, input]);
+        origin.with_extra(pools.reading(), |extra| extra.cycle_converged = true);
+        assert!(!origin.tag.in_pool());
+        let QueryOriginRef::Derived(edges) = origin.origin(pools.reading()) else {
+            panic!("expected derived origin");
+        };
+        assert_eq!(edges.iter().collect::<Vec<_>>(), vec![input, input]);
+        drop(origin);
+        assert_eq!(lost() - before, 0);
+    }
+
     #[test]
     fn a_pooled_origin_reads_back_the_edges_it_was_made_of() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
@@ -4179,7 +4375,7 @@ mod tests {
                 QueryRevisionsExtra(Some(extra)),
             );
 
-            origin.clear_edges();
+            origin.clear_edges(reading().pools());
 
             assert!(origin.extra().unwrap().cycle_converged);
             let QueryOriginRef::DerivedUntracked(edges) = origin.origin(reading()) else {

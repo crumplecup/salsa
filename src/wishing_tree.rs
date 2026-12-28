@@ -48,6 +48,7 @@ pub trait Cell: Sync + Sized {
     fn store(&self, item: Self::Item);
 
     /// Back to what [`vacant`](Self::vacant) is, for a cell that nothing else can reach.
+    #[cfg(test)]
     fn clear(&mut self) {
         *self = Self::vacant();
     }
@@ -252,21 +253,18 @@ mod core {
             }
         }
 
-        /// Gives the slot at `index` back, emptied, for a word that was made of a list this pool holds and that nothing reads: the pool is
-        /// borrowed exclusively, and what a reader holds is borrowed from it. This is the one place a tag is made from a number, and it
-        /// is made at once for the stack, which is where a tag from a pop would be.
-        pub fn take_back(&mut self, index: u32) {
+        /// Gives the slot at `index` back to the stack, for a word whose list is no longer named by whoever held the word: the holder took
+        /// the word out of what it owned (so that nothing names the list), and the cells of a slot of [`Overwrite`] are overwritten by
+        /// the next list, so there is nothing to empty. This is the one place a tag is made from a number, and it is made at once for the
+        /// stack, which is where a tag from a pop would be. A slot whose chunk was never made is not a slot of this pool: nothing is given.
+        pub fn take_back(&self, index: u32)
+        where
+            C: super::Overwrite,
+        {
             let Some(at) = Index::<SLOTS>::new(index & (SLOTS as u32 - 1)) else {
                 return;
             };
-            if let Some(chunk) = self
-                .chunks
-                .get_mut(at.get() / CHUNK)
-                .and_then(std::sync::OnceLock::get_mut)
-            {
-                for cell in &mut chunk.cells[at.get() & (CHUNK - 1)] {
-                    cell.clear();
-                }
+            if self.chunk(at).is_some() {
                 self.push(Tag {
                     index: at,
                     _of: PhantomData,
@@ -440,8 +438,12 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
         self.cells_at(index).get(..word.len()).unwrap_or_default()
     }
 
-    /// Gives the slot of a list back to be dealt again. The pool is borrowed exclusively, so nothing reads the list.
-    pub fn recycle_word(&mut self, word: Word<C, B, SLOTS, LEN>) {
+    /// Gives the slot of a list back to be dealt again, for a word that its holder took out of what it owned: nothing names the list
+    /// after, and the holder gives the word once.
+    pub fn recycle_word(&self, word: Word<C, B, SLOTS, LEN>)
+    where
+        C: Overwrite,
+    {
         let index = word.0 & ((1 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT) - 1);
         self.take_back(index);
     }
@@ -818,7 +820,7 @@ mod tests {
 
     #[test]
     fn a_list_as_a_word_is_read_and_given_back() {
-        let mut pool = Small::new();
+        let pool = Small::new();
         let mut lane = Lane::new();
         let word = lane
             .grant(&pool)

@@ -607,7 +607,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
 impl<C: Configuration> super::delete::Retire for Memo<C> {
     type Pools = crate::reading::Pools;
 
-    fn retire(self: Box<Self>, pools: &mut crate::reading::Pools) {
+    fn retire(mut self: Box<Self>, pools: &mut crate::reading::Pools) {
         self.header.revisions.give_back(pools);
     }
 }

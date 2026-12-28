@@ -1069,8 +1069,11 @@ where
         guard: &mut crate::table::column::SlotGuardMut<'_>,
         reading: crate::reading::Reading<'_>,
     ) -> Option<crate::table::column::StaleOutputs> {
-        let memo = self.column.take(guard)?;
-        Some(memo.header.stale_outputs(reading))
+        let mut memo = self.column.take(guard)?;
+        let outputs = memo.header.stale_outputs(reading);
+        // The memo is dropped here: the list of its edges is given back first.
+        memo.header.revisions.give_back(reading.pools());
+        Some(outputs)
     }
 
     fn discard_memo(
@@ -1079,7 +1082,7 @@ where
         guard: &mut crate::table::column::SlotGuardMut<'_>,
         executor: Option<Id>,
     ) {
-        let Some(memo) = self.column.take(guard) else {
+        let Some(mut memo) = self.column.take(guard) else {
             return;
         };
         if let Some(id) = executor {
@@ -1087,6 +1090,8 @@ where
             zalsa.event(|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
             memo.header.remove_outputs(zalsa, executor);
         }
+        // The memo is dropped here: the list of its edges is given back first.
+        memo.header.revisions.give_back(zalsa.reading().pools());
     }
 
     #[cfg(feature = "salsa_unstable")]

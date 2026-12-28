@@ -286,6 +286,16 @@ pub mod frozen;
 mod generation;
 mod layout;
 mod reading;
+
+/// How many slots of the pools of edges were lost since the process began: for tests that say a workload loses none. It counts in builds
+/// with debug assertions, and is zero in the others.
+#[doc(hidden)]
+pub fn lost_slots() -> usize {
+    #[cfg(debug_assertions)]
+    return reading::LOST_SLOTS.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(debug_assertions))]
+    0
+}
 #[cfg(feature = "persistence")]
 mod restore;
 #[cfg(feature = "persistence")]

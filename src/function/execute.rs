@@ -88,7 +88,7 @@ fn adopt_read_into<Db: Database>(
                         .chain(snapshot.reads(zalsa).into_iter().map(|(key, _)| key))
                         .collect()
                 };
-                revisions.set_reads_preserving_extra(reads.into_iter());
+                revisions.set_reads_preserving_extra(reads.into_iter(), zalsa.reading());
                 revisions.set_contributors(
                     if scalar_keys_are_live {
                         contributors.map(std::sync::Arc::from)
@@ -114,12 +114,15 @@ fn adopt_read_into<Db: Database>(
                                 .is_tracked_struct()
                         })
                         .collect();
-                    revisions.set_reads_preserving_extra(reads.into_iter());
+                    revisions.set_reads_preserving_extra(reads.into_iter(), zalsa.reading());
                     revisions.set_contributors(Some(std::sync::Arc::from(edges)), zalsa.reading());
                 } else {
                     // Live output owners still belong in native validation:
                     // their creator must refresh before any output is read.
-                    revisions.set_reads_preserving_extra(edges.into_iter().map(|edge| edge.key()));
+                    revisions.set_reads_preserving_extra(
+                        edges.into_iter().map(|edge| edge.key()),
+                        zalsa.reading(),
+                    );
                     revisions.set_contributors(None, zalsa.reading());
                 }
             }
@@ -156,7 +159,7 @@ fn adopt_read_into<Db: Database>(
                     .is_tracked_struct()
             })
             .collect();
-        revisions.set_reads(reads.into_iter());
+        revisions.set_reads(reads.into_iter(), zalsa.reading());
     }
 }
 
