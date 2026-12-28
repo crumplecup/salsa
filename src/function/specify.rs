@@ -148,6 +148,7 @@ where
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: Default::default(),
                 flags: crate::sync::atomic::AtomicU8::new(u8::from(!is_provisional)),
+                _phase: std::marker::PhantomData,
             },
             stale_tracked_structs: Vec::new(),
         };

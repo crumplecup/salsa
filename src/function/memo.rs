@@ -597,11 +597,18 @@ impl<C: Configuration> Memo<C> {
     pub(super) fn new(
         value: Option<C::Output>,
         revision_now: Revision,
-        revisions: QueryRevisions<C::DbView>,
+        mut revisions: QueryRevisions<C::DbView, crate::zalsa_local::Building>,
     ) -> Self {
+        // The ids of the structs this query made are as many as they are, from here on.
+        #[cfg(feature = "persistence")]
+        revisions.shrink_tracked_struct_ids();
+        #[cfg(not(feature = "persistence"))]
+        if let Some(tracked_struct_ids) = revisions.tracked_struct_ids_mut() {
+            tracked_struct_ids.shrink_to_fit();
+        }
         Self {
             value,
-            header: MemoHeader::new(revision_now, revisions),
+            header: MemoHeader::new(revision_now, revisions.publish()),
             #[cfg(feature = "persistence")]
             spilled: None,
         }
@@ -1288,7 +1295,7 @@ pub(crate) mod persistence {
             pub struct DeserializeMemo<Db: Database> {
                 value: EncodedValue,
                 verified_at: usize,
-                revisions: QueryRevisions<Db>,
+                revisions: QueryRevisions<Db, crate::zalsa_local::Building>,
             }
 
             /// The value as the bytes it was saved as.
@@ -1559,7 +1566,11 @@ mod validity_tests {
         let revision = Revision::start().next();
         let header = MemoHeader::new(
             revision,
-            QueryRevisions::<crate::DatabaseImpl<crate::storage_layout::Empty>>::empty(),
+            QueryRevisions::<
+                crate::DatabaseImpl<crate::storage_layout::Empty>,
+                crate::zalsa_local::Building,
+            >::empty()
+            .publish(),
         );
         assert!(header.is_verified_at(revision));
         header.invalidate();

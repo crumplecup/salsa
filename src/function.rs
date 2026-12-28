@@ -735,12 +735,11 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
     fn insert_memo_at(
         self,
         key: DatabaseKeyIndex<crate::zalsa::Function>,
-        mut memo: memo::Memo<C>,
+        memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> &'db memo::Memo<C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
-        memo.header.revisions.shrink_tracked_struct_ids();
         let (new, replaced) = memo::publish_typed::<C, _>(
             zalsa,
             slot,
@@ -762,13 +761,10 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
     fn insert_memo(
         self,
         id: Id<crate::table::column::Many>,
-        mut memo: memo::Memo<C>,
+        memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> &'db memo::Memo<C> {
         let this = self.ingredient();
-        if let Some(tracked_struct_ids) = memo.header.revisions.tracked_struct_ids_mut() {
-            tracked_struct_ids.shrink_to_fit();
-        }
         let (memo, replaced) = self.insert_memo_into_table_for(id.erase(), Box::new(memo), slot);
         if let Some(old_value) = replaced {
             this.deleted_entries.push_owned(old_value.into_inner());

@@ -30,6 +30,23 @@ fn adopt_read<Db: Database>(
     searched: Searched<Db>,
     saved: &mut Option<std::sync::Arc<[u8]>>,
 ) {
+    // The memo was taken out of its kept entry by value, so nothing reads its revisions: they are made again, and published after.
+    let mut revisions =
+        std::mem::replace(&mut header.revisions, QueryRevisions::empty().publish()).reopen();
+    adopt_read_into(&mut revisions, read, zalsa, searched, saved);
+    header.revisions = revisions.publish();
+}
+
+#[cfg(feature = "persistence")]
+#[cold]
+#[inline(never)]
+fn adopt_read_into<Db: Database>(
+    revisions: &mut QueryRevisions<Db, crate::zalsa_local::Building>,
+    read: &crate::variants::Read<Db>,
+    zalsa: &Zalsa<Db>,
+    searched: Searched<Db>,
+    saved: &mut Option<std::sync::Arc<[u8]>>,
+) {
     #[cfg(feature = "accumulator")]
     let Searched {
         mut accumulated_inputs,
@@ -41,10 +58,10 @@ fn adopt_read<Db: Database>(
     if zalsa.has_accumulators() {
         #[cfg(feature = "accumulator")]
         {
-            let had_snapshot = header.revisions.contribution_snapshot().is_some();
+            let had_snapshot = revisions.contribution_snapshot().is_some();
             // A scalar match can refresh diagnostics through its original
             // contributors even when the historical snapshot no longer matches.
-            header.revisions.set_contribution_snapshot(None);
+            revisions.set_contribution_snapshot(None);
             if let Some(snapshot) = matched_snapshot {
                 // Ordinary scalar boundaries must remain boundaries: changes
                 // below an equal-valued child need not execute this parent.
@@ -56,7 +73,7 @@ fn adopt_read<Db: Database>(
                 let contributors = scalar_keys_are_live
                     .then(|| {
                         read.contributor_edges(zalsa)
-                            .or_else(|| header.revisions.contributors().map(Box::from))
+                            .or_else(|| revisions.contributors().map(Box::from))
                     })
                     .flatten();
                 let reads: Vec<_> = if scalar_keys_are_live {
@@ -68,15 +85,13 @@ fn adopt_read<Db: Database>(
                         .chain(snapshot.reads(zalsa).into_iter().map(|(key, _)| key))
                         .collect()
                 };
-                header
-                    .revisions
-                    .set_reads_preserving_extra(reads.into_iter());
-                header.revisions.set_contributors(if scalar_keys_are_live {
+                revisions.set_reads_preserving_extra(reads.into_iter());
+                revisions.set_contributors(if scalar_keys_are_live {
                     contributors.map(std::sync::Arc::from)
                 } else {
                     Some(std::sync::Arc::from([]))
                 });
-                header.revisions.set_contribution_snapshot(Some(snapshot));
+                revisions.set_contribution_snapshot(Some(snapshot));
                 *saved = None;
                 accumulated_inputs =
                     crate::accumulator::accumulated_map::InputAccumulatedValues::Any;
@@ -93,26 +108,19 @@ fn adopt_read<Db: Database>(
                                 .is_tracked_struct()
                         })
                         .collect();
-                    header
-                        .revisions
-                        .set_reads_preserving_extra(reads.into_iter());
-                    header
-                        .revisions
-                        .set_contributors(Some(std::sync::Arc::from(edges)));
+                    revisions.set_reads_preserving_extra(reads.into_iter());
+                    revisions.set_contributors(Some(std::sync::Arc::from(edges)));
                 } else {
                     // Live output owners still belong in native validation:
                     // their creator must refresh before any output is read.
-                    header
-                        .revisions
-                        .set_reads_preserving_extra(edges.into_iter().map(|edge| edge.key()));
-                    header.revisions.set_contributors(None);
+                    revisions.set_reads_preserving_extra(edges.into_iter().map(|edge| edge.key()));
+                    revisions.set_contributors(None);
                 }
             }
-            if had_snapshot && header.revisions.contribution_snapshot().is_none() {
+            if had_snapshot && revisions.contribution_snapshot().is_none() {
                 *saved = None;
             }
-            let accumulated_inputs = if header
-                .revisions
+            let accumulated_inputs = if revisions
                 .contributors()
                 .is_some_and(|edges| !edges.is_empty())
             {
@@ -120,23 +128,17 @@ fn adopt_read<Db: Database>(
             } else {
                 accumulated_inputs
             };
-            if header.revisions.accumulated_inputs.load() != accumulated_inputs {
+            if revisions.accumulated_inputs.load() != accumulated_inputs {
                 // Cached bytes describe the previous summary. If kept
                 // again, this memo must encode its refreshed summary.
                 *saved = None;
             }
-            header
-                .revisions
-                .accumulated_inputs
-                .store(accumulated_inputs);
+            revisions.accumulated_inputs.store(accumulated_inputs);
         }
         // A kept memo's previous publication was superseded. Its canonical
         // ownership declaration still applies, but needs fresh reverse links.
-        let ownership = header
-            .revisions
-            .ownership()
-            .map(|owner| owner.copy_declaration());
-        header.revisions.set_ownership(ownership);
+        let ownership = revisions.ownership().map(|owner| owner.copy_declaration());
+        revisions.set_ownership(ownership);
     } else {
         // Without accumulator graphs, depend on the compared keys: unsaved
         // queries in the original graph may no longer have memos.
@@ -148,7 +150,7 @@ fn adopt_read<Db: Database>(
                     .is_tracked_struct()
             })
             .collect();
-        header.revisions.set_reads(reads.into_iter());
+        revisions.set_reads(reads.into_iter());
     }
 }
 
