@@ -8,15 +8,17 @@
 //!   it makes, so a tag of one class is not a tag of another, and an index is below the number of slots because the type says so (it is
 //!   masked, which the compiler sees through: there is no range check).
 //! - **A tag is made in one place, from a proof of disjointness.** Inside [`core`] (the only code that can write `Tag { .. }`) a tag comes from
-//!   exactly two things: a slot that the stack of given-back slots gave up (a pop removes it, so nobody else holds it), and a `Segment`, the
-//!   run of never-used slots that one atomic update handed to one caller (no other update can hand out any of them). Nothing else can make a
-//!   tag, so no code in this module forges one, and a `Tag` is not `Clone`, so there is one of each slot.
+//!   exactly three things: a slot that the stack of given-back slots gave up (a pop removes it, so nobody else holds it), a `Segment`, the
+//!   run of never-used slots that one atomic update handed to one caller (no other update can hand out any of them), and a [`Word`] that its
+//!   holder took out of what it owned ([`Pool::recycle_word`], for cells that a new list overwrites): the holder is the one that names the
+//!   slot, and it gives it once. Nothing else can make a tag, and a `Tag` is not `Clone`, so there is one of each slot.
 //! - **A tag is owned.** Whoever holds it is the only one that can write the slot it names. A list is written by the [`Grant`] that holds
 //!   the tag and is then a [`Stored`], which is read by reference (`&Stored` cannot be retired) and given back by value ([`Lane::retire`]),
 //!   which is the whole of the protocol for the slot being free.
 //! - **A length is bounded by its type.** [`Len`] is at most the slot's length, and what reads a list is `take(len)` of the slot: no
 //!   slice index, no assert.
-//! - **A lane is a thread's.** A [`Lane`] holds the tags that its thread has been dealt, so a grant is a pop of a vector. A lane takes
+//! - **A lane is a thread's.** A [`Lane`] holds only the tags that its thread has been dealt (it does not borrow the pool, which is shown
+//!   to each call, so a lane can live in a thread's handle beside the storage that owns the pool), so a grant is a pop of a vector. A lane takes
 //!   more from the pool (a batch of the slots that were given back, or a segment of those never given out) only when it has none, with one
 //!   atomic operation for the batch: that is the one place threads meet, and it is the cold one.
 //!
@@ -25,6 +27,9 @@
 //!   [`Held::post`] gives an [`InFlight`] (`Send`, and nothing can be done with it), [`InFlight::land`] gives a `Held` back to whoever
 //!   shows a [`Lane`] (the proof of which thread it is), [`Held::publish`] gives a [`Shared`] (`Send + Sync`, read by reference), and
 //!   [`Shared::reclaim`] takes it back, which needs a [`Quiescent`]: an exclusive borrow of what owns every reader.
+//!
+//! A list that a place has no room for a tag of is kept as a [`Word`], one number (the slot, and the length), and is read by
+//! [`Pool::list_at`], which makes no tag: it is a slice of the cells, so a list in a pool is read as a list anywhere else is.
 //!
 //! The only failure is that the pool is spent ([`Full`]), at the grant, which is where a caller can do something about it.
 

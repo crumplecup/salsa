@@ -384,3 +384,22 @@ Lane without the pool (2026-12-27): a `Lane` held `&'p Pool`, which cannot live 
 borrow from its own sibling). A lane is now only its free tags, and `grant`, `retire` and `release` are shown the pool; the brand says it is the pool
 of these tags. A lane no longer gives its slots back by `Drop` (it cannot reach the pool): the handle that owns it calls `release` when it is dropped,
 which is one place. `recycle(&mut Pool)` is the stronger for it: no lane borrows the pool, so exclusion is of readers alone.
+
+## State of the wishing tree, 2026-12-28
+
+Live: the edges of a derived origin with no extra data and one to eight edges are a `Word` in the 13 bytes of the origin, naming a slot of
+the packed pool, or of the wide pool if one edge does not pack. Every other origin is the allocation it was. A list is read as a slice of
+cells whether it is in a pool or in an allocation (`SliceWithHeader` holds the same cells, and drops its `Copy` bound for a compile-time
+`needs_drop` assertion), so the iterator has the variants it had before pooling and a read costs what it did.
+
+Where a slot goes back (and so what the count of lost slots, `salsa::lost_slots()` in builds with debug assertions, has to say):
+`Memo::retire` (the memo is replaced or evicted), `OriginAndExtra::replace` (the edges are replaced: an extra header put on, edges cleared,
+reads set), `discard_memo` and `take_memo_outputs` (a memo taken out of a column), and `detach` (a memo goes into a memo layer, which can
+outlive the storage, so the layer holds an allocation and no slot). What is dropped at the drop of a storage is not lost: the pools go with it.
+`tests/pooled_slots.rs` says a workload loses none, and each fix has a test that fails without it.
+
+Not done, and why: the extra header (`QueryRevisionsExtraInner`) and the lists of more than eight edges are still `SliceWithHeader`, which is
+where the `unsafe` of `OriginAndExtra` is. The extra is mutated after it is published through `reopen` -> `Building` -> `publish`, which is by
+value, and holds no access to a pool; a pooled extra is read by reference and needs exclusive access to the pool to be changed. So the extra
+moves into a pool only with either the extra made out of fields that are changed by a shared reference (atomics) or a mutation that holds
+`&mut Pools`. A box on every memo is not an option: `QueryRevisions` is three words and the memo header has no room.
