@@ -644,7 +644,6 @@ impl<C: Configuration> Memo<C> {
         }
     }
 
-    #[inline(always)]
     pub(super) fn new(
         value: Option<C::Output>,
         revision_now: Revision,

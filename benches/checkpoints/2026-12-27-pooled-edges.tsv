@@ -34,3 +34,7 @@ pools grow: a directory of chunks that is made as slots are dealt, 2^28 slots a 
 pools grow: a directory of chunks that is made as slots are dealt, 2^28 slots a pool (grow2)	verify_edges 5	1758312
 pools grow: a directory of chunks that is made as slots are dealt, 2^28 slots a pool (grow2)	wide_queries executed 8	3207188
 pools grow: a directory of chunks that is made as slots are dealt, 2^28 slots a pool (grow2)	wide_queries nested 8	3080436
+extras chunks of 16 slots, Memo::new not forced inline (grow6)	verify_edges 1	1116696
+extras chunks of 16 slots, Memo::new not forced inline (grow6)	verify_edges 5	1757032
+extras chunks of 16 slots, Memo::new not forced inline (grow6)	wide_queries executed 8	3204292
+extras chunks of 16 slots, Memo::new not forced inline (grow6)	wide_queries nested 8	3079284

@@ -477,8 +477,10 @@ first chunk is wanted (`c.ilog2() - 4` and a subtraction find it). Every level i
 the read path and no `unsafe`. `LISTS`, `LONGS` and `EXTRAS` are all `1 << 28`, every slot a word can name; creating a pool no longer allocates.
 
 Instructions against `cea00966` (typed1): `verify_edges` one round -0.2%, five rounds -0.47%; wide queries executed -0.17%, nested -0.17%;
-`creation` `tracked_create_many` 176,892 -> 178,655 (+1.0%, of which about 800 is the first slot of the pool of extras, and about 770 shows in
-`TrackedValue::new_in`, which I did not chase), `tracked_reuse_many` +0.22%. Forcing `MemoHeader::new` and `Memo::new` inline was needed: with the larger pool
+`creation` `tracked_create_many` 176,892 -> 178,467 (+0.9%), `tracked_reuse_many` +0.4%. Of the 1,575, 768 is exactly 3 instructions in each
+of the 256 calls of `TrackedValue::new_in` (register allocation in the identity hash, which no change of the pool's size or of what is inlined
+moved); the rest is the first slot of the pool of extras, once per database. A chunk of 16 extras instead of 256 saved 188 of that, since a chunk
+no longer costs a table entry. After that change: `verify_edges` one round -0.31%, five rounds -0.55%; wide queries executed -0.26%, nested -0.2%. Forcing `MemoHeader::new` and `Memo::new` inline was needed: with the larger pool
 the compiler stopped inlining `MemoHeader::new`, and the by-value copy of `Building` cost 38 instructions in each of 1,024 executions.
 
 What is left, in order: the heap origin

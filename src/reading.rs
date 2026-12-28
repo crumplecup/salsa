@@ -61,7 +61,7 @@ pub(crate) struct Extras;
 /// How many extras a pool can address, and how many a chunk of it has: they are the memos that create tracked structs or take part in a cycle;
 /// the chunks are small because an extra is large.
 pub(crate) const EXTRAS: usize = 1 << 28;
-pub(crate) const EXTRA_CHUNK: usize = 256;
+pub(crate) const EXTRA_CHUNK: usize = 16;
 
 type Extra<Db> = crate::zalsa_local::QueryRevisionsExtraInner<Db>;
 
