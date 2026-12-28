@@ -28,7 +28,7 @@ pub(super) type Inbox<C> = Mutex<
 >;
 
 /// The memos of a query that were taken out of their slots, by key.
-pub(super) type Taken<C> = Vec<(Id, Box<Memo<C>>)>;
+pub(super) type Taken<'a, C> = Vec<(Id, crate::table::memo::Slotted<'a, Memo<C>>)>;
 
 /// An entry of a layer: a key, and the memo that goes in its slot (none empties the slot).
 type Entry<C> = (Id, Option<DetachedMemo<C>>);
@@ -76,10 +76,11 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
                     let Some(access) = memos.mutation(key) else {
                         continue;
                     };
-                    let memo = memo.attach(access.reading().pools());
+                    let reading = access.reading();
+                    let memo = memo.attach(reading.pools());
                     let displaced = access.replace(
                         &self.column,
-                        memo,
+                        memo.into_box(),
                         |new, old, owner_index, key, reading| {
                             if let Some(ownership) =
                                 old.and_then(|memo| memo.header.revisions.ownership(reading))
@@ -93,14 +94,14 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
                             }
                         },
                     );
-                    let displaced = detach(displaced, memos);
+                    let displaced = detach(displaced, reading);
                     self.entries.push((id, displaced));
                 }
                 None => {
-                    let displaced = memos
-                        .mutation(key)
-                        .and_then(|access| access.take(&self.column));
-                    let displaced = detach(displaced, memos);
+                    let displaced = memos.mutation(key).and_then(|access| {
+                        let reading = access.reading();
+                        detach(access.take(&self.column), reading)
+                    });
                     self.entries.push((id, displaced));
                 }
             }
@@ -124,8 +125,8 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
 
 /// A memo that goes into a layer owns what it holds: the layer can outlive the storage, and is put back into slots later.
 fn detach<C: Configuration>(
-    memo: Option<Box<Memo<C>>>,
-    memos: &ExclusiveMemos<'_, C::DbView>,
+    memo: Option<crate::table::memo::Slotted<'_, Memo<C>>>,
+    reading: crate::reading::Reading<'_, C::DbView>,
 ) -> Option<DetachedMemo<C>> {
-    memo.map(|memo| (*memo).into_detached(memos.reading().pools()))
+    memo.map(|mut memo| memo.detach(reading.pools()))
 }

@@ -826,10 +826,10 @@ impl<C: Inputs> IngredientImpl<C> {
     /// The memos that made tracked structs and were replaced while recording: those whose run since made the same structs, of kinds whose
     /// fields are put back, are given to be put back with them, and the key of any other is given to be made out of date at each swap.
     #[cfg(feature = "persistence")]
-    fn take_replaced_struct_makers(
+    fn take_replaced_struct_makers<'a>(
         &self,
-        own: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
-    ) -> (layer_slots::Taken<C>, Vec<Id>) {
+        own: crate::zalsa::OwnReclamation<'a, '_, C::DbView>,
+    ) -> (layer_slots::Taken<'a, C>, Vec<Id>) {
         let access = own.access();
         let of = replaced::Of {
             name: C::DEBUG_NAME,
@@ -1145,23 +1145,19 @@ where
             // and the later ones are the flipped state's own steps. A key that got its memo during the flip had none.
             let mut seen = rustc_hash::FxHashSet::default();
             for (id, kept) in self.deleted_entries.take_recorded() {
-                let boxed = kept.reclaim(access);
+                let mut boxed = kept.reclaim(access);
+                // Not an entry of the layer, it is dropped, which gives its slots back.
                 if seen.insert(id) && !created.contains(&id) {
-                    slots.put(id, Some((*boxed).into_detached(pools)));
-                } else {
-                    // Not an entry of the layer: it is given back as a memo that is dropped is.
-                    (*boxed).retire_to(pools);
+                    slots.put(id, Some(boxed.detach(pools)));
                 }
             }
             for id in emptied {
                 slots.put(id, None);
             }
             let (put_back, stale) = self.take_replaced_struct_makers(access);
-            for (id, boxed) in put_back {
+            for (id, mut boxed) in put_back {
                 if !created.contains(&id) {
-                    slots.put(id, Some((*boxed).into_detached(pools)));
-                } else {
-                    (*boxed).retire_to(pools);
+                    slots.put(id, Some(boxed.detach(pools)));
                 }
             }
             if crate::zalsa::MemoSlotSet::len(&slots) > 0 {
@@ -1518,7 +1514,12 @@ where
         );
         for (id, read, memo) in taken {
             let memo = memo.attach(reading.pools());
-            self.keep_variant(id, read, delete::SharedBox::from_box(memo), reading);
+            self.keep_variant(
+                id,
+                read,
+                delete::SharedBox::from_box(memo.into_box()),
+                reading,
+            );
         }
     }
 
@@ -2885,12 +2886,11 @@ mod persistence {
                             output_fingerprints,
                             reading,
                         ) else {
-                            // Not kept: given back as a memo that is dropped is.
-                            (*memo).retire_to(reading.pools());
+                            // Not kept: the memo is dropped, which gives its slots back.
                             return false;
                         };
                         result.held =
-                            Some((read, crate::function::delete::SharedBox::from_box(memo)));
+                            Some((read, crate::function::delete::SharedBox::from_box(memo.into_box())));
                         true
                     }
                     Err(error) => {
@@ -3070,7 +3070,7 @@ mod persistence {
                     super::restore::Entry::Memo => {
                         let memo: super::memo::DetachedMemo<C> =
                             crate::blob::next_value(&mut access, blobs)?;
-                        let memo = *memo.attach(restoring.zalsa().reading().pools());
+                        let memo = memo.attach(restoring.zalsa().reading().pools());
                         let (ingredient_index, id) = super::restore::memo_key(&key)?;
 
                         #[cfg(feature = "accumulator")]

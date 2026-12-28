@@ -232,6 +232,69 @@ impl<Db: crate::storage_layout::HasJars> crate::zalsa::Zalsa<Db> {
     }
 }
 
+/// How many storages are dropping the memos they hold (debug builds): an origin that is dropped then is the storage going, which takes its
+/// pools with it, and not a slot lost.
+#[cfg(debug_assertions)]
+pub(crate) static TEARING_DOWN: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Made with a storage, and the first of its fields to drop: it says that the memos are about to be dropped, and, in a build with debug
+/// assertions, that no slot was lost while the storage was alive. A storage gives back every slot that its memos held when they were
+/// retired or replaced; a memo that is dropped holding one in any other place is a leak that no type can see (a type that is dropped
+/// is not a type that was used), so the whole of the tests are the check.
+pub(crate) struct TeardownBegin(#[cfg(debug_assertions)] usize);
+
+impl TeardownBegin {
+    pub(crate) fn new() -> Self {
+        Self(
+            #[cfg(debug_assertions)]
+            LOST_SLOTS.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for TeardownBegin {
+    fn drop(&mut self) {
+        let lost = LOST_SLOTS.load(std::sync::atomic::Ordering::Relaxed);
+        TEARING_DOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            lost == self.0 || std::thread::panicking(),
+            "{} slots of the pools were lost while the storage was alive: a memo was dropped holding them",
+            lost - self.0
+        );
+    }
+}
+
+/// A scope in which the memos that are dropped go with the pools they hold slots of (debug builds).
+#[cfg(debug_assertions)]
+pub(crate) struct TearingDown(());
+
+#[cfg(debug_assertions)]
+impl TearingDown {
+    pub(crate) fn begin() -> Self {
+        TEARING_DOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(())
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for TearingDown {
+    fn drop(&mut self) {
+        TEARING_DOWN.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The last of the fields of a storage that hold memos to drop, after which the storage is no longer going.
+pub(crate) struct TeardownEnd;
+
+#[cfg(debug_assertions)]
+impl Drop for TeardownEnd {
+    fn drop(&mut self) {
+        TEARING_DOWN.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// How many slots of the pools were lost (counted in builds with debug assertions only, which is where the tests that say a workload loses
 /// none run; a release build does not pay for the count when a storage is dropped): held by an origin that was dropped without giving it back. A slot that is lost is not dealt again
 /// for as long as its pool lives, and the lists that find no slot are kept in allocations, so a loss is a cost and not a fault.

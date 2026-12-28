@@ -638,27 +638,15 @@ pub(super) struct DetachedMemo<C: Configuration> {
 
 #[cfg(feature = "persistence")]
 impl<C: Configuration> Memo<C> {
-    /// The memo as one that owns everything, whose slots in the pools are given back.
-    pub(super) fn into_detached(self, pools: &crate::reading::Pools<C::DbView>) -> DetachedMemo<C> {
-        let Self {
-            header,
-            value,
-            spilled,
-        } = self;
+    /// What the memo held, as a memo that owns everything: its slots in the pools are given back, and what is left in `self` holds none.
+    pub(super) fn detach(&mut self, pools: &crate::reading::Pools<C::DbView>) -> DetachedMemo<C> {
         DetachedMemo {
-            verified_at: header.verified_at.load(),
-            revisions: header.revisions.into_detached(pools),
-            value,
-            spilled,
+            verified_at: self.header.verified_at.load(),
+            revisions: std::mem::replace(&mut self.header.revisions, QueryRevisions::empty())
+                .into_detached(pools),
+            value: self.value.take(),
+            spilled: self.spilled.take(),
         }
-    }
-}
-
-#[cfg(feature = "persistence")]
-impl<C: Configuration> Memo<C> {
-    /// Gives back what the memo holds in the pools, and drops it.
-    pub(super) fn retire_to(mut self, pools: &crate::reading::Pools<C::DbView>) {
-        self.header.revisions.give_back(pools);
     }
 }
 
@@ -678,15 +666,19 @@ impl<C: Configuration> DetachedMemo<C> {
     }
 
     /// The memo put back where the pools are: its edges are dealt slots and its extra data is published into one.
-    pub(super) fn attach(self, pools: &crate::reading::Pools<C::DbView>) -> Box<Memo<C>> {
-        Box::new(Memo {
+    pub(super) fn attach<'p>(
+        self,
+        pools: &'p crate::reading::Pools<C::DbView>,
+    ) -> crate::table::memo::Slotted<'p, Memo<C>> {
+        let memo = Box::new(Memo {
             header: MemoHeader {
                 verified_at: AtomicRevision::from(self.verified_at),
                 revisions: self.revisions.attach(pools),
             },
             value: self.value,
             spilled: self.spilled,
-        })
+        });
+        crate::table::memo::Slotted::taken(memo, pools)
     }
 }
 
@@ -1067,6 +1059,24 @@ fn restore<C: Configuration>(
 
 impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
     type Db = C::DbView;
+
+    #[cfg(feature = "persistence")]
+    fn give_back(&mut self, pools: &crate::reading::Pools<C::DbView>) {
+        self.header.revisions.give_back(pools);
+    }
+
+    #[cfg(feature = "persistence")]
+    fn vacant() -> Box<Self> {
+        Box::new(Self {
+            header: MemoHeader {
+                verified_at: AtomicRevision::from(Revision::start()),
+                revisions: QueryRevisions::empty(),
+            },
+            value: None,
+            #[cfg(feature = "persistence")]
+            spilled: None,
+        })
+    }
 
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(

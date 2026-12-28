@@ -1391,6 +1391,11 @@ impl<Db: Database> Building<Db> {
         Self { revisions, extra }
     }
 
+    /// Gives the slots of the edges back to the pools, for revisions that are not made into a memo.
+    pub(crate) fn give_back(&mut self, pools: &crate::reading::Pools<Db>) {
+        self.revisions.give_back(pools);
+    }
+
     /// Revisions for a computation that has read no inputs or created any outputs.
     #[inline(always)]
     pub(crate) fn empty() -> Self {
@@ -2701,7 +2706,9 @@ impl<Db: Database> Drop for OriginAndExtra<Db> {
         // ([`Self::give_back`]), and an origin that is dropped holding one has lost it: the slot is not dealt again for as long as the pools
         // live. (Counted in builds with debug assertions, which is where the tests that say a workload loses none run.)
         #[cfg(debug_assertions)]
-        if self.tag.in_pool() || self.tag.slot_extra() {
+        if (self.tag.in_pool() || self.tag.slot_extra())
+            && crate::reading::TEARING_DOWN.load(std::sync::atomic::Ordering::Relaxed) == 0
+        {
             crate::reading::LOST_SLOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -3423,11 +3430,11 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     }
 
     /// Invoked when the query has successfully completed execution.
-    fn complete(
+    fn complete<'p>(
         self,
         iteration: IterationStamp,
-        pools: &crate::reading::Lists,
-    ) -> CompletedQuery<Db> {
+        pools: &'p crate::reading::Pools<Db>,
+    ) -> CompletedQuery<'p, Db> {
         let query = self.local_state.with_query_stack_mut(|stack| {
             #[cfg(feature = "accumulator")]
             let accumulated = self.local_state.take_staged(stack.len());
@@ -3450,11 +3457,11 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     /// which summarizes the other queries that were accessed during this
     /// query's execution.
     #[inline]
-    pub(crate) fn pop(
+    pub(crate) fn pop<'p>(
         self,
         iteration: IterationStamp,
-        pools: &crate::reading::Lists,
-    ) -> CompletedQuery<Db> {
+        pools: &'p crate::reading::Pools<Db>,
+    ) -> CompletedQuery<'p, Db> {
         self.complete(iteration, pools)
     }
 

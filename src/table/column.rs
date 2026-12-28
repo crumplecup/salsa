@@ -280,6 +280,9 @@ impl<M> ColumnPage<M> {
 
 impl<M> Drop for ColumnPage<M> {
     fn drop(&mut self) {
+        // A page goes with its column, which is the storage's, or a layer's that outlives it: the pools its memos hold slots of go too.
+        #[cfg(debug_assertions)]
+        let _tearing_down = crate::reading::TearingDown::begin();
         for entry in &mut self.entries {
             let memo = std::mem::replace(entry.get_mut(), std::ptr::null_mut());
             if !memo.is_null() {
@@ -624,6 +627,12 @@ mod tests {
 
     impl Memo for Probe {
         type Db = crate::DatabaseImpl<crate::storage_layout::Empty>;
+        #[cfg(feature = "persistence")]
+        fn give_back(&mut self, _pools: &crate::reading::Pools<Self::Db>) {}
+        #[cfg(feature = "persistence")]
+        fn vacant() -> Box<Self> {
+            unimplemented!("a memo of a test")
+        }
         #[cfg(feature = "salsa_unstable")]
         fn memory_usage(&self, _reading: crate::reading::Reading<'_, Self::Db>) -> MemoInfo {
             unreachable!()

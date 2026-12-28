@@ -77,16 +77,26 @@ impl<M> Logged<M> {
 
     /// The memo as the box it was made as, through the exclusive reclamation of the storage that has the ingredient whose log it came out
     /// of: there is no other storage to give, and nothing to compare (see [`Expired::of_own_log`]).
-    pub(super) fn reclaim<Db: Database>(
+    pub(super) fn reclaim<'a, Db: Database>(
         self,
-        access: crate::zalsa::OwnReclamation<'_, '_, Db>,
-    ) -> Box<M> {
+        access: crate::zalsa::OwnReclamation<'a, '_, Db>,
+    ) -> crate::table::memo::Slotted<'a, M>
+    where
+        M: crate::table::memo::Memo<Db = Db>,
+    {
         let expired = Expired::of_own_log(access);
         let allocation = Retiring(self.0.into_raw());
-        expired.reclaim(allocation)
+        crate::table::memo::Slotted::taken(
+            expired.reclaim(allocation),
+            access.access().reading().pools(),
+        )
     }
 
-    pub(super) fn release<Db: Database>(self, access: crate::zalsa::OwnReclamation<'_, '_, Db>) {
+    /// Frees the memo, its slots given back to the pools of the storage it came out of the log of.
+    pub(super) fn release<Db: Database>(self, access: crate::zalsa::OwnReclamation<'_, '_, Db>)
+    where
+        M: crate::table::memo::Memo<Db = Db>,
+    {
         drop(self.reclaim(access));
     }
 }
@@ -617,6 +627,12 @@ mod tests {
 
     impl crate::table::memo::Memo for CountDrop {
         type Db = crate::DatabaseImpl<crate::storage_layout::Empty>;
+        #[cfg(feature = "persistence")]
+        fn give_back(&mut self, _pools: &crate::reading::Pools<Self::Db>) {}
+        #[cfg(feature = "persistence")]
+        fn vacant() -> Box<Self> {
+            unimplemented!("a memo of a test")
+        }
         #[cfg(feature = "salsa_unstable")]
         fn memory_usage(
             &self,

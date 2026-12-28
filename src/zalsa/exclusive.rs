@@ -758,7 +758,7 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
 
     /// Puts `memo` in the slot of the column, which is of type `M` as the column is, and gives back the memo that was there. `published`
     /// is called with the memo that is in the slot, and the one it displaced.
-    pub(crate) fn replace<M: Memo, Sh: crate::table::column::Shape>(
+    pub(crate) fn replace<M: Memo<Db = Db>, Sh: crate::table::column::Shape>(
         self,
         column: &crate::table::column::Column<M, Sh>,
         memo: Box<M>,
@@ -769,7 +769,7 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
             DatabaseKeyIndex,
             crate::reading::Reading<'_, Db>,
         ),
-    ) -> Option<Box<M>> {
+    ) -> Option<crate::table::memo::Slotted<'guard, M>> {
         let Self {
             mut guard,
             owner_index,
@@ -782,7 +782,7 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
         column.map(&mut guard, |memo| {
             published(memo, old.as_deref(), owner_index, key, reading);
         });
-        old
+        old.map(|old| crate::table::memo::Slotted::taken(old, reading.pools()))
     }
 
     /// Takes the memo of the query of this mutation out of its slot and drops it, and says what it made.
@@ -792,11 +792,14 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
     }
 
     /// Takes the memo out of the slot of the column, which is of type `M` as the column is.
-    pub(crate) fn take<M: Memo, Sh: crate::table::column::Shape>(
+    pub(crate) fn take<M: Memo<Db = Db>, Sh: crate::table::column::Shape>(
         mut self,
         column: &crate::table::column::Column<M, Sh>,
-    ) -> Option<Box<M>> {
-        column.take(&mut self.guard)
+    ) -> Option<crate::table::memo::Slotted<'guard, M>> {
+        let reading = self.reading;
+        column
+            .take(&mut self.guard)
+            .map(|memo| crate::table::memo::Slotted::taken(memo, reading.pools()))
     }
 
     /// Calls `drop_value_in_memory` of the ingredient this mutation is of.

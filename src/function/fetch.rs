@@ -496,7 +496,7 @@ where
         );
 
         let revisions = complete_cycle_query(zalsa, active_query, iteration)
-            .revisions
+            .into_revisions()
             .into_fixpoint_initial(database_key_index, iteration);
         #[cfg(feature = "persistence")]
         let revisions = {

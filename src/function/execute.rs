@@ -753,7 +753,7 @@ where
         let new_memo = Memo::new(
             Some(new_value),
             zalsa.current_revision(),
-            completed_query.revisions,
+            completed_query.into_revisions(),
             claim_guard.zalsa_local().publishing(zalsa),
         );
         #[cfg(feature = "persistence")]
@@ -775,7 +775,7 @@ where
         opt_old_memo: Option<&'db Memo<C>>,
         claim_guard: &mut ClaimGuard<'db, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> (C::Output, CompletedQuery<C::DbView>) {
+    ) -> (C::Output, CompletedQuery<'db, C::DbView>) {
         let function_key = claim_guard.database_key_index();
         let zalsa = self.zalsa();
         let zalsa_local = claim_guard.zalsa_local();
@@ -806,7 +806,7 @@ where
         opt_old_memo: Option<&'db Memo<C>>,
         claim_guard: &mut ClaimGuard<'db, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> (C::Output, CompletedQuery<C::DbView>) {
+    ) -> (C::Output, CompletedQuery<'db, C::DbView>) {
         let _cancellation_guard = DisableLocalCancellationGuard::new(claim_guard.zalsa_local());
         claim_guard.set_release_mode(ReleaseMode::Default);
 
@@ -986,7 +986,7 @@ where
             let new_cycle_heads = active_query.take_cycle_heads();
             assert_no_new_cycle_heads(&cycle_heads, new_cycle_heads, function_key);
 
-            let completed_query = match try_complete_cycle_head(
+            let (mut completed_query, again) = try_complete_cycle_head(
                 active_query,
                 claim_guard,
                 cycle_heads,
@@ -995,22 +995,20 @@ where
                 iteration,
                 cycle_iteration,
                 value_converged,
-            ) {
-                Ok(completed_query) => {
-                    break (new_value, completed_query);
-                }
-                Err((completed_query, new_iteration)) => {
-                    iteration = new_iteration;
-                    completed_query
-                }
-            };
+            );
+            // It iterates again, from the stamp it says, or it is done.
+            match again {
+                Some(new_iteration) => iteration = new_iteration,
+                None => break (new_value, completed_query),
+            }
 
+            last_stale_tracked_ids = std::mem::take(&mut completed_query.stale_tracked_structs);
             let new_memo = self.insert_memo(
                 id,
                 Memo::new(
                     Some(new_value),
                     current_revision,
-                    completed_query.revisions,
+                    completed_query.into_revisions(),
                     claim_guard.zalsa_local().publishing(zalsa),
                 ),
                 slot,
@@ -1018,14 +1016,12 @@ where
 
             last_provisional_memo_opt = Some(new_memo);
 
-            last_stale_tracked_ids = completed_query.stale_tracked_structs;
-
             continue;
         };
 
         tracing::debug!(
             "{database_key_index:?}: execute_maybe_iterate: result.revisions = {revisions:#?}",
-            revisions = &completed_query.revisions,
+            revisions = &*completed_query.revisions,
             database_key_index = database_key_index.named(zalsa)
         );
 
@@ -1252,7 +1248,7 @@ struct PreviousIteration {
 }
 
 enum QueryExecutionOutcome<'db, Db: crate::Database> {
-    Completed(CompletedQuery<Db>),
+    Completed(CompletedQuery<'db, Db>),
     Participant {
         active_query: ActiveQueryGuard<'db, Db>,
         cycle_heads: CycleHeads,
@@ -1322,7 +1318,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
 }
 
 fn try_complete_query<'db, Db: Database>(
-    zalsa: &Zalsa<Db>,
+    zalsa: &'db Zalsa<Db>,
     mut active_query: ActiveQueryGuard<'db, Db>,
     claim_guard: &mut ClaimGuard<'db, Db>,
     iteration: IterationStamp,
@@ -1640,13 +1636,13 @@ fn collect_all_cycle_heads<Db: Database>(
 
 // Called when completing the query of a cycle head participating
 // in an outer cycle head (which doesn't depend on itself).
-fn complete_cycle_participant<Db: Database>(
-    active_query: ActiveQueryGuard<Db>,
-    claim_guard: &mut ClaimGuard<Db>,
+fn complete_cycle_participant<'db, Db: Database>(
+    active_query: ActiveQueryGuard<'db, Db>,
+    claim_guard: &mut ClaimGuard<'db, Db>,
     cycle_heads: CycleHeads,
     outer_cycle: crate::cycle::FunctionKey,
     iteration: IterationStamp,
-) -> CompletedQuery<Db> {
+) -> CompletedQuery<'db, Db> {
     // For as long as this query participates in any cycle, don't release its lock, instead
     // transfer it to an outer cycle head. This prevents any other thread
     // from claiming this query (all cycle heads are potential entry points to the same cycle),
@@ -1680,18 +1676,17 @@ fn complete_cycle_participant<Db: Database>(
 /// Returns `Ok` if the cycle head has converged or if it is part of an outer cycle.
 /// Returns `Err` if the cycle head needs to keep iterating.
 #[allow(clippy::too_many_arguments)]
-// Shuttle's instrumented sync types enlarge `CompletedQuery`; the error is the same value as `Ok`.
-#[cfg_attr(shuttle, expect(clippy::result_large_err))]
-fn try_complete_cycle_head<Db: Database>(
-    active_query: ActiveQueryGuard<Db>,
-    claim_guard: &mut ClaimGuard<Db>,
+/// The completed query, and the stamp to iterate again from if it is to.
+fn try_complete_cycle_head<'db, Db: Database>(
+    active_query: ActiveQueryGuard<'db, Db>,
+    claim_guard: &mut ClaimGuard<'db, Db>,
     mut cycle_heads: CycleHeads,
     last_provisional_revisions: &QueryRevisions<Db>,
     outer_cycle: Option<crate::cycle::FunctionKey>,
     iteration: IterationStamp,
     max_iteration: IterationStamp,
     value_converged: bool,
-) -> Result<CompletedQuery<Db>, (CompletedQuery<Db>, IterationStamp)> {
+) -> (CompletedQuery<'db, Db>, Option<IterationStamp>) {
     let me = active_query.database_key_index;
     let zalsa = claim_guard.zalsa();
 
@@ -1727,7 +1722,7 @@ fn try_complete_cycle_head<Db: Database>(
         // and other threads don't compete for the same lock.
         claim_guard.set_release_mode(ReleaseMode::TransferTo(outer_cycle));
 
-        return Ok(completed_query);
+        return (completed_query, None);
     }
 
     // This is the outermost cycle, drive the cycle forward:
@@ -1777,7 +1772,7 @@ fn try_complete_cycle_head<Db: Database>(
             })
         });
 
-        return Ok(completed_query);
+        return (completed_query, None);
     }
 
     // The fixpoint iteration hasn't converged. Iterate again...
@@ -1821,7 +1816,7 @@ fn try_complete_cycle_head<Db: Database>(
         .revisions
         .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
 
-    Err((completed_query, iteration))
+    (completed_query, Some(iteration))
 }
 
 fn assert_no_new_cycle_heads(
@@ -1844,11 +1839,11 @@ thread_local! {
     static FLATTEN_MAPS: std::cell::Cell<Option<(FxIndexSet<QueryEdge>, FxHashSet<DatabaseKeyIndex>)>> = const { std::cell::Cell::new(None) };
 }
 
-pub(super) fn complete_cycle_query<Db: Database>(
-    zalsa: &Zalsa<Db>,
-    active_query: ActiveQueryGuard<'_, Db>,
+pub(super) fn complete_cycle_query<'db, Db: Database>(
+    zalsa: &'db Zalsa<Db>,
+    active_query: ActiveQueryGuard<'db, Db>,
     iteration: IterationStamp,
-) -> CompletedQuery<Db> {
+) -> CompletedQuery<'db, Db> {
     let (mut flattened, mut seen) = FLATTEN_MAPS.take().unwrap_or_default();
 
     debug_assert!(flattened.is_empty());

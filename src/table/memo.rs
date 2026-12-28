@@ -16,6 +16,62 @@ pub trait Memo: Any + Send + Sync {
         &self,
         reading: crate::reading::Reading<'_, Self::Db>,
     ) -> crate::database::MemoInfo;
+
+    /// Gives back the slots the memo holds in `pools`, and holds none after. The memo is not read by anyone (it is owned, or borrowed
+    /// exclusively), which is what lets a slot that is overwritten when it is dealt again be dealt.
+    #[cfg(feature = "persistence")]
+    fn give_back(&mut self, pools: &crate::reading::Pools<Self::Db>);
+
+    /// A memo that holds nothing, which stands in the place of a memo that is moved out of a [`Slotted`].
+    #[cfg(feature = "persistence")]
+    fn vacant() -> Box<Self>;
+}
+
+#[cfg(feature = "persistence")]
+/// A memo that has left its column or its queue, which holds slots of the pools of the storage that it was in. The pools borrow is the
+/// proof that they can be given back, and dropping the memo is what gives them back, so a memo that is dropped in any place, a panic
+/// unwinding through it included, returns its slots. A memo gets this only from the exchanges that take it out of a column or of the
+/// queue under the exclusive reclamation of its storage, each of which has the pools to show; it has no constructor beside them.
+pub(crate) struct Slotted<'p, M: Memo> {
+    memo: Box<M>,
+    pools: &'p crate::reading::Pools<M::Db>,
+}
+
+#[cfg(feature = "persistence")]
+impl<'p, M: Memo> Slotted<'p, M> {
+    /// The memo that was taken out of a column of the storage whose pools these are, with no reader left.
+    pub(crate) fn taken(memo: Box<M>, pools: &'p crate::reading::Pools<M::Db>) -> Self {
+        Self { memo, pools }
+    }
+
+    /// The memo, which holds its slots from here on in a place that gives them back (the column it is installed in): the exchange that
+    /// ends the handle. What is left in it holds nothing.
+    pub(crate) fn into_box(mut self) -> Box<M> {
+        std::mem::replace(&mut self.memo, M::vacant())
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<M: Memo> std::ops::Deref for Slotted<'_, M> {
+    type Target = M;
+
+    fn deref(&self) -> &M {
+        &self.memo
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<M: Memo> std::ops::DerefMut for Slotted<'_, M> {
+    fn deref_mut(&mut self) -> &mut M {
+        &mut self.memo
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<M: Memo> Drop for Slotted<'_, M> {
+    fn drop(&mut self) {
+        self.memo.give_back(self.pools);
+    }
 }
 
 /// An ingredient whose memos are in a column of its own: the typed way to them, which a [`TypedSlot`] is made with.

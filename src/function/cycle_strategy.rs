@@ -117,7 +117,7 @@ pub(crate) mod sealed {
             opt_old_memo: Option<&'db Memo<C>>,
             claim_guard: &mut ClaimGuard<'db, C::DbView>,
             slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        ) -> (C::Output, CompletedQuery<C::DbView>)
+        ) -> (C::Output, CompletedQuery<'db, C::DbView>)
         where
             C: Inputs;
 
@@ -142,7 +142,7 @@ pub(crate) mod sealed {
             opt_old_memo: Option<&'db Memo<C>>,
             claim_guard: &mut ClaimGuard<'db, C::DbView>,
             slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        ) -> (C::Output, CompletedQuery<C::DbView>)
+        ) -> (C::Output, CompletedQuery<'db, C::DbView>)
         where
             C: Inputs,
         {
@@ -172,7 +172,7 @@ pub(crate) mod sealed {
             opt_old_memo: Option<&'db Memo<C>>,
             claim_guard: &mut ClaimGuard<'db, C::DbView>,
             slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        ) -> (C::Output, CompletedQuery<C::DbView>)
+        ) -> (C::Output, CompletedQuery<'db, C::DbView>)
         where
             C: Inputs,
         {

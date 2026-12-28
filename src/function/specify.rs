@@ -140,8 +140,9 @@ where
         }
 
         let is_provisional = !cycle_heads.is_empty();
-        let mut completed_query = CompletedQuery {
-            revisions: crate::zalsa_local::Building::begin(
+        let mut completed_query = CompletedQuery::new(
+            zalsa.reading().pools(),
+            crate::zalsa_local::Building::begin(
                 QueryRevisions {
                     changed_at: current_deps.changed_at,
                     durability: current_deps.durability,
@@ -152,8 +153,7 @@ where
                 },
                 crate::zalsa_local::QueryRevisionsExtra::default(),
             ),
-            stale_tracked_structs: Vec::new(),
-        };
+        );
         #[cfg(feature = "persistence")]
         completed_query.revisions.set_ownership(ownership);
         if is_provisional {
@@ -185,7 +185,7 @@ where
         let memo = Memo::new(
             Some(value),
             revision,
-            completed_query.revisions,
+            completed_query.into_revisions(),
             zalsa_local.publishing(zalsa),
         );
 

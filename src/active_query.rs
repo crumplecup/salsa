@@ -499,14 +499,14 @@ impl QueryStack {
         self.len
     }
 
-    pub(crate) fn pop_into_revisions<Db: Database>(
+    pub(crate) fn pop_into_revisions<'p, Db: Database>(
         &mut self,
         key: crate::cycle::FunctionKey,
         iteration: IterationStamp,
-        dealing: (&crate::reading::Lists, &mut crate::reading::Lanes),
+        dealing: (&'p crate::reading::Pools<Db>, &mut crate::reading::Lanes),
         #[cfg(debug_assertions)] push_len: usize,
         #[cfg(feature = "accumulator")] accumulated: AccumulatedMap<Db>,
-    ) -> CompletedQuery<Db> {
+    ) -> CompletedQuery<'p, Db> {
         let active_query = self.pop_active_query(
             key,
             #[cfg(debug_assertions)]
@@ -576,11 +576,11 @@ pub(crate) struct QueryCompletion<Db: crate::Database> {
 impl<Db: Database> QueryCompletion<Db> {
     /// Builds the [`CompletedQuery`] from the given edges, leaving `input_outputs` empty
     /// for reuse.
-    pub(crate) fn finish(
+    pub(crate) fn finish<'p>(
         self,
         input_outputs: &mut FxIndexSet<QueryEdge>,
-        dealing: (&crate::reading::Lists, &mut crate::reading::Lanes),
-    ) -> CompletedQuery<Db> {
+        dealing: (&'p crate::reading::Pools<Db>, &mut crate::reading::Lanes),
+    ) -> CompletedQuery<'p, Db> {
         // `QueryEdge` is `Copy`, so copy the edges in their existing order, then clear the set.
         // This preserves the dependency order of `drain(..)` while using a plain slice iterator
         // and bypassing `drain`'s generic index-removal bookkeeping. For a full drain, that
@@ -590,24 +590,27 @@ impl<Db: Database> QueryCompletion<Db> {
         completed
     }
 
-    fn finish_edges(
+    fn finish_edges<'p>(
         self,
         edges: impl ExactSizeIterator<Item = QueryEdge>,
-        (pools, lanes): (&crate::reading::Lists, &mut crate::reading::Lanes),
-    ) -> CompletedQuery<Db> {
+        (pools, lanes): (&'p crate::reading::Pools<Db>, &mut crate::reading::Lanes),
+    ) -> CompletedQuery<'p, Db> {
         let extra = self.extra;
         let origin_and_extra = OriginAndExtra::derived_in(edges, self.untracked_read, pools, lanes);
         CompletedQuery {
-            revisions: crate::zalsa_local::Building::begin(
-                QueryRevisions {
-                    changed_at: self.changed_at,
-                    durability: self.durability,
-                    origin_and_extra,
-                    #[cfg(feature = "accumulator")]
-                    accumulated_inputs: self.accumulated_inputs,
-                    flags: crate::sync::atomic::AtomicU8::new(u8::from(self.verified_final)),
-                },
-                extra,
+            revisions: Pending::new(
+                pools,
+                crate::zalsa_local::Building::begin(
+                    QueryRevisions {
+                        changed_at: self.changed_at,
+                        durability: self.durability,
+                        origin_and_extra,
+                        #[cfg(feature = "accumulator")]
+                        accumulated_inputs: self.accumulated_inputs,
+                        flags: crate::sync::atomic::AtomicU8::new(u8::from(self.verified_final)),
+                    },
+                    extra,
+                ),
             ),
             stale_tracked_structs: self.stale_tracked_structs,
         }
@@ -636,13 +639,91 @@ fn clear_input_outputs(edges: &mut FxIndexSet<QueryEdge>) {
 }
 
 /// The state of a completed query.
-pub struct CompletedQuery<Db: crate::Database> {
+pub struct CompletedQuery<'p, Db: crate::Database> {
     /// Inputs and outputs accumulated during query execution.
-    pub(crate) revisions: crate::zalsa_local::Building<Db>,
+    pub(crate) revisions: Pending<'p, Db>,
 
     /// The keys of any tracked structs that were created in a previous execution of the
     /// query but not the current one, and should be marked as stale.
     pub(crate) stale_tracked_structs: Vec<(Identity, Id)>,
+}
+
+/// The revisions of a query that is complete, which hold slots of the pools of the storage: until they are made into a memo, the pools
+/// borrow is what gives the slots back if they are dropped, as a panic unwinding through the query does.
+pub(crate) struct Pending<'p, Db: crate::Database> {
+    /// The pools, until the revisions are made into a memo: then there are none to give back to.
+    pools: Option<&'p crate::reading::Pools<Db>>,
+    revisions: crate::zalsa_local::Building<Db>,
+}
+
+impl<'p, Db: crate::Database> CompletedQuery<'p, Db> {
+    /// A query that is complete, for revisions that hold slots of `pools`.
+    pub(crate) fn new(
+        pools: &'p crate::reading::Pools<Db>,
+        revisions: crate::zalsa_local::Building<Db>,
+    ) -> Self {
+        Self {
+            revisions: Pending::new(pools, revisions),
+            stale_tracked_structs: Vec::new(),
+        }
+    }
+
+    /// The revisions, whose slots are held from here on by the memo that is made of them: the exchange that ends the handle.
+    #[inline(always)]
+    pub(crate) fn into_revisions(self) -> crate::zalsa_local::Building<Db> {
+        self.revisions.into_revisions()
+    }
+}
+
+impl<'p, Db: crate::Database> Pending<'p, Db> {
+    #[inline(always)]
+    pub(crate) fn new(
+        pools: &'p crate::reading::Pools<Db>,
+        revisions: crate::zalsa_local::Building<Db>,
+    ) -> Self {
+        Self {
+            pools: Some(pools),
+            revisions,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_revisions(mut self) -> crate::zalsa_local::Building<Db> {
+        self.pools = None;
+        std::mem::replace(&mut self.revisions, crate::zalsa_local::Building::empty())
+    }
+
+    /// The query is dropped before its memo is made: a panic unwinds through where it is held.
+    #[cold]
+    #[inline(never)]
+    fn give_back_unwound(&mut self, pools: &crate::reading::Pools<Db>) {
+        self.revisions.give_back(pools);
+    }
+}
+
+impl<Db: crate::Database> std::ops::Deref for Pending<'_, Db> {
+    type Target = crate::zalsa_local::Building<Db>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        &self.revisions
+    }
+}
+
+impl<Db: crate::Database> std::ops::DerefMut for Pending<'_, Db> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.revisions
+    }
+}
+
+impl<Db: crate::Database> Drop for Pending<'_, Db> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if let Some(pools) = self.pools {
+            self.give_back_unwound(pools);
+        }
+    }
 }
 
 struct CapturedQuery {
