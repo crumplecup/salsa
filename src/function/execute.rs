@@ -1270,7 +1270,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         database_key_index: crate::cycle::FunctionKey,
         cancellation_count: u8,
         has_value: bool,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<PreviousIteration> {
         if self.revisions.iteration(reading).cancellation_count() != cancellation_count {
             return None;

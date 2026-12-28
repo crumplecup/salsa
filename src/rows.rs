@@ -816,7 +816,7 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
 
     fn deserialize<'de, D: serde::Deserializer<'de>>(
         &mut self,
-        _zalsa: crate::zalsa::Decoding<'_>,
+        _zalsa: crate::zalsa::Decoding<'_, Db>,
         deserializer: D,
     ) -> Result<(), D::Error> {
         let mut pages = Vec::new();

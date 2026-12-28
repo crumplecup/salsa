@@ -616,8 +616,12 @@ mod tests {
     }
 
     impl crate::table::memo::Memo for CountDrop {
+        type Db = crate::DatabaseImpl<crate::storage_layout::Empty>;
         #[cfg(feature = "salsa_unstable")]
-        fn memory_usage(&self, _reading: crate::reading::Reading<'_>) -> crate::database::MemoInfo {
+        fn memory_usage(
+            &self,
+            _reading: crate::reading::Reading<'_, Self::Db>,
+        ) -> crate::database::MemoInfo {
             unimplemented!("a memo of a test")
         }
     }

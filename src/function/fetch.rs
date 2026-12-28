@@ -131,7 +131,7 @@ where
         id: Id<C::StructShape>,
         memo: &'db Memo<C>,
         memo_value: &'db C::Output,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, C::DbView>,
     ) -> &'db C::Output {
         // Attach after successful decoding, before exposing a borrowed value. Exclusive
         // retirement cannot overlap fetch, and an unwinding decoder must not leave a link.
@@ -190,7 +190,7 @@ where
         zalsa_local: &ZalsaLocal,
         id: Id<C::StructShape>,
         memo: &Memo<C>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, C::DbView>,
     ) {
         self.eviction.record_use(id.many());
 

@@ -21,8 +21,8 @@ pub(super) enum Entry {
 }
 
 /// The state of reading the map of one ingredient.
-pub(super) struct Restoring<'a> {
-    zalsa: crate::zalsa::Decoding<'a>,
+pub(super) struct Restoring<'a, Db: crate::Database> {
+    zalsa: crate::zalsa::Decoding<'a, Db>,
     blobs: bool,
     /// The sets the memos' dependencies are saved as, until the last memo is read.
     _sets: crate::flatten::RestoringSets,
@@ -44,8 +44,8 @@ fn key_of<E: de::Error>(text: &str, what: &'static str) -> Result<Id, E> {
         .ok_or_else(|| de::Error::custom(what))
 }
 
-impl<'a> Restoring<'a> {
-    pub(super) fn new(zalsa: crate::zalsa::Decoding<'a>, blobs: bool) -> Self {
+impl<'a, Db: crate::Database> Restoring<'a, Db> {
+    pub(super) fn new(zalsa: crate::zalsa::Decoding<'a, Db>, blobs: bool) -> Self {
         Self {
             zalsa,
             blobs,
@@ -58,7 +58,7 @@ impl<'a> Restoring<'a> {
     }
 
     /// The storage the memos are put in.
-    pub(super) fn zalsa(&mut self) -> &mut crate::zalsa::Decoding<'a> {
+    pub(super) fn zalsa(&mut self) -> &mut crate::zalsa::Decoding<'a, Db> {
         &mut self.zalsa
     }
 
@@ -75,7 +75,7 @@ impl<'a> Restoring<'a> {
     }
 
     /// Read what `key` is of, if it is not a memo: its value is the next of `access`.
-    pub(super) fn entry<'de, Db: crate::Database, M: de::MapAccess<'de>>(
+    pub(super) fn entry<'de, M: de::MapAccess<'de>>(
         &mut self,
         layers: &Layers<Db>,
         access: &mut M,

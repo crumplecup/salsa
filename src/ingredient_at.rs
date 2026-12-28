@@ -1673,12 +1673,12 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn take_memo_outputs(
         &self,
         _guard: &mut crate::table::column::SlotGuardMut<'_>,
-        _reading: crate::reading::Reading<'_>,
+        _reading: crate::reading::Reading<'_, Db>,
     ) -> Option<crate::table::column::StaleOutputs> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _guard: &'o mut crate::table::column::SlotGuardMut<'p0>,
-            _reading: crate::reading::Reading<'o>,
+            _reading: crate::reading::Reading<'o, Db>,
             _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
@@ -1763,12 +1763,12 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn memo_memory_usage(
         &self,
         _guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
-        _reading: crate::reading::Reading<'_>,
+        _reading: crate::reading::Reading<'_, Db>,
     ) -> Option<crate::database::MemoInfo> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _guard: &'o crate::table::column::SlotGuard<'p0, crate::table::column::Erased>,
-            _reading: crate::reading::Reading<'o>,
+            _reading: crate::reading::Reading<'o, Db>,
             _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
@@ -2393,12 +2393,12 @@ impl<'z, Db: Database> Placed<'z, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn drop_value_in_memory(
         &self,
-        _access: crate::zalsa::OwnMemo<'_>,
+        _access: crate::zalsa::OwnMemo<'_, Db>,
         _include_persisted: bool,
     ) -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'p0>,
+            _access: crate::zalsa::OwnMemo<'p0, Db>,
             _include_persisted: bool,
             _o: Marker<'o, Db>,
         }
@@ -2437,7 +2437,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn retire_owned_value(
         &self,
-        _access: crate::zalsa::OwnMemo<'_>,
+        _access: crate::zalsa::OwnMemo<'_, Db>,
         _batch: Option<
             &mut crate::spill::SpillBatch<'_, <Db as crate::storage_layout::HasJars>::Spill>,
         >,
@@ -2445,7 +2445,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
     ) -> Result<(), crate::ownership::RetireError> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, 'p2, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'p0>,
+            _access: crate::zalsa::OwnMemo<'p0, Db>,
             _batch: Option<
                 &'p2 mut crate::spill::SpillBatch<
                     'p1,
@@ -2489,10 +2489,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn invalidate_memo(&self, _access: crate::zalsa::OwnMemo<'_>) {
+    pub(crate) fn invalidate_memo(&self, _access: crate::zalsa::OwnMemo<'_, Db>) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'p0>,
+            _access: crate::zalsa::OwnMemo<'p0, Db>,
             _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
@@ -2960,10 +2960,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn drain_kept(&self, _reading: crate::reading::Reading<'_>) {
+    pub(crate) fn drain_kept(&self, _reading: crate::reading::Reading<'_, Db>) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
-            _reading: crate::reading::Reading<'o>,
+            _reading: crate::reading::Reading<'o, Db>,
             _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
@@ -3131,13 +3131,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn commit_spill(
         &self,
-        _access: crate::zalsa::OwnMemo<'_>,
+        _access: crate::zalsa::OwnMemo<'_, Db>,
         _flushed: &mut crate::spill::FlushedSpills,
         _counters: &crate::spill::SpillCounters,
     ) -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'p0>,
+            _access: crate::zalsa::OwnMemo<'p0, Db>,
             _flushed: &'o mut crate::spill::FlushedSpills,
             _counters: &'o crate::spill::SpillCounters,
             _o: Marker<'o, Db>,

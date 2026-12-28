@@ -249,7 +249,7 @@ pub(crate) fn deserialize_ingredient<
     I: crate::ingredient::Ingredient<Db>,
 >(
     ingredient: &mut I,
-    decoding: crate::zalsa::Decoding<'_>,
+    decoding: crate::zalsa::Decoding<'_, Db>,
     deserializer: D,
 ) -> Result<(), D::Error> {
     let error = RefCell::new(None);

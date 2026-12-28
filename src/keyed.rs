@@ -444,7 +444,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     #[cfg(feature = "persistence")]
     fn deserialize<'de, D: serde::Deserializer<'de>>(
         &mut self,
-        _zalsa: crate::zalsa::Decoding<'_>,
+        _zalsa: crate::zalsa::Decoding<'_, Db>,
         deserializer: D,
     ) -> Result<(), D::Error> {
         use serde::de::Error as _;

@@ -314,7 +314,7 @@ impl<'db, Db: crate::Database> CertifyView<'db, Db> {
     #[cfg(feature = "accumulator")]
     pub(crate) fn accumulated(
         &self,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> crate::accumulator::accumulated_map::InputAccumulatedValues {
         use crate::accumulator::accumulated_map::InputAccumulatedValues;
         let revisions = &self.memo.header().revisions;
@@ -574,7 +574,7 @@ where
         id: layers::Slot,
         read: crate::variants::Read<C::DbView>,
         memo: delete::SharedBox<memo::Memo<C>>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, C::DbView>,
     ) {
         let memo = delete::RetireOnDrop::new(&self.deleted_entries, memo);
         let mut variants = self
@@ -685,7 +685,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         self,
         id: layers::Slot,
         replaced: Option<delete::SharedBox<memo::Memo<C>>>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, C::DbView>,
     ) {
         let this = self.ingredient();
         let replaced = replaced.map(|old| delete::RetireOnDrop::new(&this.deleted_entries, old));
@@ -744,7 +744,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
     ) -> &'db memo::Memo<C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
-        let (new, replaced) = memo::publish_typed::<C, _>(
+        let (new, replaced) = memo::publish_typed::<C>(
             zalsa,
             slot,
             memo,
@@ -1067,7 +1067,7 @@ where
     fn take_memo_outputs(
         &self,
         guard: &mut crate::table::column::SlotGuardMut<'_>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Option<crate::table::column::StaleOutputs> {
         let mut memo = self.column.take(guard)?;
         let outputs = memo.header.stale_outputs(reading);
@@ -1098,7 +1098,7 @@ where
     fn memo_memory_usage(
         &self,
         guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Option<crate::database::MemoInfo> {
         use crate::table::memo::Memo as _;
         Some(self.column.get_checked(guard)?.memory_usage(reading))
@@ -1230,7 +1230,11 @@ where
         Some(memo.header.provisional_status(zalsa.reading()))
     }
 
-    fn reset_for_new_revision(&mut self, table: &mut Table, pools: &mut crate::reading::Pools) {
+    fn reset_for_new_revision(
+        &mut self,
+        table: &mut Table,
+        pools: &mut crate::reading::Pools<C::DbView>,
+    ) {
         self.reset(table, pools);
     }
 
@@ -1240,7 +1244,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn invalidate_memo(&self, access: crate::zalsa::OwnMemo<'_>) {
+    fn invalidate_memo(&self, access: crate::zalsa::OwnMemo<'_, C::DbView>) {
         access.with_memo(self, |memo| {
             memo.header.invalidate();
             self.touched.touch();
@@ -1303,7 +1307,7 @@ where
     #[cfg(feature = "persistence")]
     fn drop_value_in_memory(
         &self,
-        access: crate::zalsa::OwnMemo<'_>,
+        access: crate::zalsa::OwnMemo<'_, C::DbView>,
         include_persisted: bool,
     ) -> bool {
         if C::PERSIST && !include_persisted {
@@ -1322,14 +1326,14 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn drain_deferred_memos(&mut self, pools: &mut crate::reading::Pools) -> usize {
+    fn drain_deferred_memos(&mut self, pools: &mut crate::reading::Lists) -> usize {
         self.deleted_entries.clear(pools)
     }
 
     #[cfg(feature = "persistence")]
     fn retire_owned_value(
         &self,
-        access: crate::zalsa::OwnMemo<'_>,
+        access: crate::zalsa::OwnMemo<'_, C::DbView>,
         #[cfg(feature = "persistence")] batch: Option<
             &mut crate::spill::SpillBatch<'_, <C::DbView as crate::storage_layout::HasJars>::Spill>,
         >,
@@ -1465,7 +1469,7 @@ where
     #[cfg(feature = "persistence")]
     fn deserialize<'de, D: serde::Deserializer<'de>>(
         &mut self,
-        zalsa: crate::zalsa::Decoding<'_>,
+        zalsa: crate::zalsa::Decoding<'_, C::DbView>,
         deserializer: D,
     ) -> Result<(), D::Error> {
         let deserialize = persistence::DeserializeIngredient {
@@ -1499,7 +1503,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn drain_kept(&self, reading: crate::reading::Reading<'_>) {
+    fn drain_kept(&self, reading: crate::reading::Reading<'_, C::DbView>) {
         let taken = std::mem::take(
             &mut *self
                 .kept_inbox
@@ -1592,7 +1596,7 @@ impl<C> IngredientImpl<C>
 where
     C: Inputs,
 {
-    fn reset(&mut self, table: &mut Table, pools: &mut crate::reading::Pools) {
+    fn reset(&mut self, table: &mut Table, pools: &mut crate::reading::Pools<C::DbView>) {
         let reading = pools.reading();
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if let Some(reads) = self.contribution_reads.get_mut() {
@@ -1716,7 +1720,7 @@ where
     }
     fn commit_spill(
         &self,
-        access: crate::zalsa::OwnMemo<'_>,
+        access: crate::zalsa::OwnMemo<'_, C::DbView>,
         flushed: &mut crate::spill::FlushedSpills,
         counters: &crate::spill::SpillCounters,
     ) -> bool {
@@ -1970,7 +1974,10 @@ fn flatten_cycle_head_dependencies<Db: Database>(
 }
 
 impl<Db: crate::Database> memo::MemoHeader<Db> {
-    fn provisional_status(&self, reading: crate::reading::Reading<'_>) -> ProvisionalStatus<'_> {
+    fn provisional_status(
+        &self,
+        reading: crate::reading::Reading<'_, Db>,
+    ) -> ProvisionalStatus<'_> {
         let iteration = self.revisions.iteration(reading);
         let verified_at = self.verified_at.load();
 
@@ -1992,7 +1999,7 @@ impl<Db: crate::Database> memo::MemoHeader<Db> {
         &self,
         database_key_index: crate::cycle::FunctionKey,
         iteration: IterationStamp,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.revisions
             .set_iteration_count(database_key_index, iteration, reading);
@@ -2002,7 +2009,7 @@ impl<Db: crate::Database> memo::MemoHeader<Db> {
         self.revisions.set_verified_final(true, Ordering::Release);
     }
 
-    fn cycle_converged(&self, reading: crate::reading::Reading<'_>) -> bool {
+    fn cycle_converged(&self, reading: crate::reading::Reading<'_, Db>) -> bool {
         self.revisions.cycle_converged(reading)
     }
 }
@@ -2847,7 +2854,7 @@ mod persistence {
             results: &mut Vec<
                 crate::variants::Kept<C::DbView, crate::function::delete::SharedBox<Memo<C>>>,
             >,
-            reading: crate::reading::Reading<'_>,
+            reading: crate::reading::Reading<'_, C::DbView>,
         ) {
             results.retain_mut(|result| {
                 if result.held.is_some() {
@@ -2986,7 +2993,7 @@ mod persistence {
     where
         C: super::Inputs,
     {
-        pub zalsa: crate::zalsa::Decoding<'db>,
+        pub zalsa: crate::zalsa::Decoding<'db, C::DbView>,
         pub ingredient: &'db mut IngredientImpl<C>,
         /// Whether the memos are saved as bytes of their own: set from the deserializer that reads them.
         pub blobs: bool,

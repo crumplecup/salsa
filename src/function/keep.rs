@@ -445,7 +445,7 @@ pub(super) fn read_of_saved<Db: Database>(
     header: &MemoHeader<Db>,
     said: Vec<(u32, u64, u64)>,
     output_fingerprints: Option<Box<[u64]>>,
-    reading: crate::reading::Reading<'_>,
+    reading: crate::reading::Reading<'_, Db>,
 ) -> Option<crate::variants::Read<Db>> {
     #[cfg(feature = "accumulator")]
     if let Some(snapshot) = header.revisions.contribution_snapshot(reading)

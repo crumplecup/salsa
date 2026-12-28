@@ -333,9 +333,9 @@ impl<C: Configuration> RetiredSlot<C> {
     /// Accepting the value by ownership and allocating it here prevents callers
     /// from constructing multiple capabilities for an existing deleted ID.
     #[cfg(feature = "persistence")]
-    pub fn restore(
+    pub fn restore<Db: crate::Database>(
         ingredient: &mut IngredientImpl<C>,
-        zalsa: &mut crate::zalsa::Decoding<'_>,
+        zalsa: &mut crate::zalsa::Decoding<'_, Db>,
         id: Id,
         value: Value<C>,
     ) -> Result<(), RestoreSlotError> {

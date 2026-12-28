@@ -476,7 +476,7 @@ impl<Db: Database> ContributionSnapshot<Db> {
         root: DatabaseKeyIndex,
         header: &MemoHeader<Db>,
         pass: &crate::variants::KeepPass<Db>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<Arc<Self>> {
         if let Some(snapshot) = header
             .revisions

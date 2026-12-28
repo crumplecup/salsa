@@ -7,9 +7,15 @@ use crate::table::column::{Column, Shape, SlotGuard};
 use crate::zalsa::Zalsa;
 
 pub trait Memo: Any + Send + Sync {
+    /// The database whose storage the memo's lists are in.
+    type Db: crate::storage_layout::HasJars;
+
     /// Returns memory usage information about the memoized value.
     #[cfg(feature = "salsa_unstable")]
-    fn memory_usage(&self, reading: crate::reading::Reading<'_>) -> crate::database::MemoInfo;
+    fn memory_usage(
+        &self,
+        reading: crate::reading::Reading<'_, Self::Db>,
+    ) -> crate::database::MemoInfo;
 }
 
 /// An ingredient whose memos are in a column of its own: the typed way to them, which a [`TypedSlot`] is made with.

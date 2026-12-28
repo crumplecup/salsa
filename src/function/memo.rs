@@ -127,7 +127,7 @@ impl<C: super::Inputs> IngredientImpl<C> {
     pub(super) fn evict_value_from_memo_for(
         column: &crate::table::column::Column<Memo<C>, C::StructShape>,
         guard: &mut SlotGuardMut<'_>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Eviction {
         let mut outcome = Eviction::Refused;
         let map = |memo: &mut Memo<C>| {
@@ -261,8 +261,8 @@ pub(super) enum Replaced<M: 'static> {
 /// memo is valid for as long.
 #[cfg(feature = "persistence")]
 #[inline(always)]
-pub(super) fn publish_typed<'db, C: Configuration, Db: Database>(
-    zalsa: &'db Zalsa<Db>,
+pub(super) fn publish_typed<'db, C: Configuration>(
+    zalsa: &'db Zalsa<C::DbView>,
     slot: &crate::table::memo::TypedSlot<'db, Memo<C>, C::StructShape>,
     memo: Memo<C>,
     key: DatabaseKeyIndex,
@@ -354,7 +354,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         &self,
         zalsa_local: &crate::zalsa_local::ZalsaLocal,
         key: DatabaseKeyIndex,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.record_read_inline(zalsa_local, key, reading);
     }
@@ -364,7 +364,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         &self,
         zalsa_local: &crate::zalsa_local::ZalsaLocal,
         key: DatabaseKeyIndex,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         zalsa_local.report_tracked_read(key, &self.revisions, reading);
     }
@@ -432,7 +432,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
     }
 
     #[inline]
-    pub(crate) fn origin<'a>(&'a self, reading: crate::reading::Reading<'a>) -> QueryOriginRef<'a> {
+    pub(crate) fn origin<'a>(
+        &'a self,
+        reading: crate::reading::Reading<'a, Db>,
+    ) -> QueryOriginRef<'a> {
         self.revisions.origin(reading)
     }
 
@@ -440,7 +443,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn tracked_output_ids(
         &self,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> impl Iterator<Item = Id> + '_ {
         self.revisions
             .tracked_struct_ids(reading)
@@ -452,7 +455,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn tracked_outputs(
         &self,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> impl Iterator<Item = (crate::IngredientIndex, Id)> + '_ {
         self.revisions
             .tracked_struct_ids(reading)
@@ -463,7 +466,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// What this memo's own query says about a closure that passes through it: when it last
     /// changed, and whether it is a plain derived one (see [`crate::flatten::Closure`]).
     #[cfg(feature = "persistence")]
-    pub(crate) fn closure(&self, reading: crate::reading::Reading<'_>) -> crate::flatten::Closure {
+    pub(crate) fn closure(
+        &self,
+        reading: crate::reading::Reading<'_, Db>,
+    ) -> crate::flatten::Closure {
         crate::flatten::Closure {
             changed: self.revisions.changed_at,
             trusted: matches!(self.origin(reading), QueryOriginRef::Derived(_)),
@@ -492,7 +498,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         self.verified_at.store(zalsa.current_revision());
     }
 
-    pub(super) fn can_evict_value(&self, reading: crate::reading::Reading<'_>) -> bool {
+    pub(super) fn can_evict_value(&self, reading: crate::reading::Reading<'_, Db>) -> bool {
         // Careful: Cannot evict memos whose values were
         // assigned as output of another query
         // or those with untracked inputs
@@ -511,7 +517,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
     /// Cycle heads that should be propagated to dependent queries.
     #[inline(always)]
-    pub(super) fn cycle_heads(&self, reading: crate::reading::Reading<'_>) -> &CycleHeads {
+    pub(super) fn cycle_heads(&self, reading: crate::reading::Reading<'_, Db>) -> &CycleHeads {
         if self.may_be_provisional() {
             self.revisions.cycle_heads(reading)
         } else {
@@ -521,7 +527,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
     /// Returns `true` if this memo was part of a cycle in it's last iteration.
     #[inline(always)]
-    pub(super) fn was_cycle_participant(&self, reading: crate::reading::Reading<'_>) -> bool {
+    pub(super) fn was_cycle_participant(&self, reading: crate::reading::Reading<'_, Db>) -> bool {
         !self.revisions.cycle_heads(reading).is_empty()
     }
 
@@ -592,7 +598,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn stale_outputs(
         &self,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> crate::table::column::StaleOutputs {
         crate::table::column::StaleOutputs::new(
             self.revisions
@@ -605,9 +611,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
 /// A memo that is retired gives back the slots it holds in the pools, and is dropped.
 impl<C: Configuration> super::delete::Retire for Memo<C> {
-    type Pools = crate::reading::Pools;
+    type Pools = crate::reading::Lists;
 
-    fn retire(mut self: Box<Self>, pools: &mut crate::reading::Pools) {
+    fn retire(mut self: Box<Self>, pools: &mut crate::reading::Lists) {
         self.header.revisions.give_back(pools);
     }
 }
@@ -635,7 +641,7 @@ impl<C: Configuration> Memo<C> {
 
     /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
     #[cfg(feature = "persistence")]
-    pub(super) fn bytes_hold_at<Db: Database>(&self, zalsa: &Zalsa<Db>) -> bool {
+    pub(super) fn bytes_hold_at(&self, zalsa: &Zalsa<C::DbView>) -> bool {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if self.header.revisions.accumulator_summary_changed() {
             return false;
@@ -651,7 +657,7 @@ impl<C: Configuration> Memo<C> {
     /// a write of a lower durability than its own is the second, and is saved as it was, and not as of an older revision, so that
     /// the bytes of it are the last file's.
     #[cfg(feature = "persistence")]
-    pub(super) fn counts_as_current<Db: Database>(&self, zalsa: &Zalsa<Db>) -> bool {
+    pub(super) fn counts_as_current(&self, zalsa: &Zalsa<C::DbView>) -> bool {
         let verified_at = self.header.verified_at.load();
         verified_at == zalsa.current_revision()
             || (!self.header.may_be_provisional()
@@ -669,7 +675,7 @@ impl<C: Configuration> Memo<C> {
 
     /// What a save asks of this memo's value, for the stages of a save that look at nothing else of its type.
     #[cfg(feature = "persistence")]
-    pub(super) fn save_facts<Db: Database>(&self, zalsa: &Zalsa<Db>) -> super::save::Facts {
+    pub(super) fn save_facts(&self, zalsa: &Zalsa<C::DbView>) -> super::save::Facts {
         super::save::Facts {
             from_state: self.is_from_state(),
             holds_decoded: self.holds_decoded(),
@@ -778,7 +784,7 @@ impl<C: Configuration> Memo<C> {
         &self,
         owners: &std::sync::Arc<crate::ownership::OwnerIndex>,
         key: DatabaseKeyIndex,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, C::DbView>,
     ) {
         if self.has_ram_payload()
             && let Some(ownership) = self.header.revisions.ownership(reading)
@@ -797,7 +803,7 @@ impl<C: Configuration> Memo<C> {
     /// does not is computed again when something reads it. Needs exclusive access to the memo, and
     /// does nothing to one whose value cannot be computed again.
     #[cfg(feature = "persistence")]
-    pub(super) fn drop_in_memory_value(&mut self, reading: crate::reading::Reading<'_>) {
+    pub(super) fn drop_in_memory_value(&mut self, reading: crate::reading::Reading<'_, C::DbView>) {
         #[cfg(feature = "persistence")]
         if let Some(spilled) = self.spilled.as_mut() {
             spilled.restored.take();
@@ -810,7 +816,7 @@ impl<C: Configuration> Memo<C> {
         self.detach_if_no_ram_payload(reading);
     }
 
-    pub(super) fn detach_if_no_ram_payload(&self, reading: crate::reading::Reading<'_>) {
+    pub(super) fn detach_if_no_ram_payload(&self, reading: crate::reading::Reading<'_, C::DbView>) {
         #[cfg(not(feature = "persistence"))]
         let _ = reading;
         #[cfg(feature = "persistence")]
@@ -850,7 +856,7 @@ impl<C: Configuration> Memo<C> {
             '_,
             <C::DbView as crate::storage_layout::HasJars>::Spill,
         >,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Result<bool, crate::SpillWriteError> {
         if !C::PERSIST || !self.header.can_evict_value(reading) || self.header.may_be_provisional()
         {
@@ -894,7 +900,7 @@ impl<C: Configuration> Memo<C> {
         key: crate::DatabaseKeyIndex,
         flushed: &mut crate::spill::FlushedSpills,
         counters: &crate::spill::SpillCounters,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, C::DbView>,
     ) {
         use crate::spill::PreparedSpill;
         let Some(prepared) = flushed.take(key) else {
@@ -987,8 +993,13 @@ fn restore<C: Configuration>(
 }
 
 impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
+    type Db = C::DbView;
+
     #[cfg(feature = "salsa_unstable")]
-    fn memory_usage(&self, reading: crate::reading::Reading<'_>) -> crate::database::MemoInfo {
+    fn memory_usage(
+        &self,
+        reading: crate::reading::Reading<'_, C::DbView>,
+    ) -> crate::database::MemoInfo {
         let size_of =
             std::mem::size_of::<Memo<C>>() + self.header.revisions.allocation_size(reading);
         let heap_size = self.value_in_memory().map_or(Some(0), C::heap_size);
@@ -1057,7 +1068,7 @@ pub(crate) mod persistence {
             &self,
             reader: &crate::zalsa::MemoReader<'_, C::DbView>,
             flattener: &mut crate::flatten::EdgeFlattener,
-            reading: crate::reading::Reading<'_>,
+            reading: crate::reading::Reading<'_, C::DbView>,
         ) -> Option<AccumulatorReplay> {
             self.header
                 .accumulator_replay_for_save(reader, flattener, reading)
@@ -1107,7 +1118,7 @@ pub(crate) mod persistence {
             &self,
             reader: &crate::zalsa::MemoReader<'_, Db>,
             _flattener: &mut crate::flatten::EdgeFlattener,
-            reading: crate::reading::Reading<'_>,
+            reading: crate::reading::Reading<'_, Db>,
         ) -> Option<AccumulatorReplay> {
             let replay = self.accumulator_replay_reason(reader.storage());
             #[cfg(feature = "accumulator")]

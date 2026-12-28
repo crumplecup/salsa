@@ -137,7 +137,7 @@ impl ZalsaLocal {
     }
 
     /// Gives back the slots of the pools this thread has been dealt, for the handle that is done.
-    pub(crate) fn release_lanes(&self, pools: &crate::reading::Pools) {
+    pub(crate) fn release_lanes(&self, pools: &crate::reading::Lists) {
         self.lanes.borrow_mut().release(pools);
     }
 
@@ -381,7 +381,7 @@ impl ZalsaLocal {
         &self,
         input: DatabaseKeyIndex,
         revisions: &QueryRevisions<Db>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         if self.not_recording() {
             // A query is read inside a scope that says it reads fields only. It is recorded: a read that is not
@@ -659,7 +659,7 @@ impl<Db: Database> QueryRevisions<Db> {
         &self,
         database_key_index: crate::cycle::FunctionKey,
         iteration: IterationStamp,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         let _ = reading;
         self.set_iteration_count_held(database_key_index, iteration)
@@ -758,7 +758,7 @@ impl<Db: Database> QueryRevisions<Db> {
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
     pub(crate) fn contributors(
         &self,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<&[QueryEdge]> {
         let _ = reading;
         self.contributors_held()
@@ -772,7 +772,7 @@ impl<Db: Database> QueryRevisions<Db> {
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
     pub(crate) fn contribution_snapshot(
         &self,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<&std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>>
     {
         let _ = reading;
@@ -804,7 +804,7 @@ impl<Db: Database> QueryRevisions<Db> {
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
     pub(crate) fn shared_accumulated(
         &self,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<std::sync::Arc<AccumulatedMap<Db>>> {
         let _ = reading;
         self.shared_accumulated_held()
@@ -820,7 +820,7 @@ impl<Db: Database> QueryRevisions<Db> {
     #[inline]
     pub(crate) fn accumulator_origin<'a>(
         &'a self,
-        reading: crate::reading::Reading<'a>,
+        reading: crate::reading::Reading<'a, Db>,
     ) -> QueryOriginRef<'a> {
         self.accumulator_origin_held(reading)
     }
@@ -828,7 +828,7 @@ impl<Db: Database> QueryRevisions<Db> {
     #[cfg(feature = "accumulator")]
     fn accumulator_origin_held<'a>(
         &'a self,
-        reading: crate::reading::Reading<'a>,
+        reading: crate::reading::Reading<'a, Db>,
     ) -> QueryOriginRef<'a> {
         #[cfg(feature = "persistence")]
         if let Some(edges) = self.contributors_held() {
@@ -839,12 +839,12 @@ impl<Db: Database> QueryRevisions<Db> {
 
     /// Makes the edges of the revisions their own if they are in the pools, for revisions that are kept where the pools are not.
     #[cfg(feature = "persistence")]
-    pub(crate) fn detach(&mut self, pools: &crate::reading::Pools) {
+    pub(crate) fn detach(&mut self, pools: &crate::reading::Lists) {
         self.origin_and_extra.detach(pools);
     }
 
     /// Gives the slot of the list of edges back to the pools, for revisions that are retired.
-    pub(crate) fn give_back(&mut self, pools: &crate::reading::Pools) {
+    pub(crate) fn give_back(&mut self, pools: &crate::reading::Lists) {
         self.origin_and_extra.give_back(pools);
     }
 
@@ -891,7 +891,7 @@ impl<Db: Database> QueryRevisions<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn ownership(
         &self,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<&crate::ownership::MemoOwnership> {
         let _ = reading;
         self.ownership_held()
@@ -904,7 +904,10 @@ impl<Db: Database> QueryRevisions<Db> {
 
     /// Returns the semantic origin of this query.
     #[inline]
-    pub(crate) fn origin<'a>(&'a self, reading: crate::reading::Reading<'a>) -> QueryOriginRef<'a> {
+    pub(crate) fn origin<'a>(
+        &'a self,
+        reading: crate::reading::Reading<'a, Db>,
+    ) -> QueryOriginRef<'a> {
         self.origin_and_extra.origin(reading)
     }
 
@@ -914,12 +917,12 @@ impl<Db: Database> QueryRevisions<Db> {
     }
 
     #[cfg(feature = "salsa_unstable")]
-    pub(crate) fn allocation_size(&self, reading: crate::reading::Reading<'_>) -> usize {
+    pub(crate) fn allocation_size(&self, reading: crate::reading::Reading<'_, Db>) -> usize {
         self.allocation_size_held(reading)
     }
 
     #[cfg(feature = "salsa_unstable")]
-    fn allocation_size_held(&self, reading: crate::reading::Reading<'_>) -> usize {
+    fn allocation_size_held(&self, reading: crate::reading::Reading<'_, Db>) -> usize {
         let QueryRevisions {
             changed_at: _,
             durability: _,
@@ -1238,7 +1241,7 @@ impl<Db: Database> QueryRevisions<Db> {
     #[cfg(feature = "accumulator")]
     pub(crate) fn accumulated(
         &self,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<&AccumulatedMap<Db>> {
         let _ = reading;
         self.accumulated_held()
@@ -1257,7 +1260,7 @@ impl<Db: Database> QueryRevisions<Db> {
     #[inline]
     pub(crate) fn accumulated_including_inputs(
         &self,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> InputAccumulatedValues {
         let _ = reading;
         self.accumulated_including_inputs_held()
@@ -1282,7 +1285,7 @@ impl<Db: Database> QueryRevisions<Db> {
     }
 
     /// Returns a reference to the `CycleHeads` for this query.
-    pub(crate) fn cycle_heads(&self, _reading: crate::reading::Reading<'_>) -> &CycleHeads {
+    pub(crate) fn cycle_heads(&self, _reading: crate::reading::Reading<'_, Db>) -> &CycleHeads {
         self.cycle_heads_held()
     }
 
@@ -1294,7 +1297,7 @@ impl<Db: Database> QueryRevisions<Db> {
         }
     }
 
-    pub(crate) const fn cycle_converged(&self, reading: crate::reading::Reading<'_>) -> bool {
+    pub(crate) const fn cycle_converged(&self, reading: crate::reading::Reading<'_, Db>) -> bool {
         let _ = reading;
         self.cycle_converged_held()
     }
@@ -1306,7 +1309,7 @@ impl<Db: Database> QueryRevisions<Db> {
         }
     }
 
-    pub(crate) fn iteration(&self, reading: crate::reading::Reading<'_>) -> IterationStamp {
+    pub(crate) fn iteration(&self, reading: crate::reading::Reading<'_, Db>) -> IterationStamp {
         let _ = reading;
         self.iteration_held()
     }
@@ -1323,7 +1326,10 @@ impl<Db: Database> QueryRevisions<Db> {
     }
 
     /// Returns the ids of the tracked structs created when running this query.
-    pub fn tracked_struct_ids(&self, reading: crate::reading::Reading<'_>) -> &[(Identity, Id)] {
+    pub fn tracked_struct_ids(
+        &self,
+        reading: crate::reading::Reading<'_, Db>,
+    ) -> &[(Identity, Id)] {
         let _ = reading;
         self.tracked_struct_ids_held()
     }
@@ -1358,7 +1364,7 @@ impl<Db: Database> QueryRevisions<Db> {
     /// never-changing during re-execution can still preserve outputs recreated
     /// by that execution.
     #[cfg(not(feature = "persistence"))]
-    fn discard_edges_if_never_change(&mut self, reading: crate::reading::Reading<'_>) {
+    fn discard_edges_if_never_change(&mut self, reading: crate::reading::Reading<'_, Db>) {
         if self.durability != Durability::NEVER_CHANGE
             || !matches!(self.origin(reading), QueryOriginRef::Derived(_))
             || !self.cycle_heads_held().is_empty()
@@ -1378,7 +1384,7 @@ impl<Db: Database> QueryRevisions<Db> {
     fn set_ownership(
         &mut self,
         ownership: Option<Box<crate::ownership::MemoOwnership>>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         if ownership.is_some() {
             self.origin_and_extra
@@ -1392,7 +1398,7 @@ impl<Db: Database> QueryRevisions<Db> {
     fn set_reads_preserving_extra(
         &mut self,
         keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         let extra = self
             .origin_and_extra
@@ -1409,7 +1415,7 @@ impl<Db: Database> QueryRevisions<Db> {
     fn set_reads(
         &mut self,
         keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.origin_and_extra.replace(
             OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(None)),
@@ -1423,7 +1429,7 @@ impl<Db: Database> QueryRevisions<Db> {
         snapshot: Option<
             std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>,
         >,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.flags.fetch_and(!8, Ordering::Release);
         if snapshot.is_some() || self.extra().is_some() {
@@ -1437,7 +1443,7 @@ impl<Db: Database> QueryRevisions<Db> {
     fn set_contributors(
         &mut self,
         contributors: Option<Arc<[QueryEdge]>>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         if contributors.is_some() || self.extra().is_some() {
             self.origin_and_extra
@@ -1474,7 +1480,7 @@ impl<Db: Database> QueryRevisions<Db> {
         &mut self,
         cycle_heads: CycleHeads,
         iteration: IterationStamp,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.origin_and_extra.with_extra(reading, |extra| {
             extra.cycle_heads = cycle_heads;
@@ -1487,7 +1493,7 @@ impl<Db: Database> QueryRevisions<Db> {
         mut self,
         query: crate::cycle::FunctionKey,
         iteration: IterationStamp,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Self {
         self.origin_and_extra.with_extra(reading, |extra| {
             extra.cycle_heads.insert(query, iteration);
@@ -1592,7 +1598,7 @@ impl<Db: Database> Building<Db> {
         &mut self,
         cycle_heads: CycleHeads,
         iteration: IterationStamp,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.0.set_cycle_heads(cycle_heads, iteration, reading);
     }
@@ -1602,14 +1608,17 @@ impl<Db: Database> Building<Db> {
         self,
         query: crate::cycle::FunctionKey,
         iteration: IterationStamp,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Self {
         Self(self.0.into_fixpoint_initial(query, iteration, reading))
     }
 
     #[cfg(not(feature = "persistence"))]
     #[inline(always)]
-    pub(crate) fn discard_edges_if_never_change(&mut self, reading: crate::reading::Reading<'_>) {
+    pub(crate) fn discard_edges_if_never_change(
+        &mut self,
+        reading: crate::reading::Reading<'_, Db>,
+    ) {
         self.0.discard_edges_if_never_change(reading);
     }
 
@@ -1618,7 +1627,7 @@ impl<Db: Database> Building<Db> {
     pub(crate) fn set_ownership(
         &mut self,
         ownership: Option<Box<crate::ownership::MemoOwnership>>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.0.set_ownership(ownership, reading);
     }
@@ -1628,7 +1637,7 @@ impl<Db: Database> Building<Db> {
     pub(crate) fn set_reads(
         &mut self,
         keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.0.set_reads(keys, reading);
     }
@@ -1638,7 +1647,7 @@ impl<Db: Database> Building<Db> {
     pub(crate) fn set_reads_preserving_extra(
         &mut self,
         keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.0.set_reads_preserving_extra(keys, reading);
     }
@@ -1650,7 +1659,7 @@ impl<Db: Database> Building<Db> {
         snapshot: Option<
             std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>,
         >,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.0.set_contribution_snapshot(snapshot, reading);
     }
@@ -1660,7 +1669,7 @@ impl<Db: Database> Building<Db> {
     pub(crate) fn set_contributors(
         &mut self,
         contributors: Option<Arc<[QueryEdge]>>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.0.set_contributors(contributors, reading);
     }
@@ -1690,7 +1699,10 @@ impl<Db: Database> Building<Db> {
     }
 
     #[inline(always)]
-    pub(crate) fn origin<'a>(&'a self, reading: crate::reading::Reading<'a>) -> QueryOriginRef<'a> {
+    pub(crate) fn origin<'a>(
+        &'a self,
+        reading: crate::reading::Reading<'a, Db>,
+    ) -> QueryOriginRef<'a> {
         self.0.origin(reading)
     }
 
@@ -2012,7 +2024,7 @@ impl PooledEdges {
     /// The edges of a long list, which is rare: this is kept out of the way of the reads of the lists of a slot.
     #[cold]
     #[inline(never)]
-    fn read_long(self, pools: &crate::reading::Pools) -> QueryEdges<'_> {
+    fn read_long(self, pools: &crate::reading::Lists) -> QueryEdges<'_> {
         match self {
             Self::LongPacked(word) => QueryEdges::packed(
                 pools
@@ -2033,7 +2045,7 @@ impl PooledEdges {
     /// The edges the word names, read from the pools: a slice of cells, as the edges of an origin that is not in a pool are. A word that
     /// names no list reads as none.
     #[inline(always)]
-    fn read(self, pools: &crate::reading::Pools) -> QueryEdges<'_> {
+    fn read(self, pools: &crate::reading::Lists) -> QueryEdges<'_> {
         match self {
             Self::Packed(word) => QueryEdges::packed(pools.packed.list_at(word)),
             Self::Wide(word) => QueryEdges::wide(pools.wide.list_at(word)),
@@ -2111,7 +2123,7 @@ impl<Db: Database> OriginAndExtra<Db> {
         mut edges: I,
         untracked: bool,
         extra: QueryRevisionsExtra<Db>,
-        pools: &crate::reading::Pools,
+        pools: &crate::reading::Lists,
         lanes: &mut crate::reading::Lanes,
     ) -> Self
     where
@@ -2184,7 +2196,7 @@ impl<Db: Database> OriginAndExtra<Db> {
         mut edges: I,
         kind: DerivedOriginKind,
         extra: QueryRevisionsExtra<Db>,
-        pools: &crate::reading::Pools,
+        pools: &crate::reading::Lists,
         lanes: &mut crate::reading::Lanes,
     ) -> Self
     where
@@ -2468,7 +2480,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     #[cfg(feature = "persistence")]
     /// Makes the list of this origin its own, if it is in the pools: the edges are copied to an allocation and the slot is given back, so
     /// that the origin can be kept where the pools are not (a memo layer outlives the storage it was made from).
-    fn detach(&mut self, pools: &crate::reading::Pools) {
+    fn detach(&mut self, pools: &crate::reading::Lists) {
         let Decoded::Pooled { edges, untracked } = self.decode() else {
             return;
         };
@@ -2483,7 +2495,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     }
 
     /// Puts `replacement` in the place of this origin, giving back the slot of the list this one held.
-    fn replace(&mut self, replacement: Self, pools: &crate::reading::Pools) {
+    fn replace(&mut self, replacement: Self, pools: &crate::reading::Lists) {
         self.give_back(pools);
         *self = replacement;
     }
@@ -2494,7 +2506,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     /// find what was just put there.
     fn with_extra<R>(
         &mut self,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
         f: impl FnOnce(&mut QueryRevisionsExtraInner<Db>) -> R,
     ) -> R {
         if let Some(extra) = self.extra_mut() {
@@ -2516,7 +2528,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     }
 
     #[cfg(not(feature = "persistence"))]
-    fn clear_edges(&mut self, pools: &crate::reading::Pools) {
+    fn clear_edges(&mut self, pools: &crate::reading::Lists) {
         // Avoid rebuilding the allocation when there are no edges to remove.
         if self.metadata == 0 {
             return;
@@ -2545,7 +2557,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     /// Gives the slot of the list this origin holds in the pools back, if it holds one: the origin is shown to each pool exclusively
     /// ([`Pool::take_from`](crate::wishing_tree::Pool::take_from)), and the pool of the class of its list takes the slot and makes the
     /// origin forget it.
-    fn give_back(&mut self, pools: &crate::reading::Pools) {
+    fn give_back(&mut self, pools: &crate::reading::Lists) {
         if !self.tag.in_pool() {
             return;
         }
@@ -2598,7 +2610,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     }
 
     #[inline(always)]
-    fn origin<'a>(&'a self, reading: crate::reading::Reading<'a>) -> QueryOriginRef<'a> {
+    fn origin<'a>(&'a self, reading: crate::reading::Reading<'a, Db>) -> QueryOriginRef<'a> {
         // The list of a slot is what is read most: it is chosen by the bits of the tag, with no value made of which pool it is in.
         if self.tag.pooled_short() {
             let pools = reading.pools();
@@ -2643,7 +2655,7 @@ impl<Db: Database> OriginAndExtra<Db> {
     }
 
     #[cfg(any(test, feature = "salsa_unstable"))]
-    fn allocation_size(&self, reading: crate::reading::Reading<'_>) -> usize {
+    fn allocation_size(&self, reading: crate::reading::Reading<'_, Db>) -> usize {
         let tag = self.tag.origin();
         if let Decoded::Pooled { edges, .. } = self.decode() {
             // The cells of the list are what the allocation of the list was: they are the memo's to count. The cells a slot has beyond them
@@ -3431,7 +3443,7 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     pub(crate) fn seed_iteration(
         &self,
         previous: &QueryRevisions<Db>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         let durability = previous.durability;
         let changed_at = previous.changed_at;
@@ -3471,7 +3483,7 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     fn complete(
         self,
         iteration: IterationStamp,
-        pools: &crate::reading::Pools,
+        pools: &crate::reading::Lists,
     ) -> CompletedQuery<Db> {
         let query = self.local_state.with_query_stack_mut(|stack| {
             #[cfg(feature = "accumulator")]
@@ -3498,7 +3510,7 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     pub(crate) fn pop(
         self,
         iteration: IterationStamp,
-        pools: &crate::reading::Pools,
+        pools: &crate::reading::Lists,
     ) -> CompletedQuery<Db> {
         self.complete(iteration, pools)
     }
@@ -4013,7 +4025,7 @@ pub(crate) mod persistence {
             &'a self,
             serialized_origin: PersistentQueryOrigin,
             _errors: Option<&'a crate::save::SaveContext>,
-            reading: crate::reading::Reading<'_>,
+            reading: crate::reading::Reading<'_, Db>,
         ) -> MappedQueryRevisions<'a, Db> {
             let QueryRevisions {
                 changed_at,
@@ -4217,8 +4229,8 @@ impl ZalsaLocal {
 #[cfg(test)]
 mod tests {
     /// A proof for a test that reads only what is held in the origin itself: the pools of a storage that no one else uses.
-    fn reading() -> crate::reading::Reading<'static> {
-        static POOLS: std::sync::LazyLock<crate::reading::Pools> =
+    fn reading() -> crate::reading::Reading<'static, TestDb> {
+        static POOLS: std::sync::LazyLock<crate::reading::Pools<TestDb>> =
             std::sync::LazyLock::new(crate::reading::Pools::default);
         POOLS.reading()
     }
@@ -4328,7 +4340,7 @@ mod tests {
             {
                 assert!(
                     restored
-                        .accumulated(crate::reading::Pools::default().reading())
+                        .accumulated(crate::reading::Pools::<TestDb>::default().reading())
                         .is_none()
                 );
                 assert!(restored.accumulated_inputs.load().is_empty());
@@ -4457,7 +4469,7 @@ mod tests {
     /// The origin of `edges` as the pools of a storage make it, and what it reads back as: whether it is in a pool, the edges, and the
     /// outputs.
     fn pooled_origin(edges: &[QueryEdge]) -> (bool, Vec<QueryEdge>, Vec<DatabaseKeyIndex>) {
-        let pools = crate::reading::Pools::default();
+        let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let origin = OriginAndExtra::<TestDb>::derived_in(
             edges.iter().copied(),
@@ -4477,7 +4489,7 @@ mod tests {
 
     /// A pooled origin of `edges`, in pools that the caller keeps.
     fn pooled_in(
-        pools: &crate::reading::Pools,
+        pools: &crate::reading::Lists,
         lanes: &mut crate::reading::Lanes,
         edges: &[QueryEdge],
     ) -> OriginAndExtra<TestDb> {
@@ -4499,7 +4511,7 @@ mod tests {
 
     #[test]
     fn a_pooled_origin_that_is_dropped_is_a_lost_slot() {
-        let pools = crate::reading::Pools::default();
+        let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let before = lost();
@@ -4509,7 +4521,7 @@ mod tests {
 
     #[test]
     fn a_pooled_origin_that_is_given_back_is_not_lost_and_is_given_once() {
-        let pools = crate::reading::Pools::default();
+        let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let before = lost();
@@ -4527,7 +4539,7 @@ mod tests {
 
     #[test]
     fn a_slot_that_was_given_back_is_dealt_again() {
-        let pools = crate::reading::Pools::default();
+        let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let mut first = pooled_in(&pools, &mut lanes, &[input]);
@@ -4543,7 +4555,7 @@ mod tests {
     #[cfg(feature = "persistence")]
     #[test]
     fn a_detached_origin_keeps_its_edges_without_a_slot_of_the_pools() {
-        let pools = crate::reading::Pools::default();
+        let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let output = QueryEdge::output(key(232, 10_842_123, 42));
@@ -4552,7 +4564,7 @@ mod tests {
         origin.detach(&pools);
         assert!(!origin.tag.in_pool());
         // What the origin reads is read without the pools: the origin is put where the pools are not.
-        let alone = crate::reading::Pools::default();
+        let alone = crate::reading::Pools::<TestDb>::default();
         let QueryOriginRef::Derived(edges) = origin.origin(alone.reading()) else {
             panic!("expected derived origin");
         };
@@ -4563,7 +4575,7 @@ mod tests {
 
     #[test]
     fn an_extra_header_put_on_a_pooled_origin_gives_its_slot_back() {
-        let pools = crate::reading::Pools::default();
+        let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let before = lost();
@@ -4650,7 +4662,7 @@ mod tests {
     fn an_origin_of_more_edges_than_a_slot_holds_is_a_long_list_in_the_pools() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let edges = vec![input; crate::reading::LIST + 1];
-        let pools = crate::reading::Pools::default();
+        let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let origin = pooled_in(&pools, &mut lanes, &edges);
         assert!(origin.tag.long());
@@ -4670,7 +4682,7 @@ mod tests {
         let mut edges = vec![narrow; 12];
         edges[7] = wide;
         edges[10] = output;
-        let pools = crate::reading::Pools::default();
+        let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let origin = pooled_in(&pools, &mut lanes, &edges);
         assert!(origin.tag.long());
@@ -4690,7 +4702,7 @@ mod tests {
     /// which its slot is dealt again.
     #[test]
     fn a_long_list_that_is_given_back_is_buried_and_dropped_by_the_sweep() {
-        let mut pools = crate::reading::Pools::default();
+        let mut pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let edges = vec![input; 20];
@@ -4712,14 +4724,14 @@ mod tests {
     #[cfg(feature = "persistence")]
     #[test]
     fn a_detached_long_list_keeps_its_edges_without_a_slot_of_the_pools() {
-        let pools = crate::reading::Pools::default();
+        let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let edges = vec![input; 20];
         let mut origin = pooled_in(&pools, &mut lanes, &edges);
         origin.detach(&pools);
         assert!(!origin.tag.in_pool());
-        let alone = crate::reading::Pools::default();
+        let alone = crate::reading::Pools::<TestDb>::default();
         let QueryOriginRef::Derived(read) = origin.origin(alone.reading()) else {
             panic!("expected derived origin");
         };

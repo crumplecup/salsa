@@ -318,7 +318,7 @@ pub(crate) struct Store<Db: crate::storage_layout::HasJars> {
 
     /// What the memos hold their lists in (see `wishing_tree`), for as long as the storage is: the borrow of this is what a
     /// [`Reading`](crate::reading::Reading) is, so that it can be taken beside a mutable borrow of the table, which is another field.
-    pub(crate) pools: crate::reading::Pools,
+    pub(crate) pools: crate::reading::Pools<Db>,
 
     /// Storages are told apart by it: by the memos and free slots that restoration can move between them with `persistence`. (A
     /// [`Detached`](crate::Detached) handle does not use it: it names its storage by the type of its database.)
@@ -365,13 +365,13 @@ impl CurrentRevision {
 /// let go (see [`Zalsa::check_decoded_memos`]). The rest of the storage is not here at all, so decoding cannot reach it.
 #[doc(hidden)]
 #[cfg(feature = "persistence")]
-pub struct Decoding<'z> {
+pub struct Decoding<'z, Db: crate::storage_layout::HasJars> {
     table: &'z mut Table,
     restored_dependency_sets: &'z mut Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
     owner_index: &'z std::sync::Arc<crate::ownership::OwnerIndex>,
     decoded_memos: &'z mut Vec<DecodedMemo>,
     /// What lets what the memos it installs hold in the pools be read.
-    reading: crate::reading::Reading<'z>,
+    reading: crate::reading::Reading<'z, Db>,
 }
 
 /// A memo that was installed, whose input is still to be checked against the ingredient it names.
@@ -383,9 +383,9 @@ pub(crate) struct DecodedMemo {
 }
 
 #[cfg(feature = "persistence")]
-impl<'z> Decoding<'z> {
+impl<'z, Db: Database> Decoding<'z, Db> {
     /// What lets what the memos it installs hold in the pools be read.
-    pub(crate) const fn reading(&self) -> crate::reading::Reading<'z> {
+    pub(crate) const fn reading(&self) -> crate::reading::Reading<'z, Db> {
         self.reading
     }
 
@@ -401,7 +401,7 @@ impl<'z> Decoding<'z> {
 
     /// Install a decoded memo of `ingredient`, the one that is held. Validate both the serialized input mapping and the slot generation
     /// before publication; what the input ingredient says of the slot is checked when the decode ends.
-    pub(crate) fn restore_memo<C: crate::function::Inputs>(
+    pub(crate) fn restore_memo<C: crate::function::Inputs<DbView = Db>>(
         &mut self,
         ingredient: &crate::function::IngredientImpl<C>,
         input: u32,
@@ -733,7 +733,7 @@ impl<Db: Database> Zalsa<Db> {
         &mut self,
     ) -> (
         &mut <J::Ingredients as crate::storage_layout::Headed<Db>>::Head,
-        Decoding<'_>,
+        Decoding<'_, Db>,
     )
     where
         Db: Database + StoresJar<J>,
@@ -1945,9 +1945,12 @@ impl<Db: Database> crate::storage_layout::Visitor<Db> for IsAccumulator {
 }
 
 /// What a new revision does to each ingredient that has something to reset.
-struct ResetForNewRevision<'t>(&'t mut crate::table::Table, &'t mut crate::reading::Pools);
+struct ResetForNewRevision<'t, Db: crate::storage_layout::HasJars>(
+    &'t mut crate::table::Table,
+    &'t mut crate::reading::Pools<Db>,
+);
 
-impl<Db: Database> crate::storage_layout::VisitorMut<Db> for ResetForNewRevision<'_> {
+impl<Db: Database> crate::storage_layout::VisitorMut<Db> for ResetForNewRevision<'_, Db> {
     type Out = ();
 
     fn ingredient<I: Ingredient<Db>>(&mut self, ingredient: &mut I) {
@@ -1993,7 +1996,7 @@ impl<Db: Database> crate::storage_layout::Visitor<Db> for StructOwner {
 
 /// What an ingredient holds that was given up while its memos were borrowed, and is let go of now.
 #[cfg(feature = "persistence")]
-struct DrainDeferredMemos<'p>(&'p mut crate::reading::Pools);
+struct DrainDeferredMemos<'p>(&'p mut crate::reading::Lists);
 
 #[cfg(feature = "persistence")]
 impl<Db: Database> crate::storage_layout::VisitorMut<Db> for DrainDeferredMemos<'_> {
@@ -2010,15 +2013,15 @@ impl<Db: Database> crate::storage_layout::VisitorMut<Db> for DrainDeferredMemos<
 
 /// Decodes the ingredient it is given, from the deserializer it holds.
 #[cfg(feature = "persistence")]
-struct Decode<'z, 'de, D> {
-    decoding: Decoding<'z>,
+struct Decode<'z, 'de, D, Db: crate::storage_layout::HasJars> {
+    decoding: Decoding<'z, Db>,
     deserializer: Option<D>,
     de: std::marker::PhantomData<fn(&'de ())>,
 }
 
 #[cfg(feature = "persistence")]
 impl<'de, Db: Database, D: serde::Deserializer<'de>> crate::storage_layout::DispatchMut<Db>
-    for Decode<'_, 'de, D>
+    for Decode<'_, 'de, D, Db>
 {
     type Out = Result<(), D::Error>;
 

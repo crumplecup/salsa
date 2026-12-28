@@ -623,8 +623,9 @@ mod tests {
     }
 
     impl Memo for Probe {
+        type Db = crate::DatabaseImpl<crate::storage_layout::Empty>;
         #[cfg(feature = "salsa_unstable")]
-        fn memory_usage(&self, _reading: crate::reading::Reading<'_>) -> MemoInfo {
+        fn memory_usage(&self, _reading: crate::reading::Reading<'_, Self::Db>) -> MemoInfo {
             unreachable!()
         }
     }

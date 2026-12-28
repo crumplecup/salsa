@@ -537,7 +537,7 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     fn deserialize<'de, D: serde::Deserializer<'de>>(
         &mut self,
-        zalsa: crate::zalsa::Decoding<'_>,
+        zalsa: crate::zalsa::Decoding<'_, Db>,
         deserializer: D,
     ) -> Result<(), D::Error> {
         let deserialize = persistence::DeserializeIngredient {
@@ -809,17 +809,17 @@ mod persistence {
         }
     }
 
-    pub struct DeserializeIngredient<'db, C>
+    pub struct DeserializeIngredient<'db, C, Db: crate::storage_layout::HasJars>
     where
         C: Configuration,
     {
-        pub zalsa: crate::zalsa::Decoding<'db>,
+        pub zalsa: crate::zalsa::Decoding<'db, Db>,
         pub ingredient: &'db mut IngredientImpl<C>,
         /// Whether the values are saved as bytes of their own: set from the deserializer that reads them.
         pub blobs: bool,
     }
 
-    impl<'de, C> de::DeserializeSeed<'de> for DeserializeIngredient<'_, C>
+    impl<'de, C, Db: crate::Database> de::DeserializeSeed<'de> for DeserializeIngredient<'_, C, Db>
     where
         C: Configuration,
     {
@@ -834,7 +834,7 @@ mod persistence {
         }
     }
 
-    impl<'de, C> de::Visitor<'de> for DeserializeIngredient<'_, C>
+    impl<'de, C, Db: crate::Database> de::Visitor<'de> for DeserializeIngredient<'_, C, Db>
     where
         C: Configuration,
     {

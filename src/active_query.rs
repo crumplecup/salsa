@@ -97,7 +97,7 @@ impl ActiveQuery {
         input: DatabaseKeyIndex,
         revisions: &QueryRevisions<Db>,
         cycle_heads: &CycleHeads,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) {
         self.durability = self.durability.min(revisions.durability);
         self.changed_at = self.changed_at.max(revisions.changed_at);
@@ -503,7 +503,7 @@ impl QueryStack {
         &mut self,
         key: crate::cycle::FunctionKey,
         iteration: IterationStamp,
-        dealing: Option<(&crate::reading::Pools, &mut crate::reading::Lanes)>,
+        dealing: Option<(&crate::reading::Lists, &mut crate::reading::Lanes)>,
         #[cfg(debug_assertions)] push_len: usize,
         #[cfg(feature = "accumulator")] accumulated: AccumulatedMap<Db>,
     ) -> CompletedQuery<Db> {
@@ -589,7 +589,7 @@ impl<Db: Database> QueryCompletion<Db> {
     fn finish_edges(
         self,
         edges: impl ExactSizeIterator<Item = QueryEdge>,
-        dealing: Option<(&crate::reading::Pools, &mut crate::reading::Lanes)>,
+        dealing: Option<(&crate::reading::Lists, &mut crate::reading::Lanes)>,
     ) -> CompletedQuery<Db> {
         let origin_and_extra = match dealing {
             Some((pools, lanes)) => {

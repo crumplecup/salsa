@@ -39,27 +39,65 @@ pub(crate) type LongWidePool = Pool<Once<Box<[WideCell]>>, Edges, LONGS, 1, LONG
 pub(crate) type LongPackedLane = Lane<Once<Box<[PackedCell]>>, Edges, LONGS, 1, LONG_CHUNK>;
 pub(crate) type LongWideLane = Lane<Once<Box<[WideCell]>>, Edges, LONGS, 1, LONG_CHUNK>;
 
-/// The pools of a storage: the lists of edges that its memos hold, which a memo names by a word and a reader finds here.
+/// The pools of the lists of edges that the memos of a storage hold: which database they are of does not matter to them.
 #[derive(Default)]
-pub struct Pools {
+pub struct Lists {
     pub(crate) packed: PackedPool,
     pub(crate) wide: WidePool,
     pub(crate) long_packed: LongPackedPool,
     pub(crate) long_wide: LongWidePool,
 }
 
-impl Pools {
+impl Lists {
+    pub(crate) fn sweep(&mut self) {
+        self.long_packed.sweep();
+        self.long_wide.sweep();
+    }
+}
+
+/// The pools of a storage: the lists of edges that its memos hold, which a memo names by a word and a reader finds here, and what is of
+/// its database.
+pub struct Pools<Db: crate::storage_layout::HasJars> {
+    lists: Lists,
+    _db: std::marker::PhantomData<fn() -> Db>,
+}
+
+impl<Db: crate::storage_layout::HasJars> Default for Pools<Db> {
+    fn default() -> Self {
+        Self {
+            lists: Lists::default(),
+            _db: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> std::ops::Deref for Pools<Db> {
+    type Target = Lists;
+
+    #[inline(always)]
+    fn deref(&self) -> &Lists {
+        &self.lists
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> std::ops::DerefMut for Pools<Db> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Lists {
+        &mut self.lists
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> Pools<Db> {
     /// The proof that the pools can be read, for as long as they are borrowed.
     #[inline(always)]
-    pub(crate) const fn reading(&self) -> Reading<'_> {
+    pub(crate) const fn reading(&self) -> Reading<'_, Db> {
         Reading { pools: self }
     }
 
     /// Drops the values of the slots that were given up while a reader could not be ruled out, and deals the slots again. The pools are
     /// borrowed exclusively, which is the proof that none of those values is read.
     pub(crate) fn sweep(&mut self) {
-        self.long_packed.sweep();
-        self.long_wide.sweep();
+        self.lists.sweep();
     }
 }
 
@@ -74,7 +112,7 @@ pub(crate) struct Lanes {
 
 impl Lanes {
     /// Gives every slot back, for a thread that is done.
-    pub(crate) fn release(&mut self, pools: &Pools) {
+    pub(crate) fn release(&mut self, pools: &Lists) {
         self.packed.release(&pools.packed);
         self.wide.release(&pools.wide);
         self.long_packed.release(&pools.long_packed);
@@ -84,14 +122,21 @@ impl Lanes {
 
 /// The pools of the storage `'z` are borrowed shared, so they are not changed but by granting and publishing, which no reader of a
 /// published list sees. Copy, and one pointer.
-#[derive(Clone, Copy)]
-pub struct Reading<'z> {
-    pools: &'z Pools,
+pub struct Reading<'z, Db: crate::storage_layout::HasJars> {
+    pools: &'z Pools<Db>,
 }
 
-impl<'z> Reading<'z> {
+impl<Db: crate::storage_layout::HasJars> Clone for Reading<'_, Db> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> Copy for Reading<'_, Db> {}
+
+impl<'z, Db: crate::storage_layout::HasJars> Reading<'z, Db> {
     #[inline(always)]
-    pub(crate) const fn pools(self) -> &'z Pools {
+    pub(crate) const fn pools(self) -> &'z Pools<Db> {
         self.pools
     }
 }
@@ -99,7 +144,7 @@ impl<'z> Reading<'z> {
 impl<Db: crate::Database> crate::zalsa::Zalsa<Db> {
     /// The proof that this storage's pools can be read, for as long as the storage is borrowed.
     #[inline(always)]
-    pub(crate) const fn reading(&self) -> Reading<'_> {
+    pub(crate) const fn reading(&self) -> Reading<'_, Db> {
         self.store.pools.reading()
     }
 }

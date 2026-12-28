@@ -294,7 +294,7 @@ impl<'a, Db: Database> Looking<'a, Db> {
     /// Every memo has been looked at: they are put in the order they are saved in. Each is saved next to the memos it reads, so that a tool
     /// that cuts the entries into chunks as they come keeps together what is read together (see `chunks::dependency_order`). What a memo
     /// reads of other queries' memos is not part of that: only its own query's are entries of this map.
-    pub(super) fn finish(self, reading: crate::reading::Reading<'_>) -> Looked {
+    pub(super) fn finish(self, reading: crate::reading::Reading<'_, Db>) -> Looked {
         let after_looking = self.started.elapsed();
         let mut reads = crate::chunks::Reads::new(&self.names);
         for header in &self.headers {

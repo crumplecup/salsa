@@ -69,7 +69,7 @@ impl VerifyResult {
     #[inline]
     fn unchanged_for_memo<Db: Database>(
         revisions: &QueryRevisions<Db>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Self {
         #[cfg(not(feature = "accumulator"))]
         let _ = (revisions, reading);

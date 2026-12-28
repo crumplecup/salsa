@@ -209,7 +209,7 @@ impl AccumulatorGraph {
         &mut self,
         reader: &crate::zalsa::MemoReader<'_, Db>,
         header: &MemoHeader<Db>,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<Arc<[QueryEdge]>> {
         self.inputs(
             reader.storage(),

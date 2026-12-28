@@ -237,7 +237,7 @@ impl<Db: Database> Pass<'_, Db> {
     fn settle(
         &mut self,
         key: DatabaseKeyIndex,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<Valid> {
         match self.standing.get(&key) {
             Some(Standing::Valid(changed_at)) => return Some(*changed_at),
@@ -417,7 +417,7 @@ impl<Db: Database> Pass<'_, Db> {
     fn change_of(
         &mut self,
         edge: QueryEdge,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<Valid> {
         // Inputs that rarely change are one edge: out of date if any input of that durability changed.
         if edge.is_watermark() {
@@ -462,7 +462,7 @@ impl<Db: Database> Pass<'_, Db> {
     fn set_change(
         &mut self,
         id: crate::flatten::RestoredSetId,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<Valid> {
         let number = id.number();
         if let Some(known) = self.sets.get(&number) {
@@ -500,7 +500,7 @@ impl<Db: Database> Pass<'_, Db> {
         size: usize,
         first: u32,
         length: u32,
-        reading: crate::reading::Reading<'_>,
+        reading: crate::reading::Reading<'_, Db>,
     ) -> Option<Valid> {
         let key = (list, first, length);
         if let Some(known) = self.runs.get(&key) {
