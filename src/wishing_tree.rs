@@ -20,9 +20,17 @@
 //!   more from the pool (a batch of the slots that were given back, or a segment of those never given out) only when it has none, with one
 //!   atomic operation for the batch: that is the one place threads meet, and it is the cold one.
 //!
+//! - **Custody is a type.** What a thread is making or reading is [`Held`], which is not `Send`: a list (or a future that holds one across
+//!   an `.await`) cannot move to another thread by accident. The ways out are gates, each a function that consumes the state it leaves:
+//!   [`Held::post`] gives an [`InFlight`] (`Send`, and nothing can be done with it), [`InFlight::land`] gives a `Held` back to whoever
+//!   shows a [`Lane`] (the proof of which thread it is), [`Held::publish`] gives a [`Shared`] (`Send + Sync`, read by reference), and
+//!   [`Shared::reclaim`] takes it back, which needs a [`Quiescent`]: an exclusive borrow of what owns every reader.
+//!
 //! The only failure is that the pool is spent ([`Full`]), at the grant, which is where a caller can do something about it.
 
 #![forbid(unsafe_code)]
+
+use std::marker::PhantomData;
 
 pub use self::core::{Pool, Tag};
 
@@ -253,6 +261,84 @@ impl<C: Cell, const SLOTS: usize, const LEN: usize> Pool<C, SLOTS, LEN> {
     }
 }
 
+/// What a thread has in its hands: a value that was made here and is used here. Not `Send` and not `Sync`, so it stays on its thread, and
+/// is moved off it only through a gate ([`Held::post`], [`Held::publish`]).
+pub struct Held<T>(T, PhantomData<*const ()>);
+
+impl<T> Held<T> {
+    fn new(value: T) -> Self {
+        Self(value, PhantomData)
+    }
+
+    /// Hands it over to another thread: it can be sent, and nothing can be done with it until it [lands](InFlight::land).
+    #[inline]
+    pub fn post(self) -> InFlight<T> {
+        InFlight(self.0)
+    }
+}
+
+impl<T> std::ops::Deref for Held<T> {
+    type Target = T;
+
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<C: Cell, const SLOTS: usize, const LEN: usize> Held<Stored<C, SLOTS, LEN>> {
+    /// Makes it readable by every thread, and by none for writing: a list that is stored in a memo.
+    #[inline]
+    pub fn publish(self) -> Shared<Stored<C, SLOTS, LEN>> {
+        Shared(self.0)
+    }
+}
+
+/// What is on its way from one thread to another: it can be sent, and there is nothing to do with it but [`land`](InFlight::land) it.
+pub struct InFlight<T>(T);
+
+impl<T> InFlight<T> {
+    /// Takes it into the hands of the thread that has `lane`. A lane is not `Send`, so showing one says which thread is receiving.
+    #[inline]
+    pub fn land<C: Cell, const SLOTS: usize, const LEN: usize>(
+        self,
+        _on: &Lane<'_, C, SLOTS, LEN>,
+    ) -> Held<T> {
+        Held::new(self.0)
+    }
+}
+
+/// What every thread may read and none may write: `Send` and `Sync`, read by reference. It goes back to being held only with a
+/// [`Quiescent`], which says nobody is reading.
+pub struct Shared<T>(T);
+
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> Shared<T> {
+    /// Takes it back into the hands of whoever has the proof that no reader remains.
+    #[inline]
+    pub fn reclaim(self, _no_readers: &Quiescent<'_>) -> Held<T> {
+        Held::new(self.0)
+    }
+}
+
+/// The proof that nothing is reading what was shared: an exclusive borrow of whatever owns every reader of it (for edge lists, the
+/// storage at the end of a revision, when nothing runs). While it is held the owner cannot be borrowed, so no reader can start.
+pub struct Quiescent<'o>(PhantomData<&'o mut ()>);
+
+impl<'o> Quiescent<'o> {
+    pub fn of<Owner>(_owner: &'o mut Owner) -> Self {
+        Self(PhantomData)
+    }
+}
+
 /// The pool has no slot to give.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Full;
@@ -268,6 +354,8 @@ const HELD: usize = 2 * BATCH as usize;
 pub struct Lane<'p, C: Cell, const SLOTS: usize, const LEN: usize> {
     pool: &'p Pool<C, SLOTS, LEN>,
     held: Vec<Tag<C, SLOTS, LEN>>,
+    /// A lane is a thread's: it is not `Send`, which is what makes showing one the proof of which thread is acting.
+    _thread: PhantomData<*const ()>,
 }
 
 impl<'p, C: Cell, const SLOTS: usize, const LEN: usize> Lane<'p, C, SLOTS, LEN> {
@@ -275,6 +363,7 @@ impl<'p, C: Cell, const SLOTS: usize, const LEN: usize> Lane<'p, C, SLOTS, LEN> 
         Self {
             pool,
             held: Vec::with_capacity(HELD),
+            _thread: PhantomData,
         }
     }
 
@@ -300,8 +389,8 @@ impl<'p, C: Cell, const SLOTS: usize, const LEN: usize> Lane<'p, C, SLOTS, LEN> 
 
     /// Gives a list's slot back, where it is dealt again. Whoever holds the `Stored` is the only one that can: it is moved here.
     #[inline]
-    pub fn retire(&mut self, stored: Stored<C, SLOTS, LEN>) {
-        self.keep(stored.tag);
+    pub fn retire(&mut self, stored: Held<Stored<C, SLOTS, LEN>>) {
+        self.keep(stored.0.tag);
     }
 
     #[cold]
@@ -343,16 +432,16 @@ pub struct Grant<'l, 'p, C: Cell, const SLOTS: usize, const LEN: usize> {
 impl<C: Cell, const SLOTS: usize, const LEN: usize> Grant<'_, '_, C, SLOTS, LEN> {
     /// Writes the items to the slot, as many as it has room for, and makes the list.
     #[inline]
-    pub fn fill(self, items: impl IntoIterator<Item = C::Item>) -> Stored<C, SLOTS, LEN> {
+    pub fn fill(self, items: impl IntoIterator<Item = C::Item>) -> Held<Stored<C, SLOTS, LEN>> {
         let mut written = 0;
         for (cell, item) in self.lane.pool.cells(&self.tag).iter().zip(items) {
             cell.store(item);
             written += 1;
         }
-        Stored {
+        Held::new(Stored {
             tag: self.tag,
             len: Len::saturating(written),
-        }
+        })
     }
 
     /// Gives the slot back unwritten.
@@ -466,6 +555,27 @@ mod tests {
         assert!(other.grant().is_err());
     }
 
+    /// A list is published to be read by every thread, and taken back where nobody is reading.
+    #[test]
+    fn a_shared_list_is_read_by_every_thread_and_reclaimed_when_none_remain() {
+        let pool = Pool::<Pair, 8, 4>::new();
+        let mut lane = Lane::new(&pool);
+        let shared = lane.grant().unwrap().fill([(1, 2), (3, 4)]).publish();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    assert_eq!(pool.items(&shared).collect::<Vec<_>>(), [(1, 2), (3, 4)]);
+                });
+            }
+        });
+        let mut owner = ();
+        let quiescent = Quiescent::of(&mut owner);
+        lane.retire(shared.reclaim(&quiescent));
+        // The slot is dealt again.
+        let again = lane.grant().unwrap().fill([(9, 9)]);
+        assert_eq!(pool.items(&again).collect::<Vec<_>>(), [(9, 9)]);
+    }
+
     /// A lane never grows, so it never allocates: what it cannot hold goes to the pool, and is dealt again from there.
     #[test]
     fn a_lane_never_grows_and_what_it_cannot_hold_goes_to_the_pool() {
@@ -496,6 +606,11 @@ mod tests {
         const EACH: u32 = 5_000;
         let pool = Pool::<Pair, 256, 4>::new();
         let (send, receive) = std::sync::mpsc::channel();
+        fn is_send<T: Send>() {}
+        fn is_send_and_sync<T: Send + Sync>() {}
+        type Posted = InFlight<Stored<Pair, 256, 4>>;
+        is_send::<Posted>();
+        is_send_and_sync::<Shared<Stored<Pair, 256, 4>>>();
         std::thread::scope(|scope| {
             for thread in 0..THREADS {
                 let send = send.clone();
@@ -511,7 +626,7 @@ mod tests {
                                 Err(Full) => std::thread::yield_now(),
                             }
                         };
-                        send.send((id, stored)).unwrap();
+                        send.send((id, stored.post())).unwrap();
                     }
                 });
             }
@@ -519,6 +634,7 @@ mod tests {
             let mut seen = HashSet::new();
             let mut lane = Lane::new(&pool);
             while let Ok((id, stored)) = receive.recv() {
+                let stored = stored.land(&lane);
                 assert_eq!(pool.items(&stored).collect::<Vec<_>>(), [(id, 1), (id, 2)]);
                 assert!(seen.insert(id));
                 lane.retire(stored);

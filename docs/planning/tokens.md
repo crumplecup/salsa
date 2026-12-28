@@ -305,6 +305,13 @@ module (test-only until it is wired; `#![forbid(unsafe_code)]`):
   +1 instruction an edge against a plain slice, and the tree's index +8 a list; a grant, a write and a retire of 8 edges was about 68
   instructions against about 419 for `collect` into a `Box` and free (the heap figure includes the iterator, so the real gain is smaller).
 
+Custody across threads (so that a list can travel with an async task and a lane stays a thread's): `Held<T>` is what a thread is making or
+reading and is `!Send` (a future that holds one over an `.await` does not compile); `post` gives an `InFlight<T>` (`Send`, no accessors),
+`land` takes it into the hands of whoever shows a `Lane` (which is `!Send`, so showing one says which thread), `publish` gives a
+`Shared<T>` (`Send + Sync`, read by reference), and `reclaim` takes a `Shared` back and needs a `Quiescent`: an exclusive borrow of what
+owns every reader (in salsa, the storage at the end of a revision, which is what `Expired` stands for today). The compiler refuses a `Held`
+sent over a channel (`*const () cannot be sent between threads safely`), checked by taking the `post` out of the test.
+
 Done since: the cells (`zalsa_local/edge_cells.rs`, `#![forbid(unsafe_code)]`): a word for each field of an edge, with the index kept as one less so
 that a load is `NonZeroU32::MIN.saturating_add(raw)` and an empty cell decodes to an edge and not to a panic.
 
