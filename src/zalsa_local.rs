@@ -1906,6 +1906,54 @@ where
 {
 }
 
+/// The origin keeps the word of a list of the packed pool if its list is packed, and of the wide pool if it is wide: one place, which
+/// every reader of the list is borrowed from.
+impl<Db: Database>
+    crate::wishing_tree::Keeps<
+        edge_cells::PackedCell,
+        crate::reading::Edges,
+        { crate::reading::LISTS },
+        { crate::reading::LIST },
+    > for OriginAndExtra<Db>
+{
+    fn kept(&self) -> Option<PackedWord> {
+        match self.decode() {
+            Decoded::Pooled {
+                edges: PooledEdges::Packed(word),
+                ..
+            } => Some(word),
+            _ => None,
+        }
+    }
+
+    fn forget(&mut self) {
+        self.forget_list();
+    }
+}
+
+impl<Db: Database>
+    crate::wishing_tree::Keeps<
+        edge_cells::WideCell,
+        crate::reading::Edges,
+        { crate::reading::LISTS },
+        { crate::reading::LIST },
+    > for OriginAndExtra<Db>
+{
+    fn kept(&self) -> Option<WideWord> {
+        match self.decode() {
+            Decoded::Pooled {
+                edges: PooledEdges::Wide(word),
+                ..
+            } => Some(word),
+            _ => None,
+        }
+    }
+
+    fn forget(&mut self) {
+        self.forget_list();
+    }
+}
+
 /// The word of a list in the pools, of the pool its layout names.
 #[derive(Clone, Copy)]
 enum PooledEdges {
@@ -2350,23 +2398,30 @@ impl<Db: Database> OriginAndExtra<Db> {
         matches!(self.tag.origin().kind(), QueryOriginKind::DerivedUntracked)
     }
 
-    /// Gives the slot of the list this origin holds in the pools back, if it holds one, and leaves an origin of no edges in its place:
-    /// what names the list is taken out of the origin, so that the slot is given once, and nothing that reads this origin afterwards
-    /// finds a list that is not there. The origin is borrowed exclusively, so no reader of the list is left.
+    /// Gives the slot of the list this origin holds in the pools back, if it holds one: the origin is shown to each pool exclusively
+    /// ([`Pool::take_from`](crate::wishing_tree::Pool::take_from)), and the pool of the class of its list takes the slot and makes the
+    /// origin forget it.
     fn give_back(&mut self, pools: &crate::reading::Pools) {
-        let Decoded::Pooled { edges, untracked } = self.decode() else {
+        if !self.tag.in_pool() {
+            return;
+        }
+        match self.tag.origin().layout() {
+            QueryEdgeLayout::Packed => pools.packed.take_from(self),
+            QueryEdgeLayout::Wide => pools.wide.take_from(self),
+        }
+    }
+
+    /// An origin that holds a list in the pools holds no more: it is an origin of no edges, of the kind it was.
+    fn forget_list(&mut self) {
+        let Decoded::Pooled { untracked, .. } = self.decode() else {
             return;
         };
-        match edges {
-            PooledEdges::Packed(word) => pools.packed.recycle_word(word),
-            PooledEdges::Wide(word) => pools.wide.recycle_word(word),
-        }
         let kind = if untracked {
             DerivedOriginKind::DerivedUntracked
         } else {
             DerivedOriginKind::Derived
         };
-        // What the origin held is given back, so there is nothing for its drop to count as lost.
+        // The word is the pools' to take, which the caller does: there is nothing for this origin's drop to count as lost.
         std::mem::forget(std::mem::replace(self, Self::without_edges(kind)));
     }
 

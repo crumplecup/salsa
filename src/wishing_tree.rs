@@ -10,8 +10,8 @@
 //! - **A tag is made in one place, from a proof of disjointness.** Inside [`core`] (the only code that can write `Tag { .. }`) a tag comes from
 //!   exactly three things: a slot that the stack of given-back slots gave up (a pop removes it, so nobody else holds it), a `Segment`, the
 //!   run of never-used slots that one atomic update handed to one caller (no other update can hand out any of them), and a [`Word`] that its
-//!   holder took out of what it owned ([`Pool::recycle_word`], for cells that a new list overwrites): the holder is the one that names the
-//!   slot, and it gives it once. Nothing else can make a tag, and a `Tag` is not `Clone`, so there is one of each slot.
+//!   holder gave up in exchange ([`Pool::take_from`], for cells that a new list overwrites): the place that keeps the word is shown
+//!   exclusively, and made to forget it, so it gives the slot once. Nothing else can make a tag, and a `Tag` is not `Clone`, so there is one of each slot.
 //! - **A tag is owned.** Whoever holds it is the only one that can write the slot it names. A list is written by the [`Grant`] that holds
 //!   the tag and is then a [`Stored`], which is read by reference (`&Stored` cannot be retired) and given back by value ([`Lane::retire`]),
 //!   which is the whole of the protocol for the slot being free.
@@ -262,7 +262,7 @@ mod core {
         /// the word out of what it owned (so that nothing names the list), and the cells of a slot of [`Overwrite`] are overwritten by
         /// the next list, so there is nothing to empty. This is the one place a tag is made from a number, and it is made at once for the
         /// stack, which is where a tag from a pop would be. A slot whose chunk was never made is not a slot of this pool: nothing is given.
-        pub fn take_back(&self, index: u32)
+        pub(super) fn take_back(&self, index: u32)
         where
             C: super::Overwrite,
         {
@@ -380,8 +380,8 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Stored<C, B, SLOTS, LEN> 
 
 /// A list as one number, for a place that has room for a number and not for a tag (the metadata of an origin): the slot, and the length.
 /// A word is made only by giving up the list ([`Held::into_word`]), and is read by [`Pool::list_at`], which needs no tag and so makes
-/// none. It is `Copy` because it owns nothing: the slot is the one the list had, and is given back by [`Pool::recycle_word`], once, by
-/// whoever kept the word.
+/// none. It is `Copy` because it owns nothing: the slot is the one the list had, and is given back by [`Pool::take_from`], once, by
+/// the place that keeps the word, which forgets it.
 pub struct Word<C: Cell, B, const SLOTS: usize, const LEN: usize>(u32, PhantomData<fn() -> (C, B)>);
 
 impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Clone for Word<C, B, SLOTS, LEN> {
@@ -443,15 +443,32 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
         self.cells_at(index).get(..word.len()).unwrap_or_default()
     }
 
-    /// Gives the slot of a list back to be dealt again, for a word that its holder took out of what it owned: nothing names the list
-    /// after, and the holder gives the word once.
-    pub fn recycle_word(&self, word: Word<C, B, SLOTS, LEN>)
+    /// Takes the list of `owner` back and gives its slot to be dealt again: the exchange of the right to a slot, made where the owner is
+    /// shown exclusively. The exclusive borrow is the proof that nothing reads the list (every reader of it is borrowed from the owner),
+    /// and the owner is made to forget the word before the slot goes to the stack, so the slot is given once and no one is left that
+    /// names it. Nothing else gives a slot back by a number: a [`Word`] can be read, and cannot be recycled.
+    pub fn take_from<K>(&self, owner: &mut K)
     where
         C: Overwrite,
+        K: Keeps<C, B, SLOTS, LEN>,
     {
-        let index = word.0 & ((1 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT) - 1);
-        self.take_back(index);
+        if let Some(word) = owner.kept() {
+            owner.forget();
+            let index = word.0 & ((1 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT) - 1);
+            self.take_back(index);
+        }
     }
+}
+
+/// A place that keeps the list of a slot as a word, and that every reader of the list is borrowed from. What it promises, and what
+/// [`Pool::take_from`] relies on: `forget` leaves it keeping no word (`kept` is `None` after), and the word it keeps is the slot of
+/// one list that no other place keeps.
+pub trait Keeps<C: Cell, B, const SLOTS: usize, const LEN: usize> {
+    /// The word it keeps, if it keeps one of this class.
+    fn kept(&self) -> Option<Word<C, B, SLOTS, LEN>>;
+
+    /// Stops keeping the word.
+    fn forget(&mut self);
 }
 
 impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
@@ -842,9 +859,34 @@ mod tests {
             [(1, 2), (3, 4)]
         );
         assert_eq!(pool.list_at(word).last().map(Cell::load), Some((3, 4)));
-        pool.recycle_word(word);
+        let mut keeper = Keeper(Some(word));
+        pool.take_from(&mut keeper);
+        assert!(keeper.0.is_none());
+        // A place that forgot has nothing to give, so the slot is on the stack once.
+        pool.take_from(&mut keeper);
         let again = lane.grant(&pool).unwrap().fill([(9, 9)]);
         assert_eq!(pool.items(&again).collect::<Vec<_>>(), [(9, 9)]);
+        // Given twice, a slot would be dealt twice and the pool would deal more lists than it has slots.
+        let mut dealt = 1;
+        let mut kept = vec![again];
+        while let Ok(grant) = lane.grant(&pool) {
+            kept.push(grant.fill([(0, 0)]));
+            dealt += 1;
+        }
+        assert_eq!(dealt, 8);
+    }
+
+    /// A place that keeps a word: what an origin is to the pools of edges.
+    struct Keeper(Option<Word<Pair, Brand, 8, 4>>);
+
+    impl Keeps<Pair, Brand, 8, 4> for Keeper {
+        fn kept(&self) -> Option<Word<Pair, Brand, 8, 4>> {
+            self.0
+        }
+
+        fn forget(&mut self) {
+            self.0 = None;
+        }
     }
 
     #[test]
