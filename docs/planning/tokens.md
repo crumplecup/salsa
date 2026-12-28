@@ -372,3 +372,10 @@ them, so a pool that is sized for the worst case costs nothing until it is used 
 preallocating). A tag is made only for a slot whose chunk exists, so a lookup finds it; the one that could not is answered with the pool's
 spare cells and link rather than a panic. The one place a thread can wait is the install of a chunk (`OnceLock::set` of a chunk that was
 built first), once per 256 slots; grants, retires and reads are lock-free. Not measured yet: `cells` now finds a chunk before the slot.
+
+Brand and the cost of the chunk lookup (2026-12-27): `Pool`, `Tag`, `Stored`, `Lane` and `Grant` carry a brand `B` (`PhantomData<fn() -> B>`): a
+tag of one pool is not accepted by another of a different brand, at no cost. In production the brand is the session-scoped one of
+`prototypes/brand`. Reading 1024 lists of 8 two-word cells (instructions, difference of 3 passes and 1 pass, halved): plain slice with the
+length in hand 54,287 per pass; through `Pool::items` 71,685. So 17 per list (about 2 per edge of 8), of which about 9 is the chunk lookup (the
+pool before chunks was +8). The verify loop is 693 per edge, so it is 0.3% of an 8-edge list's verify. The branch that remains is std's
+`OnceLock::get`; there is no safe way to say "this chunk is there" to std.

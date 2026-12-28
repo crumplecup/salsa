@@ -101,6 +101,9 @@ mod tests {
     use super::*;
     use crate::wishing_tree::{Lane, Pool};
 
+    /// The brand of the pools of the tests.
+    struct Brand;
+
     fn edge(index: u32, generation: u32, ingredient: u32) -> QueryEdge {
         QueryEdge {
             index: NonZeroU32::new(index).unwrap(),
@@ -128,14 +131,14 @@ mod tests {
 
     #[test]
     fn edges_make_the_trip_through_the_pool_as_both_layouts() {
-        let wide: Pool<WideCell, 8, 4> = Pool::new();
+        let wide: Pool<WideCell, Brand, 8, 4> = Pool::new();
         let mut lane = Lane::new(&wide);
         let edges = [edge(3, 7, 5), edge(4, 0xFFFFF, 6)];
         let stored = lane.grant().unwrap().fill(edges);
         let got: Vec<_> = wide.items(&stored).collect();
         assert_eq!(got, edges);
 
-        let packed: Pool<PackedCell, 8, 4> = Pool::new();
+        let packed: Pool<PackedCell, Brand, 8, 4> = Pool::new();
         let mut lane = Lane::new(&packed);
         let edges = [PackedQueryEdge::new(edge(3, 7, 5)).unwrap()];
         let stored = lane.grant().unwrap().fill(edges);

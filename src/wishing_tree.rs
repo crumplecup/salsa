@@ -94,21 +94,21 @@ mod core {
 
     /// The right to one slot, which is the slot: not `Clone`, so there is one of it, and it is a value that is moved to where the slot is
     /// written, and moved again to where the slot is given back. Made only in this module.
-    pub struct Tag<C: Cell, const SLOTS: usize, const LEN: usize> {
+    pub struct Tag<C: Cell, B, const SLOTS: usize, const LEN: usize> {
         index: Index<SLOTS>,
-        _of: PhantomData<fn() -> C>,
+        _of: PhantomData<fn() -> (C, B)>,
     }
 
     /// A run of slots that no other run holds a slot of: what one update of the counter of never-used slots handed to one caller. It is the
     /// proof that the tags it gives are disjoint from every other tag, and it gives each once.
-    pub struct Segment<C: Cell, const SLOTS: usize, const LEN: usize> {
+    pub struct Segment<C: Cell, B, const SLOTS: usize, const LEN: usize> {
         next: u32,
         end: u32,
-        _of: PhantomData<fn() -> C>,
+        _of: PhantomData<fn() -> (C, B)>,
     }
 
-    impl<C: Cell, const SLOTS: usize, const LEN: usize> Iterator for Segment<C, SLOTS, LEN> {
-        type Item = Tag<C, SLOTS, LEN>;
+    impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Iterator for Segment<C, B, SLOTS, LEN> {
+        type Item = Tag<C, B, SLOTS, LEN>;
 
         fn next(&mut self) -> Option<Self::Item> {
             if self.next >= self.end {
@@ -154,7 +154,7 @@ mod core {
     /// Every slot of a class, made once, in chunks that are allocated when the first slot of one is first dealt: a tag is made only for a
     /// slot whose chunk is there, so what a tag names is found. (A lookup that finds none, which is not a state that can be reached, is
     /// answered with the pool's spare cells, so that nothing here can panic.)
-    pub struct Pool<C: Cell, const SLOTS: usize, const LEN: usize> {
+    pub struct Pool<C: Cell, B, const SLOTS: usize, const LEN: usize> {
         chunks: Box<[std::sync::OnceLock<Chunk<C, LEN>>]>,
         spare_cells: [C; LEN],
         spare_link: AtomicU32,
@@ -163,9 +163,11 @@ mod core {
         head: AtomicU64,
         /// The slots never given out are the ones from this index on.
         fresh: AtomicU32,
+        /// Whose pool it is: the tags it makes are of this brand, and no other pool's tag is taken by it.
+        _brand: PhantomData<fn() -> B>,
     }
 
-    impl<C: Cell, const SLOTS: usize, const LEN: usize> Pool<C, SLOTS, LEN> {
+    impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
         pub fn new() -> Self {
             let () = Index::<SLOTS>::OK;
             Self {
@@ -176,6 +178,7 @@ mod core {
                 spare_link: AtomicU32::new(0),
                 head: AtomicU64::new(0),
                 fresh: AtomicU32::new(0),
+                _brand: PhantomData,
             }
         }
 
@@ -212,7 +215,7 @@ mod core {
 
         /// The cells of the slot a tag names.
         #[inline(always)]
-        pub fn cells<'p>(&'p self, tag: &Tag<C, SLOTS, LEN>) -> &'p [C; LEN] {
+        pub fn cells<'p>(&'p self, tag: &Tag<C, B, SLOTS, LEN>) -> &'p [C; LEN] {
             match self.chunk(tag.index) {
                 Some(chunk) => &chunk.cells[tag.index.get() & (CHUNK - 1)],
                 None => &self.spare_cells,
@@ -220,7 +223,7 @@ mod core {
         }
 
         /// The cells of the slot a tag names, to be changed: there is no one else that can reach them.
-        pub fn cells_mut<'p>(&'p mut self, tag: &Tag<C, SLOTS, LEN>) -> &'p mut [C; LEN] {
+        pub fn cells_mut<'p>(&'p mut self, tag: &Tag<C, B, SLOTS, LEN>) -> &'p mut [C; LEN] {
             match self
                 .chunks
                 .get_mut(tag.index.get() / CHUNK)
@@ -232,7 +235,7 @@ mod core {
         }
 
         /// Gives a slot back to the stack. Only a tag can be given, and it is moved: nobody holds the slot after.
-        pub fn push(&self, tag: Tag<C, SLOTS, LEN>) {
+        pub fn push(&self, tag: Tag<C, B, SLOTS, LEN>) {
             let mut head = self.head.load(Relaxed);
             loop {
                 self.link(tag.index).store(head as u32, Relaxed);
@@ -249,7 +252,7 @@ mod core {
         }
 
         /// Takes a slot off the stack, if there is one. The compare-and-swap that removes it is what makes the tag the only one.
-        pub fn pop(&self) -> Option<Tag<C, SLOTS, LEN>> {
+        pub fn pop(&self) -> Option<Tag<C, B, SLOTS, LEN>> {
             let mut head = self.head.load(Acquire);
             loop {
                 let top = (head as u32).checked_sub(1)?;
@@ -270,7 +273,7 @@ mod core {
         }
 
         /// Takes up to `n` of the slots that were never given out, with one atomic operation. No other call is given any of them.
-        pub fn fresh(&self, n: u32) -> Segment<C, SLOTS, LEN> {
+        pub fn fresh(&self, n: u32) -> Segment<C, B, SLOTS, LEN> {
             let first = self
                 .fresh
                 .try_update(Relaxed, Relaxed, |fresh| {
@@ -289,7 +292,7 @@ mod core {
         }
     }
 
-    impl<C: Cell, const SLOTS: usize, const LEN: usize> Default for Pool<C, SLOTS, LEN> {
+    impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Default for Pool<C, B, SLOTS, LEN> {
         fn default() -> Self {
             Self::new()
         }
@@ -312,12 +315,12 @@ impl<const LEN: usize> Len<LEN> {
 }
 
 /// A list that has been written to a slot: the tag, and how many of the items of the slot it is. Read by reference.
-pub struct Stored<C: Cell, const SLOTS: usize, const LEN: usize> {
-    tag: Tag<C, SLOTS, LEN>,
+pub struct Stored<C: Cell, B, const SLOTS: usize, const LEN: usize> {
+    tag: Tag<C, B, SLOTS, LEN>,
     len: Len<LEN>,
 }
 
-impl<C: Cell, const SLOTS: usize, const LEN: usize> Stored<C, SLOTS, LEN> {
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Stored<C, B, SLOTS, LEN> {
     /// How many items the list has.
     #[inline(always)]
     pub fn len(&self) -> usize {
@@ -330,10 +333,10 @@ impl<C: Cell, const SLOTS: usize, const LEN: usize> Stored<C, SLOTS, LEN> {
     }
 }
 
-impl<C: Cell, const SLOTS: usize, const LEN: usize> Pool<C, SLOTS, LEN> {
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
     /// Takes a list back, emptying its cells and giving its slot to the stack to be dealt again. The pool is borrowed exclusively, and
     /// what a reader of a list holds is borrowed from the pool, so none is alive: the list is the last thing that names its slot.
-    pub fn recycle(&mut self, shared: Shared<Stored<C, SLOTS, LEN>>) {
+    pub fn recycle(&mut self, shared: Shared<Stored<C, B, SLOTS, LEN>>) {
         let Stored { tag, .. } = shared.0;
         for cell in self.cells_mut(&tag) {
             cell.clear();
@@ -345,7 +348,7 @@ impl<C: Cell, const SLOTS: usize, const LEN: usize> Pool<C, SLOTS, LEN> {
     #[inline(always)]
     pub fn items<'p>(
         &'p self,
-        stored: &'p Stored<C, SLOTS, LEN>,
+        stored: &'p Stored<C, B, SLOTS, LEN>,
     ) -> impl ExactSizeIterator<Item = C::Item> + DoubleEndedIterator + 'p {
         self.cells(&stored.tag)
             .iter()
@@ -379,10 +382,10 @@ impl<T> std::ops::Deref for Held<T> {
     }
 }
 
-impl<C: Cell, const SLOTS: usize, const LEN: usize> Held<Stored<C, SLOTS, LEN>> {
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Held<Stored<C, B, SLOTS, LEN>> {
     /// Makes it readable by every thread, and by none for writing: a list that is stored in a memo.
     #[inline]
-    pub fn publish(self) -> Shared<Stored<C, SLOTS, LEN>> {
+    pub fn publish(self) -> Shared<Stored<C, B, SLOTS, LEN>> {
         Shared(self.0)
     }
 }
@@ -393,9 +396,9 @@ pub struct InFlight<T>(T);
 impl<T> InFlight<T> {
     /// Takes it into the hands of the thread that has `lane`. A lane is not `Send`, so showing one says which thread is receiving.
     #[inline]
-    pub fn land<C: Cell, const SLOTS: usize, const LEN: usize>(
+    pub fn land<C: Cell, B, const SLOTS: usize, const LEN: usize>(
         self,
-        _on: &Lane<'_, C, SLOTS, LEN>,
+        _on: &Lane<'_, C, B, SLOTS, LEN>,
     ) -> Held<T> {
         Held::new(self.0)
     }
@@ -444,15 +447,15 @@ const BATCH: u32 = 16;
 const HELD: usize = 2 * BATCH as usize;
 
 /// The slots a thread has been dealt.
-pub struct Lane<'p, C: Cell, const SLOTS: usize, const LEN: usize> {
-    pool: &'p Pool<C, SLOTS, LEN>,
-    held: Vec<Tag<C, SLOTS, LEN>>,
+pub struct Lane<'p, C: Cell, B, const SLOTS: usize, const LEN: usize> {
+    pool: &'p Pool<C, B, SLOTS, LEN>,
+    held: Vec<Tag<C, B, SLOTS, LEN>>,
     /// A lane is a thread's: it is not `Send`, which is what makes showing one the proof of which thread is acting.
     _thread: PhantomData<*const ()>,
 }
 
-impl<'p, C: Cell, const SLOTS: usize, const LEN: usize> Lane<'p, C, SLOTS, LEN> {
-    pub fn new(pool: &'p Pool<C, SLOTS, LEN>) -> Self {
+impl<'p, C: Cell, B, const SLOTS: usize, const LEN: usize> Lane<'p, C, B, SLOTS, LEN> {
+    pub fn new(pool: &'p Pool<C, B, SLOTS, LEN>) -> Self {
         Self {
             pool,
             held: Vec::with_capacity(HELD),
@@ -462,7 +465,7 @@ impl<'p, C: Cell, const SLOTS: usize, const LEN: usize> Lane<'p, C, SLOTS, LEN> 
 
     /// Keeps a slot, or gives it to the pool if the lane holds as many as it will.
     #[inline]
-    fn keep(&mut self, tag: Tag<C, SLOTS, LEN>) {
+    fn keep(&mut self, tag: Tag<C, B, SLOTS, LEN>) {
         if self.held.len() < HELD {
             self.held.push(tag);
         } else {
@@ -472,7 +475,7 @@ impl<'p, C: Cell, const SLOTS: usize, const LEN: usize> Lane<'p, C, SLOTS, LEN> 
 
     /// A slot to write a list to. The lane is the thread's own, so this takes nothing from the pool unless the lane has run out.
     #[inline]
-    pub fn grant(&mut self) -> Result<Grant<'_, 'p, C, SLOTS, LEN>, Full> {
+    pub fn grant(&mut self) -> Result<Grant<'_, 'p, C, B, SLOTS, LEN>, Full> {
         if self.held.is_empty() {
             self.refill();
         }
@@ -482,7 +485,7 @@ impl<'p, C: Cell, const SLOTS: usize, const LEN: usize> Lane<'p, C, SLOTS, LEN> 
 
     /// Gives a list's slot back, where it is dealt again. Whoever holds the `Stored` is the only one that can: it is moved here.
     #[inline]
-    pub fn retire(&mut self, stored: Held<Stored<C, SLOTS, LEN>>)
+    pub fn retire(&mut self, stored: Held<Stored<C, B, SLOTS, LEN>>)
     where
         C: Overwrite,
     {
@@ -510,7 +513,7 @@ impl<'p, C: Cell, const SLOTS: usize, const LEN: usize> Lane<'p, C, SLOTS, LEN> 
     }
 }
 
-impl<C: Cell, const SLOTS: usize, const LEN: usize> Drop for Lane<'_, C, SLOTS, LEN> {
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Drop for Lane<'_, C, B, SLOTS, LEN> {
     fn drop(&mut self) {
         self.release();
     }
@@ -520,9 +523,9 @@ impl<C: Cell, const SLOTS: usize, const LEN: usize> Drop for Lane<'_, C, SLOTS, 
 /// is dropped is neither (which loses the slot, and is safe): there is nothing to run where it is dropped, so that the tag can be moved out
 /// of it with no check that it is there.
 #[must_use = "a grant that is dropped loses its slot: fill it, or cancel it"]
-pub struct Grant<'l, 'p, C: Cell, const SLOTS: usize, const LEN: usize> {
-    lane: &'l mut Lane<'p, C, SLOTS, LEN>,
-    tag: Tag<C, SLOTS, LEN>,
+pub struct Grant<'l, 'p, C: Cell, B, const SLOTS: usize, const LEN: usize> {
+    lane: &'l mut Lane<'p, C, B, SLOTS, LEN>,
+    tag: Tag<C, B, SLOTS, LEN>,
 }
 
 /// A cell that is written once, with a value of any kind: what a slot of one holds is one value, made at its grant and read by reference
@@ -545,10 +548,10 @@ impl<T: Send + Sync> Cell for Once<T> {
     }
 }
 
-impl<T: Send + Sync, const SLOTS: usize> Grant<'_, '_, Once<T>, SLOTS, 1> {
+impl<T: Send + Sync, B, const SLOTS: usize> Grant<'_, '_, Once<T>, B, SLOTS, 1> {
     /// Writes the value to the slot. The slot is vacant: it was never used, or it was recycled, which empties it.
     #[inline]
-    pub fn place(self, value: T) -> Held<Stored<Once<T>, SLOTS, 1>> {
+    pub fn place(self, value: T) -> Held<Stored<Once<T>, B, SLOTS, 1>> {
         self.lane.pool.cells(&self.tag)[0].0.get_or_init(|| value);
         Held::new(Stored {
             tag: self.tag,
@@ -557,18 +560,18 @@ impl<T: Send + Sync, const SLOTS: usize> Grant<'_, '_, Once<T>, SLOTS, 1> {
     }
 }
 
-impl<T: Send + Sync, const SLOTS: usize> Pool<Once<T>, SLOTS, 1> {
+impl<T: Send + Sync, B, const SLOTS: usize> Pool<Once<T>, B, SLOTS, 1> {
     /// The value of a list that [`Grant::place`] made.
     #[inline(always)]
-    pub fn get<'p>(&'p self, stored: &'p Stored<Once<T>, SLOTS, 1>) -> Option<&'p T> {
+    pub fn get<'p>(&'p self, stored: &'p Stored<Once<T>, B, SLOTS, 1>) -> Option<&'p T> {
         self.cells(&stored.tag)[0].0.get()
     }
 }
 
-impl<C: Cell, const SLOTS: usize, const LEN: usize> Grant<'_, '_, C, SLOTS, LEN> {
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Grant<'_, '_, C, B, SLOTS, LEN> {
     /// Writes the items to the slot, as many as it has room for, and makes the list.
     #[inline]
-    pub fn fill(self, items: impl IntoIterator<Item = C::Item>) -> Held<Stored<C, SLOTS, LEN>> {
+    pub fn fill(self, items: impl IntoIterator<Item = C::Item>) -> Held<Stored<C, B, SLOTS, LEN>> {
         let mut written = 0;
         for (cell, item) in self.lane.pool.cells(&self.tag).iter().zip(items) {
             cell.store(item);
@@ -595,6 +598,9 @@ mod tests {
 
     use super::*;
 
+    /// The brand of the pools of the tests.
+    struct Brand;
+
     /// An item of two words, as an edge is.
     struct Pair(AtomicU64);
 
@@ -617,7 +623,7 @@ mod tests {
         }
     }
 
-    type Small = Pool<Pair, 8, 4>;
+    type Small = Pool<Pair, Brand, 8, 4>;
 
     #[test]
     fn what_is_written_is_read() {
@@ -665,7 +671,7 @@ mod tests {
 
     #[test]
     fn a_grant_that_is_cancelled_gives_its_slot_back() {
-        let pool = Pool::<Pair, 2, 4>::new();
+        let pool = Pool::<Pair, Brand, 2, 4>::new();
         let mut lane = Lane::new(&pool);
         for _ in 0..10 {
             lane.grant().unwrap().cancel();
@@ -696,7 +702,7 @@ mod tests {
     /// A list is published to be read by every thread, and taken back where nobody is reading.
     #[test]
     fn a_shared_list_is_read_by_every_thread_and_reclaimed_when_none_remain() {
-        let pool = Pool::<Pair, 8, 4>::new();
+        let pool = Pool::<Pair, Brand, 8, 4>::new();
         let mut lane = Lane::new(&pool);
         let shared = lane.grant().unwrap().fill([(1, 2), (3, 4)]).publish();
         std::thread::scope(|scope| {
@@ -717,7 +723,7 @@ mod tests {
     /// Storage is allocated a chunk at a time as slots are first dealt: lists across several chunks are each their own, and read back whole.
     #[test]
     fn slots_across_many_chunks_are_distinct() {
-        let pool = Pool::<Pair, 1024, 2>::new();
+        let pool = Pool::<Pair, Brand, 1024, 2>::new();
         let mut lane = Lane::new(&pool);
         let lists: Vec<_> = (0..1000)
             .map(|i| lane.grant().unwrap().fill([(i, i + 1), (i + 2, i + 3)]))
@@ -735,7 +741,7 @@ mod tests {
     #[test]
     fn a_recycled_value_is_dropped_and_its_slot_is_dealt_again() {
         use std::sync::Arc;
-        let mut pool = Pool::<Once<Arc<u32>>, 4, 1>::new();
+        let mut pool = Pool::<Once<Arc<u32>>, Brand, 4, 1>::new();
         let value = Arc::new(7);
         let shared = {
             let mut lane = Lane::new(&pool);
@@ -758,7 +764,7 @@ mod tests {
     /// A pool of write-once cells is as full as it is sized, and says so at the grant.
     #[test]
     fn a_pool_of_write_once_cells_is_full_at_its_size() {
-        let pool = Pool::<Once<u8>, 4, 1>::new();
+        let pool = Pool::<Once<u8>, Brand, 4, 1>::new();
         let mut lane = Lane::new(&pool);
         let mut placed = Vec::new();
         while let Ok(grant) = lane.grant() {
@@ -770,7 +776,7 @@ mod tests {
     /// A lane never grows, so it never allocates: what it cannot hold goes to the pool, and is dealt again from there.
     #[test]
     fn a_lane_never_grows_and_what_it_cannot_hold_goes_to_the_pool() {
-        let pool = Pool::<Pair, 256, 4>::new();
+        let pool = Pool::<Pair, Brand, 256, 4>::new();
         let mut lane = Lane::new(&pool);
         let capacity = lane.held.capacity();
         let stored: Vec<_> = (0..200)
@@ -795,13 +801,13 @@ mod tests {
     fn lists_made_on_many_threads_are_read_whole_and_slots_are_not_shared() {
         const THREADS: u32 = 4;
         const EACH: u32 = 5_000;
-        let pool = Pool::<Pair, 256, 4>::new();
+        let pool = Pool::<Pair, Brand, 256, 4>::new();
         let (send, receive) = std::sync::mpsc::channel();
         fn is_send<T: Send>() {}
         fn is_send_and_sync<T: Send + Sync>() {}
-        type Posted = InFlight<Stored<Pair, 256, 4>>;
+        type Posted = InFlight<Stored<Pair, Brand, 256, 4>>;
         is_send::<Posted>();
-        is_send_and_sync::<Shared<Stored<Pair, 256, 4>>>();
+        is_send_and_sync::<Shared<Stored<Pair, Brand, 256, 4>>>();
         std::thread::scope(|scope| {
             for thread in 0..THREADS {
                 let send = send.clone();
