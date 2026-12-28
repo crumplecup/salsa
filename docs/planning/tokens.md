@@ -346,3 +346,23 @@ The design that has none of those problems, with the proofs as types:
 Cost to know before doing it: 130 mentions of `QueryRevisions` in 11 files and 221 uses of `.revisions`, which is mechanical and led by the
 compiler, but is on the fetch, verify and execute paths, so it is measured with `verify_edges`, `wide_queries` and `creation` at each step.
 
+
+### Giving a slot back: what the types can and cannot say (2026-12-27)
+
+Checked at the revision boundary: an ingredient has `&mut self` there (`reset_for_new_revision` runs `deleted_entries.clear()`, which frees the
+retired memos under `Expired`). But a memo also dies elsewhere (`OriginAndExtra::drop`, `SharedBox`, `RetireOnDrop`, the ingredient's own
+drop, the table's type-erased drops), and none of those has a pool. So returning an extras slot cannot be left to `Drop`.
+
+Built (`wishing_tree`, tests only so far):
+
+- `Once<T>`: a write-once cell (`OnceLock`) for a value that has a destructor. `Grant::place(value)` fills it, `Pool::get(&Stored)` reads it.
+- `Overwrite`: a marker for cells a new list overwrites (the atomic words). `Lane::retire`, which gives a slot back by a shared reference
+  and so cannot empty it, requires it: a `Once` slot cannot be retired that way.
+- `Pool::recycle(&mut self, Shared<Stored>)`: the only way a `Once` slot comes back. The pool is borrowed exclusively, and what a reader holds
+  is borrowed from the pool, so no reader is alive; every lane borrows the pool too, so none is either. The cell is cleared (the value is
+  dropped) before the slot is pushed. The state machine is `Held` -> `Shared` (published) -> recycled, or `Held` -> `Lane::retire` for atomics.
+
+What it cannot say: Rust types are affine, not linear. A `Stored` that is dropped without being recycled compiles, and loses its slot (safe,
+and counted by the pool being full early). The funnel to close that is on the memo side: the sites that free memos under `Expired`
+(`free_all`, `release`, `reclaim`) take `&mut Pool` and hand each memo's `Stored` to `recycle`, and a memo is made only with a `Stored` it
+has to give back. That is the next step (`DeletedEntries<T>` gets a trait on `T` for it), after the extras pool lives in the storage.

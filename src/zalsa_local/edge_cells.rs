@@ -32,6 +32,8 @@ pub(super) struct PackedCell {
     metadata: AtomicU32,
 }
 
+impl crate::wishing_tree::Overwrite for PackedCell {}
+
 impl Cell for PackedCell {
     type Item = PackedQueryEdge;
 
@@ -63,6 +65,8 @@ pub(super) struct WideCell {
     generation: AtomicU32,
     ingredient: AtomicU32,
 }
+
+impl crate::wishing_tree::Overwrite for WideCell {}
 
 impl Cell for WideCell {
     type Item = QueryEdge;

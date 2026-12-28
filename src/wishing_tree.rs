@@ -46,7 +46,17 @@ pub trait Cell: Sync + Sized {
     fn load(&self) -> Self::Item;
 
     fn store(&self, item: Self::Item);
+
+    /// Back to what [`vacant`](Self::vacant) is, for a cell that nothing else can reach.
+    fn clear(&mut self) {
+        *self = Self::vacant();
+    }
 }
+
+/// Cells that a new list overwrites, whatever the last one left in them: the atomic words, which have nothing to drop. A slot of these
+/// can go back to the lanes by a shared reference to the pool ([`Lane::retire`]). A slot of cells that are not (a write-once cell holds a
+/// value that is dropped) goes back only through [`Pool::recycle`], which takes the pool exclusively: nothing reads it then.
+pub trait Overwrite: Cell {}
 
 /// The storage, the stack and the counter, and the only code that makes a [`Tag`]: what is outside this module can hold and move tags and
 /// cannot make one. Every operation is total.
@@ -152,6 +162,11 @@ mod core {
             &self.slots[tag.index.get()]
         }
 
+        /// The cells of the slot a tag names, to be changed: there is no one else that can reach them.
+        pub fn cells_mut<'p>(&'p mut self, tag: &Tag<C, SLOTS, LEN>) -> &'p mut [C; LEN] {
+            &mut self.slots[tag.index.get()]
+        }
+
         /// Gives a slot back to the stack. Only a tag can be given, and it is moved: nobody holds the slot after.
         pub fn push(&self, tag: Tag<C, SLOTS, LEN>) {
             let mut head = self.head.load(Relaxed);
@@ -248,6 +263,16 @@ impl<C: Cell, const SLOTS: usize, const LEN: usize> Stored<C, SLOTS, LEN> {
 }
 
 impl<C: Cell, const SLOTS: usize, const LEN: usize> Pool<C, SLOTS, LEN> {
+    /// Takes a list back, emptying its cells and giving its slot to the stack to be dealt again. The pool is borrowed exclusively, and
+    /// what a reader of a list holds is borrowed from the pool, so none is alive: the list is the last thing that names its slot.
+    pub fn recycle(&mut self, shared: Shared<Stored<C, SLOTS, LEN>>) {
+        let Stored { tag, .. } = shared.0;
+        for cell in self.cells_mut(&tag) {
+            cell.clear();
+        }
+        self.push(tag);
+    }
+
     /// The items of a list, in the order they were written.
     #[inline(always)]
     pub fn items<'p>(
@@ -389,7 +414,10 @@ impl<'p, C: Cell, const SLOTS: usize, const LEN: usize> Lane<'p, C, SLOTS, LEN> 
 
     /// Gives a list's slot back, where it is dealt again. Whoever holds the `Stored` is the only one that can: it is moved here.
     #[inline]
-    pub fn retire(&mut self, stored: Held<Stored<C, SLOTS, LEN>>) {
+    pub fn retire(&mut self, stored: Held<Stored<C, SLOTS, LEN>>)
+    where
+        C: Overwrite,
+    {
         self.keep(stored.0.tag);
     }
 
@@ -429,6 +457,46 @@ pub struct Grant<'l, 'p, C: Cell, const SLOTS: usize, const LEN: usize> {
     tag: Tag<C, SLOTS, LEN>,
 }
 
+/// A cell that is written once, with a value of any kind: what a slot of one holds is one value, made at its grant and read by reference
+/// until the slot is recycled. The items it holds are none: it is read by [`Pool::get`].
+pub struct Once<T>(std::sync::OnceLock<T>);
+
+impl<T: Send + Sync> Cell for Once<T> {
+    type Item = ();
+
+    fn vacant() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+
+    fn load(&self) {}
+
+    fn store(&self, (): ()) {}
+
+    fn clear(&mut self) {
+        drop(self.0.take());
+    }
+}
+
+impl<T: Send + Sync, const SLOTS: usize> Grant<'_, '_, Once<T>, SLOTS, 1> {
+    /// Writes the value to the slot. The slot is vacant: it was never used, or it was recycled, which empties it.
+    #[inline]
+    pub fn place(self, value: T) -> Held<Stored<Once<T>, SLOTS, 1>> {
+        self.lane.pool.cells(&self.tag)[0].0.get_or_init(|| value);
+        Held::new(Stored {
+            tag: self.tag,
+            len: Len::saturating(1),
+        })
+    }
+}
+
+impl<T: Send + Sync, const SLOTS: usize> Pool<Once<T>, SLOTS, 1> {
+    /// The value of a list that [`Grant::place`] made.
+    #[inline(always)]
+    pub fn get<'p>(&'p self, stored: &'p Stored<Once<T>, SLOTS, 1>) -> Option<&'p T> {
+        self.cells(&stored.tag)[0].0.get()
+    }
+}
+
 impl<C: Cell, const SLOTS: usize, const LEN: usize> Grant<'_, '_, C, SLOTS, LEN> {
     /// Writes the items to the slot, as many as it has room for, and makes the list.
     #[inline]
@@ -461,6 +529,8 @@ mod tests {
 
     /// An item of two words, as an edge is.
     struct Pair(AtomicU64);
+
+    impl Overwrite for Pair {}
 
     impl Cell for Pair {
         type Item = (u32, u32);
@@ -574,6 +644,42 @@ mod tests {
         // The slot is dealt again.
         let again = lane.grant().unwrap().fill([(9, 9)]);
         assert_eq!(pool.items(&again).collect::<Vec<_>>(), [(9, 9)]);
+    }
+
+    /// A write-once cell holds a value that is dropped: recycling takes the list back, which drops it, and the slot is dealt again empty.
+    #[test]
+    fn a_recycled_value_is_dropped_and_its_slot_is_dealt_again() {
+        use std::sync::Arc;
+        let mut pool = Pool::<Once<Arc<u32>>, 4, 1>::new();
+        let value = Arc::new(7);
+        let shared = {
+            let mut lane = Lane::new(&pool);
+            lane.grant().unwrap().place(Arc::clone(&value)).publish()
+        };
+        assert_eq!(Arc::strong_count(&value), 2);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| assert_eq!(pool.get(&shared).map(|v| **v), Some(7)));
+            }
+        });
+        // No lane and no reader is alive: the pool is borrowed exclusively.
+        pool.recycle(shared);
+        assert_eq!(Arc::strong_count(&value), 1);
+        let mut lane = Lane::new(&pool);
+        let again = lane.grant().unwrap().place(Arc::new(8));
+        assert_eq!(pool.get(&again).map(|v| **v), Some(8));
+    }
+
+    /// A pool of write-once cells is as full as it is sized, and says so at the grant.
+    #[test]
+    fn a_pool_of_write_once_cells_is_full_at_its_size() {
+        let pool = Pool::<Once<u8>, 4, 1>::new();
+        let mut lane = Lane::new(&pool);
+        let mut placed = Vec::new();
+        while let Ok(grant) = lane.grant() {
+            placed.push(grant.place(1));
+        }
+        assert_eq!(placed.len(), 4);
     }
 
     /// A lane never grows, so it never allocates: what it cannot hold goes to the pool, and is dealt again from there.
