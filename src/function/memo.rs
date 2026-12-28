@@ -420,14 +420,18 @@ pub struct MemoHeader<Db: crate::Database> {
 }
 
 impl<Db: crate::Database> MemoHeader<Db> {
-    fn new(revision_now: Revision, revisions: crate::zalsa_local::Building<Db>) -> Self {
+    fn new(
+        revision_now: Revision,
+        revisions: crate::zalsa_local::Building<Db>,
+        publishing: crate::reading::Publishing<'_, Db>,
+    ) -> Self {
         debug_assert!(
             !revisions.verified_final(Ordering::Relaxed) || revisions.cycle_heads().is_empty(),
             "Memo must be finalized if it has no cycle heads"
         );
         Self {
             verified_at: AtomicRevision::from(revision_now),
-            revisions: revisions.publish(),
+            revisions: revisions.publish(publishing),
         }
     }
 
@@ -441,10 +445,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
     /// Tracked identities created by this query, retained independently of its value.
     #[cfg(feature = "persistence")]
-    pub(crate) fn tracked_output_ids(
-        &self,
-        reading: crate::reading::Reading<'_, Db>,
-    ) -> impl Iterator<Item = Id> + '_ {
+    pub(crate) fn tracked_output_ids<'a>(
+        &'a self,
+        reading: crate::reading::Reading<'a, Db>,
+    ) -> impl Iterator<Item = Id> + 'a {
         self.revisions
             .tracked_struct_ids(reading)
             .iter()
@@ -453,10 +457,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
     /// The ingredient and identity of each tracked output, without exposing mutable revisions.
     #[cfg(feature = "persistence")]
-    pub(crate) fn tracked_outputs(
-        &self,
-        reading: crate::reading::Reading<'_, Db>,
-    ) -> impl Iterator<Item = (crate::IngredientIndex, Id)> + '_ {
+    pub(crate) fn tracked_outputs<'a>(
+        &'a self,
+        reading: crate::reading::Reading<'a, Db>,
+    ) -> impl Iterator<Item = (crate::IngredientIndex, Id)> + 'a {
         self.revisions
             .tracked_struct_ids(reading)
             .iter()
@@ -517,7 +521,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
     /// Cycle heads that should be propagated to dependent queries.
     #[inline(always)]
-    pub(super) fn cycle_heads(&self, reading: crate::reading::Reading<'_, Db>) -> &CycleHeads {
+    pub(super) fn cycle_heads<'a>(
+        &'a self,
+        reading: crate::reading::Reading<'a, Db>,
+    ) -> &'a CycleHeads {
         if self.may_be_provisional() {
             self.revisions.cycle_heads(reading)
         } else {
@@ -611,18 +618,36 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
 /// A memo that is retired gives back the slots it holds in the pools, and is dropped.
 impl<C: Configuration> super::delete::Retire for Memo<C> {
-    type Pools = crate::reading::Lists;
+    type Pools = crate::reading::Pools<C::DbView>;
 
-    fn retire(mut self: Box<Self>, pools: &mut crate::reading::Lists) {
+    fn retire(mut self: Box<Self>, pools: &mut crate::reading::Pools<C::DbView>) {
         self.header.revisions.give_back(pools);
     }
 }
 
 impl<C: Configuration> Memo<C> {
+    /// A memo that is restored: its revisions are published already, with no pool for their extra data to be in.
+    #[cfg(feature = "persistence")]
+    pub(super) fn restored(
+        value: Option<C::Output>,
+        verified_at: Revision,
+        revisions: crate::zalsa_local::QueryRevisions<C::DbView>,
+    ) -> Self {
+        Self {
+            value,
+            header: MemoHeader {
+                verified_at: AtomicRevision::from(verified_at),
+                revisions,
+            },
+            spilled: None,
+        }
+    }
+
     pub(super) fn new(
         value: Option<C::Output>,
         revision_now: Revision,
         mut revisions: crate::zalsa_local::Building<C::DbView>,
+        publishing: crate::reading::Publishing<'_, C::DbView>,
     ) -> Self {
         // The ids of the structs this query made are as many as they are, from here on.
         #[cfg(feature = "persistence")]
@@ -633,7 +658,7 @@ impl<C: Configuration> Memo<C> {
         }
         Self {
             value,
-            header: MemoHeader::new(revision_now, revisions),
+            header: MemoHeader::new(revision_now, revisions, publishing),
             #[cfg(feature = "persistence")]
             spilled: None,
         }
@@ -1338,7 +1363,7 @@ pub(crate) mod persistence {
             pub struct DeserializeMemo<Db: Database> {
                 value: EncodedValue,
                 verified_at: usize,
-                revisions: crate::zalsa_local::Building<Db>,
+                revisions: crate::zalsa_local::QueryRevisions<Db>,
             }
 
             /// The value as the bytes it was saved as.
@@ -1395,7 +1420,7 @@ pub(crate) mod persistence {
             } else {
                 Revision::from(memo.verified_at)
             };
-            let mut restored = Memo::<C>::new(None, verified_at, memo.revisions);
+            let mut restored = Memo::<C>::restored(None, verified_at, memo.revisions);
             restored
                 .header
                 .revisions
@@ -1461,11 +1486,14 @@ mod publication_tests {
         .unwrap();
         let zalsa = db.zalsa();
         let ingredient = payload::fn_ingredient_(&db, zalsa);
-        let memo = Box::new(Memo::new(
-            Some("replacement".to_owned()),
-            zalsa.current_revision(),
-            crate::zalsa_local::Building::empty(),
-        ));
+        let memo = Box::new(zalsa.store.pools.publishing_once(|publishing| {
+            Memo::new(
+                Some("replacement".to_owned()),
+                zalsa.current_revision(),
+                crate::zalsa_local::Building::empty(),
+                publishing,
+            )
+        }));
         let slot = TypedSlot::of_live(ingredient, crate::id::Tagged::tag(key));
         let (replacement, retired) =
             ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot);
@@ -1476,11 +1504,14 @@ mod publication_tests {
         assert!(failure.is_err());
         assert_eq!(original, "original");
         assert_eq!(replacement.value(zalsa).unwrap(), "replacement");
-        let memo = Box::new(Memo::new(
-            Some("latest".to_owned()),
-            zalsa.current_revision(),
-            crate::zalsa_local::Building::empty(),
-        ));
+        let memo = Box::new(zalsa.store.pools.publishing_once(|publishing| {
+            Memo::new(
+                Some("latest".to_owned()),
+                zalsa.current_revision(),
+                crate::zalsa_local::Building::empty(),
+                publishing,
+            )
+        }));
         let (latest, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot);
         drop(retired);
         assert_eq!(original, "original");
@@ -1607,10 +1638,11 @@ mod validity_tests {
     #[test]
     fn an_invalidated_memo_cannot_be_verified_by_a_revision_stamp() {
         let revision = Revision::start().next();
-        let header = MemoHeader::new(
-            revision,
-            crate::zalsa_local::Building::<crate::DatabaseImpl<crate::storage_layout::Empty>>::empty(),
-        );
+        let pools =
+            crate::reading::Pools::<crate::DatabaseImpl<crate::storage_layout::Empty>>::default();
+        let header = pools.publishing_once(|publishing| {
+            MemoHeader::new(revision, crate::zalsa_local::Building::empty(), publishing)
+        });
         assert!(header.is_verified_at(revision));
         header.invalidate();
         assert!(!header.is_verified_at(revision));

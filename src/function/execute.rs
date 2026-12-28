@@ -31,13 +31,12 @@ fn adopt_read<Db: Database>(
     saved: &mut Option<std::sync::Arc<[u8]>>,
 ) {
     // The memo was taken out of its kept entry by value, so nothing reads its revisions: they are made again, and published after.
-    let mut revisions = std::mem::replace(
-        &mut header.revisions,
-        crate::zalsa_local::Building::empty().publish(),
-    )
-    .reopen();
+    let pools = &zalsa.store.pools;
+    let empty = pools
+        .publishing_once(|publishing| crate::zalsa_local::Building::empty().publish(publishing));
+    let mut revisions = std::mem::replace(&mut header.revisions, empty).reopen(pools.reading());
     adopt_read_into(&mut revisions, read, zalsa, searched, saved);
-    header.revisions = revisions.publish();
+    header.revisions = pools.publishing_once(|publishing| revisions.publish(publishing));
 }
 
 #[cfg(feature = "persistence")]
@@ -64,7 +63,7 @@ fn adopt_read_into<Db: Database>(
             let had_snapshot = revisions.contribution_snapshot().is_some();
             // A scalar match can refresh diagnostics through its original
             // contributors even when the historical snapshot no longer matches.
-            revisions.set_contribution_snapshot(None, zalsa.reading());
+            revisions.set_contribution_snapshot(None);
             if let Some(snapshot) = matched_snapshot {
                 // Ordinary scalar boundaries must remain boundaries: changes
                 // below an equal-valued child need not execute this parent.
@@ -89,15 +88,12 @@ fn adopt_read_into<Db: Database>(
                         .collect()
                 };
                 revisions.set_reads_preserving_extra(reads.into_iter(), zalsa.reading());
-                revisions.set_contributors(
-                    if scalar_keys_are_live {
-                        contributors.map(std::sync::Arc::from)
-                    } else {
-                        Some(std::sync::Arc::from([]))
-                    },
-                    zalsa.reading(),
-                );
-                revisions.set_contribution_snapshot(Some(snapshot), zalsa.reading());
+                revisions.set_contributors(if scalar_keys_are_live {
+                    contributors.map(std::sync::Arc::from)
+                } else {
+                    Some(std::sync::Arc::from([]))
+                });
+                revisions.set_contribution_snapshot(Some(snapshot));
                 *saved = None;
                 accumulated_inputs =
                     crate::accumulator::accumulated_map::InputAccumulatedValues::Any;
@@ -115,7 +111,7 @@ fn adopt_read_into<Db: Database>(
                         })
                         .collect();
                     revisions.set_reads_preserving_extra(reads.into_iter(), zalsa.reading());
-                    revisions.set_contributors(Some(std::sync::Arc::from(edges)), zalsa.reading());
+                    revisions.set_contributors(Some(std::sync::Arc::from(edges)));
                 } else {
                     // Live output owners still belong in native validation:
                     // their creator must refresh before any output is read.
@@ -123,7 +119,7 @@ fn adopt_read_into<Db: Database>(
                         edges.into_iter().map(|edge| edge.key()),
                         zalsa.reading(),
                     );
-                    revisions.set_contributors(None, zalsa.reading());
+                    revisions.set_contributors(None);
                 }
             }
             if had_snapshot && revisions.contribution_snapshot().is_none() {
@@ -137,17 +133,17 @@ fn adopt_read_into<Db: Database>(
             } else {
                 accumulated_inputs
             };
-            if revisions.accumulated_inputs.load() != accumulated_inputs {
+            if revisions.accumulated_inputs().load() != accumulated_inputs {
                 // Cached bytes describe the previous summary. If kept
                 // again, this memo must encode its refreshed summary.
                 *saved = None;
             }
-            revisions.accumulated_inputs.store(accumulated_inputs);
+            revisions.accumulated_inputs().store(accumulated_inputs);
         }
         // A kept memo's previous publication was superseded. Its canonical
         // ownership declaration still applies, but needs fresh reverse links.
         let ownership = revisions.ownership().map(|owner| owner.copy_declaration());
-        revisions.set_ownership(ownership, zalsa.reading());
+        revisions.set_ownership(ownership);
     } else {
         // Without accumulator graphs, depend on the compared keys: unsaved
         // queries in the original graph may no longer have memos.
@@ -758,6 +754,7 @@ where
             Some(new_value),
             zalsa.current_revision(),
             completed_query.revisions,
+            claim_guard.zalsa_local().publishing(zalsa),
         );
         #[cfg(feature = "persistence")]
         let memo = self.insert_memo_at(function_key, new_memo, slot);
@@ -1010,7 +1007,12 @@ where
 
             let new_memo = self.insert_memo(
                 id,
-                Memo::new(Some(new_value), current_revision, completed_query.revisions),
+                Memo::new(
+                    Some(new_value),
+                    current_revision,
+                    completed_query.revisions,
+                    claim_guard.zalsa_local().publishing(zalsa),
+                ),
                 slot,
             );
 
@@ -1470,10 +1472,12 @@ impl<C: super::Inputs> Drop for PoisonProvisionalIfPanicking<'_, C> {
             let revisions = crate::zalsa_local::Building::empty().into_fixpoint_initial(
                 self.ingredient.function_key(self.id),
                 IterationStamp::initial(self.ingredient.zalsa().runtime().cancellation_count()),
-                self.ingredient.zalsa().reading(),
             );
 
-            let memo = Memo::new(None, self.ingredient.zalsa().current_revision(), revisions);
+            let zalsa = self.ingredient.zalsa();
+            let memo = zalsa.store.pools.publishing_once(|publishing| {
+                Memo::new(None, zalsa.current_revision(), revisions, publishing)
+            });
             self.ingredient.insert_memo(self.id, memo, &self.slot);
         }
     }
@@ -1666,7 +1670,7 @@ fn complete_cycle_participant<Db: Database>(
         .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
     completed_query
         .revisions
-        .set_cycle_heads(cycle_heads, iteration, zalsa.reading());
+        .set_cycle_heads(cycle_heads, iteration);
 
     completed_query
 }
@@ -1696,8 +1700,8 @@ fn try_complete_cycle_head<Db: Database>(
     // It's important to force a re-execution of the cycle if `changed_at` or `durability` has changed
     // to ensure the reduced durability and changed propagates to all queries depending on this head.
     let metadata_converged = last_provisional_revisions.durability
-        == completed_query.revisions.durability
-        && last_provisional_revisions.changed_at == completed_query.revisions.changed_at
+        == completed_query.revisions.durability()
+        && last_provisional_revisions.changed_at == completed_query.revisions.changed_at()
         && last_provisional_revisions.is_derived_untracked()
             == completed_query.revisions.is_derived_untracked();
 
@@ -1710,7 +1714,7 @@ fn try_complete_cycle_head<Db: Database>(
 
         completed_query
             .revisions
-            .set_cycle_heads(cycle_heads, max_iteration, zalsa.reading());
+            .set_cycle_heads(cycle_heads, max_iteration);
         // Store whether this cycle has converged, so that the outer cycle can check it.
         completed_query
             .revisions
@@ -1812,7 +1816,7 @@ fn try_complete_cycle_head<Db: Database>(
     cycle_heads.update_iteration_count_mut(me, iteration);
     completed_query
         .revisions
-        .set_cycle_heads(cycle_heads, iteration, zalsa.reading());
+        .set_cycle_heads(cycle_heads, iteration);
     completed_query
         .revisions
         .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
@@ -1866,7 +1870,7 @@ pub(super) fn complete_cycle_query<Db: Database>(
     assert!(
         completed_query
             .revisions
-            .accumulated_inputs
+            .accumulated_inputs()
             .load()
             .is_empty(),
         "Fixpoint iteration doesn't support accumulated values because it doesn't preserve the original query dependency tree."

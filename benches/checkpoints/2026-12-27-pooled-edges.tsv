@@ -22,3 +22,11 @@ lists of more than 8 edges are boxed slices in a pool of their own (long8)	verif
 lists of more than 8 edges are boxed slices in a pool of their own (long8)	verify_edges 5	1766685
 lists of more than 8 edges are boxed slices in a pool of their own (long8)	wide_queries executed 8	3212516
 lists of more than 8 edges are boxed slices in a pool of their own (long8)	wide_queries nested 8	3085560
+the token that reads the pools says which database they are of (typed1)	verify_edges 1	1120166
+the token that reads the pools says which database they are of (typed1)	verify_edges 5	1766674
+the token that reads the pools says which database they are of (typed1)	wide_queries executed 8	3212495
+the token that reads the pools says which database they are of (typed1)	wide_queries nested 8	3085549
+the extra data of a memo is a slot of a pool of its own (extras3)	verify_edges 1	1120945
+the extra data of a memo is a slot of a pool of its own (extras3)	verify_edges 5	1762301
+the extra data of a memo is a slot of a pool of its own (extras3)	wide_queries executed 8	3201156
+the extra data of a memo is a slot of a pool of its own (extras3)	wide_queries nested 8	3083582

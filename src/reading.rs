@@ -55,18 +55,38 @@ impl Lists {
     }
 }
 
+/// The brand of the pool of extras.
+pub(crate) struct Extras;
+
+/// How many extras a pool can address, and how many a chunk of it has: they are the memos that create tracked structs or take part in a cycle,
+/// so fewer than the lists; the chunks are small because an extra is large.
+pub(crate) const EXTRAS: usize = 1 << 16;
+pub(crate) const EXTRA_CHUNK: usize = 256;
+
+type Extra<Db> = crate::zalsa_local::QueryRevisionsExtraInner<Db>;
+
+/// The extras of the memos of a storage: each is one value, written once at the publication of the memo, read by reference, and given
+/// back by the exchange that buries it.
+pub(crate) type ExtraPool<Db> = Pool<Once<Extra<Db>>, Extras, EXTRAS, 1, EXTRA_CHUNK>;
+pub(crate) type ExtraLane<Db> = Lane<Once<Extra<Db>>, Extras, EXTRAS, 1, EXTRA_CHUNK>;
+pub(crate) type ExtraWord<Db> = crate::wishing_tree::Word<Once<Extra<Db>>, Extras, EXTRAS, 1>;
+
 /// The pools of a storage: the lists of edges that its memos hold, which a memo names by a word and a reader finds here, and what is of
 /// its database.
 pub struct Pools<Db: crate::storage_layout::HasJars> {
     lists: Lists,
-    _db: std::marker::PhantomData<fn() -> Db>,
+    pub(crate) extras: ExtraPool<Db>,
 }
+
+/// What is in the extras is state the database's queries read and write only through its own atomics and the exclusive borrows that publish
+/// and bury it, as what `DbLocal` holds is.
+impl<Db: crate::storage_layout::HasJars> std::panic::RefUnwindSafe for Pools<Db> {}
 
 impl<Db: crate::storage_layout::HasJars> Default for Pools<Db> {
     fn default() -> Self {
         Self {
             lists: Lists::default(),
-            _db: std::marker::PhantomData,
+            extras: ExtraPool::default(),
         }
     }
 }
@@ -94,11 +114,32 @@ impl<Db: crate::storage_layout::HasJars> Pools<Db> {
         Reading { pools: self }
     }
 
+    /// Publishes with the slots of a lane that is made for it and given back after: for a publisher that is not a thread running queries
+    /// (a restore, a poisoned memo, a kept result that is adopted), which has no slots of its own.
+    pub(crate) fn publishing_once<R>(&self, f: impl FnOnce(Publishing<'_, Db>) -> R) -> R {
+        let lane = std::cell::RefCell::new(ExtraLane::default());
+        let out = f(Publishing {
+            pools: self,
+            lane: &lane,
+        });
+        lane.into_inner().release(&self.extras);
+        out
+    }
+
     /// Drops the values of the slots that were given up while a reader could not be ruled out, and deals the slots again. The pools are
     /// borrowed exclusively, which is the proof that none of those values is read.
     pub(crate) fn sweep(&mut self) {
         self.lists.sweep();
+        self.extras.sweep();
     }
+}
+
+/// What publishes the extra data of revisions: the pools, which are borrowed shared, and the slots of the pool of extras that this thread
+/// has been dealt, which are the thread's own. Made from a thread's [`DbLocal`](crate::zalsa_local::DbLocal) and a storage that it
+/// runs queries of, so the slot that is dealt is of the pool that a reader of the published revisions reads.
+pub(crate) struct Publishing<'a, Db: crate::storage_layout::HasJars> {
+    pub(crate) pools: &'a Pools<Db>,
+    pub(crate) lane: &'a std::cell::RefCell<ExtraLane<Db>>,
 }
 
 /// The slots a thread has been dealt from each pool.
@@ -141,7 +182,7 @@ impl<'z, Db: crate::storage_layout::HasJars> Reading<'z, Db> {
     }
 }
 
-impl<Db: crate::Database> crate::zalsa::Zalsa<Db> {
+impl<Db: crate::storage_layout::HasJars> crate::zalsa::Zalsa<Db> {
     /// The proof that this storage's pools can be read, for as long as the storage is borrowed.
     #[inline(always)]
     pub(crate) const fn reading(&self) -> Reading<'_, Db> {

@@ -568,7 +568,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
 
     #[cfg(feature = "persistence")]
     /// Free superseded allocations at an exclusive boundary without a revision or LRU pass.
-    fn drain_deferred_memos(&mut self, _pools: &mut crate::reading::Lists) -> usize {
+    fn drain_deferred_memos(&mut self, _pools: &mut crate::reading::Pools<Db>) -> usize {
         0
     }
 

@@ -236,3 +236,29 @@ fn a_memo_discarded_with_its_tracked_struct_gives_its_slot_back() {
     println!("lost after a tracked struct was discarded: {lost}");
     assert_eq!(lost, 0);
 }
+
+/// The ids of the tracked structs that a query made are its extra data, which is a slot of a pool of its own (a memo of no edges keeps
+/// only that): when the query runs again, the slot of the memo that is replaced is given back with the memo.
+#[test]
+fn a_query_that_makes_tracked_structs_loses_no_slot_for_its_extra_data() {
+    let mut db = TestDb::default();
+    let input = salsa::with_session(&db, |session| {
+        session.detach(Field::new_in(session, 3).key()).to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            make::in_session(session, session.adopt(input).unwrap()).len()
+        })
+        .unwrap()
+    };
+    assert_eq!(run(&db), 3);
+    let before = salsa::lost_slots();
+    for count in [4, 2, 5, 1, 3, 6, 2, 2, 7, 0, 3] {
+        input.set_count(&mut db).to(count);
+        assert_eq!(run(&db), count as usize);
+    }
+    let lost = salsa::lost_slots() - before;
+    println!("lost after 11 revisions of a query that makes tracked structs: {lost}");
+    assert_eq!(lost, 0);
+}

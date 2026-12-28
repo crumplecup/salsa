@@ -443,3 +443,31 @@ The extra, as guarantees. What was found by reading the code, before any of it w
 
 Order: `Building` holds its own extra (no pool; the unsafe `with_extra` path goes away for memos being made) -> the `Db`-free record in the tree ->
 the `Db`-typed record -> `reopen` by exchange -> growth -> the heap origin and its union removed.
+
+### The extra is a slot of the pool of extras (2026-12-28, built)
+
+Points 3 and 4 above were wrong, and the user said why: keeping `Reading` free of `Db` meant erasing it, and erasure is not a type-safe pattern. The
+token that reads the pools now says which database they are of (`Pools<Db>`, `Reading<'z, Db>`; the lists are `Lists`, which has no `Db`), so there is one
+`Db`-typed pool of extras beside the lists and not two records. The lanes of the lists stay in `ZalsaLocal`, which is not generic; the lane of the extras is
+in `DbLocal<Db>`, which is.
+
+What is built. `Building` holds the extra as a value beside an origin that has none (`Building { revisions, extra }`, no `Deref`), and every method that
+changes an extra is on it. `Building::publish(Publishing)` is the one exchange: it grants a slot from the thread's lane of extras, `place`s the value, and
+the origin records the word (`SLOT_EXTRA` in the tag; the 8 bytes of payload that a pooled or empty origin does not use hold the word as an `Id`). An
+origin with no edges and an extra is `DerivedEmptyEx`. Where there is no slot to give, or the edges are in an allocation (the heap list is not gone yet),
+the extra is in the allocation as it always was. The readers take the `Reading` (`extra(reading)` is an inline test of two bits of the tag, and a call
+only for an origin that has an extra: without that test the call was not inlined and cost 14k instructions in `verify_edges`).
+
+Given back as the list is: `give_back` buries the slot (`bury_from`, dropped by the sweep). A layer's `detach` takes the value out whole under `&mut`
+(`take_value_from`, which the pool offers only to the exclusive borrow), and `reopen` copies the value and buries the slot, because a published memo
+is read through a shared reference. A restored memo has its extra in the allocation of its origin (a restore has no lane), and `reopen` moves it out.
+`Memo::new` and `MemoHeader::new` take the `Publishing`; a publisher that is not a thread running queries (a restore, a poisoned memo, a kept result
+that is adopted) uses `Pools::publishing_once`, which makes a lane and gives it back.
+
+Measured in instructions against `cea00966` (typed1; `benches/checkpoints/2026-12-27-pooled-edges.tsv`): `verify_edges` one round +0.07%, five rounds
+-0.25%; wide queries executed -0.35%, nested -0.06%. `creation` (`checkpoint-bins/2026-12-27/creation-typed1.default` against `creation-extras3.default`):
+`tracked_create_many` 176,892 -> 177,688 (+796, once per database: the first slot of the pool of extras, a chunk of 256 values), `tracked_reuse_many`
+121,971 -> 121,977. A chunk of 64 and a pool of 1<<14 did not change the +796, so it is the grant and not the size.
+
+What is left, in order: growth (a pool that cannot be full; it also cuts the table of 256 chunks that is made for every database), then the heap origin
+(`SliceWithHeader`, the union payload, `Send`/`Sync`) removed, with `Box<AssignedOriginAndExtra>` for an assigned origin that has an extra.

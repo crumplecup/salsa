@@ -118,9 +118,9 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
 /// A memo that goes into a layer holds no slot of the pools: the layer can outlive the storage, and is put back into slots later.
 fn detach<C: Configuration>(
     memo: &mut Option<Box<Memo<C>>>,
-    memos: &ExclusiveMemos<'_, C::DbView>,
+    memos: &mut ExclusiveMemos<'_, C::DbView>,
 ) {
     if let Some(memo) = memo {
-        memo.header.revisions.detach(memos.reading().pools());
+        memo.header.revisions.detach(memos.pools_mut());
     }
 }

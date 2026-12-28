@@ -170,7 +170,7 @@ where
         self,
         db: &'db C::DbView,
         key: Id<C::StructShape>,
-        reading: crate::reading::Reading<'_, C::DbView>,
+        reading: crate::reading::Reading<'db, C::DbView>,
     ) -> (
         Option<&'db AccumulatedMap<C::DbView>>,
         InputAccumulatedValues,

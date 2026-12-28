@@ -8,7 +8,7 @@ use crate::zalsa::Zalsa;
 
 pub trait Memo: Any + Send + Sync {
     /// The database whose storage the memo's lists are in.
-    type Db: crate::storage_layout::HasJars;
+    type Db: crate::Database;
 
     /// Returns memory usage information about the memoized value.
     #[cfg(feature = "salsa_unstable")]

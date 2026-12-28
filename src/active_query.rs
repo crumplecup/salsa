@@ -591,22 +591,28 @@ impl<Db: Database> QueryCompletion<Db> {
         edges: impl ExactSizeIterator<Item = QueryEdge>,
         dealing: Option<(&crate::reading::Lists, &mut crate::reading::Lanes)>,
     ) -> CompletedQuery<Db> {
+        let extra = self.extra;
         let origin_and_extra = match dealing {
             Some((pools, lanes)) => {
-                OriginAndExtra::derived_in(edges, self.untracked_read, self.extra, pools, lanes)
+                OriginAndExtra::derived_in(edges, self.untracked_read, pools, lanes)
             }
-            None if self.untracked_read => OriginAndExtra::derived_untracked(edges, self.extra),
-            None => OriginAndExtra::derived(edges, self.extra),
+            None if self.untracked_read => {
+                OriginAndExtra::derived_untracked(edges, QueryRevisionsExtra::default())
+            }
+            None => OriginAndExtra::derived(edges, QueryRevisionsExtra::default()),
         };
         CompletedQuery {
-            revisions: crate::zalsa_local::Building::begin(QueryRevisions {
-                changed_at: self.changed_at,
-                durability: self.durability,
-                origin_and_extra,
-                #[cfg(feature = "accumulator")]
-                accumulated_inputs: self.accumulated_inputs,
-                flags: crate::sync::atomic::AtomicU8::new(u8::from(self.verified_final)),
-            }),
+            revisions: crate::zalsa_local::Building::begin(
+                QueryRevisions {
+                    changed_at: self.changed_at,
+                    durability: self.durability,
+                    origin_and_extra,
+                    #[cfg(feature = "accumulator")]
+                    accumulated_inputs: self.accumulated_inputs,
+                    flags: crate::sync::atomic::AtomicU8::new(u8::from(self.verified_final)),
+                },
+                extra,
+            ),
             stale_tracked_structs: self.stale_tracked_structs,
         }
     }

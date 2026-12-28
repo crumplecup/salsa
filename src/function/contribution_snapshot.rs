@@ -21,7 +21,7 @@ use crate::{Database, DatabaseKeyIndex, Id};
 /// A value that was read, and the number it had then. No number means that it had none, which matters unless the graph made it.
 type Read = (DatabaseKeyIndex, Option<u64>);
 
-pub(crate) struct ContributionSnapshot<Db: crate::Database> {
+pub(crate) struct ContributionSnapshot<Db: crate::storage_layout::HasJars> {
     root: Arc<Node<Db>>,
 }
 
@@ -46,7 +46,7 @@ struct Below {
 
 /// One query's contribution, shared by every snapshot whose graph contains the query: a result that reads another holds the same node
 /// as the other result does, so a chain of results is a chain of nodes, not a copy of the chain for each.
-struct Node<Db: crate::Database> {
+struct Node<Db: crate::storage_layout::HasJars> {
     key: DatabaseKeyIndex,
     accumulated: Option<Arc<AccumulatedMap<Db>>>,
     inputs: Box<[Arc<Node<Db>>]>,
@@ -108,7 +108,7 @@ impl<Db: Database> std::fmt::Debug for Node<Db> {
     }
 }
 
-impl<Db: crate::Database> Drop for Node<Db> {
+impl<Db: crate::storage_layout::HasJars> Drop for Node<Db> {
     // Freeing a chain of shared nodes one level deeper for each node would overflow the stack for a long chain.
     fn drop(&mut self) {
         let mut pending = std::mem::take(&mut self.inputs).into_vec();

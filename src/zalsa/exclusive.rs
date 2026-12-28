@@ -704,7 +704,7 @@ pub struct MemoMutation<'guard, Db: Database> {
 /// calls the ingredient it holds; so there is no ingredient to hand back and compare, as there was when the mutation was passed whole.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
-pub struct OwnMemo<'guard, Db: crate::storage_layout::HasJars> {
+pub struct OwnMemo<'guard, Db: crate::Database> {
     guard: crate::table::column::SlotGuardMut<'guard>,
     owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
     key: DatabaseKeyIndex,
@@ -712,7 +712,7 @@ pub struct OwnMemo<'guard, Db: crate::storage_layout::HasJars> {
 }
 
 #[cfg(feature = "persistence")]
-impl<'guard, Db: crate::storage_layout::HasJars> OwnMemo<'guard, Db> {
+impl<'guard, Db: crate::Database> OwnMemo<'guard, Db> {
     /// What lets what the memo holds in the pools be read.
     pub(crate) const fn reading(&self) -> crate::reading::Reading<'guard, Db> {
         self.reading
@@ -849,7 +849,7 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
 }
 
 #[cfg(feature = "persistence")]
-impl<Db: crate::storage_layout::HasJars> OwnMemo<'_, Db> {
+impl<Db: crate::Database> OwnMemo<'_, Db> {
     pub(crate) fn key(&self) -> DatabaseKeyIndex {
         self.key
     }
@@ -984,6 +984,12 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) const fn reading(&self) -> crate::reading::Reading<'_, Db> {
         self.zalsa.store.pools.reading()
+    }
+
+    /// The pools, exclusively: what a memo that is taken out of the storage takes out of them is taken by value.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn pools_mut(&mut self) -> &mut crate::reading::Pools<Db> {
+        &mut self.zalsa.store.pools
     }
 
     #[cfg(feature = "persistence")]

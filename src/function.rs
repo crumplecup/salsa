@@ -1326,7 +1326,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn drain_deferred_memos(&mut self, pools: &mut crate::reading::Lists) -> usize {
+    fn drain_deferred_memos(&mut self, pools: &mut crate::reading::Pools<C::DbView>) -> usize {
         self.deleted_entries.clear(pools)
     }
 
@@ -1974,10 +1974,10 @@ fn flatten_cycle_head_dependencies<Db: Database>(
 }
 
 impl<Db: crate::Database> memo::MemoHeader<Db> {
-    fn provisional_status(
-        &self,
-        reading: crate::reading::Reading<'_, Db>,
-    ) -> ProvisionalStatus<'_> {
+    fn provisional_status<'a>(
+        &'a self,
+        reading: crate::reading::Reading<'a, Db>,
+    ) -> ProvisionalStatus<'a> {
         let iteration = self.revisions.iteration(reading);
         let verified_at = self.verified_at.load();
 

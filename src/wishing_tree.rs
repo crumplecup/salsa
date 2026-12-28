@@ -318,6 +318,27 @@ mod core {
             }
         }
 
+        #[cfg(feature = "persistence")]
+        /// Runs `f` on the cells of the slot at `index` and gives the slot to be dealt again: for a value that is taken out of its slot by the
+        /// one that kept its word. The pool is borrowed exclusively, which is the proof that no reader of the value is alive.
+        pub(super) fn take_out<R>(
+            &mut self,
+            index: u32,
+            f: impl FnOnce(&mut [C; LEN]) -> R,
+        ) -> Option<R> {
+            let at = Index::<SLOTS>::new(index & (SLOTS as u32 - 1))?;
+            let chunk = self
+                .chunks
+                .get_mut(at.get() / CH)
+                .and_then(std::sync::OnceLock::get_mut)?;
+            let taken = f(&mut chunk.cells[at.get() & (CH - 1)]);
+            self.push(Tag {
+                index: at,
+                _of: PhantomData,
+            });
+            Some(taken)
+        }
+
         /// Empties the slots of the dead and gives them to the stack to be dealt again, and says how many. The pool is borrowed
         /// exclusively: what a reader holds is borrowed from it, so no value that is dropped here is read.
         pub fn sweep(&mut self) -> usize {
@@ -792,6 +813,17 @@ impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Grant<'_, Once<T>, 
 }
 
 impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Pool<Once<T>, B, SLOTS, 1, CH> {
+    /// Takes the value out of the slot that `owner` keeps, and gives the slot to be dealt again: the exchange for a value that is wanted
+    /// whole, which needs the pool exclusively (nothing reads the value, then, and nothing is waiting to drop it) as burying does not.
+    /// The owner is made to forget the word first, so the slot is given once.
+    #[cfg(feature = "persistence")]
+    pub fn take_value_from<K: Keeps<Once<T>, B, SLOTS, 1>>(&mut self, owner: &mut K) -> Option<T> {
+        let word = owner.kept()?;
+        owner.forget();
+        let index = word.0 & ((1 << Word::<Once<T>, B, SLOTS, 1>::LEN_SHIFT) - 1);
+        self.take_out(index, |cells| cells[0].0.take()).flatten()
+    }
+
     /// The value of the slot that a word names, read where there is no tag.
     #[inline(always)]
     pub fn get_at(&self, word: Word<Once<T>, B, SLOTS, 1>) -> Option<&T> {
@@ -962,6 +994,37 @@ mod tests {
         assert_eq!(pool.sweep(), 0);
 
         // The slot is dealt once: the pool deals 8 values in all, and one of them is this slot again.
+        let mut dealt = 0;
+        let mut kept = Vec::new();
+        lane.release(&pool);
+        while let Ok(grant) = lane.grant(&pool) {
+            kept.push(grant.place(std::sync::Arc::new(())));
+            dealt += 1;
+        }
+        assert_eq!(dealt, 8);
+    }
+
+    /// A value that is taken out of its slot by the place that keeps it is the caller's whole, not dropped by the pool, and its slot is
+    /// dealt again once.
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn a_value_taken_from_its_keeper_is_the_callers_and_its_slot_is_dealt_again_once() {
+        let mut pool = Pool::<Once<std::sync::Arc<()>>, Brand, 8, 1>::new();
+        let mut lane = Lane::new();
+        let value = std::sync::Arc::new(());
+        let word = lane.grant(&pool).unwrap().place(value.clone()).into_word();
+        let mut keeper = ValueKeeper(Some(word));
+
+        let taken = pool.take_value_from(&mut keeper).unwrap();
+        assert!(keeper.0.is_none());
+        assert!(std::sync::Arc::ptr_eq(&taken, &value));
+        // The value came out of the slot whole, and is held by the caller and by `value`.
+        assert_eq!(std::sync::Arc::strong_count(&value), 2);
+        // A keeper that keeps nothing gives nothing, and the slot is not given twice.
+        assert!(pool.take_value_from(&mut keeper).is_none());
+        drop(taken);
+        assert_eq!(std::sync::Arc::strong_count(&value), 1);
+
         let mut dealt = 0;
         let mut kept = Vec::new();
         lane.release(&pool);

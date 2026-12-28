@@ -58,7 +58,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
             // used to be, that is a "breaking change" that our
             // consumers must be aware of. Becoming *more* durable
             // is not. See the test `durable_to_less_durable`.
-            && revisions.durability >= self.revisions.durability
+            && revisions.durability() >= self.revisions.durability
     }
 
     fn backdate(
@@ -72,12 +72,12 @@ impl<Db: crate::Database> MemoHeader<Db> {
             self.revisions.changed_at,
         );
 
-        if self.revisions.changed_at > revisions.changed_at {
+        if self.revisions.changed_at > revisions.changed_at() {
             report_backdate_violation(
                 zalsa,
                 index,
                 self.revisions.changed_at,
-                revisions.changed_at,
+                revisions.changed_at(),
             );
         }
 

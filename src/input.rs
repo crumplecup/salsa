@@ -809,7 +809,7 @@ mod persistence {
         }
     }
 
-    pub struct DeserializeIngredient<'db, C, Db: crate::storage_layout::HasJars>
+    pub struct DeserializeIngredient<'db, C, Db: crate::Database>
     where
         C: Configuration,
     {

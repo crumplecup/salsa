@@ -365,7 +365,7 @@ impl CurrentRevision {
 /// let go (see [`Zalsa::check_decoded_memos`]). The rest of the storage is not here at all, so decoding cannot reach it.
 #[doc(hidden)]
 #[cfg(feature = "persistence")]
-pub struct Decoding<'z, Db: crate::storage_layout::HasJars> {
+pub struct Decoding<'z, Db: crate::Database> {
     table: &'z mut Table,
     restored_dependency_sets: &'z mut Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
     owner_index: &'z std::sync::Arc<crate::ownership::OwnerIndex>,
@@ -1945,7 +1945,7 @@ impl<Db: Database> crate::storage_layout::Visitor<Db> for IsAccumulator {
 }
 
 /// What a new revision does to each ingredient that has something to reset.
-struct ResetForNewRevision<'t, Db: crate::storage_layout::HasJars>(
+struct ResetForNewRevision<'t, Db: crate::Database>(
     &'t mut crate::table::Table,
     &'t mut crate::reading::Pools<Db>,
 );
@@ -1996,10 +1996,10 @@ impl<Db: Database> crate::storage_layout::Visitor<Db> for StructOwner {
 
 /// What an ingredient holds that was given up while its memos were borrowed, and is let go of now.
 #[cfg(feature = "persistence")]
-struct DrainDeferredMemos<'p>(&'p mut crate::reading::Lists);
+struct DrainDeferredMemos<'p, Db: Database>(&'p mut crate::reading::Pools<Db>);
 
 #[cfg(feature = "persistence")]
-impl<Db: Database> crate::storage_layout::VisitorMut<Db> for DrainDeferredMemos<'_> {
+impl<Db: Database> crate::storage_layout::VisitorMut<Db> for DrainDeferredMemos<'_, Db> {
     type Out = usize;
 
     fn ingredient<I: Ingredient<Db>>(&mut self, ingredient: &mut I) -> usize {
@@ -2013,7 +2013,7 @@ impl<Db: Database> crate::storage_layout::VisitorMut<Db> for DrainDeferredMemos<
 
 /// Decodes the ingredient it is given, from the deserializer it holds.
 #[cfg(feature = "persistence")]
-struct Decode<'z, 'de, D, Db: crate::storage_layout::HasJars> {
+struct Decode<'z, 'de, D, Db: crate::Database> {
     decoding: Decoding<'z, Db>,
     deserializer: Option<D>,
     de: std::marker::PhantomData<fn(&'de ())>,

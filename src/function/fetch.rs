@@ -497,14 +497,11 @@ where
 
         let revisions = complete_cycle_query(zalsa, active_query, iteration)
             .revisions
-            .into_fixpoint_initial(database_key_index, iteration, zalsa.reading());
+            .into_fixpoint_initial(database_key_index, iteration);
         #[cfg(feature = "persistence")]
         let revisions = {
             let mut revisions = revisions;
-            revisions.set_ownership(
-                zalsa_local.copy_query_ownership(database_key_index.erase()),
-                zalsa.reading(),
-            );
+            revisions.set_ownership(zalsa_local.copy_query_ownership(database_key_index.erase()));
             revisions
         };
         // The initial memo is replaced without transferring ownership of tracked structs.
@@ -514,7 +511,12 @@ where
         );
         self.insert_memo(
             id.many(),
-            Memo::new(Some(initial_value), zalsa.current_revision(), revisions),
+            Memo::new(
+                Some(initial_value),
+                zalsa.current_revision(),
+                revisions,
+                zalsa_local.publishing(zalsa),
+            ),
             slot,
         )
     }

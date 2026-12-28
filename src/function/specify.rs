@@ -141,27 +141,26 @@ where
 
         let is_provisional = !cycle_heads.is_empty();
         let mut completed_query = CompletedQuery {
-            revisions: crate::zalsa_local::Building::begin(QueryRevisions {
-                changed_at: current_deps.changed_at,
-                durability: current_deps.durability,
-                origin_and_extra: OriginAndExtra::assigned(active_query_key),
-                #[cfg(feature = "accumulator")]
-                accumulated_inputs: Default::default(),
-                flags: crate::sync::atomic::AtomicU8::new(u8::from(!is_provisional)),
-            }),
+            revisions: crate::zalsa_local::Building::begin(
+                QueryRevisions {
+                    changed_at: current_deps.changed_at,
+                    durability: current_deps.durability,
+                    origin_and_extra: OriginAndExtra::assigned(active_query_key),
+                    #[cfg(feature = "accumulator")]
+                    accumulated_inputs: Default::default(),
+                    flags: crate::sync::atomic::AtomicU8::new(u8::from(!is_provisional)),
+                },
+                crate::zalsa_local::QueryRevisionsExtra::default(),
+            ),
             stale_tracked_structs: Vec::new(),
         };
         #[cfg(feature = "persistence")]
-        completed_query
-            .revisions
-            .set_ownership(ownership, zalsa.reading());
+        completed_query.revisions.set_ownership(ownership);
         if is_provisional {
             // Assigned memos aren't cycle heads, so only their inherited head stamps matter.
-            completed_query.revisions.set_cycle_heads(
-                cycle_heads,
-                Default::default(),
-                zalsa.reading(),
-            );
+            completed_query
+                .revisions
+                .set_cycle_heads(cycle_heads, Default::default());
         }
 
         if let Some(old_memo) = old_memo {
@@ -183,7 +182,12 @@ where
                 .diff_outputs(zalsa, database_key_index, &completed_query);
         }
 
-        let memo = Memo::new(Some(value), revision, completed_query.revisions);
+        let memo = Memo::new(
+            Some(value),
+            revision,
+            completed_query.revisions,
+            zalsa_local.publishing(zalsa),
+        );
 
         crate::tracing::debug!(
             "specify: about to add memo {:#?} for key {:?}",
