@@ -281,3 +281,28 @@ fn failed_atomic_restore_preserves_layer_ownership() {
     assert_eq!(ask!(&owner, tens), 2);
     assert_eq!(ask!(&owner, outer), 25);
 }
+
+/// A layer owns what its memos hold: swapping it in and out gives back each slot of the pools that a memo held and deals one to each memo
+/// that is put back, so no slot is lost on the way.
+#[test]
+fn swapping_a_layer_in_and_out_loses_no_slot() {
+    let mut db = Db::default();
+    let setting = make!(&db, Setting, 1);
+    let before_flip = ask!(&db, outer);
+    db.record_memo_layer();
+    setting.set_value(&mut db).to(2);
+    ask!(&db, outer);
+    setting.set_value(&mut db).to(1);
+    let mut layer = db.end_memo_layer();
+    assert!(
+        !layer.is_empty(),
+        "not vacuous: the layer holds what the flip replaced"
+    );
+    let lost_before = salsa::lost_slots();
+    for _ in 0..4 {
+        layer = db.try_swap_memo_layer(layer).unwrap();
+        assert!(!layer.is_empty(), "not vacuous: what was put in came out");
+    }
+    assert_eq!(salsa::lost_slots() - lost_before, 0);
+    assert_eq!(ask!(&db, outer), before_flip);
+}

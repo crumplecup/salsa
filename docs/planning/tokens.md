@@ -483,5 +483,20 @@ moved); the rest is the first slot of the pool of extras, once per database. A c
 no longer costs a table entry. After that change: `verify_edges` one round -0.31%, five rounds -0.55%; wide queries executed -0.26%, nested -0.2%. Forcing `MemoHeader::new` and `Memo::new` inline was needed: with the larger pool
 the compiler stopped inlining `MemoHeader::new`, and the by-value copy of `Building` cost 38 instructions in each of 1,024 executions.
 
+### Layers hold memos that own what they hold (2026-12-28, built)
+
+A layer outlives the storage that made it, so a memo in one cannot name slots of the pools. `detach` used to copy the edges to an allocation of the
+origin and leave the memo the type it was. Now there are two types: `QueryRevisions` (in the pools) and `DetachedRevisions` (a slice of edges, an
+extra data value, the scalars: plain safe types), and `Memo` and `DetachedMemo` over them. The two exchanges are `into_detached(&Pools)`, which
+copies the edges, copies the extra out of its slot and buries the slot, and gives the list's slot back; and `attach(&Pools)`, which deals slots
+to the edges and publishes the extra. Both need only a shared borrow of the pools, which is what a layer has where a memo enters it (`take_value_from`,
+which needed the exclusive one, is gone). `MemoSlots` entries and the inbox of kept results are `DetachedMemo`; a swap attaches what goes into the
+storage and detaches what comes out; `drain_kept` attaches. A memo that a layer does not keep is retired, which it was not before. Test:
+`swapping_a_layer_in_and_out_loses_no_slot` (8 lost slots with the `give_back` in `into_detached` removed). Instructions are unchanged
+(`detached1`: `verify_edges` 1,116,617 and 1,756,953, wide 3,204,221 and 3,079,213).
+
+Left of the heap origin: restore (a memo is deserialized with no pools, so its origin is in an allocation), then removing the allocation origin and
+the union.
+
 What is left, in order: the heap origin
 (`SliceWithHeader`, the union payload, `Send`/`Sync`) removed, with `Box<AssignedOriginAndExtra>` for an assigned origin that has an extra.

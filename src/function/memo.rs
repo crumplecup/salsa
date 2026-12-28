@@ -626,6 +626,57 @@ impl<C: Configuration> super::delete::Retire for Memo<C> {
     }
 }
 
+/// A memo that owns everything it holds: what a layer has, which can outlive the storage that made the memo. It is [`Memo`] with its
+/// revisions detached from the pools (see [`DetachedRevisions`](crate::zalsa_local::DetachedRevisions)), so the two cannot be mixed up.
+#[cfg(feature = "persistence")]
+pub(super) struct DetachedMemo<C: Configuration> {
+    verified_at: Revision,
+    revisions: crate::zalsa_local::DetachedRevisions<C::DbView>,
+    value: Option<C::Output>,
+    spilled: Option<Box<Spilled<C>>>,
+}
+
+#[cfg(feature = "persistence")]
+impl<C: Configuration> Memo<C> {
+    /// The memo as one that owns everything, whose slots in the pools are given back.
+    pub(super) fn into_detached(self, pools: &crate::reading::Pools<C::DbView>) -> DetachedMemo<C> {
+        let Self {
+            header,
+            value,
+            spilled,
+        } = self;
+        DetachedMemo {
+            verified_at: header.verified_at.load(),
+            revisions: header.revisions.into_detached(pools),
+            value,
+            spilled,
+        }
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<C: Configuration> Memo<C> {
+    /// Gives back what the memo holds in the pools, and drops it.
+    pub(super) fn retire_to(mut self, pools: &crate::reading::Pools<C::DbView>) {
+        self.header.revisions.give_back(pools);
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<C: Configuration> DetachedMemo<C> {
+    /// The memo put back where the pools are: its edges are dealt slots and its extra data is published into one.
+    pub(super) fn attach(self, pools: &crate::reading::Pools<C::DbView>) -> Box<Memo<C>> {
+        Box::new(Memo {
+            header: MemoHeader {
+                verified_at: AtomicRevision::from(self.verified_at),
+                revisions: self.revisions.attach(pools),
+            },
+            value: self.value,
+            spilled: self.spilled,
+        })
+    }
+}
+
 impl<C: Configuration> Memo<C> {
     /// A memo that is restored: its revisions are published already, with no pool for their extra data to be in.
     #[cfg(feature = "persistence")]

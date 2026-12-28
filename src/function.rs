@@ -1135,6 +1135,7 @@ where
             self.layers
                 .recording
                 .store(false, std::sync::atomic::Ordering::Release);
+            let pools = access.access().reading().pools();
             let mut slots = layer_slots::MemoSlots::new(
                 self.index.erase(),
                 self.kept_inbox.clone(),
@@ -1146,7 +1147,10 @@ where
             for (id, kept) in self.deleted_entries.take_recorded() {
                 let boxed = kept.reclaim(access);
                 if seen.insert(id) && !created.contains(&id) {
-                    slots.put(id, Some(boxed));
+                    slots.put(id, Some((*boxed).into_detached(pools)));
+                } else {
+                    // Not an entry of the layer: it is given back as a memo that is dropped is.
+                    (*boxed).retire_to(pools);
                 }
             }
             for id in emptied {
@@ -1155,7 +1159,9 @@ where
             let (put_back, stale) = self.take_replaced_struct_makers(access);
             for (id, boxed) in put_back {
                 if !created.contains(&id) {
-                    slots.put(id, Some(boxed));
+                    slots.put(id, Some((*boxed).into_detached(pools)));
+                } else {
+                    (*boxed).retire_to(pools);
                 }
             }
             if crate::zalsa::MemoSlotSet::len(&slots) > 0 {
@@ -1511,6 +1517,7 @@ where
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for (id, read, memo) in taken {
+            let memo = memo.attach(reading.pools());
             self.keep_variant(id, read, delete::SharedBox::from_box(memo), reading);
         }
     }

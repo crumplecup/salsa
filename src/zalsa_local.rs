@@ -821,12 +821,6 @@ impl<Db: Database> QueryRevisions<Db> {
         self.origin(reading)
     }
 
-    /// Makes the edges of the revisions their own if they are in the pools, for revisions that are kept where the pools are not.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn detach(&mut self, pools: &mut crate::reading::Pools<Db>) {
-        self.origin_and_extra.detach(pools);
-    }
-
     /// Gives the slot of the list of edges back to the pools, for revisions that are retired.
     pub(crate) fn give_back(&mut self, pools: &crate::reading::Pools<Db>) {
         self.origin_and_extra.give_back(pools);
@@ -1682,6 +1676,93 @@ impl<Db: Database> QueryRevisions<Db> {
         Building {
             revisions: self,
             extra,
+        }
+    }
+}
+
+/// Revisions that own everything they hold: no slot of the pools, no allocation that a tag describes. This is what a memo is where the pools
+/// are not (a layer outlives the storage that made it), and it is plain safe types: the edges are a slice, the extra data is a value.
+/// [`QueryRevisions::into_detached`] and [`DetachedRevisions::attach`] are the two exchanges.
+#[cfg(feature = "persistence")]
+pub(crate) struct DetachedRevisions<Db: Database> {
+    changed_at: Revision,
+    durability: Durability,
+    flags: u8,
+    #[cfg(feature = "accumulator")]
+    accumulated_inputs: InputAccumulatedValues,
+    origin: DetachedOrigin,
+    extra: QueryRevisionsExtra<Db>,
+}
+
+/// The origin of [`DetachedRevisions`].
+#[cfg(feature = "persistence")]
+enum DetachedOrigin {
+    Assigned(DatabaseKeyIndex),
+    Derived {
+        untracked: bool,
+        edges: Box<[QueryEdge]>,
+    },
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> QueryRevisions<Db> {
+    /// Takes everything these revisions hold out of the pools: the edges are copied, the extra data is copied out of its slot and the slot
+    /// is buried (a reader of it cannot be ruled out under a shared borrow, which is all a layer has), and the slots of the edges are given
+    /// back.
+    pub(crate) fn into_detached(
+        mut self,
+        pools: &crate::reading::Pools<Db>,
+    ) -> DetachedRevisions<Db> {
+        let origin = match self.origin_and_extra.origin(pools.reading()) {
+            QueryOriginRef::Assigned(key) => DetachedOrigin::Assigned(key),
+            QueryOriginRef::Derived(edges) => DetachedOrigin::Derived {
+                untracked: false,
+                edges: edges.iter().collect(),
+            },
+            QueryOriginRef::DerivedUntracked(edges) => DetachedOrigin::Derived {
+                untracked: true,
+                edges: edges.iter().collect(),
+            },
+        };
+        let extra = self.origin_and_extra.take_extra(pools.reading());
+        self.origin_and_extra.give_back(pools);
+        DetachedRevisions {
+            changed_at: self.changed_at,
+            durability: self.durability,
+            flags: self.flags.load(Ordering::Acquire),
+            #[cfg(feature = "accumulator")]
+            accumulated_inputs: self.accumulated_inputs.load(),
+            origin,
+            extra,
+        }
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> DetachedRevisions<Db> {
+    /// Puts everything back in the pools: the edges are dealt slots and the extra data is published into a slot of its own. Only shared
+    /// borrows are needed, which is what a storage that is running queries has.
+    pub(crate) fn attach(self, pools: &crate::reading::Pools<Db>) -> QueryRevisions<Db> {
+        let mut origin = match self.origin {
+            DetachedOrigin::Assigned(key) => OriginAndExtra::assigned(key),
+            DetachedOrigin::Derived { untracked, edges } => {
+                let mut lanes = crate::reading::Lanes::default();
+                let origin =
+                    OriginAndExtra::derived_in(edges.iter().copied(), untracked, pools, &mut lanes);
+                lanes.release(pools);
+                origin
+            }
+        };
+        if let Some(extra) = self.extra.0 {
+            pools.publishing_once(|publishing| origin.put_extra(extra, publishing));
+        }
+        QueryRevisions {
+            changed_at: self.changed_at,
+            durability: self.durability,
+            origin_and_extra: origin,
+            #[cfg(feature = "accumulator")]
+            accumulated_inputs: AtomicInputAccumulatedValues::new(self.accumulated_inputs),
+            flags: crate::sync::atomic::AtomicU8::new(self.flags),
         }
     }
 }
@@ -2557,30 +2638,6 @@ impl<Db: Database> OriginAndExtra<Db> {
             }
             OriginAndExtraLayout::WithoutExtra => None,
         }
-    }
-
-    #[cfg(feature = "persistence")]
-    /// Makes this origin its own, if it holds slots of the pools: the edges are copied to an allocation, the extra data is taken out of
-    /// its slot (which needs the pools exclusively, and has them), and the slots are given back, so that the origin can be kept where
-    /// the pools are not (a memo layer outlives the storage it was made from).
-    fn detach(&mut self, pools: &mut crate::reading::Pools<Db>) {
-        let (list, kind) = match self.decode() {
-            Decoded::Pooled {
-                edges, untracked, ..
-            } => (
-                Some(edges.read(pools).iter().collect::<Vec<QueryEdge>>()),
-                Self::kind_of(untracked),
-            ),
-            Decoded::EmptyEx { untracked, .. } => (None, Self::kind_of(untracked)),
-            _ => return,
-        };
-        let extra = pools.extras.take_value_from(self);
-        let held = Self::new_derived_with_kind(
-            list.unwrap_or_default().into_iter(),
-            kind,
-            QueryRevisionsExtra(extra),
-        );
-        self.replace(held, pools);
     }
 
     /// Puts `replacement` in the place of this origin, giving back the slot of the list this one held.
@@ -4808,25 +4865,134 @@ mod tests {
         std::mem::forget(second);
     }
 
+    /// Revisions of `origin`, with an extra whose `cycle_converged` is set if `extra` is.
+    #[cfg(feature = "persistence")]
+    fn revisions_of(origin: OriginAndExtra<TestDb>) -> super::QueryRevisions<TestDb> {
+        super::QueryRevisions {
+            changed_at: crate::Revision::start(),
+            durability: crate::Durability::LOW,
+            origin_and_extra: origin,
+            #[cfg(feature = "accumulator")]
+            accumulated_inputs: super::AtomicInputAccumulatedValues::new(
+                crate::accumulator::accumulated_map::InputAccumulatedValues::Any,
+            ),
+            flags: crate::sync::atomic::AtomicU8::new(1),
+        }
+    }
+
+    /// What revisions read back as: the edges, the extra data's flag, and what the scalars were.
+    #[cfg(feature = "persistence")]
+    fn read_revisions(
+        revisions: &super::QueryRevisions<TestDb>,
+        pools: &crate::reading::Pools<TestDb>,
+    ) -> (Vec<QueryEdge>, bool, bool) {
+        let edges = match revisions.origin_and_extra.origin(pools.reading()) {
+            QueryOriginRef::Assigned(_) => Vec::new(),
+            QueryOriginRef::Derived(edges) | QueryOriginRef::DerivedUntracked(edges) => {
+                edges.iter().collect()
+            }
+        };
+        let converged = revisions
+            .origin_and_extra
+            .extra(pools.reading())
+            .is_some_and(|extra| extra.cycle_converged);
+        (
+            edges,
+            converged,
+            revisions.durability == crate::Durability::LOW,
+        )
+    }
+
+    /// Revisions that are detached hold nothing of the pools, and attached again they read as they did: whether the edges were few, long,
+    /// or none, and whether the extra data was there. Nothing of the pools is lost on the way.
     #[cfg(feature = "persistence")]
     #[test]
-    fn a_detached_origin_keeps_its_edges_without_a_slot_of_the_pools() {
-        let mut pools = crate::reading::Pools::<TestDb>::default();
-        let mut lanes = crate::reading::Lanes::default();
+    fn revisions_that_are_detached_and_attached_again_read_as_they_did() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let output = QueryEdge::output(key(232, 10_842_123, 42));
         let before = lost();
-        let mut origin = pooled_in(&pools, &mut lanes, &[input, output]);
-        origin.detach(&mut pools);
-        assert!(!origin.tag.in_pool());
-        // What the origin reads is read without the pools: the origin is put where the pools are not.
-        let alone = crate::reading::Pools::<TestDb>::default();
-        let QueryOriginRef::Derived(edges) = origin.origin(alone.reading()) else {
-            panic!("expected derived origin");
-        };
-        assert_eq!(edges.iter().collect::<Vec<_>>(), vec![input, output]);
-        drop(origin);
+        for (edges, with_extra) in [
+            (vec![], false),
+            (vec![], true),
+            (vec![input, output], false),
+            (vec![input, output], true),
+            (vec![input; 20], false),
+            (vec![input; 20], true),
+        ] {
+            let pools = crate::reading::Pools::<TestDb>::default();
+            let mut lanes = crate::reading::Lanes::default();
+            let mut origin = OriginAndExtra::<TestDb>::derived_in(
+                edges.iter().copied(),
+                false,
+                &pools,
+                &mut lanes,
+            );
+            if with_extra {
+                let lane = std::cell::RefCell::new(crate::reading::ExtraLane::default());
+                origin.put_extra(
+                    converged_extra(),
+                    crate::reading::Publishing {
+                        pools: &pools,
+                        lane: &lane,
+                    },
+                );
+            }
+            let revisions = revisions_of(origin);
+            assert_eq!(
+                read_revisions(&revisions, &pools),
+                (edges.clone(), with_extra, true)
+            );
+
+            let detached = revisions.into_detached(&pools);
+            // Everything is given back: a pool that holds nothing of it, read from nothing.
+            let alone = crate::reading::Pools::<TestDb>::default();
+            let mut attached = detached.attach(&alone);
+            assert_eq!(read_revisions(&attached, &alone), (edges, with_extra, true));
+            #[cfg(feature = "accumulator")]
+            assert!(attached.accumulated_inputs.load().is_any());
+            assert_eq!(attached.flags.load(std::sync::atomic::Ordering::Relaxed), 1);
+            attached.give_back(&alone);
+            drop(attached);
+            lanes.release(&pools);
+        }
         assert_eq!(lost() - before, 0);
+    }
+
+    /// An assigned origin keeps its key through the exchange, with or without extra data.
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn assigned_revisions_that_are_detached_and_attached_again_keep_their_key() {
+        let assigning = key(231, 10_842_122, 41);
+        for with_extra in [false, true] {
+            let pools = crate::reading::Pools::<TestDb>::default();
+            let mut origin = OriginAndExtra::<TestDb>::assigned(assigning);
+            if with_extra {
+                let lane = std::cell::RefCell::new(crate::reading::ExtraLane::default());
+                origin.put_extra(
+                    converged_extra(),
+                    crate::reading::Publishing {
+                        pools: &pools,
+                        lane: &lane,
+                    },
+                );
+            }
+            let detached = revisions_of(origin).into_detached(&pools);
+            let alone = crate::reading::Pools::<TestDb>::default();
+            let mut attached = detached.attach(&alone);
+            let QueryOriginRef::Assigned(key) = attached.origin_and_extra.origin(alone.reading())
+            else {
+                panic!("expected an assigned origin");
+            };
+            assert_eq!(key, assigning);
+            assert_eq!(
+                attached
+                    .origin_and_extra
+                    .extra(alone.reading())
+                    .is_some_and(|extra| extra.cycle_converged),
+                with_extra
+            );
+            attached.give_back(&alone);
+        }
     }
 
     /// The extra data of revisions that have `converged` set, as a value.
@@ -5032,23 +5198,6 @@ mod tests {
         let dealt = again.metadata;
         assert_eq!(dealt, slot);
         std::mem::forget(again);
-    }
-
-    #[cfg(feature = "persistence")]
-    #[test]
-    fn a_detached_long_list_keeps_its_edges_without_a_slot_of_the_pools() {
-        let mut pools = crate::reading::Pools::<TestDb>::default();
-        let mut lanes = crate::reading::Lanes::default();
-        let input = QueryEdge::input(key(231, 10_842_122, 41));
-        let edges = vec![input; 20];
-        let mut origin = pooled_in(&pools, &mut lanes, &edges);
-        origin.detach(&mut pools);
-        assert!(!origin.tag.in_pool());
-        let alone = crate::reading::Pools::<TestDb>::default();
-        let QueryOriginRef::Derived(read) = origin.origin(alone.reading()) else {
-            panic!("expected derived origin");
-        };
-        assert_eq!(read.iter().collect::<Vec<_>>(), edges);
     }
 
     #[test]

@@ -38,3 +38,7 @@ extras chunks of 16 slots, Memo::new not forced inline (grow6)	verify_edges 1	11
 extras chunks of 16 slots, Memo::new not forced inline (grow6)	verify_edges 5	1757032
 extras chunks of 16 slots, Memo::new not forced inline (grow6)	wide_queries executed 8	3204292
 extras chunks of 16 slots, Memo::new not forced inline (grow6)	wide_queries nested 8	3079284
+layers hold memos that own what they hold: DetachedMemo (detached1)	verify_edges 1	1116617
+layers hold memos that own what they hold: DetachedMemo (detached1)	verify_edges 5	1756953
+layers hold memos that own what they hold: DetachedMemo (detached1)	wide_queries executed 8	3204221
+layers hold memos that own what they hold: DetachedMemo (detached1)	wide_queries nested 8	3079213

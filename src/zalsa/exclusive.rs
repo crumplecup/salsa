@@ -395,6 +395,11 @@ impl<Db: Database> ReclaimingFunction<'_, '_, Db> {
 
 #[cfg(feature = "persistence")]
 impl<'guard, Db: Database> MemoReclamation<'guard, Db> {
+    /// What lets what memos hold in the pools be read, and what is given to them be put there: the storage is borrowed exclusively.
+    pub(crate) const fn reading(&self) -> crate::reading::Reading<'_, Db> {
+        self.zalsa.store.pools.reading()
+    }
+
     /// The reclamation of this storage as the own one of an ingredient that is in it, for a test of what that proves.
     #[cfg(all(test, not(shuttle)))]
     pub(crate) fn own_for_test(&self) -> OwnReclamation<'_, 'guard, Db> {
@@ -745,6 +750,12 @@ impl<Db: Database> TrackedFieldMutation<'_, Db> {
 
 #[cfg(feature = "persistence")]
 impl<'guard, Db: Database> MemoMutation<'guard, Db> {
+    /// What lets what the memo holds in the pools be read, and what is given to it be put there.
+    #[cfg(feature = "persistence")]
+    pub(crate) const fn reading(&self) -> crate::reading::Reading<'guard, Db> {
+        self.reading
+    }
+
     /// Puts `memo` in the slot of the column, which is of type `M` as the column is, and gives back the memo that was there. `published`
     /// is called with the memo that is in the slot, and the one it displaced.
     pub(crate) fn replace<M: Memo, Sh: crate::table::column::Shape>(
@@ -984,12 +995,6 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) const fn reading(&self) -> crate::reading::Reading<'_, Db> {
         self.zalsa.store.pools.reading()
-    }
-
-    /// The pools, exclusively: what a memo that is taken out of the storage takes out of them is taken by value.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn pools_mut(&mut self) -> &mut crate::reading::Pools<Db> {
-        &mut self.zalsa.store.pools
     }
 
     #[cfg(feature = "persistence")]
