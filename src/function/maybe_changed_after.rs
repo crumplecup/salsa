@@ -498,7 +498,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
             return true;
         }
 
-        let cycle_heads = self.cycle_heads();
+        let cycle_heads = self.cycle_heads(zalsa.reading());
 
         if cycle_heads.is_empty() {
             return true;
@@ -613,7 +613,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
                 // For queries with cycle handling, verify the flattened
                 // dependencies of the cycle head instead.
                 if cycle_recovery_strategy == CycleRecoveryStrategy::Panic
-                    && self.was_cycle_participant()
+                    && self.was_cycle_participant(zalsa.reading())
                 {
                     crate::flatten::own_state_event(
                         zalsa,

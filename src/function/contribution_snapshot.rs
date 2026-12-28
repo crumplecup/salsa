@@ -249,7 +249,7 @@ impl<Db: Database> SnapshotTable<Db> {
     ) -> Option<Scanned<Db>> {
         let zalsa = db.zalsa();
         if !header.is_verified_at(zalsa.current_revision())
-            || header.was_cycle_participant()
+            || header.was_cycle_participant(zalsa.reading())
             || header
                 .revisions
                 .out_of_date(std::sync::atomic::Ordering::Acquire)

@@ -341,7 +341,7 @@ pub(super) fn verified_and_read<Db: Database>(
     if !verify_header(zalsa, header, key) {
         return false;
     }
-    header.record_read_inline(zalsa_local, key);
+    header.record_read_inline(zalsa_local, key, zalsa.reading());
     true
 }
 
@@ -353,8 +353,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
         &self,
         zalsa_local: &crate::zalsa_local::ZalsaLocal,
         key: DatabaseKeyIndex,
+        reading: crate::reading::Reading<'_>,
     ) {
-        self.record_read_inline(zalsa_local, key);
+        self.record_read_inline(zalsa_local, key, reading);
     }
 
     #[inline(always)]
@@ -362,8 +363,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
         &self,
         zalsa_local: &crate::zalsa_local::ZalsaLocal,
         key: DatabaseKeyIndex,
+        reading: crate::reading::Reading<'_>,
     ) {
-        zalsa_local.report_tracked_read(key, &self.revisions);
+        zalsa_local.report_tracked_read(key, &self.revisions, reading);
     }
 }
 
@@ -417,14 +419,14 @@ pub struct MemoHeader<Db: crate::Database> {
 }
 
 impl<Db: crate::Database> MemoHeader<Db> {
-    fn new(revision_now: Revision, revisions: QueryRevisions<Db>) -> Self {
+    fn new(revision_now: Revision, revisions: crate::zalsa_local::Building<Db>) -> Self {
         debug_assert!(
             !revisions.verified_final(Ordering::Relaxed) || revisions.cycle_heads().is_empty(),
             "Memo must be finalized if it has no cycle heads"
         );
         Self {
             verified_at: AtomicRevision::from(revision_now),
-            revisions,
+            revisions: revisions.publish(),
         }
     }
 
@@ -504,9 +506,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
     /// Cycle heads that should be propagated to dependent queries.
     #[inline(always)]
-    pub(super) fn cycle_heads(&self) -> &CycleHeads {
+    pub(super) fn cycle_heads(&self, reading: crate::reading::Reading<'_>) -> &CycleHeads {
         if self.may_be_provisional() {
-            self.revisions.cycle_heads()
+            self.revisions.cycle_heads(reading)
         } else {
             empty_cycle_heads()
         }
@@ -514,8 +516,8 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
     /// Returns `true` if this memo was part of a cycle in it's last iteration.
     #[inline(always)]
-    pub(super) fn was_cycle_participant(&self) -> bool {
-        !self.revisions.cycle_heads().is_empty()
+    pub(super) fn was_cycle_participant(&self, reading: crate::reading::Reading<'_>) -> bool {
+        !self.revisions.cycle_heads(reading).is_empty()
     }
 
     /// Mark memo as having been verified in the `revision_now`, which should
@@ -613,7 +615,7 @@ impl<C: Configuration> Memo<C> {
         }
         Self {
             value,
-            header: MemoHeader::new(revision_now, revisions.publish()),
+            header: MemoHeader::new(revision_now, revisions),
             #[cfg(feature = "persistence")]
             spilled: None,
         }
@@ -641,7 +643,11 @@ impl<C: Configuration> Memo<C> {
         let verified_at = self.header.verified_at.load();
         verified_at == zalsa.current_revision()
             || (!self.header.may_be_provisional()
-                && self.header.revisions.cycle_heads().is_empty()
+                && self
+                    .header
+                    .revisions
+                    .cycle_heads(zalsa.reading())
+                    .is_empty()
                 && !self
                     .header
                     .revisions
@@ -1570,7 +1576,7 @@ mod validity_tests {
         let revision = Revision::start().next();
         let header = MemoHeader::new(
             revision,
-            QueryRevisions::<crate::DatabaseImpl<crate::storage_layout::Empty>>::empty(),
+            crate::zalsa_local::Building::<crate::DatabaseImpl<crate::storage_layout::Empty>>::empty(),
         );
         assert!(header.is_verified_at(revision));
         header.invalidate();

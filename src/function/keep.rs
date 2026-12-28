@@ -119,7 +119,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
         // from participating in a process-local variant.
         #[cfg(feature = "accumulator")]
         if !persist
-            && (memo.header().was_cycle_participant()
+            && (memo.header().was_cycle_participant(zalsa.reading())
                 || memo
                     .header()
                     .revisions

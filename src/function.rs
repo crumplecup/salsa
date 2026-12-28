@@ -286,7 +286,8 @@ impl<'db, Db: crate::Database> CertifyView<'db, Db> {
     pub(crate) fn new(memo: ErasedMemo<'db, Db>, zalsa: &Zalsa<Db>) -> Self {
         let header = memo.header();
         // A memo that is provisional, or was part of a cycle, is not shown unchanged by what it read.
-        let settled = !header.may_be_provisional() && header.revisions.cycle_heads().is_empty();
+        let settled = !header.may_be_provisional()
+            && header.revisions.cycle_heads(zalsa.reading()).is_empty();
         let out_of_date = header.revisions.out_of_date(Ordering::Acquire);
         let (edges, unshown) = match header.origin() {
             _ if out_of_date => (None, Some(crate::certify::Unshown::OutOfDate)),
@@ -1216,7 +1217,7 @@ where
             });
         }
 
-        Some(memo.header.provisional_status())
+        Some(memo.header.provisional_status(zalsa.reading()))
     }
 
     fn reset_for_new_revision(&mut self, table: &mut Table) {
@@ -1945,7 +1946,7 @@ fn flatten_cycle_head_dependencies<Db: Database>(
 }
 
 impl<Db: crate::Database> memo::MemoHeader<Db> {
-    fn provisional_status(&self) -> ProvisionalStatus<'_> {
+    fn provisional_status(&self, reading: crate::reading::Reading<'_>) -> ProvisionalStatus<'_> {
         let iteration = self.revisions.iteration();
         let verified_at = self.verified_at.load();
 
@@ -1958,7 +1959,7 @@ impl<Db: crate::Database> memo::MemoHeader<Db> {
             ProvisionalStatus::Provisional {
                 iteration,
                 verified_at,
-                cycle_heads: self.cycle_heads(),
+                cycle_heads: self.cycle_heads(reading),
             }
         }
     }

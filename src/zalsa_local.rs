@@ -371,6 +371,7 @@ impl ZalsaLocal {
         &self,
         input: DatabaseKeyIndex,
         revisions: &QueryRevisions<Db>,
+        reading: crate::reading::Reading<'_>,
     ) {
         if self.not_recording() {
             // A query is read inside a scope that says it reads fields only. It is recorded: a read that is not
@@ -388,7 +389,7 @@ impl ZalsaLocal {
 
         self.with_active_query_mut(|query| {
             let cycle_heads = if revisions.may_be_provisional() {
-                revisions.cycle_heads()
+                revisions.cycle_heads(reading)
             } else if cfg!(feature = "accumulator") {
                 empty_cycle_heads()
             } else {
@@ -1179,7 +1180,12 @@ impl<Db: Database> QueryRevisions<Db> {
     }
 
     /// Returns a reference to the `CycleHeads` for this query.
-    pub(crate) fn cycle_heads(&self) -> &CycleHeads {
+    pub(crate) fn cycle_heads(&self, _reading: crate::reading::Reading<'_>) -> &CycleHeads {
+        self.cycle_heads_held()
+    }
+
+    /// The cycle heads, for what holds them itself (revisions that are being made).
+    fn cycle_heads_held(&self) -> &CycleHeads {
         match self.origin_and_extra.extra() {
             Some(extra) => &extra.cycle_heads,
             None => empty_cycle_heads(),
@@ -1238,7 +1244,7 @@ impl<Db: Database> QueryRevisions<Db> {
     fn discard_edges_if_never_change(&mut self) {
         if self.durability != Durability::NEVER_CHANGE
             || !matches!(self.origin(), QueryOriginRef::Derived(_))
-            || !self.cycle_heads().is_empty()
+            || !self.cycle_heads_held().is_empty()
         {
             return;
         }
@@ -1409,6 +1415,12 @@ impl<Db: Database> Building<Db> {
     #[inline(always)]
     pub(crate) fn publish(self) -> QueryRevisions<Db> {
         self.0
+    }
+
+    /// The cycle heads of revisions that are being made: they are held here, not in the pools, so there is nothing to prove.
+    #[inline(always)]
+    pub(crate) fn cycle_heads(&self) -> &CycleHeads {
+        self.0.cycle_heads_held()
     }
 
     /// The revision in which an input last changed, as it is to be recorded (as a backdated result's is).

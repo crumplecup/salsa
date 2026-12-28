@@ -1,0 +1,9 @@
+label	case	instructions (whole process)
+Building wrapper c352b01c	verify_edges 1	1184356
+Building wrapper c352b01c	verify_edges 5	1827592
+Building wrapper c352b01c	wide_queries executed 8	3658866
+Building wrapper c352b01c	wide_queries nested 8	3195771
+Reading on cycle_heads	verify_edges 1	1186071
+Reading on cycle_heads	verify_edges 5	1829239
+Reading on cycle_heads	wide_queries executed 8	3504336
+Reading on cycle_heads	wide_queries nested 8	3200360

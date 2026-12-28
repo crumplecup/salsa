@@ -132,7 +132,7 @@ where
             // Outputs from a prior provisional iteration are seeded into the active query,
             // so they don't count as duplicate calls in this execution.
             if cycle_heads.is_empty()
-                && !old_memo.header.was_cycle_participant()
+                && !old_memo.header.was_cycle_participant(zalsa.reading())
                 && !first_assignment_in_execution
             {
                 panic!("cannot call `specify` twice for the same key in one query execution");

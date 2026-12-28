@@ -99,7 +99,7 @@ where
                     crate::statistics::note_fetch_cold(this.index.erase());
                     let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id);
                     this.eviction.record_use(id.many());
-                    memo.header.record_read(zalsa_local, key);
+                    memo.header.record_read(zalsa_local, key, zalsa.reading());
                     memo
                 }
             }
@@ -143,7 +143,8 @@ where
         }
 
         #[cfg(not(feature = "persistence"))]
-        self.ingredient().record_memo_read(zalsa_local, id, memo);
+        self.ingredient()
+            .record_memo_read(zalsa_local, id, memo, self.zalsa().reading());
 
         #[cfg(feature = "persistence")]
         let _ = zalsa_local;
@@ -165,7 +166,7 @@ where
         loop {
             let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id);
             #[cfg(feature = "persistence")]
-            memo.header.record_read(zalsa_local, key);
+            memo.header.record_read(zalsa_local, key, zalsa.reading());
             if let Some(value) = memo.value(zalsa) {
                 return self.finish_read(zalsa_local, id, memo, value);
             }
@@ -186,15 +187,20 @@ where
         zalsa_local: &ZalsaLocal,
         id: Id<C::StructShape>,
         memo: &Memo<C>,
+        reading: crate::reading::Reading<'_>,
     ) {
         self.eviction.record_use(id.many());
 
         #[cfg(feature = "persistence")]
         memo.header
-            .record_read(zalsa_local, self.database_key_index(id));
+            .record_read(zalsa_local, self.database_key_index(id), reading);
         #[cfg(not(feature = "persistence"))]
         {
-            zalsa_local.report_tracked_read(self.database_key_index(id), &memo.header.revisions);
+            zalsa_local.report_tracked_read(
+                self.database_key_index(id),
+                &memo.header.revisions,
+                reading,
+            );
         }
     }
 
@@ -440,9 +446,12 @@ where
             // An existing cycle head can reuse its memo directly. Otherwise, call
             // `cycle_initial` below so the callback can introduce a cycle marker or
             // choose to preserve the previous participant value.
-            if revisions.cycle_heads().contains(&database_key_index) {
+            if revisions
+                .cycle_heads(zalsa.reading())
+                .contains(&database_key_index)
+            {
                 revisions
-                    .cycle_heads()
+                    .cycle_heads(zalsa.reading())
                     .remove_all_except(database_key_index);
 
                 crate::tracing::debug!(

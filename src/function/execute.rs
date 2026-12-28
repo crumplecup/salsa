@@ -828,6 +828,7 @@ where
                 function_key,
                 cancellation_count,
                 old_memo.holds_value(),
+                zalsa.reading(),
             ) {
                 Some(previous_iteration) => {
                     if previous_iteration.reuse_as_provisional {
@@ -1251,6 +1252,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         database_key_index: crate::cycle::FunctionKey,
         cancellation_count: u8,
         has_value: bool,
+        reading: crate::reading::Reading<'_>,
     ) -> Option<PreviousIteration> {
         if self.revisions.iteration().cancellation_count() != cancellation_count {
             return None;
@@ -1281,7 +1283,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
             iteration: self.revisions.iteration(),
             // Only use the last provisional memo if it was a cycle head in the last iteration. This is to
             // force at least two executions.
-            reuse_as_provisional: self.cycle_heads().contains(&database_key_index),
+            reuse_as_provisional: self.cycle_heads(reading).contains(&database_key_index),
         })
     }
 

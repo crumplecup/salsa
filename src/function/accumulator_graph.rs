@@ -140,7 +140,7 @@ impl AccumulatorGraph {
     ) -> bool {
         let key_ingredient = zalsa.owner_of_key(key);
         key_ingredient.is_persistable()
-            && !header.was_cycle_participant()
+            && !header.was_cycle_participant(zalsa.reading())
             && !header
                 .revisions
                 .out_of_date(std::sync::atomic::Ordering::Acquire)
@@ -232,7 +232,7 @@ impl AccumulatorGraph {
         // comparisons. Restored sets retain them; `inputs` separately checks
         // that their function links also have an explicit execution order.
         if !header.is_verified_at(zalsa.current_revision())
-            || header.was_cycle_participant()
+            || header.was_cycle_participant(zalsa.reading())
             || !matches!(origin, QueryOriginRef::Derived(_))
             || origin.outputs().next().is_some()
             || origin.edges().iter().any(QueryEdge::is_watermark)
@@ -391,7 +391,7 @@ impl AccumulatorGraph {
         let header = lookup(key)?;
         let has_outputs = header.tracked_output_ids().next().is_some()
             || header.origin().outputs().next().is_some();
-        if header.was_cycle_participant()
+        if header.was_cycle_participant(zalsa.reading())
             || header
                 .revisions
                 .out_of_date(std::sync::atomic::Ordering::Acquire)

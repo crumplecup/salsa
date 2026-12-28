@@ -2,7 +2,6 @@ use crate::Backtrace;
 use crate::DatabaseKeyIndex;
 use crate::function::IngredientImpl;
 use crate::function::memo::{Memo, MemoHeader};
-use crate::zalsa_local::QueryRevisions;
 use std::fmt;
 
 impl<C> IngredientImpl<C>
@@ -47,7 +46,7 @@ where
 }
 
 impl<Db: crate::Database> MemoHeader<Db> {
-    fn can_backdate(&self, revisions: &QueryRevisions<Db>) -> bool {
+    fn can_backdate(&self, revisions: &crate::zalsa_local::Building<Db>) -> bool {
         // We've seen issues where queries weren't re-validated when backdating provisional values
         // in ty. This is more of a bandaid because we're close to a release and don't have the time to prove
         // right now whether backdating could be made safe for queries participating in queries.
