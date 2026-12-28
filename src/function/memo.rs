@@ -664,6 +664,19 @@ impl<C: Configuration> Memo<C> {
 
 #[cfg(feature = "persistence")]
 impl<C: Configuration> DetachedMemo<C> {
+    /// A memo that is restored: it owns what it holds, which no pool is at hand to take.
+    fn restored(
+        verified_at: Revision,
+        revisions: crate::zalsa_local::DetachedRevisions<C::DbView>,
+    ) -> Self {
+        Self {
+            verified_at,
+            revisions,
+            value: None,
+            spilled: None,
+        }
+    }
+
     /// The memo put back where the pools are: its edges are dealt slots and its extra data is published into one.
     pub(super) fn attach(self, pools: &crate::reading::Pools<C::DbView>) -> Box<Memo<C>> {
         Box::new(Memo {
@@ -678,23 +691,6 @@ impl<C: Configuration> DetachedMemo<C> {
 }
 
 impl<C: Configuration> Memo<C> {
-    /// A memo that is restored: its revisions are published already, with no pool for their extra data to be in.
-    #[cfg(feature = "persistence")]
-    pub(super) fn restored(
-        value: Option<C::Output>,
-        verified_at: Revision,
-        revisions: crate::zalsa_local::QueryRevisions<C::DbView>,
-    ) -> Self {
-        Self {
-            value,
-            header: MemoHeader {
-                verified_at: AtomicRevision::from(verified_at),
-                revisions,
-            },
-            spilled: None,
-        }
-    }
-
     pub(super) fn new(
         value: Option<C::Output>,
         revision_now: Revision,
@@ -1402,7 +1398,7 @@ pub(crate) mod persistence {
         }
     }
 
-    impl<'de, C> serde::Deserialize<'de> for Memo<C>
+    impl<'de, C> serde::Deserialize<'de> for super::DetachedMemo<C>
     where
         C: Configuration,
     {
@@ -1415,7 +1411,7 @@ pub(crate) mod persistence {
             pub struct DeserializeMemo<Db: Database> {
                 value: EncodedValue,
                 verified_at: usize,
-                revisions: crate::zalsa_local::QueryRevisions<Db>,
+                revisions: crate::zalsa_local::DetachedRevisions<Db>,
             }
 
             /// The value as the bytes it was saved as.
@@ -1472,11 +1468,8 @@ pub(crate) mod persistence {
             } else {
                 Revision::from(memo.verified_at)
             };
-            let mut restored = Memo::<C>::restored(None, verified_at, memo.revisions);
-            restored
-                .header
-                .revisions
-                .set_out_of_date(out_of_date, std::sync::atomic::Ordering::Release);
+            let mut restored = super::DetachedMemo::<C>::restored(verified_at, memo.revisions);
+            restored.revisions.set_out_of_date(out_of_date);
             if !C::PERSIST {
                 return Ok(restored);
             }

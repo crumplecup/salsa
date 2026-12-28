@@ -2876,6 +2876,7 @@ mod persistence {
                         memo,
                         output_fingerprints,
                     }) => {
+                        let memo = memo.attach(reading.pools());
                         let Some(read) = crate::function::keep::read_of_saved(
                             C::DEBUG_NAME,
                             self.database_key_index(id),
@@ -2884,12 +2885,12 @@ mod persistence {
                             output_fingerprints,
                             reading,
                         ) else {
+                            // Not kept: given back as a memo that is dropped is.
+                            (*memo).retire_to(reading.pools());
                             return false;
                         };
-                        result.held = Some((
-                            read,
-                            crate::function::delete::SharedBox::from_box(Box::new(memo)),
-                        ));
+                        result.held =
+                            Some((read, crate::function::delete::SharedBox::from_box(memo)));
                         true
                     }
                     Err(error) => {
@@ -2905,7 +2906,7 @@ mod persistence {
     /// saved with only the first two.
     struct SavedVariant<C: Configuration> {
         said: Vec<(u32, u64, u64)>,
-        memo: Memo<C>,
+        memo: super::memo::DetachedMemo<C>,
         output_fingerprints: Option<Box<[u64]>>,
     }
 
@@ -2939,7 +2940,7 @@ mod persistence {
             };
             let mut de = rmp_serde::Deserializer::from_read_ref(elements);
             let said = Vec::deserialize(&mut de)?;
-            let memo = Memo::deserialize(&mut de)?;
+            let memo = super::memo::DetachedMemo::deserialize(&mut de)?;
             let output_fingerprints = if len == 3 {
                 Option::deserialize(&mut de)?
             } else {
@@ -3067,7 +3068,9 @@ mod persistence {
                             .store(true, std::sync::atomic::Ordering::Release);
                     }
                     super::restore::Entry::Memo => {
-                        let memo: Memo<C> = crate::blob::next_value(&mut access, blobs)?;
+                        let memo: super::memo::DetachedMemo<C> =
+                            crate::blob::next_value(&mut access, blobs)?;
+                        let memo = *memo.attach(restoring.zalsa().reading().pools());
                         let (ingredient_index, id) = super::restore::memo_key(&key)?;
 
                         #[cfg(feature = "accumulator")]

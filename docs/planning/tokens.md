@@ -495,8 +495,12 @@ storage and detaches what comes out; `drain_kept` attaches. A memo that a layer 
 `swapping_a_layer_in_and_out_loses_no_slot` (8 lost slots with the `give_back` in `into_detached` removed). Instructions are unchanged
 (`detached1`: `verify_edges` 1,116,617 and 1,756,953, wide 3,204,221 and 3,079,213).
 
-Left of the heap origin: restore (a memo is deserialized with no pools, so its origin is in an allocation), then removing the allocation origin and
-the union.
+Restore is the same: a saved memo deserializes to `DetachedMemo` (a saved origin becomes `DetachedOrigin`, its edges owned) and is attached where it
+is installed (`restore_memo`, and `decode_kept` for the kept results of a state; a kept result that is dropped is retired). `Memo::restored` and the
+heap-origin constructor for saved origins are gone.
+
+Left of the heap origin: the derived and assigned constructors that still make an allocation of the origin (pool exhaustion fallback, assigned with
+extra), then removing the allocation origin and the union.
 
 What is left, in order: the heap origin
 (`SliceWithHeader`, the union payload, `Send`/`Sync`) removed, with `Box<AssignedOriginAndExtra>` for an assigned origin that has an extra.

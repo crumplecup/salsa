@@ -1740,6 +1740,15 @@ impl<Db: Database> QueryRevisions<Db> {
 
 #[cfg(feature = "persistence")]
 impl<Db: Database> DetachedRevisions<Db> {
+    /// Says whether a layer swap made the memo out of date regardless of its inputs (see `QueryRevisions::flags`).
+    pub(crate) const fn set_out_of_date(&mut self, value: bool) {
+        if value {
+            self.flags |= 2;
+        } else {
+            self.flags &= !2;
+        }
+    }
+
     /// Puts everything back in the pools: the edges are dealt slots and the extra data is published into a slot of its own. Only shared
     /// borrows are needed, which is what a storage that is running queries has.
     pub(crate) fn attach(self, pools: &crate::reading::Pools<Db>) -> QueryRevisions<Db> {
@@ -3905,36 +3914,35 @@ impl<Db: Database> Drop for ActiveQueryGuard<'_, Db> {
 pub(crate) mod persistence {
     #[cfg(test)]
     use super::QueryOriginRef;
-    use super::{OriginAndExtra, QueryEdge, QueryEdges, QueryRevisions, QueryRevisionsExtra};
+    use super::{QueryEdge, QueryEdges, QueryRevisions, QueryRevisionsExtra};
     use crate::sync::atomic::{AtomicBool, Ordering};
     use crate::{Database, DatabaseKeyIndex};
     use crate::{Durability, Revision};
 
-    impl<Db: Database> OriginAndExtra<Db> {
-        /// The packed origin of a saved one. Only the references a saved origin has to sets that the state
-        /// saved are given an edge each, and only after each has been validated: the edges are packed as
-        /// they are given, and not collected before.
-        fn new(
+    impl super::DetachedOrigin {
+        /// The origin of a saved one, which owns its edges. Only the references a saved origin has to sets that the state saved are given an
+        /// edge each, and only after each has been validated.
+        fn from_saved(
             origin: PersistentQueryOrigin,
-            extra: QueryRevisionsExtra<Db>,
         ) -> Result<Self, crate::DependencyRestoreError> {
             Ok(match origin {
-                PersistentQueryOrigin::Assigned(key) => match extra.0 {
-                    Some(extra) => Self::assigned_with_extra(key, extra),
-                    None => Self::assigned(key),
+                PersistentQueryOrigin::Assigned(key) => Self::Assigned(key),
+                PersistentQueryOrigin::Derived(edges) => Self::Derived {
+                    untracked: false,
+                    edges: edges.iter().copied().collect(),
                 },
-                PersistentQueryOrigin::Derived(edges) => {
-                    Self::derived(edges.iter().copied(), extra)
-                }
-                PersistentQueryOrigin::DerivedUntracked(edges) => {
-                    Self::derived_untracked(edges.iter().copied(), extra)
-                }
-                PersistentQueryOrigin::SharedDerived(sets, edges) => {
-                    Self::derived(crate::flatten::refer_to_saved(&sets, &edges)?, extra)
-                }
-                PersistentQueryOrigin::SharedDerivedUntracked(sets, edges) => {
-                    Self::derived_untracked(crate::flatten::refer_to_saved(&sets, &edges)?, extra)
-                }
+                PersistentQueryOrigin::DerivedUntracked(edges) => Self::Derived {
+                    untracked: true,
+                    edges: edges.iter().copied().collect(),
+                },
+                PersistentQueryOrigin::SharedDerived(sets, edges) => Self::Derived {
+                    untracked: false,
+                    edges: crate::flatten::refer_to_saved(&sets, &edges)?.collect(),
+                },
+                PersistentQueryOrigin::SharedDerivedUntracked(sets, edges) => Self::Derived {
+                    untracked: true,
+                    edges: crate::flatten::refer_to_saved(&sets, &edges)?.collect(),
+                },
             })
         }
     }
@@ -4427,9 +4435,9 @@ pub(crate) mod persistence {
         >,
     }
 
-    /// Revisions are restored published: what is saved has no pool to be in, so the extra data of the revisions is in an allocation of the
-    /// origin, as it is where the pool has no slot for it (and a memo that is made again takes it from there).
-    impl<'de, Db: Database> serde::Deserialize<'de> for super::QueryRevisions<Db> {
+    /// Revisions are restored detached: what is saved has no pool to be in, so they own what they hold until they are attached to the pools
+    /// of the storage that they are installed in.
+    impl<'de, Db: Database> serde::Deserialize<'de> for super::DetachedRevisions<Db> {
         fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
         where
             D: serde::Deserializer<'de>,
@@ -4487,23 +4495,23 @@ pub(crate) mod persistence {
             };
             #[cfg(not(feature = "accumulator"))]
             let accumulator_state_flag = 0;
-            Ok(QueryRevisions {
+            Ok(super::DetachedRevisions {
                 changed_at: revisions.changed_at,
                 durability: revisions.durability,
-                origin_and_extra: OriginAndExtra::new(revisions.origin, revisions.extra)
-                    .map_err(crate::restore::dependency_error)?,
+                flags: u8::from(revisions.verified_final.load(Ordering::Relaxed))
+                    | accumulator_state_flag,
                 #[cfg(feature = "accumulator")]
-                accumulated_inputs: super::AtomicInputAccumulatedValues::new(
-                    if revisions.accumulated_inputs || has_contributors || has_snapshot {
-                        crate::accumulator::accumulated_map::InputAccumulatedValues::Any
-                    } else {
-                        crate::accumulator::accumulated_map::InputAccumulatedValues::Empty
-                    },
-                ),
-                flags: crate::sync::atomic::AtomicU8::new(
-                    u8::from(revisions.verified_final.load(Ordering::Relaxed))
-                        | accumulator_state_flag,
-                ),
+                accumulated_inputs: if revisions.accumulated_inputs
+                    || has_contributors
+                    || has_snapshot
+                {
+                    crate::accumulator::accumulated_map::InputAccumulatedValues::Any
+                } else {
+                    crate::accumulator::accumulated_map::InputAccumulatedValues::Empty
+                },
+                origin: super::DetachedOrigin::from_saved(revisions.origin)
+                    .map_err(crate::restore::dependency_error)?,
+                extra: revisions.extra,
             })
         }
     }
@@ -4656,16 +4664,14 @@ mod tests {
                 extra: (None, vec![], super::empty_cycle_heads()),
             };
             let bytes = rmp_serde::to_vec(&old).unwrap();
-            let restored: super::QueryRevisions<TestDb> = rmp_serde::from_slice(&bytes).unwrap();
+            let restored: super::DetachedRevisions<TestDb> = rmp_serde::from_slice(&bytes).unwrap();
+            let pools = crate::reading::Pools::<TestDb>::default();
+            let restored = restored.attach(&pools);
             assert!(restored.is_derived_untracked());
             assert_eq!(restored.changed_at, old.changed_at);
             #[cfg(feature = "accumulator")]
             {
-                assert!(
-                    restored
-                        .accumulated(crate::reading::Pools::<TestDb>::default().reading())
-                        .is_none()
-                );
+                assert!(restored.accumulated(pools.reading()).is_none());
                 assert!(restored.accumulated_inputs.load().is_empty());
             }
         });
