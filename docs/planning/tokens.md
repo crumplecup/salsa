@@ -403,3 +403,43 @@ where the `unsafe` of `OriginAndExtra` is. The extra is mutated after it is publ
 value, and holds no access to a pool; a pooled extra is read by reference and needs exclusive access to the pool to be changed. So the extra
 moves into a pool only with either the extra made out of fields that are changed by a shared reference (atomics) or a mutation that holds
 `&mut Pools`. A box on every memo is not an option: `QueryRevisions` is three words and the memo header has no room.
+
+## Long lists in the tree, and what the extra needs, 2026-12-28
+
+Live: a list of more than eight edges is one boxed slice of cells, the value of a write-once slot (`Once<Box<[Cell]>>`) in a pool of its own
+(`LONG` beside `IN_POOL` in the tag). It is given back by `bury_from` (the owner is shown exclusively and forgets the word; the slot goes to the dead
+stack) and the box is dropped by `Pools::sweep`, which `new_revision` and `evict_lru` call because they hold `&mut`. The chunk size of a pool is a
+const parameter (`CH`, default 4096, a power of two by assertion): the long pools have chunks of 256 slots and 16,384 slots, so their tables are 64
+entries and the first long list does not make an allocation of 4096 boxes (dropping that was 33k instructions). Two reads of the tag were the cost
+to chase: a `match` over the 18 variants of the tag byte became bit-mask tests, and a four-way value made of which pool a list is in and then
+matched on cost 11 instructions per `verify_memo`. The read of a list of a slot is now chosen by the bits of the byte (`pooled_short`, `wide_bit`,
+`untracked_bit`, each tested against the variant it replaces). Counts against the commit before: one round +0.7% (about 5k per database, the two
+tables), per round +0.2%, wide queries executed +0.1%, nested +1.3% (eight databases).
+
+The extra, as guarantees. What was found by reading the code, before any of it was written:
+
+1. **Where an extra is changed.** Only through `Building`: every `&mut` method that touches `extra_mut` or `with_extra` is reached from a `Building`
+   method, and a published memo is read by reference. So an extra that is being made need not be in a pool: `Building` can hold it as a value
+   (no `unsafe`, no allocation until it is published), and `publish` is the one exchange that moves it into a slot (`Held` -> `Shared`).
+   `reopen` (persistence only, one caller) is the exchange back: duplicate the slot's value, `bury_from` the slot, hold the duplicate.
+   Removing the `Deref` of `Building` to `QueryRevisions` is part of this: a deref would show an origin with no extra in it, which is wrong without
+   being a type error.
+2. **Two kinds of extra.** `tracked_struct_ids`, `cycle_heads`, `iteration`, `cycle_converged`, `ownership` and `contributors` do not depend on the
+   database type. `accumulated` and `contribution_snapshot` do (`AccumulatedMap<Db>` holds the jar's accumulator cells), and accumulators are a
+   default feature, so they are not a corner. A pool of `Db`-typed values cannot be in `Pools`, which has none.
+3. **Making `Reading` and `Pools` generic over `Db` is the wrong way to carry it.** It was tried (the patch is kept in the scratchpad as
+   `generic-reading-attempt.patch`, 1,700 lines, not applied). `ZalsaLocal` owns the lanes and is not generic on purpose (`attach` keeps an erased
+   pointer to it), and `Decoding` and `OwnMemo` hold a `Reading`, so the parameter ran through the deserialization seeds, which have nothing to do with
+   extras. The `Db`-typed part is read by code that already holds a `Zalsa<Db>`, so it takes a narrower token from the `Zalsa` (a pool in `Store<Db>`,
+   granted from the shared stack since these memos are the rare ones) and `Reading` stays `Db`-free.
+4. **So the extra is two records**, each a `Once<_>` slot in its own pool: the `Db`-free one in `Pools`, the `Db`-typed one in `Store<Db>`. A derived
+   origin has the room for both words: the metadata is the word of the list, and the 8 bytes of payload that it does not use are two words (the
+   extra's, the `Db`-typed extra's). An assigned origin with an extra (rare) holds its index in the record.
+5. **Serialization** (`QueryRevisionsExtra` is `Serialize`/`Deserialize` and a memo is serialized from its revisions) reads the extra through the
+   pool, so the serializer is shown the `Reading` that it already has for the edges.
+6. **What stays until growth.** The heap list (`SliceWithHeader`, the union payload, the `Send`/`Sync` impls) is also what a list becomes when a pool has no
+   slot to give. It goes when a pool cannot be full (a table of chunks that grows, which is also what makes the table small to make: a directory
+   of tables made when first reached, with one more dependent load on the read of a list unless the short pools stay a single level).
+
+Order: `Building` holds its own extra (no pool; the unsafe `with_extra` path goes away for memos being made) -> the `Db`-free record in the tree ->
+the `Db`-typed record -> `reopen` by exchange -> growth -> the heap origin and its union removed.
