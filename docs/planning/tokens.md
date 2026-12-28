@@ -320,3 +320,29 @@ the tag of an origin as an enum of typed tags (the constraint is that a memo's r
 13 bytes: a byte of tag and three `u32`s: the edges' tag, their length, and a tag of the extra), a compile-time gate that swaps the heap implementation for this, and the heap fallback for lists
 longer than a slot.
 
+### The extra header: what the code does, and a design that keeps it safe (2026-12-27)
+
+What was traced (every caller of `with_extra`, `extra_mut`, the `set_*` methods and `tracked_struct_ids_mut`): an extra is **written only while
+its revisions are unpublished**, held by value or `&mut` by whoever is building them (`completed_query.revisions`; a memo taken out of the
+kept list in `adopt_read`; `revisions` before `Box::new` in `insert_memo`), and is **read by any thread after**. A published memo changes only
+through atomics (`flags`, the iteration stamp, `verified_at`). So there is no in-place mutation of shared data to protect.
+
+What does not fit: the extra has `Drop`, is large and heterogeneous, so it is not a slot of words; a memo's revisions are exactly three words
+and `MemoHeader` has no slack (`verified_at` 8 + revisions 24), so an owned `Box` cannot go in the memo without growing every memo by 8
+bytes; and a write-once cell (`OnceLock`) in a shared pool cannot be emptied through `&`, so a slot could not be reused without a lock.
+
+The design that has none of those problems, with the proofs as types:
+
+- **Two phases as a type parameter.** `QueryRevisions<Building>` owns its extra as `Option<Box<Extra>>` and has the `&mut` methods (`set_*`,
+  `with_extra`, `tracked_struct_ids_mut`); `QueryRevisions<Published>` is the three words and has only the readers and the atomic setters.
+  `publish(self, lane)` moves the extra into a write-once cell of the extras pool and keeps its tag in the origin's 13 bytes. After it, a
+  mutation of an extra does not compile.
+- **Reuse at the boundary, with the real proof.** A published extra is emptied only with `&mut Pool` (`OnceLock::take`), which is a
+  `Quiescent` that no one can forge: the pool then has to live in the storage (which the deferred-free queue already has exclusively at the
+  revision boundary) and not in a static. A memo that dies hands its extra's tag to a retire list, and the boundary empties them and deals the
+  slots again. The pool cell is lock-free to fill and to read; nothing in it takes a lock.
+- **Kept memos** (`adopt_read`) go from Published to Building by the same `&mut Pool` proof.
+
+Cost to know before doing it: 130 mentions of `QueryRevisions` in 11 files and 221 uses of `.revisions`, which is mechanical and led by the
+compiler, but is on the fetch, verify and execute paths, so it is measured with `verify_edges`, `wide_queries` and `creation` at each step.
+
