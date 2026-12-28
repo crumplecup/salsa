@@ -432,7 +432,7 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Held<Stored<C, B, SLOTS, 
 
 /// The items of a list that a word names, in the order they were written.
 pub struct Items<'p, C: Cell> {
-    cells: std::iter::Take<std::slice::Iter<'p, C>>,
+    cells: std::slice::Iter<'p, C>,
 }
 
 impl<C: Cell> Iterator for Items<'_, C> {
@@ -467,7 +467,11 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Pool<C, B, SLOTS, LEN> {
         let () = Word::<C, B, SLOTS, LEN>::OK;
         let index = word.0 & ((1 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT) - 1);
         Items {
-            cells: self.cells_at(index).iter().take(word.len()),
+            cells: self
+                .cells_at(index)
+                .get(..word.len())
+                .unwrap_or_default()
+                .iter(),
         }
     }
 

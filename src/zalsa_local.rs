@@ -2306,11 +2306,11 @@ impl<Db: Database> OriginAndExtra<Db> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn origin<'a>(&'a self, reading: crate::reading::Reading<'a>) -> QueryOriginRef<'a> {
-        match self.origin_or_pooled() {
-            Ok(origin) => origin,
-            Err((edges, untracked)) => {
+        let ingredient = IngredientIndex::from_stored(self.metadata);
+        match self.decode() {
+            Decoded::Pooled { edges, untracked } => {
                 let pools = reading.pools();
                 let edges = match edges {
                     PooledEdges::Packed(word) => QueryEdges::pooled_packed(&pools.packed, word),
@@ -2322,6 +2322,22 @@ impl<Db: Database> OriginAndExtra<Db> {
                     QueryOriginRef::Derived(edges)
                 }
             }
+            Decoded::Direct(index) => {
+                QueryOriginRef::Assigned(DatabaseKeyIndex::new(ingredient, index))
+            }
+            Decoded::Assigned(assigned) => {
+                QueryOriginRef::Assigned(DatabaseKeyIndex::new(ingredient, assigned.index))
+            }
+            Decoded::Edges {
+                edges,
+                untracked: false,
+                ..
+            } => QueryOriginRef::Derived(edges),
+            Decoded::Edges {
+                edges,
+                untracked: true,
+                ..
+            } => QueryOriginRef::DerivedUntracked(edges),
         }
     }
 
