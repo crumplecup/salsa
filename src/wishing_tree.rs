@@ -1,0 +1,492 @@
+//! Slots that are hung out ready, and taken by tag: storage for lists of small `Copy` items (the edges of a query) that needs no `unsafe`,
+//! no lock and no allocation where a list is made.
+//!
+//! The memory is made once, as one array of slots of one size ([`Pool`]). What a thread is given is a [`Tag`] of one slot, and the proofs
+//! are in the types, so that nothing is checked where a list is written or read:
+//!
+//! - **The class is a type.** The cell, the number of slots and the length of each are the type parameters of the pool and of every tag
+//!   it makes, so a tag of one class is not a tag of another, and an index is below the number of slots because the type says so (it is
+//!   masked, which the compiler sees through: there is no range check).
+//! - **A tag is owned.** It is not `Clone`, so whoever holds it is the only one that can write the slot it names. A list is written by
+//!   the [`Grant`] that holds the tag and is then a [`Stored`], which is read by reference (`&Stored` cannot be retired) and given back
+//!   by value ([`Lane::retire`]), which is the whole of the protocol for the slot being free.
+//! - **A length is bounded by its type.** [`Len`] is at most the slot's length, and what reads a list is `take(len)` of the slot: no
+//!   slice index, no assert.
+//! - **A lane is a thread's.** A [`Lane`] holds the tags that its thread has been dealt, so a grant is a pop of a vector. A lane takes
+//!   more from the pool (a batch of the slots that were given back, or of those never given out) only when it has none, with one
+//!   atomic operation for the batch: that is the one place threads meet, and it is the cold one.
+//!
+//! The only failure is that the pool is spent ([`Full`]), at the grant, which is where a caller can do something about it.
+
+#![forbid(unsafe_code)]
+
+use std::marker::PhantomData;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
+
+/// What a slot is made of: an item that is kept as atomic words, so that a slot that is shared can be written by whoever holds its tag
+/// and read by whoever holds a reference to what was stored, with no `unsafe`. On the targets we run on a relaxed load or store of a word
+/// is a plain `mov`; the list is published by whatever hands the [`Stored`] to its readers (the install of the memo that holds it).
+pub trait Cell: Sync + Sized {
+    type Item: Copy;
+
+    /// A cell that holds nothing yet.
+    fn vacant() -> Self;
+
+    fn load(&self) -> Self::Item;
+
+    fn store(&self, item: Self::Item);
+}
+
+/// An index of a slot, below `SLOTS` because the type says so.
+#[derive(Clone, Copy)]
+struct Index<const SLOTS: usize>(u32);
+
+impl<const SLOTS: usize> Index<SLOTS> {
+    /// The number of slots is a power of two that fits an index, so that the mask is the range.
+    const OK: () = assert!(
+        SLOTS.is_power_of_two() && SLOTS <= 1 << 31,
+        "the number of slots must be a power of two, and at most 2^31"
+    );
+
+    /// The index `at`, if it is below the number of slots: the one check, made where a tag is made.
+    fn new(at: u32) -> Option<Self> {
+        let () = Self::OK;
+        ((at as usize) < SLOTS).then_some(Self(at))
+    }
+
+    #[inline(always)]
+    fn get(self) -> usize {
+        let () = Self::OK;
+        self.0 as usize & (SLOTS - 1)
+    }
+}
+
+/// A number of items, at most the length of a slot.
+pub struct Len<const LEN: usize>(u32);
+
+impl<const LEN: usize> Len<LEN> {
+    /// `n`, or `LEN` if there are more.
+    fn saturating(n: usize) -> Self {
+        Self(u32::try_from(n.min(LEN)).unwrap_or(0))
+    }
+
+    #[inline(always)]
+    pub fn get(&self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// The right to one slot, which is the slot: not `Clone`, so there is one of it, and it is a value that is moved to where the slot is
+/// written, and moved again to where the slot is given back.
+pub struct Tag<C: Cell, const SLOTS: usize, const LEN: usize> {
+    index: Index<SLOTS>,
+    _of: PhantomData<fn() -> C>,
+}
+
+/// A list that has been written to a slot: the tag, and how many of the items of the slot it is. Read by reference.
+pub struct Stored<C: Cell, const SLOTS: usize, const LEN: usize> {
+    tag: Tag<C, SLOTS, LEN>,
+    len: Len<LEN>,
+}
+
+impl<C: Cell, const SLOTS: usize, const LEN: usize> Stored<C, SLOTS, LEN> {
+    /// How many items the list has.
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        self.len.get()
+    }
+
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Every slot of a class, made once.
+pub struct Pool<C: Cell, const SLOTS: usize, const LEN: usize> {
+    slots: Box<[[C; LEN]; SLOTS]>,
+    /// The next slot in the stack of slots that were given back, for each slot: it is written only by the thread that pushes the slot.
+    links: Box<[AtomicU32; SLOTS]>,
+    /// The head of that stack: a version (so that a slot that is popped and pushed again is not mistaken for the one that was read) in the
+    /// high half, and the slot's index plus one in the low half, which is zero for no slot.
+    head: AtomicU64,
+    /// The slots never given out are the ones from this index on.
+    fresh: AtomicU32,
+}
+
+/// The pool has no slot to give.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Full;
+
+/// How many slots a lane takes from the pool at once.
+const BATCH: u32 = 16;
+
+/// How many slots a lane holds at most, which is what its vector is made with: it never grows, so a lane never allocates after it is
+/// made. A slot that is given back to a lane that holds this many goes to the pool.
+const HELD: usize = 2 * BATCH as usize;
+
+impl<C: Cell, const SLOTS: usize, const LEN: usize> Pool<C, SLOTS, LEN> {
+    pub fn new() -> Self {
+        let () = Index::<SLOTS>::OK;
+        let slots: Vec<[C; LEN]> = (0..SLOTS)
+            .map(|_| std::array::from_fn(|_| C::vacant()))
+            .collect();
+        let links: Vec<AtomicU32> = (0..SLOTS).map(|_| AtomicU32::new(0)).collect();
+        Self {
+            slots: slots
+                .into_boxed_slice()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!("there are SLOTS of them")),
+            links: links
+                .into_boxed_slice()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!("there are SLOTS of them")),
+            head: AtomicU64::new(0),
+            fresh: AtomicU32::new(0),
+        }
+    }
+
+    /// The items of a list, in the order they were written.
+    #[inline(always)]
+    pub fn items<'p>(
+        &'p self,
+        stored: &'p Stored<C, SLOTS, LEN>,
+    ) -> impl ExactSizeIterator<Item = C::Item> + DoubleEndedIterator + 'p {
+        self.slots[stored.tag.index.get()]
+            .iter()
+            .take(stored.len.get())
+            .map(C::load)
+    }
+
+    /// Gives a slot back to the stack. A tag is made only by this pool, so the index is its own.
+    fn push(&self, tag: Tag<C, SLOTS, LEN>) {
+        let mut head = self.head.load(Relaxed);
+        loop {
+            self.links[tag.index.get()].store(head as u32, Relaxed);
+            let version = (head >> 32).wrapping_add(1);
+            let next = (version << 32) | (u64::from(tag.index.0) + 1);
+            match self
+                .head
+                .compare_exchange_weak(head, next, Release, Relaxed)
+            {
+                Ok(_) => return,
+                Err(seen) => head = seen,
+            }
+        }
+    }
+
+    /// Takes a slot off the stack, if there is one.
+    fn pop(&self) -> Option<Tag<C, SLOTS, LEN>> {
+        let mut head = self.head.load(Acquire);
+        loop {
+            let top = (head as u32).checked_sub(1)?;
+            let index = Index::<SLOTS>::new(top)?;
+            let below = self.links[index.get()].load(Relaxed);
+            let version = (head >> 32).wrapping_add(1);
+            let next = (version << 32) | u64::from(below);
+            match self.head.compare_exchange_weak(head, next, AcqRel, Acquire) {
+                Ok(_) => {
+                    return Some(Tag {
+                        index,
+                        _of: PhantomData,
+                    });
+                }
+                Err(seen) => head = seen,
+            }
+        }
+    }
+
+    /// Takes up to `n` of the slots that were never given out, with one atomic operation: the first of them and how many.
+    fn take_fresh(&self, n: u32) -> (u32, u32) {
+        let first = self
+            .fresh
+            .try_update(Relaxed, Relaxed, |fresh| {
+                (fresh < SLOTS as u32).then(|| fresh.saturating_add(n).min(SLOTS as u32))
+            })
+            .unwrap_or(SLOTS as u32);
+        let end = first.saturating_add(n).min(SLOTS as u32);
+        (first, end.saturating_sub(first))
+    }
+}
+
+impl<C: Cell, const SLOTS: usize, const LEN: usize> Default for Pool<C, SLOTS, LEN> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The slots a thread has been dealt.
+pub struct Lane<'p, C: Cell, const SLOTS: usize, const LEN: usize> {
+    pool: &'p Pool<C, SLOTS, LEN>,
+    held: Vec<Tag<C, SLOTS, LEN>>,
+}
+
+impl<'p, C: Cell, const SLOTS: usize, const LEN: usize> Lane<'p, C, SLOTS, LEN> {
+    pub fn new(pool: &'p Pool<C, SLOTS, LEN>) -> Self {
+        Self {
+            pool,
+            held: Vec::with_capacity(HELD),
+        }
+    }
+
+    /// Keeps a slot, or gives it to the pool if the lane holds as many as it will.
+    #[inline]
+    fn keep(&mut self, tag: Tag<C, SLOTS, LEN>) {
+        if self.held.len() < HELD {
+            self.held.push(tag);
+        } else {
+            self.pool.push(tag);
+        }
+    }
+
+    /// A slot to write a list to. The lane is the thread's own, so this takes nothing from the pool unless the lane has run out.
+    #[inline]
+    pub fn grant(&mut self) -> Result<Grant<'_, 'p, C, SLOTS, LEN>, Full> {
+        if self.held.is_empty() {
+            self.refill();
+        }
+        let tag = self.held.pop().ok_or(Full)?;
+        Ok(Grant { lane: self, tag })
+    }
+
+    /// Gives a list's slot back, where it is dealt again. Whoever holds the `Stored` is the only one that can: it is moved here.
+    #[inline]
+    pub fn retire(&mut self, stored: Stored<C, SLOTS, LEN>) {
+        self.keep(stored.tag);
+    }
+
+    #[cold]
+    fn refill(&mut self) {
+        for _ in 0..BATCH {
+            match self.pool.pop() {
+                Some(tag) => self.held.push(tag),
+                None => break,
+            }
+        }
+        if self.held.is_empty() {
+            let (first, count) = self.pool.take_fresh(BATCH);
+            for at in first..first + count {
+                if let Some(index) = Index::<SLOTS>::new(at) {
+                    self.held.push(Tag {
+                        index,
+                        _of: PhantomData,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Gives every slot the lane holds back to the pool, for a thread that is done.
+    pub fn release(&mut self) {
+        for tag in self.held.drain(..) {
+            self.pool.push(tag);
+        }
+    }
+}
+
+impl<C: Cell, const SLOTS: usize, const LEN: usize> Drop for Lane<'_, C, SLOTS, LEN> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// A slot that is being written: the tag, held until the list is. It is moved out by [`Grant::fill`] or [`Grant::cancel`], and a grant that
+/// is dropped is neither (which loses the slot, and is safe): there is nothing to run where it is dropped, so that the tag can be moved out
+/// of it with no check that it is there.
+#[must_use = "a grant that is dropped loses its slot: fill it, or cancel it"]
+pub struct Grant<'l, 'p, C: Cell, const SLOTS: usize, const LEN: usize> {
+    lane: &'l mut Lane<'p, C, SLOTS, LEN>,
+    tag: Tag<C, SLOTS, LEN>,
+}
+
+impl<C: Cell, const SLOTS: usize, const LEN: usize> Grant<'_, '_, C, SLOTS, LEN> {
+    /// Writes the items to the slot, as many as it has room for, and makes the list.
+    #[inline]
+    pub fn fill(self, items: impl IntoIterator<Item = C::Item>) -> Stored<C, SLOTS, LEN> {
+        let mut written = 0;
+        for (cell, item) in self.lane.pool.slots[self.tag.index.get()].iter().zip(items) {
+            cell.store(item);
+            written += 1;
+        }
+        Stored {
+            tag: self.tag,
+            len: Len::saturating(written),
+        }
+    }
+
+    /// Gives the slot back unwritten.
+    #[inline]
+    pub fn cancel(self) {
+        self.lane.keep(self.tag);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use super::*;
+
+    /// An item of two words, as an edge is.
+    struct Pair(AtomicU64);
+
+    impl Cell for Pair {
+        type Item = (u32, u32);
+
+        fn vacant() -> Self {
+            Self(AtomicU64::new(0))
+        }
+
+        fn load(&self) -> (u32, u32) {
+            let word = self.0.load(Relaxed);
+            (word as u32, (word >> 32) as u32)
+        }
+
+        fn store(&self, (a, b): (u32, u32)) {
+            self.0.store(u64::from(a) | u64::from(b) << 32, Relaxed);
+        }
+    }
+
+    type Small = Pool<Pair, 8, 4>;
+
+    #[test]
+    fn what_is_written_is_read() {
+        let pool = Small::new();
+        let mut lane = Lane::new(&pool);
+        let stored = lane.grant().unwrap().fill([(1, 2), (3, 4), (5, 6)]);
+        assert_eq!(stored.len(), 3);
+        assert_eq!(
+            pool.items(&stored).collect::<Vec<_>>(),
+            [(1, 2), (3, 4), (5, 6)]
+        );
+        assert_eq!(
+            pool.items(&stored).rev().collect::<Vec<_>>(),
+            [(5, 6), (3, 4), (1, 2)]
+        );
+    }
+
+    #[test]
+    fn a_list_is_cut_to_the_slot_and_may_be_empty() {
+        let pool = Small::new();
+        let mut lane = Lane::new(&pool);
+        let long = lane.grant().unwrap().fill((0..10).map(|i| (i, i)));
+        assert_eq!(long.len(), 4);
+        let none = lane.grant().unwrap().fill([]);
+        assert!(none.is_empty());
+        assert_eq!(pool.items(&none).count(), 0);
+    }
+
+    #[test]
+    fn the_pool_is_spent_at_the_grant_and_a_retired_slot_is_dealt_again() {
+        let pool = Small::new();
+        let mut lane = Lane::new(&pool);
+        let mut stored: Vec<_> = (0..8)
+            .map(|i| lane.grant().unwrap().fill([(i, 0)]))
+            .collect();
+        assert_eq!(lane.grant().err(), Some(Full));
+        lane.retire(stored.pop().unwrap());
+        let again = lane.grant().unwrap().fill([(99, 99)]);
+        assert_eq!(pool.items(&again).collect::<Vec<_>>(), [(99, 99)]);
+        // Every list that is still held is as it was written.
+        for (i, list) in stored.iter().enumerate() {
+            assert_eq!(pool.items(list).collect::<Vec<_>>(), [(i as u32, 0)]);
+        }
+    }
+
+    #[test]
+    fn a_grant_that_is_cancelled_gives_its_slot_back() {
+        let pool = Pool::<Pair, 2, 4>::new();
+        let mut lane = Lane::new(&pool);
+        for _ in 0..10 {
+            lane.grant().unwrap().cancel();
+        }
+        let a = lane.grant().unwrap().fill([(1, 1)]);
+        let b = lane.grant().unwrap().fill([(2, 2)]);
+        assert!(lane.grant().is_err());
+        assert_eq!(pool.items(&a).collect::<Vec<_>>(), [(1, 1)]);
+        assert_eq!(pool.items(&b).collect::<Vec<_>>(), [(2, 2)]);
+    }
+
+    #[test]
+    fn a_lane_that_is_dropped_gives_what_it_holds_to_the_others() {
+        let pool = Small::new();
+        {
+            let mut lane = Lane::new(&pool);
+            lane.grant().unwrap().cancel();
+            // The lane took a batch (all eight were never given out) and holds seven.
+        }
+        let mut other = Lane::new(&pool);
+        let all: Vec<_> = (0..8)
+            .map(|i| other.grant().unwrap().fill([(i, i)]))
+            .collect();
+        assert_eq!(all.len(), 8);
+        assert!(other.grant().is_err());
+    }
+
+    /// A lane never grows, so it never allocates: what it cannot hold goes to the pool, and is dealt again from there.
+    #[test]
+    fn a_lane_never_grows_and_what_it_cannot_hold_goes_to_the_pool() {
+        let pool = Pool::<Pair, 256, 4>::new();
+        let mut lane = Lane::new(&pool);
+        let capacity = lane.held.capacity();
+        let stored: Vec<_> = (0..200)
+            .map(|i| lane.grant().unwrap().fill([(i, i)]))
+            .collect();
+        for list in stored {
+            lane.retire(list);
+        }
+        assert_eq!(lane.held.capacity(), capacity);
+        assert_eq!(lane.held.len(), HELD);
+        // All 200 are still to be had, from the lane and from the pool.
+        let again: Vec<_> = (0..256)
+            .map(|i| lane.grant().unwrap().fill([(i, i)]))
+            .collect();
+        assert_eq!(again.len(), 256);
+        assert_eq!(lane.held.capacity(), capacity);
+    }
+
+    /// Threads that make lists and hand them over, and a thread that reads and gives them back: every list is as it was written, and no
+    /// slot is on two lists at once.
+    #[test]
+    fn lists_made_on_many_threads_are_read_whole_and_slots_are_not_shared() {
+        const THREADS: u32 = 4;
+        const EACH: u32 = 5_000;
+        let pool = Pool::<Pair, 256, 4>::new();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            for thread in 0..THREADS {
+                let send = send.clone();
+                let pool = &pool;
+                scope.spawn(move || {
+                    let mut lane = Lane::new(pool);
+                    for i in 0..EACH {
+                        let id = thread * EACH + i;
+                        // The pool has 256 slots: when it is spent, wait for the reader to give some back.
+                        let stored = loop {
+                            match lane.grant() {
+                                Ok(grant) => break grant.fill([(id, 1), (id, 2)]),
+                                Err(Full) => std::thread::yield_now(),
+                            }
+                        };
+                        send.send((id, stored)).unwrap();
+                    }
+                });
+            }
+            drop(send);
+            let mut seen = HashSet::new();
+            let mut lane = Lane::new(&pool);
+            while let Ok((id, stored)) = receive.recv() {
+                assert_eq!(pool.items(&stored).collect::<Vec<_>>(), [(id, 1), (id, 2)]);
+                assert!(seen.insert(id));
+                lane.retire(stored);
+                // Keep few in this lane, so that the others find slots in the stack.
+                lane.release();
+            }
+            assert_eq!(seen.len(), (THREADS * EACH) as usize);
+        });
+    }
+}

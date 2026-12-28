@@ -282,3 +282,30 @@ Interned structs follow the same rule when they can be reclaimed (2026-12-27): `
 come from the flag, as a generic struct cannot have its parameters in a const generic), and then it opens from any link, as an input does. A
 constant that is `usize::MAX` is taken for reclaimed, which asks more of a link and is the safe side. A tracked method names itself in
 `By<..>` as the lifted function is named (`Input_made_by_a_method`), which `tests/tracked_open_of_a_kept_link.rs` has a case for.
+
+## The wishing tree: storage for edge lists with no `unsafe`, no lock and no allocation (2026-12-27)
+
+Item 9 above says the thin allocation of `zalsa_local.rs` can only be contained: the layout is the point, and no token removes it. That holds for
+a raw allocation and not for a pool, because a pool's slots have one type and an index into it needs no pointer. `src/wishing_tree.rs` is the
+module (test-only until it is wired; `#![forbid(unsafe_code)]`):
+
+- The class (cell type, number of slots, length of a slot) is the type of the `Pool`, of its `Tag`s, `Lane`s and `Stored` lists, so an index is
+  below the number of slots by its type (a mask the compiler sees through) and what is read is `take(len)` of a slot of `LEN`: no range check, no
+  assert, no panic on a grant, a read or a retire.
+- A `Tag` is not `Clone`: owning it is owning the slot. `Lane::grant` moves a tag into a `Grant`, `fill` writes the slot and gives a `Stored`,
+  a `Stored` is read by reference (`Pool::items`) and given back by value (`Lane::retire`). The claim, the compare-and-swap and "who frees"
+  are the moves.
+- A lane (a thread's, with a vector that is made with its capacity and never grows) deals from its own slots. The pool is touched once for a
+  batch: a pop of the stack of slots that were given back (a Treiber stack with a version in the head, so a slot popped and pushed again is
+  not taken for the one that was read) or one `try_update` of the counter of slots never given out. That is lock-free, and the only place
+  threads meet.
+- The one failure is `Full`, at the grant. The only panics in the module are two conversions at the pool's construction that cannot fail and a
+  const assert on the class.
+- The stored words are atomics (two `AtomicU32` for an edge). In a prototype of the verify loop (`prototypes/wishing`, not in git) that was
+  +1 instruction an edge against a plain slice, and the tree's index +8 a list; a grant, a write and a retire of 8 edges was about 68
+  instructions against about 419 for `collect` into a `Box` and free (the heap figure includes the iterator, so the real gain is smaller).
+
+Not done: the cells for `PackedQueryEdge` and `QueryEdge`, the extra header (it has `Drop` and is mutated in place, so it is not a slot of words),
+the tag of an origin as an enum of typed tags, a compile-time gate that swaps the heap implementation for this, and the heap fallback for lists
+longer than a slot.
+
