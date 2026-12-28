@@ -593,6 +593,11 @@ impl<Db: crate::Database> MemoHeader<Db> {
     }
 }
 
+/// A memo holds nothing in any pool yet: it is dropped as it is retired.
+impl<C: Configuration> super::delete::Retire for Memo<C> {
+    type Pools = ();
+}
+
 impl<C: Configuration> Memo<C> {
     pub(super) fn new(
         value: Option<C::Output>,

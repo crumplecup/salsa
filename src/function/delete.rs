@@ -249,8 +249,11 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
     ///
     /// The queue belongs to an ingredient of the storage that published its allocations, so
     /// a mutable borrow excludes their readers, which borrow that storage.
-    pub(super) fn clear(&mut self) -> usize {
-        self.free_all()
+    pub(super) fn clear(&mut self, pools: &mut T::Pools) -> usize
+    where
+        T: Retire,
+    {
+        self.free_by(|expired, allocation| T::retire(expired.reclaim(allocation), pools))
     }
 
     /// Deduplication must retire displaced allocations just like publication.
@@ -348,8 +351,23 @@ impl<T: 'static> DeletedEntries<T> {
     }
 }
 
+/// What a memo that is freed under [`Expired`] gives back as it goes. The pools are borrowed exclusively, as the queue is: nothing that
+/// reads what the memo holds in them is alive, which is what lets a memo hand back the slots it holds there (see `wishing_tree`).
+pub(super) trait Retire: Sized + 'static {
+    /// The pools whose slots a memo holds.
+    type Pools;
+
+    /// Frees the memo, giving back what it holds in `pools`. A memo that holds nothing there is dropped.
+    fn retire(self: Box<Self>, _pools: &mut Self::Pools) {}
+}
+
 impl<T: 'static> DeletedEntries<T> {
     fn free_all(&mut self) -> usize {
+        self.free_by(|expired, allocation| expired.free(allocation))
+    }
+
+    /// Frees every entry, each by `free`, which is given the proof and the allocation.
+    fn free_by(&mut self, mut free: impl FnMut(&Expired, Retiring<T>)) -> usize {
         let count = self.queue.memos.count();
         // Every revision clears every function's queue and most are empty: iterating one would scan all
         // of its bucket slots to find nothing.
@@ -361,7 +379,7 @@ impl<T: 'static> DeletedEntries<T> {
         for (_, entry) in guard.0.iter() {
             // Each entry is read once, and the guard forgets them all after, or on unwinding.
             if let Some(entry) = NonNull::new(entry.load(Ordering::Relaxed)) {
-                expired.free(Retiring::of_entry(entry, &self.holds));
+                free(&expired, Retiring::of_entry(entry, &self.holds));
             }
         }
         drop(guard);
@@ -585,6 +603,18 @@ mod tests {
 
     struct CountDrop(Arc<AtomicUsize>);
 
+    /// The pools of a test: how many memos were handed back.
+    #[derive(Default)]
+    struct Handed(usize);
+
+    impl Retire for CountDrop {
+        type Pools = Handed;
+
+        fn retire(self: Box<Self>, pools: &mut Handed) {
+            pools.0 += 1;
+        }
+    }
+
     impl crate::table::memo::Memo for CountDrop {
         #[cfg(feature = "salsa_unstable")]
         fn memory_usage(&self) -> crate::database::MemoInfo {
@@ -636,9 +666,11 @@ mod tests {
         let guard = RetireOnDrop::new(&queue, owner);
         queue.push_owned(guard.into_inner());
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        assert_eq!(queue.clear(), 1);
+        let mut handed = Handed::default();
+        assert_eq!(queue.clear(&mut handed), 1);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_eq!(queue.clear(), 0);
+        assert_eq!(handed.0, 1, "the memo went through retire, with the pools");
+        assert_eq!(queue.clear(&mut handed), 0);
         drop(queue);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
@@ -661,7 +693,7 @@ mod tests {
         }));
         assert!(result.is_err());
         assert_eq!(reader.0.load(Ordering::SeqCst), 0);
-        assert_eq!(queue.clear(), 1);
+        assert_eq!(queue.clear(&mut Handed::default()), 1);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
@@ -694,7 +726,7 @@ mod tests {
         );
         assert!(variants.is_empty());
         assert_eq!(reader.0.load(Ordering::SeqCst), 0);
-        assert_eq!(queue.clear(), 1);
+        assert_eq!(queue.clear(&mut Handed::default()), 1);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
@@ -798,7 +830,7 @@ mod tests {
         push(&queue);
         push(&queue);
         assert_eq!(drops.load(Ordering::SeqCst), 0, "queued, not freed");
-        assert_eq!(queue.clear(), 2);
+        assert_eq!(queue.clear(&mut Handed::default()), 2);
         assert_eq!(drops.load(Ordering::SeqCst), 2, "freed by the clear");
         drop(queue);
         assert_eq!(drops.load(Ordering::SeqCst), 2, "nothing is freed again");

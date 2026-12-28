@@ -1887,6 +1887,11 @@ mod variant_search_tests {
     use super::VariantSearch;
     use crate::function::delete::SharedBox;
 
+    /// What a queue of strings gives back as it frees them: nothing.
+    impl crate::function::delete::Retire for String {
+        type Pools = ();
+    }
+
     #[test]
     fn validation_unwinding_returns_published_memos_without_freeing_them() {
         let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
@@ -1932,6 +1937,6 @@ mod variant_search_tests {
                 queue.push_owned(memo);
             }
         }
-        assert_eq!(queue.clear(), 1);
+        assert_eq!(queue.clear(&mut ()), 1);
     }
 }

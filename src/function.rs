@@ -1310,7 +1310,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn drain_deferred_memos(&mut self) -> usize {
-        self.deleted_entries.clear()
+        self.deleted_entries.clear(&mut ())
     }
 
     #[cfg(feature = "persistence")]
@@ -1609,7 +1609,7 @@ where
             );
         }
 
-        self.deleted_entries.clear();
+        self.deleted_entries.clear(&mut ());
     }
 }
 
