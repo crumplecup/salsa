@@ -209,7 +209,7 @@ pub(crate) fn certify<Db: Database>(zalsa: &mut Zalsa<Db>) -> CertifyReport {
     }
     pass.quick_counted = true;
     for key in unsettled {
-        pass.settle(key);
+        pass.settle(key, zalsa.reading());
     }
     pass.report.memos = pass.report.already_current
         + pass.report.valid_by_durability
@@ -234,7 +234,11 @@ pub(crate) fn certify<Db: Database>(zalsa: &mut Zalsa<Db>) -> CertifyReport {
 impl<Db: Database> Pass<'_, Db> {
     /// The revision the memo of `key` last changed in, if it is valid in the current revision, shown so here if it was not already.
     /// `None` if it is not a query, has no memo, or could not be shown valid.
-    fn settle(&mut self, key: DatabaseKeyIndex) -> Option<Valid> {
+    fn settle(
+        &mut self,
+        key: DatabaseKeyIndex,
+        reading: crate::reading::Reading<'_>,
+    ) -> Option<Valid> {
         match self.standing.get(&key) {
             Some(Standing::Valid(changed_at)) => return Some(*changed_at),
             Some(Standing::Left | Standing::Reading) => return None,
@@ -247,7 +251,7 @@ impl<Db: Database> Pass<'_, Db> {
         let valid = Valid {
             changed_at: view.changed_at,
             #[cfg(feature = "accumulator")]
-            accumulated: view.accumulated(),
+            accumulated: view.accumulated(reading),
         };
         if view.verified_at == self.now {
             if !self.quick_counted {
@@ -282,7 +286,7 @@ impl<Db: Database> Pass<'_, Db> {
                 continue;
             }
             self.report.edges += 1;
-            match self.change_of(edge) {
+            match self.change_of(edge, reading) {
                 Some(valid) if valid.changed_at <= view.verified_at => {
                     #[cfg(feature = "accumulator")]
                     {
@@ -308,7 +312,7 @@ impl<Db: Database> Pass<'_, Db> {
         let valid = Valid {
             changed_at: view.changed_at,
             #[cfg(feature = "accumulator")]
-            accumulated: view.accumulated(),
+            accumulated: view.accumulated(reading),
         };
         self.report.certified += 1;
         *self
@@ -410,7 +414,11 @@ impl<Db: Database> Pass<'_, Db> {
 
     /// The value revision and accumulator summary for `edge`, as verification
     /// would find them, or `None` if that is not known here.
-    fn change_of(&mut self, edge: QueryEdge) -> Option<Valid> {
+    fn change_of(
+        &mut self,
+        edge: QueryEdge,
+        reading: crate::reading::Reading<'_>,
+    ) -> Option<Valid> {
         // Inputs that rarely change are one edge: out of date if any input of that durability changed.
         if edge.is_watermark() {
             return Some(Valid::value(
@@ -420,12 +428,12 @@ impl<Db: Database> Pass<'_, Db> {
         }
         // A restored memo's dependencies that other memos share are one edge, for the set.
         if let Some(id) = edge.restored_set() {
-            return self.set_change(id);
+            return self.set_change(id, reading);
         }
         let target = edge.key();
         match self.kind_of(target.ingredient_index()) {
             // A query: it is brought up to date by being shown valid, and its own record says when it last changed.
-            Kind::Query => self.settle(target),
+            Kind::Query => self.settle(target, reading),
             // An interned value: valid, or its slot was reused, whatever revision is asked about. Asking is what keeps it alive in
             // this revision, as verification of a memo that reads it does.
             Kind::Interned => {
@@ -451,7 +459,11 @@ impl<Db: Database> Pass<'_, Db> {
 
     /// Combine value revisions and accumulator summaries for a restored set,
     /// or return `None` if a member is not known.
-    fn set_change(&mut self, id: crate::flatten::RestoredSetId) -> Option<Valid> {
+    fn set_change(
+        &mut self,
+        id: crate::flatten::RestoredSetId,
+        reading: crate::reading::Reading<'_>,
+    ) -> Option<Valid> {
         let number = id.number();
         if let Some(known) = self.sets.get(&number) {
             return *known;
@@ -461,7 +473,7 @@ impl<Db: Database> Pass<'_, Db> {
         let mut latest = Valid::value(Revision::start());
         let mut known = true;
         for &(first, length) in set.runs() {
-            match self.run_change(&set, list, size, first, length) {
+            match self.run_change(&set, list, size, first, length, reading) {
                 Some(valid) => {
                     latest.changed_at = latest.changed_at.max(valid.changed_at);
                     #[cfg(feature = "accumulator")]
@@ -488,6 +500,7 @@ impl<Db: Database> Pass<'_, Db> {
         size: usize,
         first: u32,
         length: u32,
+        reading: crate::reading::Reading<'_>,
     ) -> Option<Valid> {
         let key = (list, first, length);
         if let Some(known) = self.runs.get(&key) {
@@ -500,7 +513,7 @@ impl<Db: Database> Pass<'_, Db> {
                 Some(Some(said)) => *said,
                 _ => {
                     self.report.edges += 1;
-                    let said = self.change_of(set.listed()[position]);
+                    let said = self.change_of(set.listed()[position], reading);
                     let positions = self
                         .positions
                         .entry(list)

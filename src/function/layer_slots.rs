@@ -70,19 +70,22 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
                     let Some(access) = memos.mutation(key) else {
                         continue;
                     };
-                    let displaced =
-                        access.replace(&self.column, memo, |new, old, owner_index, key| {
+                    let displaced = access.replace(
+                        &self.column,
+                        memo,
+                        |new, old, owner_index, key, reading| {
                             if let Some(ownership) =
-                                old.and_then(|memo| memo.header.revisions.ownership())
+                                old.and_then(|memo| memo.header.revisions.ownership(reading))
                             {
                                 ownership.supersede();
                             }
                             if new.has_ram_payload()
-                                && let Some(ownership) = new.header.revisions.ownership()
+                                && let Some(ownership) = new.header.revisions.ownership(reading)
                             {
                                 ownership.attach(owner_index, key);
                             }
-                        });
+                        },
+                    );
                     self.entries.push((id, displaced));
                 }
                 None => {

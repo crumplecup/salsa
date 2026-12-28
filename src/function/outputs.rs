@@ -30,7 +30,9 @@ impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
     }
 
     pub(crate) fn identities(&self) -> &[(Identity, Id)] {
-        self.header.revisions.tracked_struct_ids()
+        self.header
+            .revisions
+            .tracked_struct_ids(self.claim.zalsa().reading())
     }
 
     pub(crate) fn is_current(&self) -> bool {
@@ -39,7 +41,11 @@ impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
     }
 
     pub(crate) fn has_specified_outputs(&self) -> bool {
-        self.header.origin().outputs().next().is_some()
+        self.header
+            .origin(self.claim.zalsa().reading())
+            .outputs()
+            .next()
+            .is_some()
     }
 
     pub(crate) fn get(&self, index: usize) -> Option<ClaimedOutput<'_, Db>> {

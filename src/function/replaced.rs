@@ -42,7 +42,7 @@ pub(super) fn put_back<Db: Database>(
     let made = |header: &memo::MemoHeader<Db>| -> Vec<(IngredientIndex, Id)> {
         let mut made: Vec<(IngredientIndex, Id)> = header
             .revisions
-            .tracked_struct_ids()
+            .tracked_struct_ids(zalsa.reading())
             .iter()
             .map(|&(identity, id)| (identity.ingredient_index(), id))
             .collect();
@@ -53,7 +53,7 @@ pub(super) fn put_back<Db: Database>(
         let before = made(kept);
         let mut now: Vec<_> = inspection
             .get(DatabaseKeyIndex::new(index, id))
-            .map(|memo| memo.header().tracked_outputs().collect())
+            .map(|memo| memo.header().tracked_outputs(zalsa.reading()).collect())
             .unwrap_or_default();
         crate::chunks::sort_made(&mut now);
         // Said, so that why a maker is not put back, and runs again at every swap, is read: by what it made that it did not make before, or by the kind of struct.
@@ -90,7 +90,7 @@ pub(super) fn put_back<Db: Database>(
         return true;
     }
     // What only the flip's memo made is held: the run that makes the state's own again is seeded from that memo, and does not make it.
-    let before = kept.revisions.tracked_struct_ids().to_vec();
+    let before = kept.revisions.tracked_struct_ids(zalsa.reading()).to_vec();
     // Inputs were restored before ending the layer, so native
     // arguments can be idle. Inspection keeps the slot alive
     // without validating or executing its maker.
@@ -100,7 +100,7 @@ pub(super) fn put_back<Db: Database>(
             id,
             now.header()
                 .revisions
-                .tracked_struct_ids()
+                .tracked_struct_ids(zalsa.reading())
                 .iter()
                 .copied()
                 .filter(|made| !before.contains(made)),

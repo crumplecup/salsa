@@ -43,13 +43,13 @@ impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         });
         #[cfg(feature = "persistence")]
         if let Some(old) = &old
-            && let Some(ownership) = old.as_ref().header.revisions.ownership()
+            && let Some(ownership) = old.as_ref().header.revisions.ownership(zalsa.reading())
         {
             ownership.supersede();
         }
         #[cfg(feature = "persistence")]
         if new.has_ram_payload()
-            && let Some(ownership) = new.header.revisions.ownership()
+            && let Some(ownership) = new.header.revisions.ownership(zalsa.reading())
         {
             ownership.attach(&zalsa.store.owner_index, this.database_key_index(id));
         }
@@ -127,10 +127,11 @@ impl<C: super::Inputs> IngredientImpl<C> {
     pub(super) fn evict_value_from_memo_for(
         column: &crate::table::column::Column<Memo<C>, C::StructShape>,
         guard: &mut SlotGuardMut<'_>,
+        reading: crate::reading::Reading<'_>,
     ) -> Eviction {
         let mut outcome = Eviction::Refused;
         let map = |memo: &mut Memo<C>| {
-            if memo.header.can_evict_value() && !memo.header.may_be_provisional() {
+            if memo.header.can_evict_value(reading) && !memo.header.may_be_provisional() {
                 // Set the memo value to `None`.
                 let spilled = memo.take_spilled();
                 outcome = if memo.value.take().is_some() || spilled {
@@ -139,7 +140,7 @@ impl<C: super::Inputs> IngredientImpl<C> {
                     Eviction::NoValue
                 };
             }
-            memo.detach_if_no_ram_payload();
+            memo.detach_if_no_ram_payload(reading);
         };
 
         column.map(guard, map);
@@ -271,7 +272,7 @@ pub(super) fn publish_typed<'db, C: Configuration, Db: Database>(
     // the memo it displaces is each its own. Said here, where the memo is of its type, and not through the owner that has
     // forgotten it.
     if memo.has_ram_payload()
-        && let Some(ownership) = memo.header.revisions.ownership()
+        && let Some(ownership) = memo.header.revisions.ownership(zalsa.reading())
     {
         ownership.attach(&zalsa.store.owner_index, key);
     }
@@ -287,7 +288,7 @@ pub(super) fn publish_typed<'db, C: Configuration, Db: Database>(
     // The guard queues the displaced allocation, including on unwinding.
     let old = old.map(|old| super::delete::RetireOnDrop::new(deleted, old));
     if let Some(old) = &old
-        && let Some(ownership) = old.as_ref().header.revisions.ownership()
+        && let Some(ownership) = old.as_ref().header.revisions.ownership(zalsa.reading())
     {
         ownership.supersede();
     }
@@ -431,15 +432,18 @@ impl<Db: crate::Database> MemoHeader<Db> {
     }
 
     #[inline]
-    pub(crate) fn origin(&self) -> QueryOriginRef<'_> {
-        self.revisions.origin()
+    pub(crate) fn origin(&self, reading: crate::reading::Reading<'_>) -> QueryOriginRef<'_> {
+        self.revisions.origin(reading)
     }
 
     /// Tracked identities created by this query, retained independently of its value.
     #[cfg(feature = "persistence")]
-    pub(crate) fn tracked_output_ids(&self) -> impl Iterator<Item = Id> + '_ {
+    pub(crate) fn tracked_output_ids(
+        &self,
+        reading: crate::reading::Reading<'_>,
+    ) -> impl Iterator<Item = Id> + '_ {
         self.revisions
-            .tracked_struct_ids()
+            .tracked_struct_ids(reading)
             .iter()
             .map(|&(_, id)| id)
     }
@@ -448,9 +452,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn tracked_outputs(
         &self,
+        reading: crate::reading::Reading<'_>,
     ) -> impl Iterator<Item = (crate::IngredientIndex, Id)> + '_ {
         self.revisions
-            .tracked_struct_ids()
+            .tracked_struct_ids(reading)
             .iter()
             .map(|&(identity, id)| (identity.ingredient_index(), id))
     }
@@ -458,10 +463,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// What this memo's own query says about a closure that passes through it: when it last
     /// changed, and whether it is a plain derived one (see [`crate::flatten::Closure`]).
     #[cfg(feature = "persistence")]
-    pub(crate) fn closure(&self) -> crate::flatten::Closure {
+    pub(crate) fn closure(&self, reading: crate::reading::Reading<'_>) -> crate::flatten::Closure {
         crate::flatten::Closure {
             changed: self.revisions.changed_at,
-            trusted: matches!(self.origin(), QueryOriginRef::Derived(_)),
+            trusted: matches!(self.origin(reading), QueryOriginRef::Derived(_)),
         }
     }
 
@@ -487,7 +492,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         self.verified_at.store(zalsa.current_revision());
     }
 
-    pub(super) fn can_evict_value(&self) -> bool {
+    pub(super) fn can_evict_value(&self, reading: crate::reading::Reading<'_>) -> bool {
         // Careful: Cannot evict memos whose values were
         // assigned as output of another query
         // or those with untracked inputs
@@ -495,7 +500,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         // cycle that is still running: with no value it is read as a cycle head that panicked, and
         // the query that reads it unwinds (an LRU that evicts often, as under memory pressure, meets
         // this).
-        matches!(self.origin(), QueryOriginRef::Derived(_)) && !self.may_be_provisional()
+        matches!(self.origin(reading), QueryOriginRef::Derived(_)) && !self.may_be_provisional()
     }
 
     /// True if this may be a provisional cycle-iteration result.
@@ -540,7 +545,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         zalsa: &Zalsa<Db>,
         database_key_index: DatabaseKeyIndex,
     ) {
-        for output in self.revisions.origin().outputs() {
+        for output in self.revisions.origin(zalsa.reading()).outputs() {
             output.mark_validated_output(zalsa, database_key_index);
         }
     }
@@ -577,7 +582,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// Removes what this memo made, as the memo of `executor`. The values that a query specified are not removed: they stay, stale, and are
     /// dirty if read.
     pub(crate) fn remove_outputs(&self, zalsa: &Zalsa<Db>, executor: DatabaseKeyIndex) {
-        for (identity, id) in self.revisions.tracked_struct_ids() {
+        for (identity, id) in self.revisions.tracked_struct_ids(zalsa.reading()) {
             let key = DatabaseKeyIndex::new(identity.ingredient_index(), *id);
             key.delete_stale_struct(zalsa, executor);
         }
@@ -585,10 +590,13 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
     /// What this memo made, as an owned list, for removing it after the memo is dropped.
     #[cfg(feature = "persistence")]
-    pub(crate) fn stale_outputs(&self) -> crate::table::column::StaleOutputs {
+    pub(crate) fn stale_outputs(
+        &self,
+        reading: crate::reading::Reading<'_>,
+    ) -> crate::table::column::StaleOutputs {
         crate::table::column::StaleOutputs::new(
             self.revisions
-                .tracked_struct_ids()
+                .tracked_struct_ids(reading)
                 .iter()
                 .map(|(identity, id)| DatabaseKeyIndex::new(identity.ingredient_index(), *id)),
         )
@@ -766,9 +774,10 @@ impl<C: Configuration> Memo<C> {
         &self,
         owners: &std::sync::Arc<crate::ownership::OwnerIndex>,
         key: DatabaseKeyIndex,
+        reading: crate::reading::Reading<'_>,
     ) {
         if self.has_ram_payload()
-            && let Some(ownership) = self.header.revisions.ownership()
+            && let Some(ownership) = self.header.revisions.ownership(reading)
         {
             ownership.attach(owners, key);
         }
@@ -784,23 +793,25 @@ impl<C: Configuration> Memo<C> {
     /// does not is computed again when something reads it. Needs exclusive access to the memo, and
     /// does nothing to one whose value cannot be computed again.
     #[cfg(feature = "persistence")]
-    pub(super) fn drop_in_memory_value(&mut self) {
+    pub(super) fn drop_in_memory_value(&mut self, reading: crate::reading::Reading<'_>) {
         #[cfg(feature = "persistence")]
         if let Some(spilled) = self.spilled.as_mut() {
             spilled.restored.take();
-            self.detach_if_no_ram_payload();
+            self.detach_if_no_ram_payload(reading);
             return;
         }
-        if self.header.can_evict_value() && !self.header.may_be_provisional() {
+        if self.header.can_evict_value(reading) && !self.header.may_be_provisional() {
             self.value = None;
         }
-        self.detach_if_no_ram_payload();
+        self.detach_if_no_ram_payload(reading);
     }
 
-    pub(super) fn detach_if_no_ram_payload(&self) {
+    pub(super) fn detach_if_no_ram_payload(&self, reading: crate::reading::Reading<'_>) {
+        #[cfg(not(feature = "persistence"))]
+        let _ = reading;
         #[cfg(feature = "persistence")]
         if !self.has_ram_payload()
-            && let Some(ownership) = self.header.revisions.ownership()
+            && let Some(ownership) = self.header.revisions.ownership(reading)
         {
             ownership.detach();
         }
@@ -835,8 +846,10 @@ impl<C: Configuration> Memo<C> {
             '_,
             <C::DbView as crate::storage_layout::HasJars>::Spill,
         >,
+        reading: crate::reading::Reading<'_>,
     ) -> Result<bool, crate::SpillWriteError> {
-        if !C::PERSIST || !self.header.can_evict_value() || self.header.may_be_provisional() {
+        if !C::PERSIST || !self.header.can_evict_value(reading) || self.header.may_be_provisional()
+        {
             return Ok(false);
         }
         if let Some(value) = self.value.as_ref() {
@@ -877,6 +890,7 @@ impl<C: Configuration> Memo<C> {
         key: crate::DatabaseKeyIndex,
         flushed: &mut crate::spill::FlushedSpills,
         counters: &crate::spill::SpillCounters,
+        reading: crate::reading::Reading<'_>,
     ) {
         use crate::spill::PreparedSpill;
         let Some(prepared) = flushed.take(key) else {
@@ -902,7 +916,7 @@ impl<C: Configuration> Memo<C> {
                 counters.dropped_again.fetch_add(1, Ordering::Relaxed);
             }
         }
-        self.detach_if_no_ram_payload();
+        self.detach_if_no_ram_payload(reading);
     }
 
     /// The value as bytes when it is not in memory as a value: what a saved state had it as, or
@@ -970,8 +984,9 @@ fn restore<C: Configuration>(
 
 impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
     #[cfg(feature = "salsa_unstable")]
-    fn memory_usage(&self) -> crate::database::MemoInfo {
-        let size_of = std::mem::size_of::<Memo<C>>() + self.header.revisions.allocation_size();
+    fn memory_usage(&self, reading: crate::reading::Reading<'_>) -> crate::database::MemoInfo {
+        let size_of =
+            std::mem::size_of::<Memo<C>>() + self.header.revisions.allocation_size(reading);
         let heap_size = self.value_in_memory().map_or(Some(0), C::heap_size);
 
         crate::database::MemoInfo {
@@ -1038,8 +1053,10 @@ pub(crate) mod persistence {
             &self,
             reader: &crate::zalsa::MemoReader<'_, C::DbView>,
             flattener: &mut crate::flatten::EdgeFlattener,
+            reading: crate::reading::Reading<'_>,
         ) -> Option<AccumulatorReplay> {
-            self.header.accumulator_replay_for_save(reader, flattener)
+            self.header
+                .accumulator_replay_for_save(reader, flattener, reading)
         }
 
         pub(crate) fn with_origin<'memo>(
@@ -1048,7 +1065,7 @@ pub(crate) mod persistence {
             at_current: bool,
             reexecute: bool,
             errors: Option<&'memo crate::save::SaveContext>,
-            spill: &'memo super::SpillOf<C>,
+            zalsa: &'memo crate::zalsa::Zalsa<C::DbView>,
             rows: Option<&'memo std::sync::Arc<crate::rows::RowTable>>,
         ) -> MappedMemo<'memo, C> {
             let Memo { ref header, .. } = *self;
@@ -1068,9 +1085,9 @@ pub(crate) mod persistence {
                 } else {
                     verified_at.load().as_usize()
                 },
-                revisions: revisions.with_origin(serialized_origin, errors),
+                revisions: revisions.with_origin(serialized_origin, errors, zalsa.reading()),
                 errors,
-                spill,
+                spill: zalsa.spill(),
                 rows,
             }
         }
@@ -1086,13 +1103,14 @@ pub(crate) mod persistence {
             &self,
             reader: &crate::zalsa::MemoReader<'_, Db>,
             _flattener: &mut crate::flatten::EdgeFlattener,
+            reading: crate::reading::Reading<'_>,
         ) -> Option<AccumulatorReplay> {
             let replay = self.accumulator_replay_reason(reader.storage());
             #[cfg(feature = "accumulator")]
             if matches!(replay, Some(AccumulatorReplay::ContributorGraph))
                 && _flattener
                     .accumulator_graph
-                    .snapshot_inputs(reader, self)
+                    .snapshot_inputs(reader, self, reading)
                     .is_some()
             {
                 return None;
@@ -1143,18 +1161,18 @@ pub(crate) mod persistence {
         ) -> Option<AccumulatorReplay> {
             #[cfg(feature = "accumulator")]
             if zalsa.has_accumulators() {
-                if let Some(snapshot) = self.revisions.contribution_snapshot() {
+                if let Some(snapshot) = self.revisions.contribution_snapshot(zalsa.reading()) {
                     return (!snapshot.is_persistable()).then_some(AccumulatorReplay::Payloads);
                 }
                 if self
                     .revisions
-                    .accumulated()
+                    .accumulated(zalsa.reading())
                     .is_some_and(|map| !map.is_persistable())
                 {
                     return Some(AccumulatorReplay::Payloads);
                 }
-                if self.revisions.contributors().is_none()
-                    && self.origin().edges().iter().any(|edge| {
+                if self.revisions.contributors(zalsa.reading()).is_none()
+                    && self.origin(zalsa.reading()).edges().iter().any(|edge| {
                         edge.is_set()
                             || (!edge.is_watermark()
                                 && !zalsa
@@ -1584,8 +1602,9 @@ mod validity_tests {
         // Bulk marking or a stale saved stamp is not permission to clear explicit invalidation.
         header.verified_at.store(revision);
         assert!(!header.is_verified_at(revision));
+        let pools = crate::reading::Pools::default();
         assert!(
-            header.can_evict_value(),
+            header.can_evict_value(pools.reading()),
             "invalidation is separate from eviction eligibility"
         );
     }

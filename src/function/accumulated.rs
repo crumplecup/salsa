@@ -109,12 +109,14 @@ where
                 continue;
             };
             #[cfg(feature = "persistence")]
-            let (accumulated_map, input) =
-                (revisions.accumulated(), revisions.accumulated_inputs.load());
+            let (accumulated_map, input) = (
+                revisions.accumulated(zalsa.reading()),
+                revisions.accumulated_inputs.load(),
+            );
             #[cfg(not(feature = "persistence"))]
             let (accumulated_map, input) = ingredient.accumulated(db, k.key_index());
             #[cfg(feature = "persistence")]
-            if let Some(snapshot) = revisions.contribution_snapshot() {
+            if let Some(snapshot) = revisions.contribution_snapshot(zalsa.reading()) {
                 snapshot.extend(&mut visited, &mut output)?;
                 continue;
             }
@@ -135,11 +137,11 @@ where
             // ensure the first child that was executed will be the first child popped
             // from the stack.
             #[cfg(feature = "persistence")]
-            let origin = revisions.accumulator_origin();
+            let origin = revisions.accumulator_origin(zalsa.reading());
             #[cfg(not(feature = "persistence"))]
             let Some(origin) = ingredient
                 .memo(k.key_index())
-                .map(|memo| memo.header().revisions.accumulator_origin())
+                .map(|memo| memo.header().revisions.accumulator_origin(zalsa.reading()))
             else {
                 continue;
             };
@@ -168,6 +170,7 @@ where
         self,
         db: &'db C::DbView,
         key: Id<C::StructShape>,
+        reading: crate::reading::Reading<'_>,
     ) -> (
         Option<&'db AccumulatedMap<C::DbView>>,
         InputAccumulatedValues,
@@ -175,7 +178,7 @@ where
         let (_, zalsa_local) = db.zalsas();
         let memo = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key);
         (
-            memo.header.revisions.accumulated(),
+            memo.header.revisions.accumulated(reading),
             memo.header.revisions.accumulated_inputs.load(),
         )
     }
@@ -204,7 +207,7 @@ where
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let variants = variants.get_mut(&key.erase())?;
-            this.decode_kept(key.erase(), variants);
+            this.decode_kept(key.erase(), variants, db.zalsa().reading());
             variants
                 .iter()
                 .filter_map(|variant| variant.held.as_ref()?.0.contribution_snapshot.clone())

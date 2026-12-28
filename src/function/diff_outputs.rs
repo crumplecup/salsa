@@ -16,7 +16,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         completed_query: &CompletedQuery<Db>,
     ) {
         let (QueryOriginRef::Derived(edges) | QueryOriginRef::DerivedUntracked(edges)) =
-            self.origin()
+            self.origin(zalsa.reading())
         else {
             return;
         };

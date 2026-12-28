@@ -9,19 +9,31 @@
 //! The brand is the storage's: a `Reading` of one storage is not accepted for a memo of another (see `Zalsa::reading`).
 use std::marker::PhantomData;
 
-/// The storage `'z` is borrowed shared, so its pools are not changed but by granting and publishing, which no reader of a published list
-/// sees. Copy, and as large as nothing.
+/// The pools of a storage. There is none yet: the memos hold their lists themselves, and this is what the tags will index.
+#[derive(Default)]
+pub(crate) struct Pools(());
+
+impl Pools {
+    /// The proof that the pools can be read, for as long as they are borrowed.
+    #[inline(always)]
+    pub(crate) const fn reading(&self) -> Reading<'_> {
+        Reading {
+            _pools: PhantomData,
+        }
+    }
+}
+
+/// The pools of the storage `'z` are borrowed shared, so they are not changed but by granting and publishing, which no reader of a
+/// published list sees. Copy, and as large as nothing.
 #[derive(Clone, Copy)]
 pub struct Reading<'z> {
-    _storage: PhantomData<&'z ()>,
+    _pools: PhantomData<&'z Pools>,
 }
 
 impl<Db: crate::Database> crate::zalsa::Zalsa<Db> {
     /// The proof that this storage's pools can be read, for as long as the storage is borrowed.
     #[inline(always)]
     pub(crate) const fn reading(&self) -> Reading<'_> {
-        Reading {
-            _storage: PhantomData,
-        }
+        self.store.pools.reading()
     }
 }

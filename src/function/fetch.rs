@@ -120,7 +120,7 @@ where
         let Some(memo_value) = memo.value(zalsa) else {
             return self.read_slot_again(db, zalsa_local, id);
         };
-        self.finish_read(zalsa_local, id, memo, memo_value)
+        self.finish_read(zalsa_local, id, memo, memo_value, zalsa.reading())
     }
 
     /// What a fetch does once it has the memo and its value.
@@ -131,11 +131,14 @@ where
         id: Id<C::StructShape>,
         memo: &'db Memo<C>,
         memo_value: &'db C::Output,
+        reading: crate::reading::Reading<'_>,
     ) -> &'db C::Output {
         // Attach after successful decoding, before exposing a borrowed value. Exclusive
         // retirement cannot overlap fetch, and an unwinding decoder must not leave a link.
+        #[cfg(not(feature = "persistence"))]
+        let _ = reading;
         #[cfg(feature = "persistence")]
-        if let Some(ownership) = memo.header.revisions.ownership() {
+        if let Some(ownership) = memo.header.revisions.ownership(reading) {
             ownership.attach(
                 &self.zalsa().store.owner_index,
                 self.ingredient().database_key_index(id),
@@ -168,7 +171,7 @@ where
             #[cfg(feature = "persistence")]
             memo.header.record_read(zalsa_local, key, zalsa.reading());
             if let Some(value) = memo.value(zalsa) {
-                return self.finish_read(zalsa_local, id, memo, value);
+                return self.finish_read(zalsa_local, id, memo, value, zalsa.reading());
             }
         }
     }
@@ -434,7 +437,12 @@ where
         let last_provisional_memo = this.get_memo_from_table_for(zalsa, id).filter(|memo| {
             memo.header.verified_at.load() == zalsa.current_revision()
                 && memo.header.may_be_provisional()
-                && memo.header.revisions.iteration().cancellation_count() == cancellation_count
+                && memo
+                    .header
+                    .revisions
+                    .iteration(zalsa.reading())
+                    .cancellation_count()
+                    == cancellation_count
         });
         if let Some(memo) = last_provisional_memo {
             let revisions = &memo.header.revisions;
@@ -470,7 +478,7 @@ where
         );
 
         let iteration = last_provisional_memo
-            .map(|memo| memo.header.revisions.iteration())
+            .map(|memo| memo.header.revisions.iteration(zalsa.reading()))
             .unwrap_or_else(|| IterationStamp::initial(cancellation_count));
         // Record reads on the initial memo so every query using the provisional value
         // inherits them when flattening its dependencies.

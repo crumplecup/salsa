@@ -253,14 +253,14 @@ impl<Db: Database> SnapshotTable<Db> {
             || header
                 .revisions
                 .out_of_date(std::sync::atomic::Ordering::Acquire)
-            || !matches!(header.origin(), QueryOriginRef::Derived(_))
-            || header.origin().outputs().next().is_some()
+            || !matches!(header.origin(zalsa.reading()), QueryOriginRef::Derived(_))
+            || header.origin(zalsa.reading()).outputs().next().is_some()
         {
             return None;
         }
         if let Some(snapshot) = header
             .revisions
-            .contribution_snapshot()
+            .contribution_snapshot(zalsa.reading())
             .filter(|snapshot| snapshot.matches_in(db, pass))
         {
             // A reused child owns historical descendants whose live memo
@@ -283,7 +283,7 @@ impl<Db: Database> SnapshotTable<Db> {
         }
         let owned: Vec<Id> = header
             .revisions
-            .tracked_struct_ids()
+            .tracked_struct_ids(zalsa.reading())
             .iter()
             .map(|(_, id)| *id)
             .collect();
@@ -291,11 +291,11 @@ impl<Db: Database> SnapshotTable<Db> {
         // Explicit contributor order precedes unordered scalar sets.
         let mut pending: Vec<_> = header
             .revisions
-            .accumulator_origin()
+            .accumulator_origin(zalsa.reading())
             .inputs()
             .map(QueryEdge::input)
             .collect();
-        pending.extend(header.origin().edges().iter());
+        pending.extend(header.origin(zalsa.reading()).edges().iter());
         pending.reverse();
         let mut sets = FxHashSet::default();
         while let Some(edge) = pending.pop() {
@@ -329,7 +329,7 @@ impl<Db: Database> SnapshotTable<Db> {
                 leaves.push((key, pass.fingerprint(db, key)));
             }
         }
-        let accumulated = header.revisions.shared_accumulated();
+        let accumulated = header.revisions.shared_accumulated(zalsa.reading());
         let persistable = key_ingredient.is_persistable()
             && accumulated.as_ref().is_none_or(|map| map.is_persistable());
         Some(Scanned::<Db>::Live(Scan::<Db> {
@@ -476,10 +476,11 @@ impl<Db: Database> ContributionSnapshot<Db> {
         root: DatabaseKeyIndex,
         header: &MemoHeader<Db>,
         pass: &crate::variants::KeepPass<Db>,
+        reading: crate::reading::Reading<'_>,
     ) -> Option<Arc<Self>> {
         if let Some(snapshot) = header
             .revisions
-            .contribution_snapshot()
+            .contribution_snapshot(reading)
             .filter(|snapshot| snapshot.matches_in(db, pass))
         {
             return Some(snapshot.clone());

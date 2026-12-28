@@ -97,12 +97,15 @@ impl ActiveQuery {
         input: DatabaseKeyIndex,
         revisions: &QueryRevisions<Db>,
         cycle_heads: &CycleHeads,
+        reading: crate::reading::Reading<'_>,
     ) {
         self.durability = self.durability.min(revisions.durability);
         self.changed_at = self.changed_at.max(revisions.changed_at);
 
         #[cfg(feature = "accumulator")]
-        let accumulated_inputs = revisions.accumulated_including_inputs();
+        let accumulated_inputs = revisions.accumulated_including_inputs(reading);
+        #[cfg(not(feature = "accumulator"))]
+        let _ = reading;
 
         #[cfg(feature = "persistence")]
         let record_input = true;

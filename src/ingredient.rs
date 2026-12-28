@@ -291,6 +291,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn take_memo_outputs(
         &self,
         _guard: &mut crate::table::column::SlotGuardMut<'_>,
+        _reading: crate::reading::Reading<'_>,
     ) -> Option<crate::table::column::StaleOutputs> {
         None
     }
@@ -312,6 +313,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn memo_memory_usage(
         &self,
         _guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
+        _reading: crate::reading::Reading<'_>,
     ) -> Option<crate::database::MemoInfo> {
         None
     }
@@ -439,7 +441,12 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// `&'db`-references to internal values. The backing memory for those values can only be freed once an `&mut`-reference to the
     /// database is created.
     #[doc(hidden)]
-    fn reset_for_new_revision(&mut self, _table: &mut Table) {}
+    fn reset_for_new_revision(
+        &mut self,
+        _table: &mut Table,
+        _reading: crate::reading::Reading<'_>,
+    ) {
+    }
 
     /// The columns of the queries that have memos in the slots of this ingredient, which its pages share: for an ingredient that owns pages of
     /// the table (the inputs, the interned and the tracked structs). The others (functions, fields, accumulators, the keyed and row ingredients)
@@ -712,7 +719,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "persistence")]
     /// Keep the results that the sets of memos this made for a layer took out of their slots (see `MemoSlotSet::divert_kept`).
     #[doc(hidden)]
-    fn drain_kept(&self) {}
+    fn drain_kept(&self, _reading: crate::reading::Reading<'_>) {}
 }
 
 /// What a layer holds of the fields of one ingredient's tracked structs. It is made by that ingredient and knows its type and its index, so

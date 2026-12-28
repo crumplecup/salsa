@@ -550,7 +550,11 @@ impl StructColumns {
     ) -> Vec<crate::database::MemoInfo> {
         self.queries()
             .iter()
-            .filter_map(|&query| zalsa.ingredient_at(query).memo_memory_usage(guard))
+            .filter_map(|&query| {
+                zalsa
+                    .ingredient_at(query)
+                    .memo_memory_usage(guard, zalsa.reading())
+            })
             .collect()
     }
 }
@@ -620,7 +624,7 @@ mod tests {
 
     impl Memo for Probe {
         #[cfg(feature = "salsa_unstable")]
-        fn memory_usage(&self) -> MemoInfo {
+        fn memory_usage(&self, _reading: crate::reading::Reading<'_>) -> MemoInfo {
             unreachable!()
         }
     }

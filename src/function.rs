@@ -289,7 +289,7 @@ impl<'db, Db: crate::Database> CertifyView<'db, Db> {
         let settled = !header.may_be_provisional()
             && header.revisions.cycle_heads(zalsa.reading()).is_empty();
         let out_of_date = header.revisions.out_of_date(Ordering::Acquire);
-        let (edges, unshown) = match header.origin() {
+        let (edges, unshown) = match header.origin(zalsa.reading()) {
             _ if out_of_date => (None, Some(crate::certify::Unshown::OutOfDate)),
             crate::zalsa_local::QueryOriginRef::Derived(edges) if settled => (Some(edges), None),
             _ if !settled => (None, Some(crate::certify::Unshown::Provisional)),
@@ -314,10 +314,11 @@ impl<'db, Db: crate::Database> CertifyView<'db, Db> {
     #[cfg(feature = "accumulator")]
     pub(crate) fn accumulated(
         &self,
+        reading: crate::reading::Reading<'_>,
     ) -> crate::accumulator::accumulated_map::InputAccumulatedValues {
         use crate::accumulator::accumulated_map::InputAccumulatedValues;
         let revisions = &self.memo.header().revisions;
-        if revisions.accumulated().is_some() {
+        if revisions.accumulated(reading).is_some() {
             InputAccumulatedValues::Any
         } else {
             revisions.accumulated_inputs.load()
@@ -573,6 +574,7 @@ where
         id: layers::Slot,
         read: crate::variants::Read<C::DbView>,
         memo: delete::SharedBox<memo::Memo<C>>,
+        reading: crate::reading::Reading<'_>,
     ) {
         let memo = delete::RetireOnDrop::new(&self.deleted_entries, memo);
         let mut variants = self
@@ -582,7 +584,7 @@ where
         let of_key = variants.entry(id).or_default();
         // To replace the one that reads the same, what each reads is wanted.
         #[cfg(feature = "persistence")]
-        self.decode_kept(id, of_key);
+        self.decode_kept(id, of_key, reading);
         let mut given = self
             .layers
             .cold
@@ -683,6 +685,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         self,
         id: layers::Slot,
         replaced: Option<delete::SharedBox<memo::Memo<C>>>,
+        reading: crate::reading::Reading<'_>,
     ) {
         let this = self.ingredient();
         let replaced = replaced.map(|old| delete::RetireOnDrop::new(&this.deleted_entries, old));
@@ -700,13 +703,13 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
             && old_value
                 .as_ref()
                 .header
-                .tracked_output_ids()
+                .tracked_output_ids(reading)
                 .next()
                 .is_some();
         // Each branch consumes the owner once; no copied pointer and flag
         // can accidentally give the allocation to two retention paths.
         if let Some(read) = this.layers.take_pending_read(id) {
-            self.keep_variant(id, read, old_value.into_inner());
+            self.keep_variant(id, read, old_value.into_inner(), reading);
         } else if recording {
             this.deleted_entries.record_or_retire(
                 id.erase(),
@@ -753,7 +756,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
             },
         );
         if let memo::Replaced::ToLayers(replaced) = replaced {
-            self.retain_replaced_in_layers(key.slot().erase(), replaced);
+            self.retain_replaced_in_layers(key.slot().erase(), replaced, zalsa.reading());
         }
         new
     }
@@ -1064,9 +1067,10 @@ where
     fn take_memo_outputs(
         &self,
         guard: &mut crate::table::column::SlotGuardMut<'_>,
+        reading: crate::reading::Reading<'_>,
     ) -> Option<crate::table::column::StaleOutputs> {
         let memo = self.column.take(guard)?;
-        Some(memo.header.stale_outputs())
+        Some(memo.header.stale_outputs(reading))
     }
 
     fn discard_memo(
@@ -1089,9 +1093,10 @@ where
     fn memo_memory_usage(
         &self,
         guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
+        reading: crate::reading::Reading<'_>,
     ) -> Option<crate::database::MemoInfo> {
         use crate::table::memo::Memo as _;
-        Some(self.column.get_checked(guard)?.memory_usage())
+        Some(self.column.get_checked(guard)?.memory_usage(reading))
     }
 
     #[cfg(feature = "persistence")]
@@ -1212,7 +1217,7 @@ where
 
         if !memo.holds_value() && memo.header.may_be_provisional() {
             return Some(ProvisionalStatus::Poisoned {
-                iteration: memo.header.revisions.iteration(),
+                iteration: memo.header.revisions.iteration(zalsa.reading()),
                 verified_at: memo.header.verified_at.load(),
             });
         }
@@ -1220,8 +1225,8 @@ where
         Some(memo.header.provisional_status(zalsa.reading()))
     }
 
-    fn reset_for_new_revision(&mut self, table: &mut Table) {
-        self.reset(table);
+    fn reset_for_new_revision(&mut self, table: &mut Table, reading: crate::reading::Reading<'_>) {
+        self.reset(table, reading);
     }
 
     #[cfg(feature = "persistence")]
@@ -1255,7 +1260,7 @@ where
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         let view = db;
-        Bound::of_own(db, self).accumulated_map(view, key_index)
+        Bound::of_own(db, self).accumulated_map(view, key_index, db.zalsa().reading())
     }
 
     #[cfg(feature = "accumulator")]
@@ -1267,7 +1272,8 @@ where
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<C::DbView>>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        Bound::of_own(db, self).accumulated_map(db, key_index)
+        let bound = Bound::of_own(db, self);
+        bound.accumulated_map(db, key_index, bound.zalsa().reading())
     }
 
     fn is_persistable(&self) -> bool {
@@ -1298,11 +1304,12 @@ where
         if C::PERSIST && !include_persisted {
             return false;
         }
+        let reading = access.reading();
         access
             .with_memo(self, |memo| {
                 let held = memo.in_memory();
                 if held {
-                    memo.drop_in_memory_value();
+                    memo.drop_in_memory_value(reading);
                 }
                 held
             })
@@ -1326,9 +1333,10 @@ where
         self.touched.touch();
         #[cfg(feature = "persistence")]
         let key = access.key();
+        let reading = access.reading();
         access
             .with_owned_memo(self, |memo, owner_index| {
-                let Some(ownership) = memo.header.revisions.ownership() else {
+                let Some(ownership) = memo.header.revisions.ownership(reading) else {
                     return Ok(());
                 };
                 if !ownership.eligible(owner_index, report) {
@@ -1339,7 +1347,7 @@ where
                     ownership.detach();
                     return Ok(());
                 }
-                if !memo.header.can_evict_value() || memo.header.may_be_provisional() {
+                if !memo.header.can_evict_value(reading) || memo.header.may_be_provisional() {
                     report.retained += 1;
                     report.refused += 1;
                     return Ok(());
@@ -1352,7 +1360,7 @@ where
                         report.spill_unavailable += 1;
                         return Ok(());
                     };
-                    match memo.prepare_spill(key, batch) {
+                    match memo.prepare_spill(key, batch, reading) {
                         Ok(true) => {}
                         Ok(false) => report.spill_failed += 1,
                         Err(error) => {
@@ -1364,7 +1372,7 @@ where
                 }
                 #[cfg(not(feature = "persistence"))]
                 let _ = storage;
-                memo.drop_in_memory_value();
+                memo.drop_in_memory_value(reading);
                 report.released += 1;
                 Ok(())
             })
@@ -1486,7 +1494,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn drain_kept(&self) {
+    fn drain_kept(&self, reading: crate::reading::Reading<'_>) {
         let taken = std::mem::take(
             &mut *self
                 .kept_inbox
@@ -1494,7 +1502,7 @@ where
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for (id, read, memo) in taken {
-            self.keep_variant(id, read, delete::SharedBox::from_box(memo));
+            self.keep_variant(id, read, delete::SharedBox::from_box(memo), reading);
         }
     }
 
@@ -1579,7 +1587,7 @@ impl<C> IngredientImpl<C>
 where
     C: Inputs,
 {
-    fn reset(&mut self, table: &mut Table) {
+    fn reset(&mut self, table: &mut Table, reading: crate::reading::Reading<'_>) {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if let Some(reads) = self.contribution_reads.get_mut() {
             reads.clear();
@@ -1590,7 +1598,7 @@ where
             // What was used is what this ingredient recorded, a slot of the table.
             let (_, mut guard) = table.ingredient_and_guard_mut(evict);
             nominated += 1;
-            match Self::evict_value_from_memo_for(column, &mut guard) {
+            match Self::evict_value_from_memo_for(column, &mut guard, reading) {
                 memo::Eviction::Dropped => dropped += 1,
                 memo::Eviction::NoValue => no_value += 1,
                 memo::Eviction::Refused => refused += 1,
@@ -1628,7 +1636,7 @@ where
             return None;
         }
         let memo = self.get_memo_for_erased(zalsa, input)?;
-        match memo.header.origin() {
+        match memo.header.origin(zalsa.reading()) {
             crate::zalsa_local::QueryOriginRef::Derived(edges) => Some(edges.iter().collect()),
             _ => None,
         }
@@ -1657,8 +1665,12 @@ where
             let Some(memo) = inspection.get(self.database_key_index(id)) else {
                 continue;
             };
-            if memo.header().revisions.contributors().is_none()
-                && !graph.restored_order_is_complete(zalsa, memo.header().origin())
+            if memo
+                .header()
+                .revisions
+                .contributors(zalsa.reading())
+                .is_none()
+                && !graph.restored_order_is_complete(zalsa, memo.header().origin(zalsa.reading()))
             {
                 replays.push(id);
             }
@@ -1684,10 +1696,11 @@ where
             if !C::PERSIST {
                 return Ok(());
             }
+            let reading = inspection.reading();
             for id in inspection.keys_matching(self.ingredient_index(), inputs) {
                 let key = self.database_key_index(id);
                 if let Some(memo) = self.memo_at(inspection, id) {
-                    memo.prepare_spill(key, batch)?;
+                    memo.prepare_spill(key, batch, reading)?;
                 }
             }
         }
@@ -1703,9 +1716,10 @@ where
     ) -> bool {
         {
             let key = access.key();
+            let reading = access.reading();
             access
                 .with_memo(self, |memo| {
-                    memo.commit_spill(key, flushed, counters);
+                    memo.commit_spill(key, flushed, counters, reading);
                     !memo.has_ram_payload()
                 })
                 .unwrap_or(false)
@@ -1871,9 +1885,13 @@ impl<C: Inputs> IngredientImpl<C> {
         id: Id,
         memo: &Memo<C>,
     ) -> bool {
-        (memo.header.revisions.accumulated().is_some()
+        (memo.header.revisions.accumulated(zalsa.reading()).is_some()
             || zalsa.cutoff_of(self.index.erase()).is_some()
-            || memo.header.tracked_output_ids().next().is_some())
+            || memo
+                .header
+                .tracked_output_ids(zalsa.reading())
+                .next()
+                .is_some())
             && accumulator_graph::AccumulatorGraph::can_save_producer(
                 zalsa,
                 self.database_key_index(id),
@@ -1908,7 +1926,7 @@ fn flatten_cycle_head_dependencies<Db: Database>(
         return;
     }
 
-    let inputs = memo_header.origin().inputs();
+    let inputs = memo_header.origin(zalsa.reading()).inputs();
 
     match cycle_recovery_strategy {
         // Queries with cycle handling already flattened their own dependencies when completing
@@ -1947,7 +1965,7 @@ fn flatten_cycle_head_dependencies<Db: Database>(
 
 impl<Db: crate::Database> memo::MemoHeader<Db> {
     fn provisional_status(&self, reading: crate::reading::Reading<'_>) -> ProvisionalStatus<'_> {
-        let iteration = self.revisions.iteration();
+        let iteration = self.revisions.iteration(reading);
         let verified_at = self.verified_at.load();
 
         if self.revisions.verified_final(Ordering::Relaxed) {
@@ -1968,17 +1986,18 @@ impl<Db: crate::Database> memo::MemoHeader<Db> {
         &self,
         database_key_index: crate::cycle::FunctionKey,
         iteration: IterationStamp,
+        reading: crate::reading::Reading<'_>,
     ) {
         self.revisions
-            .set_iteration_count(database_key_index, iteration);
+            .set_iteration_count(database_key_index, iteration, reading);
     }
 
     fn finalize_cycle_head(&self) {
         self.revisions.set_verified_final(true, Ordering::Release);
     }
 
-    fn cycle_converged(&self) -> bool {
-        self.revisions.cycle_converged()
+    fn cycle_converged(&self, reading: crate::reading::Reading<'_>) -> bool {
+        self.revisions.cycle_converged(reading)
     }
 }
 
@@ -2061,7 +2080,7 @@ mod persistence {
         header: &super::memo::MemoHeader<Db>,
         flattener: &mut EdgeFlattener,
     ) -> Flat {
-        match header.origin() {
+        match header.origin(zalsa.reading()) {
             QueryOriginRef::Derived(edges) => {
                 let (sets, own, _) = flatten_memo(reader, edges, flattener, true);
                 Flat::Derived(sets, own)
@@ -2143,7 +2162,7 @@ mod persistence {
                 table,
                 set_edges,
                 after_localize,
-            } = looking.finish().tabled(C::DEBUG_NAME);
+            } = looking.finish(zalsa.reading()).tabled(C::DEBUG_NAME);
             let super::save::Looked {
                 order,
                 keys,
@@ -2222,13 +2241,14 @@ mod persistence {
              -> Result<(), S::Error> {
                 let origin = writer.origin(zalsa, &reader, &mut flattener, &memo.header, clean);
                 let lap = std::time::Instant::now();
-                let replay = memo.accumulator_replay_for_save(&reader, &mut flattener);
+                let replay =
+                    memo.accumulator_replay_for_save(&reader, &mut flattener, zalsa.reading());
                 let mapped = memo.with_origin(
                     origin,
                     memo.counts_as_current(zalsa),
                     replay.is_some(),
                     *errors,
-                    zalsa.spill(),
+                    zalsa,
                     Some(&rows),
                 );
                 #[cfg(feature = "accumulator")]
@@ -2238,12 +2258,14 @@ mod persistence {
                     let contributors = (!C::PERSIST
                         || crate::function::accumulator_graph::reads_unsaved_query(
                             zalsa,
-                            memo.header.revisions.accumulator_origin(),
+                            memo.header.revisions.accumulator_origin(zalsa.reading()),
                         ))
                     .then(|| {
-                        flattener
-                            .accumulator_graph
-                            .snapshot_inputs(&reader, &memo.header)
+                        flattener.accumulator_graph.snapshot_inputs(
+                            &reader,
+                            &memo.header,
+                            zalsa.reading(),
+                        )
                     })
                     .flatten()
                     .filter(|edges| {
@@ -2381,7 +2403,7 @@ mod persistence {
                 self.counts_as_current(zalsa),
                 replays,
                 errors,
-                zalsa.spill(),
+                zalsa,
                 None,
             );
             #[cfg(feature = "accumulator")]
@@ -2551,7 +2573,7 @@ mod persistence {
         header: &super::memo::MemoHeader<Db>,
         saved: crate::flatten::SavedSets,
     ) -> Option<PersistentQueryOrigin> {
-        let (edges, untracked) = match header.origin() {
+        let (edges, untracked) = match header.origin(zalsa.reading()) {
             QueryOriginRef::Derived(edges) => (edges, false),
             QueryOriginRef::DerivedUntracked(edges) => (edges, true),
             QueryOriginRef::Assigned(_) => return None,
@@ -2716,7 +2738,7 @@ mod persistence {
                 continue;
             }
             memos += 1;
-            let QueryOriginRef::Derived(edges) = memo.header.origin() else {
+            let QueryOriginRef::Derived(edges) = memo.header.origin(zalsa.reading()) else {
                 continue;
             };
             let lap = std::time::Instant::now();
@@ -2819,6 +2841,7 @@ mod persistence {
             results: &mut Vec<
                 crate::variants::Kept<C::DbView, crate::function::delete::SharedBox<Memo<C>>>,
             >,
+            reading: crate::reading::Reading<'_>,
         ) {
             results.retain_mut(|result| {
                 if result.held.is_some() {
@@ -2839,6 +2862,7 @@ mod persistence {
                             &memo.header,
                             said,
                             output_fingerprints,
+                            reading,
                         ) else {
                             return false;
                         };
@@ -3027,7 +3051,11 @@ mod persistence {
                         let (ingredient_index, id) = super::restore::memo_key(&key)?;
 
                         #[cfg(feature = "accumulator")]
-                        if let Some(snapshot) = memo.header.revisions.contribution_snapshot() {
+                        if let Some(snapshot) = memo
+                            .header
+                            .revisions
+                            .contribution_snapshot(restoring.zalsa().reading())
+                        {
                             snapshot
                                 .validate_root(ingredient.database_key_index(id))
                                 .map_err(crate::restore::dependency_error)?;

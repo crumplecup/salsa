@@ -144,23 +144,23 @@ impl AccumulatorGraph {
             && !header
                 .revisions
                 .out_of_date(std::sync::atomic::Ordering::Acquire)
-            && matches!(header.origin(), QueryOriginRef::Derived(_))
+            && matches!(header.origin(zalsa.reading()), QueryOriginRef::Derived(_))
             && header
                 .revisions
-                .tracked_struct_ids()
+                .tracked_struct_ids(zalsa.reading())
                 .iter()
                 .all(|(identity, _)| {
                     zalsa
                         .ingredient_at(identity.ingredient_index())
                         .is_persistable()
                 })
-            && header.origin().outputs().all(|output| {
+            && header.origin(zalsa.reading()).outputs().all(|output| {
                 let ingredient = zalsa.ingredient_at(output.ingredient_index());
                 ingredient.is_persistable() && ingredient.is_tracked_struct()
             })
             && header
                 .revisions
-                .accumulated()
+                .accumulated(zalsa.reading())
                 .is_none_or(|map| map.is_persistable())
     }
 
@@ -209,10 +209,11 @@ impl AccumulatorGraph {
         &mut self,
         reader: &crate::zalsa::MemoReader<'_, Db>,
         header: &MemoHeader<Db>,
+        reading: crate::reading::Reading<'_>,
     ) -> Option<Arc<[QueryEdge]>> {
         self.inputs(
             reader.storage(),
-            header.revisions.accumulator_origin(),
+            header.revisions.accumulator_origin(reading),
             &mut |key| Some(reader.get(key)?.header()),
             &mut Below::default(),
         )
@@ -227,7 +228,7 @@ impl AccumulatorGraph {
         pass: &crate::variants::KeepPass<Db>,
     ) -> Option<CapturedContributors> {
         let zalsa = db.zalsa();
-        let origin = header.origin();
+        let origin = header.origin(zalsa.reading());
         // A watermark has discarded the exact dependencies needed for value
         // comparisons. Restored sets retain them; `inputs` separately checks
         // that their function links also have an explicit execution order.
@@ -247,14 +248,14 @@ impl AccumulatorGraph {
         let mut below = Below::default();
         let edges = graph.inputs(
             zalsa,
-            header.revisions.accumulator_origin(),
+            header.revisions.accumulator_origin(zalsa.reading()),
             &mut |key| Self::current_header(db, key),
             &mut below,
         )?;
         let has_native = below.has_native
             || header
                 .revisions
-                .accumulated()
+                .accumulated(zalsa.reading())
                 .is_some_and(|map| !map.is_persistable());
         let bypassed_keys = below
             .bypassed
@@ -389,17 +390,17 @@ impl AccumulatorGraph {
         // survive independently of the return value.
         let has_cutoff = zalsa.cutoff_of(key.ingredient_index()).is_some();
         let header = lookup(key)?;
-        let has_outputs = header.tracked_output_ids().next().is_some()
-            || header.origin().outputs().next().is_some();
+        let has_outputs = header.tracked_output_ids(zalsa.reading()).next().is_some()
+            || header.origin(zalsa.reading()).outputs().next().is_some();
         if header.was_cycle_participant(zalsa.reading())
             || header
                 .revisions
                 .out_of_date(std::sync::atomic::Ordering::Acquire)
-            || !matches!(header.origin(), QueryOriginRef::Derived(_))
+            || !matches!(header.origin(zalsa.reading()), QueryOriginRef::Derived(_))
         {
             return None;
         }
-        let has_own_values = header.revisions.accumulated().is_some();
+        let has_own_values = header.revisions.accumulated(zalsa.reading()).is_some();
         if (has_own_values || has_cutoff)
             && !self.retain_native
             && !Self::can_save_producer(zalsa, key, header)
@@ -409,7 +410,7 @@ impl AccumulatorGraph {
         let mut below = Below::default();
         let inputs = self.inputs(
             zalsa,
-            header.revisions.accumulator_origin(),
+            header.revisions.accumulator_origin(zalsa.reading()),
             lookup,
             &mut below,
         )?;

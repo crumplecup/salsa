@@ -166,7 +166,8 @@ impl<'a, Db: Database> Looking<'a, Db> {
         }
         // A memo as the state held it keeps its bytes whatever else changed: not flattened.
         let lap = std::time::Instant::now();
-        let replay = header.accumulator_replay_for_save(self.reader, &mut self.flattener);
+        let replay =
+            header.accumulator_replay_for_save(self.reader, &mut self.flattener, zalsa.reading());
         self.looking[1] += lap.elapsed();
         if let Some(reason) = replay {
             match reason {
@@ -271,8 +272,10 @@ impl<'a, Db: Database> Looking<'a, Db> {
                 .chain(own.iter().copied())
                 .any(|edge| crate::flatten::is_low_crate_data(zalsa, edge));
             if reaches
-                && let Some(path) =
-                    crate::flatten::explain_low_crate_data(self.reader, header.origin().edges())
+                && let Some(path) = crate::flatten::explain_low_crate_data(
+                    self.reader,
+                    header.origin(zalsa.reading()).edges(),
+                )
             {
                 crate::tracing::diag!(DEBUG, target: "salsa::explain",
                     ingredient = self.name,
@@ -291,12 +294,12 @@ impl<'a, Db: Database> Looking<'a, Db> {
     /// Every memo has been looked at: they are put in the order they are saved in. Each is saved next to the memos it reads, so that a tool
     /// that cuts the entries into chunks as they come keeps together what is read together (see `chunks::dependency_order`). What a memo
     /// reads of other queries' memos is not part of that: only its own query's are entries of this map.
-    pub(super) fn finish(self) -> Looked {
+    pub(super) fn finish(self, reading: crate::reading::Reading<'_>) -> Looked {
         let after_looking = self.started.elapsed();
         let mut reads = crate::chunks::Reads::new(&self.names);
         for header in &self.headers {
             reads.next_entry();
-            for edge in header.origin().edges() {
+            for edge in header.origin(reading).edges() {
                 if !edge.is_summary() && edge.key().ingredient_index() == self.ingredient {
                     reads.reads(edge.key().key_index().as_bits());
                 }
@@ -707,12 +710,17 @@ pub(super) fn variant_parts<Db: Database>(
     let contributors = read
         .contributor_edges(zalsa)
         .map(Arc::from)
-        .or_else(|| header.revisions.contributors().map(Arc::from))
+        .or_else(|| {
+            header
+                .revisions
+                .contributors(zalsa.reading())
+                .map(Arc::from)
+        })
         .or_else(|| {
             read.contribution_snapshot.as_ref().map(|_| {
                 header
                     .revisions
-                    .accumulator_origin()
+                    .accumulator_origin(zalsa.reading())
                     .inputs()
                     .map(QueryEdge::input)
                     .collect()
@@ -723,7 +731,7 @@ pub(super) fn variant_parts<Db: Database>(
     #[cfg(not(feature = "accumulator"))]
     let has_contributors = false;
     let edges: Box<[QueryEdge]> = if zalsa.has_accumulators() && !has_contributors {
-        header.origin().edges().iter().collect()
+        header.origin(zalsa.reading()).edges().iter().collect()
     } else {
         read.values()
             .iter()

@@ -309,6 +309,10 @@ pub(crate) struct Store<Db: crate::storage_layout::HasJars> {
     /// Each handle gets its own runtime, but the runtimes have shared state between them.
     runtime: Runtime,
 
+    /// What the memos hold their lists in (see `wishing_tree`), for as long as the storage is: the borrow of this is what a
+    /// [`Reading`](crate::reading::Reading) is, so that it can be taken beside a mutable borrow of the table, which is another field.
+    pub(crate) pools: crate::reading::Pools,
+
     /// Storages are told apart by it: by the memos and free slots that restoration can move between them with `persistence`. (A
     /// [`Detached`](crate::Detached) handle does not use it: it names its storage by the type of its database.)
     #[cfg(feature = "persistence")]
@@ -359,6 +363,8 @@ pub struct Decoding<'z> {
     restored_dependency_sets: &'z mut Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
     owner_index: &'z std::sync::Arc<crate::ownership::OwnerIndex>,
     decoded_memos: &'z mut Vec<DecodedMemo>,
+    /// What lets what the memos it installs hold in the pools be read.
+    reading: crate::reading::Reading<'z>,
 }
 
 /// A memo that was installed, whose input is still to be checked against the ingredient it names.
@@ -370,7 +376,12 @@ pub(crate) struct DecodedMemo {
 }
 
 #[cfg(feature = "persistence")]
-impl Decoding<'_> {
+impl<'z> Decoding<'z> {
+    /// What lets what the memos it installs hold in the pools be read.
+    pub(crate) const fn reading(&self) -> crate::reading::Reading<'z> {
+        self.reading
+    }
+
     pub(crate) fn table_mut(&mut self) -> &mut Table {
         self.table
     }
@@ -406,7 +417,11 @@ impl Decoding<'_> {
         if input == query || owner != input || !columns.has_query(query) {
             return Err(invalid_key());
         }
-        memo.attach_restored_ownership(self.owner_index, DatabaseKeyIndex::new(query, id));
+        memo.attach_restored_ownership(
+            self.owner_index,
+            DatabaseKeyIndex::new(query, id),
+            self.reading,
+        );
         let (_, mut guard) = self.table.ingredient_and_guard_mut(slot);
         use crate::table::memo::HasColumn;
         drop(ingredient.column().replace(&mut guard, Box::new(memo)));
@@ -575,6 +590,7 @@ impl<Db: Database> Zalsa<Db> {
             store: Store {
                 ingredients_vec: jars,
                 runtime: Runtime::default(),
+                pools: crate::reading::Pools::default(),
                 #[cfg(feature = "persistence")]
                 nonce: NONCE.nonce(),
                 #[cfg(feature = "persistence")]
@@ -722,6 +738,7 @@ impl<Db: Database> Zalsa<Db> {
             restored_dependency_sets: &mut store.restored_dependency_sets,
             owner_index: &store.owner_index,
             decoded_memos: &mut store.decoded_memos,
+            reading: store.pools.reading(),
         };
         (
             crate::storage_layout::Headed::head_mut(<Db as StoresJar<J>>::jar_in_mut(
@@ -1069,6 +1086,7 @@ impl<Db: Database> Zalsa<Db> {
             restored_dependency_sets: &mut self.store.restored_dependency_sets,
             owner_index: &self.store.owner_index,
             decoded_memos: &mut self.store.decoded_memos,
+            reading: self.store.pools.reading(),
         };
         let decode = Decode {
             decoding,
@@ -1158,7 +1176,7 @@ impl<Db: Database> Zalsa<Db> {
         let _span = crate::tracing::debug_span!("new_revision", ?new_revision).entered();
 
         self.store.ingredients_vec.visit_each_mut(
-            &mut ResetForNewRevision(self.store.runtime.table_mut()),
+            &mut ResetForNewRevision(self.store.runtime.table_mut(), self.store.pools.reading()),
             &mut |()| {},
         );
 
@@ -1324,7 +1342,8 @@ impl<Db: Database> Zalsa<Db> {
                 MemoSlotSet::<Db>::swap(&mut slots, &mut self.exclusive_memos());
                 MemoSlotSet::<Db>::divert_kept(&mut slots, index, &mut reads);
             }
-            self.ingredient_at(index).drain_kept();
+            self.ingredient_at(index)
+                .drain_kept(self.store.pools.reading());
         }
         // And what the flip wrote in the structs whose fields are put back, after what was found out of date by them is.
         layer.fields = <<Db as crate::storage_layout::HasJars>::Jars as crate::storage_layout::Jars<Db>>::take_kept(&self.store.ingredients_vec);
@@ -1434,8 +1453,12 @@ impl<Db: Database> Zalsa<Db> {
                 // one whose value was handed to it.
                 // A query that made tracked structs keeps its memo: they are what ids held elsewhere name, and
                 // they are the same ones when the query runs again only because the memo is there.
-                let closure = memo.header().closure();
-                let makes_structs = memo.header().tracked_output_ids().next().is_some();
+                let closure = memo.header().closure(memos.reading());
+                let makes_structs = memo
+                    .header()
+                    .tracked_output_ids(memos.reading())
+                    .next()
+                    .is_some();
                 // A memo that was made for the first time after `revision` has a value that no earlier state saw;
                 // it is the flipped state's only if what it read changed. One that read nothing that changed holds
                 // the value the earlier state would give, and is kept.
@@ -1639,7 +1662,7 @@ impl<Db: Database> Zalsa<Db> {
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!("evict_lru").entered();
         self.store.ingredients_vec.visit_each_mut(
-            &mut ResetForNewRevision(self.store.runtime.table_mut()),
+            &mut ResetForNewRevision(self.store.runtime.table_mut(), self.store.pools.reading()),
             &mut |()| {},
         );
     }
@@ -1912,13 +1935,13 @@ impl<Db: Database> crate::storage_layout::Visitor<Db> for IsAccumulator {
 }
 
 /// What a new revision does to each ingredient that has something to reset.
-struct ResetForNewRevision<'t>(&'t mut crate::table::Table);
+struct ResetForNewRevision<'t>(&'t mut crate::table::Table, crate::reading::Reading<'t>);
 
 impl<Db: Database> crate::storage_layout::VisitorMut<Db> for ResetForNewRevision<'_> {
     type Out = ();
 
     fn ingredient<I: Ingredient<Db>>(&mut self, ingredient: &mut I) {
-        ingredient.reset_for_new_revision(self.0);
+        ingredient.reset_for_new_revision(self.0, self.1);
     }
 
     fn absent(&mut self) {}
@@ -1998,6 +2021,7 @@ impl<'de, Db: Database, D: serde::Deserializer<'de>> crate::storage_layout::Disp
             restored_dependency_sets: &mut *self.decoding.restored_dependency_sets,
             owner_index: self.decoding.owner_index,
             decoded_memos: &mut *self.decoding.decoded_memos,
+            reading: self.decoding.reading,
         };
         crate::restore::deserialize_ingredient(ingredient, decoding, deserializer)
     }

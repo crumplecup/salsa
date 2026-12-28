@@ -274,7 +274,7 @@ fn search_kept<Db: Database>(
                     return false;
                 }
                 if read.outputs.is_none()
-                    && (view.header.tracked_output_ids().next().is_some()
+                    && (view.header.tracked_output_ids(zalsa.reading()).next().is_some()
                         || old_has_outputs)
                 {
                     return false;
@@ -348,7 +348,7 @@ fn search_kept<Db: Database>(
                         Some(edges) => crate::zalsa_local::QueryOriginRef::Derived(
                             crate::zalsa_local::QueryEdges::wide(edges),
                         ),
-                        None => view.header.revisions.accumulator_origin(),
+                        None => view.header.revisions.accumulator_origin(zalsa.reading()),
                     };
                     for key in origin.inputs() {
                         let ingredient = zalsa.ingredient_at(key.ingredient_index());
@@ -380,7 +380,7 @@ fn search_kept<Db: Database>(
                         Some(edges) => crate::zalsa_local::QueryOriginRef::Derived(
                             crate::zalsa_local::QueryEdges::wide(edges),
                         ),
-                        None => view.header.revisions.accumulator_origin(),
+                        None => view.header.revisions.accumulator_origin(zalsa.reading()),
                     };
                     for key in origin.inputs() {
                         let ingredient = zalsa.ingredient_at(key.ingredient_index());
@@ -398,7 +398,7 @@ fn search_kept<Db: Database>(
                         if !header.is_verified_at(zalsa.current_revision()) {
                             return false;
                         }
-                        inputs |= if header.revisions.accumulated().is_some() {
+                        inputs |= if header.revisions.accumulated(zalsa.reading()).is_some() {
                             InputAccumulatedValues::Any
                         } else {
                             header.revisions.accumulated_inputs.load()
@@ -554,7 +554,7 @@ where
             crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
             return None;
         };
-        this.decode_kept(id.erase(), &mut kept.entries);
+        this.decode_kept(id.erase(), &mut kept.entries, zalsa.reading());
         let views: Vec<Option<KeptView<'_, C::DbView>>> = kept
             .entries
             .iter()
@@ -577,8 +577,12 @@ where
                 id,
                 persist: C::PERSIST,
                 needs_value,
-                old_has_outputs: opt_old_memo
-                    .is_some_and(|old| old.header.tracked_output_ids().next().is_some()),
+                old_has_outputs: opt_old_memo.is_some_and(|old| {
+                    old.header
+                        .tracked_output_ids(zalsa.reading())
+                        .next()
+                        .is_some()
+                }),
             },
             &views,
         );
@@ -1254,7 +1258,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         has_value: bool,
         reading: crate::reading::Reading<'_>,
     ) -> Option<PreviousIteration> {
-        if self.revisions.iteration().cancellation_count() != cancellation_count {
+        if self.revisions.iteration(reading).cancellation_count() != cancellation_count {
             return None;
         }
 
@@ -1280,7 +1284,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         }
 
         Some(PreviousIteration {
-            iteration: self.revisions.iteration(),
+            iteration: self.revisions.iteration(reading),
             // Only use the last provisional memo if it was a cycle head in the last iteration. This is to
             // force at least two executions.
             reuse_as_provisional: self.cycle_heads(reading).contains(&database_key_index),
@@ -1290,13 +1294,13 @@ impl<Db: crate::Database> MemoHeader<Db> {
     fn seed_active_query(&self, zalsa: &Zalsa<Db>, active_query: &ActiveQueryGuard<'_, Db>) {
         // If we already executed this query once, then use the tracked-struct ids from the
         // previous execution as the starting point for the new one.
-        active_query.seed_tracked_struct_ids(self.revisions.tracked_struct_ids());
+        active_query.seed_tracked_struct_ids(self.revisions.tracked_struct_ids(zalsa.reading()));
 
         // Carry over outputs and revision metadata from a previous iteration so that
         // tracked structs owned by the query remain alive even if this iteration no
         // longer creates them. Inputs are recorded when the previous result is read.
         if self.may_be_provisional() && self.verified_at.load() == zalsa.current_revision() {
-            active_query.seed_iteration(&self.revisions);
+            active_query.seed_iteration(&self.revisions, zalsa.reading());
         }
     }
 }
@@ -1714,7 +1718,7 @@ fn try_complete_cycle_head<Db: Database>(
 
             let converged = function
                 .memo(database_key_index.key_index())
-                .is_none_or(|memo| memo.header().cycle_converged());
+                .is_none_or(|memo| memo.header().cycle_converged(zalsa.reading()));
 
             if !converged {
                 tracing::debug!(
@@ -1778,8 +1782,11 @@ fn try_complete_cycle_head<Db: Database>(
     for head in cycle_heads.iter_not_eq(me) {
         let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
         if let Some(memo) = function.memo(head.database_key_index.key_index()) {
-            memo.header()
-                .set_cycle_iteration_count(head.database_key_index, iteration);
+            memo.header().set_cycle_iteration_count(
+                head.database_key_index,
+                iteration,
+                zalsa.reading(),
+            );
         }
     }
 

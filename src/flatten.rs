@@ -1197,8 +1197,8 @@ pub(crate) fn leaves_of<Db: Database>(
     let mut found = RunBuilder::default();
     let mut direct = 0u32;
     let mut direct_leaves: Vec<QueryEdge> = Vec::new();
-    let mut closure = memo.header().closure();
-    for dependency_edge in memo.header().origin().edges() {
+    let mut closure = memo.header().closure(zalsa.reading());
+    for dependency_edge in memo.header().origin(zalsa.reading()).edges() {
         if let Some(id) = dependency_edge.restored_set() {
             // The members of a restored set, as the edges they are.
             for member in shared_set(id).edges() {
@@ -1347,7 +1347,9 @@ pub(crate) fn leaves_of<Db: Database>(
             flattener.stack[from..].to_vec()
         };
         for member in members.iter().filter(|member| **member != edge) {
-            let own = reader.get(member.key()).map(|memo| memo.header().closure());
+            let own = reader
+                .get(member.key())
+                .map(|memo| memo.header().closure(zalsa.reading()));
             match own {
                 Some(own) => closure.merge(own),
                 None => closure.trusted = false,
@@ -1955,7 +1957,12 @@ pub(crate) fn explain_low_crate_data<Db: Database>(
                 continue;
             };
             path.push(format!("{}(#{})", ingredient.debug_name(), id.as_bits()));
-            if walk(reader, memo.header().origin().edges(), seen, path) {
+            if walk(
+                reader,
+                memo.header().origin(zalsa.reading()).edges(),
+                seen,
+                path,
+            ) {
                 return true;
             }
             path.pop();

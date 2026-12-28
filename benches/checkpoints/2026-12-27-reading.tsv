@@ -7,3 +7,7 @@ Reading on cycle_heads	verify_edges 1	1186071
 Reading on cycle_heads	verify_edges 5	1829239
 Reading on cycle_heads	wide_queries executed 8	3504336
 Reading on cycle_heads	wide_queries nested 8	3200360
+Reading on all readers	verify_edges 1	1186071
+Reading on all readers	verify_edges 5	1829239
+Reading on all readers	wide_queries executed 8	3504336
+Reading on all readers	wide_queries nested 8	3200360

@@ -123,7 +123,7 @@ where
             && old_memo.holds_value()
         {
             // A value produced by another query wins this revision.
-            let QueryOriginRef::Assigned(owner) = old_memo.header.origin() else {
+            let QueryOriginRef::Assigned(owner) = old_memo.header.origin(zalsa.reading()) else {
                 return;
             };
             debug_assert_eq!(owner, active_query_key);
@@ -161,9 +161,12 @@ where
         }
 
         if let Some(old_memo) = old_memo {
-            completed_query
-                .stale_tracked_structs
-                .extend_from_slice(old_memo.header.revisions.tracked_struct_ids());
+            completed_query.stale_tracked_structs.extend_from_slice(
+                old_memo
+                    .header
+                    .revisions
+                    .tracked_struct_ids(zalsa.reading()),
+            );
             ingredient.backdate_if_appropriate(
                 zalsa,
                 old_memo,
@@ -205,7 +208,8 @@ pub(super) fn validate_specified_value<Db: Database>(
 
     // Only a value that `executor` assigned is vouched for by it. A memo with any other origin (the slot was filled by another
     // query since) is left as it is: it is not verified here, and whoever reads it verifies it by its own origin.
-    if !matches!(header.origin(), QueryOriginRef::Assigned(by_query) if by_query == executor) {
+    if !matches!(header.origin(zalsa.reading()), QueryOriginRef::Assigned(by_query) if by_query == executor)
+    {
         return;
     }
 

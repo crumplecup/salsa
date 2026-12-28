@@ -395,7 +395,7 @@ impl ZalsaLocal {
             } else {
                 return query.add_read_simple(input, revisions.durability, revisions.changed_at);
             };
-            query.add_read(input, revisions, cycle_heads);
+            query.add_read(input, revisions, cycle_heads, reading);
         });
     }
 
@@ -649,6 +649,16 @@ impl<Db: Database> QueryRevisions<Db> {
         &self,
         database_key_index: crate::cycle::FunctionKey,
         iteration: IterationStamp,
+        reading: crate::reading::Reading<'_>,
+    ) {
+        let _ = reading;
+        self.set_iteration_count_held(database_key_index, iteration)
+    }
+
+    fn set_iteration_count_held(
+        &self,
+        database_key_index: crate::cycle::FunctionKey,
+        iteration: IterationStamp,
     ) {
         let Some(extra) = self.origin_and_extra.extra() else {
             return;
@@ -716,10 +726,10 @@ impl<Db: Database> QueryRevisions<Db> {
         &self,
         inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) -> crate::accumulator::accumulated_map::InputAccumulatedValues {
-        if self.contribution_snapshot().is_some() {
+        if self.contribution_snapshot_held().is_some() {
             crate::accumulator::accumulated_map::InputAccumulatedValues::Any
         } else {
-            self.contributors().map_or(inputs, |edges| {
+            self.contributors_held().map_or(inputs, |edges| {
                 if edges.is_empty() {
                     crate::accumulator::accumulated_map::InputAccumulatedValues::Empty
                 } else {
@@ -736,12 +746,31 @@ impl<Db: Database> QueryRevisions<Db> {
 
     /// Snapshot contributor links are independent of scalar validation edges.
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    pub(crate) fn contributors(&self) -> Option<&[QueryEdge]> {
+    pub(crate) fn contributors(
+        &self,
+        reading: crate::reading::Reading<'_>,
+    ) -> Option<&[QueryEdge]> {
+        let _ = reading;
+        self.contributors_held()
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    fn contributors_held(&self) -> Option<&[QueryEdge]> {
         self.extra()?.contributors.as_deref()
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
     pub(crate) fn contribution_snapshot(
+        &self,
+        reading: crate::reading::Reading<'_>,
+    ) -> Option<&std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>>
+    {
+        let _ = reading;
+        self.contribution_snapshot_held()
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    fn contribution_snapshot_held(
         &self,
     ) -> Option<&std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>>
     {
@@ -763,19 +792,37 @@ impl<Db: Database> QueryRevisions<Db> {
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    pub(crate) fn shared_accumulated(&self) -> Option<std::sync::Arc<AccumulatedMap<Db>>> {
+    pub(crate) fn shared_accumulated(
+        &self,
+        reading: crate::reading::Reading<'_>,
+    ) -> Option<std::sync::Arc<AccumulatedMap<Db>>> {
+        let _ = reading;
+        self.shared_accumulated_held()
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    fn shared_accumulated_held(&self) -> Option<std::sync::Arc<AccumulatedMap<Db>>> {
         let map = &self.extra()?.accumulated;
         (!map.is_empty()).then(|| map.clone())
     }
 
     #[cfg(feature = "accumulator")]
     #[inline]
-    pub(crate) fn accumulator_origin(&self) -> QueryOriginRef<'_> {
+    pub(crate) fn accumulator_origin(
+        &self,
+        reading: crate::reading::Reading<'_>,
+    ) -> QueryOriginRef<'_> {
+        let _ = reading;
+        self.accumulator_origin_held()
+    }
+
+    #[cfg(feature = "accumulator")]
+    fn accumulator_origin_held(&self) -> QueryOriginRef<'_> {
         #[cfg(feature = "persistence")]
-        if let Some(edges) = self.contributors() {
+        if let Some(edges) = self.contributors_held() {
             return QueryOriginRef::Derived(QueryEdges::wide(edges));
         }
-        self.origin()
+        self.origin_held()
     }
 
     #[inline]
@@ -819,13 +866,27 @@ impl<Db: Database> QueryRevisions<Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn ownership(&self) -> Option<&crate::ownership::MemoOwnership> {
+    pub(crate) fn ownership(
+        &self,
+        reading: crate::reading::Reading<'_>,
+    ) -> Option<&crate::ownership::MemoOwnership> {
+        let _ = reading;
+        self.ownership_held()
+    }
+
+    #[cfg(feature = "persistence")]
+    fn ownership_held(&self) -> Option<&crate::ownership::MemoOwnership> {
         self.extra()?.ownership.as_deref()
     }
 
     /// Returns the semantic origin of this query.
     #[inline]
-    pub(crate) const fn origin(&self) -> QueryOriginRef<'_> {
+    pub(crate) const fn origin(&self, reading: crate::reading::Reading<'_>) -> QueryOriginRef<'_> {
+        let _ = reading;
+        self.origin_held()
+    }
+
+    const fn origin_held(&self) -> QueryOriginRef<'_> {
         self.origin_and_extra.origin()
     }
 
@@ -835,7 +896,13 @@ impl<Db: Database> QueryRevisions<Db> {
     }
 
     #[cfg(feature = "salsa_unstable")]
-    pub(crate) fn allocation_size(&self) -> usize {
+    pub(crate) fn allocation_size(&self, reading: crate::reading::Reading<'_>) -> usize {
+        let _ = reading;
+        self.allocation_size_held()
+    }
+
+    #[cfg(feature = "salsa_unstable")]
+    fn allocation_size_held(&self) -> usize {
         let QueryRevisions {
             changed_at: _,
             durability: _,
@@ -1152,7 +1219,16 @@ impl<Db: Database> QueryRevisions<Db> {
 
     /// Returns a reference to the `AccumulatedMap` for this query, or `None` if the map is empty.
     #[cfg(feature = "accumulator")]
-    pub(crate) fn accumulated(&self) -> Option<&AccumulatedMap<Db>> {
+    pub(crate) fn accumulated(
+        &self,
+        reading: crate::reading::Reading<'_>,
+    ) -> Option<&AccumulatedMap<Db>> {
+        let _ = reading;
+        self.accumulated_held()
+    }
+
+    #[cfg(feature = "accumulator")]
+    fn accumulated_held(&self) -> Option<&AccumulatedMap<Db>> {
         self.origin_and_extra
             .extra()
             .map(|extra| -> &AccumulatedMap<Db> { &extra.accumulated })
@@ -1162,8 +1238,17 @@ impl<Db: Database> QueryRevisions<Db> {
     /// Whether this query or any of its inputs has accumulated values.
     #[cfg(feature = "accumulator")]
     #[inline]
-    pub(crate) fn accumulated_including_inputs(&self) -> InputAccumulatedValues {
-        match self.accumulated() {
+    pub(crate) fn accumulated_including_inputs(
+        &self,
+        reading: crate::reading::Reading<'_>,
+    ) -> InputAccumulatedValues {
+        let _ = reading;
+        self.accumulated_including_inputs_held()
+    }
+
+    #[cfg(feature = "accumulator")]
+    fn accumulated_including_inputs_held(&self) -> InputAccumulatedValues {
+        match self.accumulated_held() {
             Some(_) => InputAccumulatedValues::Any,
             None => self.accumulated_inputs.load(),
         }
@@ -1192,14 +1277,24 @@ impl<Db: Database> QueryRevisions<Db> {
         }
     }
 
-    pub(crate) const fn cycle_converged(&self) -> bool {
+    pub(crate) const fn cycle_converged(&self, reading: crate::reading::Reading<'_>) -> bool {
+        let _ = reading;
+        self.cycle_converged_held()
+    }
+
+    const fn cycle_converged_held(&self) -> bool {
         match self.origin_and_extra.extra() {
             Some(extra) => extra.cycle_converged,
             None => false,
         }
     }
 
-    pub(crate) fn iteration(&self) -> IterationStamp {
+    pub(crate) fn iteration(&self, reading: crate::reading::Reading<'_>) -> IterationStamp {
+        let _ = reading;
+        self.iteration_held()
+    }
+
+    fn iteration_held(&self) -> IterationStamp {
         match self.origin_and_extra.extra() {
             Some(extra) => extra.iteration.load(),
             None => IterationStamp::default(),
@@ -1211,7 +1306,12 @@ impl<Db: Database> QueryRevisions<Db> {
     }
 
     /// Returns the ids of the tracked structs created when running this query.
-    pub fn tracked_struct_ids(&self) -> &[(Identity, Id)] {
+    pub fn tracked_struct_ids(&self, reading: crate::reading::Reading<'_>) -> &[(Identity, Id)] {
+        let _ = reading;
+        self.tracked_struct_ids_held()
+    }
+
+    fn tracked_struct_ids_held(&self) -> &[(Identity, Id)] {
         self.extra()
             .map(|extra| &*extra.tracked_struct_ids)
             .unwrap_or_default()
@@ -1243,7 +1343,7 @@ impl<Db: Database> QueryRevisions<Db> {
     #[cfg(not(feature = "persistence"))]
     fn discard_edges_if_never_change(&mut self) {
         if self.durability != Durability::NEVER_CHANGE
-            || !matches!(self.origin(), QueryOriginRef::Derived(_))
+            || !matches!(self.origin_held(), QueryOriginRef::Derived(_))
             || !self.cycle_heads_held().is_empty()
         {
             return;
@@ -1505,6 +1605,40 @@ impl<Db: Database> Building<Db> {
     #[inline(always)]
     pub(crate) fn set_contributors(&mut self, contributors: Option<Arc<[QueryEdge]>>) {
         self.0.set_contributors(contributors);
+    }
+}
+
+/// Reads of revisions that are being made, which hold their own lists: there is nothing to prove.
+impl<Db: Database> Building<Db> {
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    #[inline(always)]
+    pub(crate) fn contributors(&self) -> Option<&[QueryEdge]> {
+        self.0.contributors_held()
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    #[inline(always)]
+    pub(crate) fn contribution_snapshot(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>>
+    {
+        self.0.contribution_snapshot_held()
+    }
+
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    pub(crate) fn ownership(&self) -> Option<&crate::ownership::MemoOwnership> {
+        self.0.ownership_held()
+    }
+
+    #[inline(always)]
+    pub(crate) const fn origin(&self) -> QueryOriginRef<'_> {
+        self.0.origin_held()
+    }
+
+    #[inline(always)]
+    pub(crate) fn tracked_struct_ids(&self) -> &[(Identity, Id)] {
+        self.0.tracked_struct_ids_held()
     }
 }
 
@@ -2619,13 +2753,17 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     }
 
     /// Append the given `outputs` to the query's output list.
-    pub(crate) fn seed_iteration(&self, previous: &QueryRevisions<Db>) {
+    pub(crate) fn seed_iteration(
+        &self,
+        previous: &QueryRevisions<Db>,
+        reading: crate::reading::Reading<'_>,
+    ) {
         let durability = previous.durability;
         let changed_at = previous.changed_at;
-        let edges = previous.origin().edges();
+        let edges = previous.origin(reading).edges();
         let untracked_read = previous.is_derived_untracked();
 
-        let tracked_ids = previous.tracked_struct_ids();
+        let tracked_ids = previous.tracked_struct_ids(reading);
 
         self.with_frame_mut(|frame| {
             frame.seed_iteration(durability, changed_at, edges, untracked_read, tracked_ids);
@@ -3190,6 +3328,7 @@ pub(crate) mod persistence {
             &'a self,
             serialized_origin: PersistentQueryOrigin,
             _errors: Option<&'a crate::save::SaveContext>,
+            reading: crate::reading::Reading<'_>,
         ) -> MappedQueryRevisions<'a, Db> {
             let QueryRevisions {
                 changed_at,
@@ -3207,15 +3346,15 @@ pub(crate) mod persistence {
                 accumulated_inputs: accumulated_inputs.load().is_any(),
                 #[cfg(feature = "accumulator")]
                 contributors: self
-                    .contribution_snapshot()
+                    .contribution_snapshot(reading)
                     .filter(|snapshot| snapshot.is_persistable())
                     .map(|_| {
-                        self.contributors()
+                        self.contributors(reading)
                             .map(std::sync::Arc::from)
                             .unwrap_or_else(|| {
                                 // Preserve the live contributor walk for when
                                 // the historical snapshot no longer matches.
-                                self.accumulator_origin()
+                                self.accumulator_origin(reading)
                                     .inputs()
                                     .map(QueryEdge::input)
                                     .collect()
@@ -3223,7 +3362,7 @@ pub(crate) mod persistence {
                     }),
                 #[cfg(feature = "accumulator")]
                 contribution_snapshot: self
-                    .contribution_snapshot()
+                    .contribution_snapshot(reading)
                     .filter(|snapshot| snapshot.is_persistable())
                     .map(|snapshot| {
                         crate::function::contribution_snapshot::SnapshotForSave::new(
@@ -3495,7 +3634,11 @@ mod tests {
             assert_eq!(restored.changed_at, old.changed_at);
             #[cfg(feature = "accumulator")]
             {
-                assert!(restored.accumulated().is_none());
+                assert!(
+                    restored
+                        .accumulated(crate::reading::Pools::default().reading())
+                        .is_none()
+                );
                 assert!(restored.accumulated_inputs.load().is_empty());
             }
         });

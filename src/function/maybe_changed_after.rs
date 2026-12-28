@@ -67,13 +67,16 @@ impl VerifyResult {
     /// Returns an unchanged result that propagates accumulated values from both
     /// the memo itself and its inputs.
     #[inline]
-    fn unchanged_for_memo<Db: Database>(revisions: &QueryRevisions<Db>) -> Self {
+    fn unchanged_for_memo<Db: Database>(
+        revisions: &QueryRevisions<Db>,
+        reading: crate::reading::Reading<'_>,
+    ) -> Self {
         #[cfg(not(feature = "accumulator"))]
-        let _ = revisions;
+        let _ = (revisions, reading);
 
         Self::unchanged_with_accumulated(
             #[cfg(feature = "accumulator")]
-            revisions.accumulated_including_inputs(),
+            revisions.accumulated_including_inputs(reading),
         )
     }
 
@@ -162,7 +165,7 @@ where
                 return if header.revisions.changed_at > revision {
                     VerifyResult::changed()
                 } else {
-                    VerifyResult::unchanged_for_memo(&header.revisions)
+                    VerifyResult::unchanged_for_memo(&header.revisions, zalsa.reading())
                 };
             }
 
@@ -254,7 +257,7 @@ where
                 return ColdResult::Verified(if old_header.revisions.changed_at > revision {
                     VerifyResult::changed()
                 } else {
-                    VerifyResult::unchanged_for_memo(&old_header.revisions)
+                    VerifyResult::unchanged_for_memo(&old_header.revisions, zalsa.reading())
                 });
             }
 
@@ -322,7 +325,7 @@ where
                     if changed_at > revision || memo.header.may_be_provisional() {
                         VerifyResult::changed()
                     } else {
-                        VerifyResult::unchanged_for_memo(&memo.header.revisions)
+                        VerifyResult::unchanged_for_memo(&memo.header.revisions, zalsa.reading())
                     },
                 )
             }
@@ -506,7 +509,12 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
         // A pending write can cancel a fixpoint iteration without advancing the revision.
         // Provisional results from the abandoned execution must not be reused.
-        if self.revisions.iteration().cancellation_count() != zalsa.runtime().cancellation_count() {
+        if self
+            .revisions
+            .iteration(zalsa.reading())
+            .cancellation_count()
+            != zalsa.runtime().cancellation_count()
+        {
             return false;
         }
 
@@ -568,14 +576,14 @@ impl<Db: crate::Database> MemoHeader<Db> {
         if self.revisions.has_accumulator_state()
             && self
                 .revisions
-                .contribution_snapshot()
+                .contribution_snapshot(zalsa.reading())
                 .is_some_and(|snapshot| !snapshot.matches(db))
         {
             self.revisions
                 .invalidate_contribution_snapshot(zalsa, database_key_index);
         }
 
-        match self.origin() {
+        match self.origin(zalsa.reading()) {
             QueryOriginRef::Derived(edges) => {
                 #[cfg(feature = "detailed-trace")]
                 crate::tracing::debug!(

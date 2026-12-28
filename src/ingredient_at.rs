@@ -1673,10 +1673,12 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn take_memo_outputs(
         &self,
         _guard: &mut crate::table::column::SlotGuardMut<'_>,
+        _reading: crate::reading::Reading<'_>,
     ) -> Option<crate::table::column::StaleOutputs> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _guard: &'o mut crate::table::column::SlotGuardMut<'p0>,
+            _reading: crate::reading::Reading<'o>,
             _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
@@ -1688,7 +1690,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.take_memo_outputs(self._guard)
+                ingredient.take_memo_outputs(self._guard, self._reading)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1703,6 +1705,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     _guard,
+                    _reading,
                     _o: ::std::marker::PhantomData,
                 },
             ),
@@ -1760,10 +1763,12 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn memo_memory_usage(
         &self,
         _guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
+        _reading: crate::reading::Reading<'_>,
     ) -> Option<crate::database::MemoInfo> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _guard: &'o crate::table::column::SlotGuard<'p0, crate::table::column::Erased>,
+            _reading: crate::reading::Reading<'o>,
             _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
@@ -1775,7 +1780,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.memo_memory_usage(self._guard)
+                ingredient.memo_memory_usage(self._guard, self._reading)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1790,6 +1795,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     _guard,
+                    _reading,
                     _o: ::std::marker::PhantomData,
                 },
             ),
@@ -2954,9 +2960,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn drain_kept(&self) {
+    pub(crate) fn drain_kept(&self, _reading: crate::reading::Reading<'_>) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
+            _reading: crate::reading::Reading<'o>,
             _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
@@ -2968,7 +2975,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.drain_kept()
+                ingredient.drain_kept(self._reading)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -2982,6 +2989,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 self.jars,
                 slot,
                 Op {
+                    _reading,
                     _o: ::std::marker::PhantomData,
                 },
             ),

@@ -124,9 +124,17 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
                     .header()
                     .revisions
                     .out_of_date(std::sync::atomic::Ordering::Acquire)
-                || (memo.header().revisions.accumulated().is_none()
+                || (memo
+                    .header()
+                    .revisions
+                    .accumulated(zalsa.reading())
+                    .is_none()
                     && zalsa.cutoff_of(index).is_none()
-                    && memo.header().tracked_output_ids().next().is_none()))
+                    && memo
+                        .header()
+                        .tracked_output_ids(zalsa.reading())
+                        .next()
+                        .is_none()))
         {
             continue;
         }
@@ -136,7 +144,11 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
             let contributors = (!persist
                 || replay.is_some()
                 || (zalsa.has_accumulators()
-                    && memo.header().tracked_output_ids().next().is_some()))
+                    && memo
+                        .header()
+                        .tracked_output_ids(zalsa.reading())
+                        .next()
+                        .is_some()))
             .then(|| {
                 accumulator_graph::AccumulatorGraph::capture_current(database, memo.header(), pass)
             })
@@ -172,14 +184,26 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
         // A creator needs an exact graph and a live output guard; its memo
         // alone cannot restore the fields of the structs it made.
         if (persist && !memo.holds_value() && !memo.holds_bytes())
-            || (memo.header().tracked_output_ids().next().is_some() && !can_keep_outputs)
+            || (memo
+                .header()
+                .tracked_output_ids(zalsa.reading())
+                .next()
+                .is_some()
+                && !can_keep_outputs)
         {
             continue;
         }
-        let crate::zalsa_local::QueryOriginRef::Derived(edges) = memo.header().origin() else {
+        let crate::zalsa_local::QueryOriginRef::Derived(edges) =
+            memo.header().origin(zalsa.reading())
+        else {
             continue;
         };
-        let outputs = if memo.header().tracked_output_ids().next().is_some() {
+        let outputs = if memo
+            .header()
+            .tracked_output_ids(zalsa.reading())
+            .next()
+            .is_some()
+        {
             let Some(outputs) = crate::variants::TrackedOutputs::capture(&capture_claim) else {
                 continue;
             };
@@ -233,6 +257,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
                 DatabaseKeyIndex::new(index, id),
                 memo.header(),
                 pass,
+                zalsa.reading(),
             )
         })
         .flatten();
@@ -420,9 +445,10 @@ pub(super) fn read_of_saved<Db: Database>(
     header: &MemoHeader<Db>,
     said: Vec<(u32, u64, u64)>,
     output_fingerprints: Option<Box<[u64]>>,
+    reading: crate::reading::Reading<'_>,
 ) -> Option<crate::variants::Read<Db>> {
     #[cfg(feature = "accumulator")]
-    if let Some(snapshot) = header.revisions.contribution_snapshot()
+    if let Some(snapshot) = header.revisions.contribution_snapshot(reading)
         && let Err(error) = snapshot.validate_root(key)
     {
         crate::tracing::diag!(WARN, target: "salsa::variants", query = name, %error, "a kept contribution graph has the wrong root");
@@ -445,15 +471,15 @@ pub(super) fn read_of_saved<Db: Database>(
     let mut read: crate::variants::Read<Db> = keys.into_iter().collect();
     #[cfg(feature = "accumulator")]
     {
-        read.contribution_snapshot = header.revisions.contribution_snapshot().cloned();
-        read.contributors = header.revisions.contributors().map(|edges| {
+        read.contribution_snapshot = header.revisions.contribution_snapshot(reading).cloned();
+        read.contributors = header.revisions.contributors(reading).map(|edges| {
             accumulator_graph::ContributorLinks::Persisted(std::sync::Arc::from(edges))
         });
     }
     if let Some(fingerprints) = output_fingerprints {
         let Some(outputs) = crate::variants::TrackedOutputs::from_saved(
             key,
-            header.revisions.tracked_struct_ids(),
+            header.revisions.tracked_struct_ids(reading),
             fingerprints,
         ) else {
             crate::tracing::diag!(WARN, target: "salsa::variants", query = name, "a kept result has an invalid output guard count");

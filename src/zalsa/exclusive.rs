@@ -203,6 +203,14 @@ pub struct IngredientInspection<'db, Db: Database> {
     inspection: MemoInspection<'db, Db>,
 }
 
+impl<'db, Db: Database> IngredientInspection<'db, Db> {
+    /// What lets what the memos it inspects hold in the pools be read: the storage is borrowed, and does not run.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn reading(&self) -> crate::reading::Reading<'db> {
+        self.inspection.zalsa.store.pools.reading()
+    }
+}
+
 impl<'db, Db: Database> Clone for IngredientInspection<'db, Db> {
     #[inline(always)]
     fn clone(&self) -> Self {
@@ -671,6 +679,8 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
 #[doc(hidden)]
 pub struct ExclusiveMemo<'guard, Db: Database> {
     memo: ErasedMemo<'guard, Db>,
+    /// The storage is borrowed for as long as the memo is, and nothing else runs: its pools can be read.
+    reading: crate::reading::Reading<'guard>,
 }
 
 /// A single mutation authorized by a mutable borrow of the exclusive guard.
@@ -685,6 +695,8 @@ pub struct MemoMutation<'guard, Db: Database> {
     owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
     #[cfg(feature = "persistence")]
     key: DatabaseKeyIndex,
+    /// The storage is borrowed exclusively for as long as the mutation is: what its memo holds in the pools can be read.
+    reading: crate::reading::Reading<'guard>,
 }
 
 /// What the ingredient of a [`MemoMutation`] is given to mutate the memo with: the same slot, and no ingredient. The ingredient that
@@ -696,6 +708,15 @@ pub struct OwnMemo<'guard> {
     guard: crate::table::column::SlotGuardMut<'guard>,
     owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
     key: DatabaseKeyIndex,
+    reading: crate::reading::Reading<'guard>,
+}
+
+#[cfg(feature = "persistence")]
+impl<'guard> OwnMemo<'guard> {
+    /// What lets what the memo holds in the pools be read.
+    pub(crate) const fn reading(&self) -> crate::reading::Reading<'guard> {
+        self.reading
+    }
 }
 
 /// Exclusive access to the table of a storage, for the sets of fields that the storage's ingredients made to put back. It is made from the
@@ -735,6 +756,7 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
             Option<&M>,
             &std::sync::Arc<crate::ownership::OwnerIndex>,
             DatabaseKeyIndex,
+            crate::reading::Reading<'_>,
         ),
     ) -> Option<Box<M>> {
         let Self {
@@ -742,19 +764,20 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
             owner_index,
             key,
             ingredient,
-            ..
+            reading,
         } = self;
         ingredient.touch_memos();
         let old = column.replace(&mut guard, memo);
         column.map(&mut guard, |memo| {
-            published(memo, old.as_deref(), owner_index, key);
+            published(memo, old.as_deref(), owner_index, key, reading);
         });
         old
     }
 
     /// Takes the memo of the query of this mutation out of its slot and drops it, and says what it made.
     pub(crate) fn take_outputs(mut self) -> Option<crate::table::column::StaleOutputs> {
-        self.ingredient.take_memo_outputs(&mut self.guard)
+        self.ingredient
+            .take_memo_outputs(&mut self.guard, self.reading)
     }
 
     /// Takes the memo out of the slot of the column, which is of type `M` as the column is.
@@ -806,6 +829,7 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
             ingredient,
             owner_index,
             key,
+            reading,
         } = self;
         (
             ingredient,
@@ -813,6 +837,7 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
                 guard,
                 owner_index,
                 key,
+                reading,
             },
         )
     }
@@ -935,7 +960,7 @@ impl<Db: Database> ExclusiveMemo<'_, Db> {
 
     /// Tracked output identities, retained even when the memo needs replay or has no value in RAM.
     pub fn tracked_output_ids(&self) -> impl Iterator<Item = Id> + '_ {
-        self.memo.header().tracked_output_ids()
+        self.memo.header().tracked_output_ids(self.reading)
     }
 
     #[cfg(feature = "persistence")]
@@ -950,6 +975,12 @@ impl<Db: Database> ExclusiveMemo<'_, Db> {
 }
 
 impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
+    /// What lets what memos hold in the pools be read: the storage is borrowed exclusively, so nothing writes them.
+    #[cfg(feature = "persistence")]
+    pub(crate) const fn reading(&self) -> crate::reading::Reading<'_> {
+        self.zalsa.store.pools.reading()
+    }
+
     #[cfg(feature = "persistence")]
     pub(crate) fn reclamation(&mut self) -> MemoReclamation<'_, Db> {
         MemoReclamation { zalsa: self.zalsa }
@@ -1013,6 +1044,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
                     ingredients_vec,
                     #[cfg(feature = "persistence")]
                     owner_index,
+                    pools,
                     ..
                 },
             ..
@@ -1026,6 +1058,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
             #[cfg(feature = "persistence")]
             owner_index,
             key,
+            reading: pools.reading(),
         })
     }
 
@@ -1084,7 +1117,10 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     pub fn get(&self, key: DatabaseKeyIndex) -> Option<ExclusiveMemo<'_, Db>> {
         let inspection = self.inspection();
         let memo = inspection.get(key)?;
-        Some(ExclusiveMemo { memo })
+        Some(ExclusiveMemo {
+            memo,
+            reading: self.reading(),
+        })
     }
 
     #[cfg(feature = "persistence")]
@@ -1180,11 +1216,13 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         let inspection = self.inspection();
         self.get(DatabaseKeyIndex::new(index, id))
             .is_some_and(|memo| {
-                memo.header().tracked_outputs().any(|(index, id)| {
-                    inspection
-                        .ingredient(index)
-                        .struct_fields_changed_after(id, revision)
-                })
+                memo.header()
+                    .tracked_outputs(self.reading())
+                    .any(|(index, id)| {
+                        inspection
+                            .ingredient(index)
+                            .struct_fields_changed_after(id, revision)
+                    })
             })
     }
 
@@ -1249,10 +1287,10 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
             let Some(memo) = self.get(key) else {
                 return Look::Answer(true);
             };
-            if memo.header().closure().changed <= revision {
+            if memo.header().closure(self.reading()).changed <= revision {
                 return Look::Answer(false);
             }
-            match memo.header().origin() {
+            match memo.header().origin(self.reading()) {
                 QueryOriginRef::Derived(edges) => {
                     let mut reads = Vec::new();
                     for edge in edges.iter() {
