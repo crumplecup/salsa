@@ -519,7 +519,7 @@ pub mod plumbing {
     pub use crate::interned::{HashEqLike, Lookup};
     pub use crate::key::DatabaseKeyIndex;
     pub use crate::memo_ingredient_indices::IngredientIndices;
-    pub use crate::pinned::ReleaseIn;
+    pub use crate::pinned::{ReleaseIn, Unpinned};
     pub use crate::revision::{AtomicRevision, Revision};
     pub use crate::runtime::{Runtime, Stamp, stamp};
     pub use crate::salsa_struct::{

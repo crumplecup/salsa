@@ -70,6 +70,15 @@ fn churn<'db, 'b>(
     value
 }
 
+/// A `Pinned` is the id and nothing more: what makes it `!Unpin` (so that a `Pinned` held any way but as a whole field is refused) has no size.
+#[test]
+fn a_pinned_is_the_size_of_its_id() {
+    assert_eq!(
+        std::mem::size_of::<salsa::Pinned<Child<'static>, TestDb>>(),
+        std::mem::size_of::<salsa::Id>()
+    );
+}
+
 #[test]
 fn a_link_in_a_field_names_a_slot_that_is_not_reused() {
     let mut db = TestDb::default();

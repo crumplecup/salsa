@@ -154,6 +154,9 @@ impl Macro {
             .map(|(ty, index)| quote!(#ty => #index))
             .collect();
 
+        // Every other field must hold none: a `Pinned` held any other way is refused (`Unpinned`).
+        let unpinned: Vec<_> = field_tys.iter().filter(|ty| !is_pinned(ty)).collect();
+
         let (db_lt_arg, cfg, interior_lt) = if has_lifetime {
             (
                 Some(db_lt.clone()),
@@ -208,6 +211,7 @@ impl Macro {
                     field_tys: [#(#field_tys),*],
                     field_indices: [#(#field_indices),*],
                     pinned: [#(#pinned),*],
+                    unpinned: [#(#unpinned),*],
                     field_indexed_tys: [#(#field_indexed_tys),*],
                     field_attrs: [#([#(#field_unused_attrs),*]),*],
                     num_fields: #num_fields,

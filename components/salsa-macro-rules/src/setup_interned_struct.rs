@@ -65,6 +65,9 @@ macro_rules! setup_interned_struct {
         // The fields that are a `Pinned`, which give their pin back where the value is dropped from a slot that is reused.
         pinned: [$($pinned_ty:ty => $pinned_index:tt),*],
 
+        // The other fields, which hold no `Pinned`: a `Pinned` held through them would never give its pin back.
+        unpinned: [$($unpinned_ty:ty),*],
+
         // Indexed types for each field (T0, T1, ...)
         field_indexed_tys: [$($indexed_ty:ident),*],
 
@@ -326,6 +329,17 @@ macro_rules! setup_interned_struct {
                     }
                 }
             }
+
+            // The check that no other field holds a `Pinned`: each is asked at the span of its own type. A type parameter is taken to hold none.
+            const _: () = {
+                fn __a_pinned_is_a_field_written_exactly_pinned<T: $zalsa::Unpinned + ?Sized>() {}
+                fn __check<$($param: $($bounds)*),*>()
+                where
+                    $($param: ::core::marker::Unpin,)*
+                {
+                    $( let _ = __a_pinned_is_a_field_written_exactly_pinned::<$unpinned_ty>; )*
+                }
+            };
 
             impl<$($param: $($bounds)*,)* $Db> $zalsa_struct::ReleasesPins<$Db, $StructWithStatic> for $StructWithStatic
             where

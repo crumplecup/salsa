@@ -1,0 +1,24 @@
+error[E0277]: `PhantomPinned` cannot be unpinned
+  --> tests/compile-fail/pinned_through_an_alias.rs:13:11
+   |
+13 |     name: Kept<Is>,
+   |           ^^^^^^^^ within `Pinned<Name<'static>, Is>`, the trait `Unpin` is not implemented for `PhantomPinned`
+   |
+   = note: consider using the `pin!` macro
+           consider using `Box::pin` if you need to access the pinned value outside of the current scope
+note: required because it appears within the type `Pinned<Name<'static>, Is>`
+  --> src/pinned.rs
+   |
+   | pub struct Pinned<D: SalsaStructInDb, Db> {
+   |            ^^^^^^
+   = note: required for `Pinned<Name<'static>, Is>` to implement `salsa::plumbing::Unpinned`
+note: required by a bound in `_::_::__a_pinned_is_a_field_written_exactly_pinned`
+  --> tests/compile-fail/pinned_through_an_alias.rs:11:1
+   |
+11 | #[salsa::interned]
+   | ^^^^^^^^^^^^^^^^^^ required by this bound in `__a_pinned_is_a_field_written_exactly_pinned`
+   |
+  ::: components/salsa-macro-rules/src/setup_interned_struct.rs
+   |
+   |                 fn __a_pinned_is_a_field_written_exactly_pinned<T: $zalsa::Unpinned + ?Sized>() {}
+   = note: this error originates in the macro `salsa::plumbing::setup_interned_struct` which comes from the expansion of the attribute macro `salsa::interned` (in Nightly builds, run with -Z macro-backtrace for more info)

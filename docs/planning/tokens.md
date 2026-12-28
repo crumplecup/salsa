@@ -230,7 +230,7 @@ field type. Where it is:
   is there. The count is exact, the format does not change, and a state with no `Pinned` pays 85 instructions in all (a flag is checked).
   Saving the count with each slot was tried first and cost +6 per slot to save and +15 to restore, which is why it is not that.
 - **Not done.** Only interned children are `PINNABLE` (`const` assert in `Pinning::new`); a tracked child's liveness is its
-  creator query's. A `Pinned` that is a field of a type the macro does not see through (`Option<Pinned>`, an alias) keeps its pin.
+  creator query's. A `Pinned` that is a field of a type the macro does not see through (`Option<Pinned>`, an alias) would keep its pin, so it is refused: `Pinned` is `!Unpin` (a `PhantomPinned`, no size), which every type that holds one is too, and the macro asks of every field not written `Pinned<..>` that it is `Unpinned` (`Unpin`), at the span of its type. Not caught: a `Pinned` behind a pointer (`Box`, `Arc`), which is `Unpin` whatever it points to.
 - **Cost.** `struct_path` per op against `260bb7e9`: `intern_hit` 220.2 against 224.2, `lru_bump` 305.2 against 309.2, fetch, field,
   held and attached unchanged or lower; `creation` timed `intern_distinct_many` 253,572 against 255,616 and `intern_same_many` 71,737
   against 73,016. Getting there took three findings worth keeping: (1) the check for a pinned slot in the reuse scan cost +1 on the hit

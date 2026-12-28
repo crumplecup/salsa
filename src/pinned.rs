@@ -9,12 +9,12 @@
 //! It is made by one thing: [`Lookup::into_owned`] of a [`Pinning`], which is made from a [`Slotted`] (the proof that the slot is retained
 //! now) and takes the pin as the slot is given to the value, which happens once, when the value is made and not when it is found again.
 //! It is neither `Clone` nor `Copy`, so it is read by reference out of the value that holds it, and whoever has the reference has the
-//! value, which is retained as long. A pin that is not given back (a `Pinned` that is a field of a type the macro does not look into)
-//! leaves the slot unreused for good, which wastes it and cannot reuse it.
+//! value, which is retained as long. A pin that is not given back would leave the slot unreused for good, so a `Pinned` is only a field
+//! written exactly `Pinned<..>` (any other way is refused: see [`Unpinned`]).
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::marker::PhantomData;
+use std::marker::{PhantomData, PhantomPinned};
 
 use crate::Database;
 use crate::id::Id;
@@ -28,6 +28,8 @@ use crate::zalsa::Zalsa;
 pub struct Pinned<D: SalsaStructInDb, Db> {
     id: Id<D::Shape>,
     _of: PhantomData<fn() -> (D, Db)>,
+    /// Makes the type `!Unpin`, which every type that holds one is too: see [`Unpinned`].
+    _held: PhantomPinned,
 }
 
 impl<D: SalsaStructInDb, Db> Pinned<D, Db> {
@@ -74,6 +76,7 @@ impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db> serde::Deserialize<'
         Ok(Self {
             id: Id::of_restored(id, evidence),
             _of: PhantomData,
+            _held: PhantomPinned,
         })
     }
 }
@@ -137,6 +140,7 @@ impl<'s, S: SlotStruct + Detachable, Db> Lookup<Pinned<S::Static, Db>> for Pinni
         Pinned {
             id: self.id,
             _of: PhantomData,
+            _held: PhantomPinned,
         }
     }
 }
@@ -146,6 +150,15 @@ impl<S: SlotStruct + Detachable, Db> HashEqLike<Pinning<'_, S, Db>> for Pinned<S
         self.id == data.id
     }
 }
+
+/// A type that holds no [`Pinned`]. The macro of an interned struct finds the fields to give a pin back from by their spelling (a field
+/// written exactly `Pinned<..>`), so a `Pinned` held any other way (through an alias, inside an `Option`, a tuple, a `Vec` or a struct) would
+/// keep its pin for good. A `Pinned` is `!Unpin`, and so is every type that holds one but a pointer to it (`Box`, `Arc`: those are `Unpin`
+/// whatever they point to, so a `Pinned` behind one is not caught), and the macro asks that every other field is `Unpinned`, at the span of that field's type.
+#[doc(hidden)]
+pub trait Unpinned {}
+
+impl<T: Unpin + ?Sized> Unpinned for T {}
 
 /// Gives back the pin that a field holds, where the value that holds it is dropped from a slot that is reused: for a database of the
 /// identity the `Pinned` names, which has the struct it names.
