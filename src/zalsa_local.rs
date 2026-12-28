@@ -616,7 +616,7 @@ impl<Db: Database> DbLocal<Db> {
 
 /// Summarizes "all the inputs that a query used" and "all the outputs it has written to".
 // #[derive(Clone)] cloning this is expensive, so we don't derive
-pub struct QueryRevisions<Db: Database, P: Phase = Published> {
+pub struct QueryRevisions<Db: Database> {
     /// The most revision in which some input changed.
     pub(crate) changed_at: Revision,
 
@@ -641,12 +641,9 @@ pub struct QueryRevisions<Db: Database, P: Phase = Published> {
     /// `has_accumulator_state`). Sharing one byte preserves
     /// the compact layout of every memo's revisions.
     pub(super) flags: crate::sync::atomic::AtomicU8,
-
-    /// Whether these revisions are still being made (and may be changed) or have been published (and are only read).
-    pub(crate) _phase: PhantomData<fn() -> P>,
 }
 
-impl<Db: Database, P: Phase> QueryRevisions<Db, P> {
+impl<Db: Database> QueryRevisions<Db> {
     pub(crate) fn set_iteration_count(
         &self,
         database_key_index: crate::cycle::FunctionKey,
@@ -842,7 +839,6 @@ impl<Db: Database, P: Phase> QueryRevisions<Db, P> {
             changed_at: _,
             durability: _,
             flags: _,
-            _phase: _,
             origin_and_extra,
             #[cfg(feature = "accumulator")]
                 accumulated_inputs: _,
@@ -1133,7 +1129,7 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
     };
 }
 
-impl<Db: Database, P: Phase> fmt::Debug for QueryRevisions<Db, P> {
+impl<Db: Database> fmt::Debug for QueryRevisions<Db> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let mut f = f.debug_struct("QueryRevisions");
         f.field("changed_at", &self.changed_at)
@@ -1145,7 +1141,7 @@ impl<Db: Database, P: Phase> fmt::Debug for QueryRevisions<Db, P> {
     }
 }
 
-impl<Db: Database, P: Phase> QueryRevisions<Db, P> {
+impl<Db: Database> QueryRevisions<Db> {
     /// A memo's revisions are three words, whatever the database.
     #[cfg(all(not(shuttle), target_pointer_width = "64"))]
     const SIZE_IS_FIXED: () = assert!(
@@ -1216,8 +1212,9 @@ impl<Db: Database, P: Phase> QueryRevisions<Db, P> {
     }
 }
 
-/// Revisions that are being made: the query that made them is still building them, so they can be changed.
-impl<Db: Database> QueryRevisions<Db, Building> {
+/// What changes revisions. These are private to this module: from outside it they are changed through [`Building`], which a memo's
+/// revisions are not.
+impl<Db: Database> QueryRevisions<Db> {
     /// Say whether the memo has contributors or a snapshot: after either is set.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     fn note_accumulator_state(&mut self) {
@@ -1238,7 +1235,7 @@ impl<Db: Database> QueryRevisions<Db, Building> {
     /// never-changing during re-execution can still preserve outputs recreated
     /// by that execution.
     #[cfg(not(feature = "persistence"))]
-    pub(crate) fn discard_edges_if_never_change(&mut self) {
+    fn discard_edges_if_never_change(&mut self) {
         if self.durability != Durability::NEVER_CHANGE
             || !matches!(self.origin(), QueryOriginRef::Derived(_))
             || !self.cycle_heads().is_empty()
@@ -1255,10 +1252,7 @@ impl<Db: Database> QueryRevisions<Db, Building> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn set_ownership(
-        &mut self,
-        ownership: Option<Box<crate::ownership::MemoOwnership>>,
-    ) {
+    fn set_ownership(&mut self, ownership: Option<Box<crate::ownership::MemoOwnership>>) {
         if ownership.is_some() {
             self.origin_and_extra
                 .with_extra(|extra| extra.ownership = ownership);
@@ -1268,7 +1262,7 @@ impl<Db: Database> QueryRevisions<Db, Building> {
     /// Replace a kept variant's read graph without losing its own accumulated
     /// values or the ownership declaration refreshed by its publication.
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    pub(crate) fn set_reads_preserving_extra(
+    fn set_reads_preserving_extra(
         &mut self,
         keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
     ) {
@@ -1282,13 +1276,13 @@ impl<Db: Database> QueryRevisions<Db, Building> {
 
     /// Say the memo read `keys` and nothing else: what a kept result is installed reading (see `crate::variants`).
     #[cfg(feature = "persistence")]
-    pub(crate) fn set_reads(&mut self, keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>) {
+    fn set_reads(&mut self, keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>) {
         self.origin_and_extra =
             OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(None));
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    pub(crate) fn set_contribution_snapshot(
+    fn set_contribution_snapshot(
         &mut self,
         snapshot: Option<
             std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>,
@@ -1303,7 +1297,7 @@ impl<Db: Database> QueryRevisions<Db, Building> {
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    pub(crate) fn set_contributors(&mut self, contributors: Option<Arc<[QueryEdge]>>) {
+    fn set_contributors(&mut self, contributors: Option<Arc<[QueryEdge]>>) {
         if contributors.is_some() || self.extra().is_some() {
             self.origin_and_extra
                 .with_extra(|extra| extra.contributors = contributors);
@@ -1312,7 +1306,7 @@ impl<Db: Database> QueryRevisions<Db, Building> {
     }
 
     /// Returns a mutable reference to the `IdentityMap` for this query, or `None` if the map is empty.
-    pub fn tracked_struct_ids_mut(&mut self) -> Option<&mut ThinVec<(Identity, Id)>> {
+    fn tracked_struct_ids_mut(&mut self) -> Option<&mut ThinVec<(Identity, Id)>> {
         self.origin_and_extra
             .extra_mut()
             .map(|extra| &mut extra.tracked_struct_ids)
@@ -1322,20 +1316,20 @@ impl<Db: Database> QueryRevisions<Db, Building> {
     /// Gives back what the tracked struct ids hold unused, once the query is done: out of line, for every query.
     #[cfg(feature = "persistence")]
     #[inline(never)]
-    pub(crate) fn shrink_tracked_struct_ids(&mut self) {
+    fn shrink_tracked_struct_ids(&mut self) {
         if let Some(tracked_struct_ids) = self.tracked_struct_ids_mut() {
             tracked_struct_ids.shrink_to_fit();
         }
     }
 
-    pub(crate) const fn set_cycle_converged(&mut self, cycle_converged: bool) {
+    const fn set_cycle_converged(&mut self, cycle_converged: bool) {
         if let Some(extra) = self.origin_and_extra.extra_mut() {
             extra.cycle_converged = cycle_converged
         }
     }
 
     /// Sets the `CycleHeads` for this query.
-    pub(crate) fn set_cycle_heads(&mut self, cycle_heads: CycleHeads, iteration: IterationStamp) {
+    fn set_cycle_heads(&mut self, cycle_heads: CycleHeads, iteration: IterationStamp) {
         self.origin_and_extra.with_extra(|extra| {
             extra.cycle_heads = cycle_heads;
             extra.iteration = iteration.into();
@@ -1343,7 +1337,7 @@ impl<Db: Database> QueryRevisions<Db, Building> {
     }
 
     /// Make these revisions provisional while preserving the initializer's dependencies.
-    pub(crate) fn into_fixpoint_initial(
+    fn into_fixpoint_initial(
         mut self,
         query: crate::cycle::FunctionKey,
         iteration: IterationStamp,
@@ -1371,62 +1365,145 @@ impl<Db: Database> QueryRevisions<Db, Building> {
             #[cfg(feature = "accumulator")]
             accumulated_inputs: Default::default(),
             flags: crate::sync::atomic::AtomicU8::new(u8::from(true)),
-            _phase: PhantomData,
         }
     }
 }
 
-impl<Db: Database> QueryRevisions<Db, Building> {
+/// Revisions that are being made: the query that made them is still building them, so they can be changed, through this and nothing
+/// else. What is read is read through the revisions it holds (it is a [`Deref`](std::ops::Deref) to them, and not a `DerefMut`).
+///
+/// A memo holds the [`QueryRevisions`] that [`publish`](Self::publish) gives, and the only way back is [`reopen`](Self::reopen),
+/// which takes them by value: nobody that reads them through a reference can exist while it does. It is the same words in memory, so
+/// this costs nothing.
+pub struct Building<Db: Database>(QueryRevisions<Db>);
+
+impl<Db: Database> fmt::Debug for Building<Db> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<Db: Database> std::ops::Deref for Building<Db> {
+    type Target = QueryRevisions<Db>;
+
+    #[inline(always)]
+    fn deref(&self) -> &QueryRevisions<Db> {
+        &self.0
+    }
+}
+
+impl<Db: Database> Building<Db> {
+    /// Revisions that are to be made. Making them is the only thing that is done to revisions that nothing reads.
+    #[inline(always)]
+    pub(crate) const fn begin(revisions: QueryRevisions<Db>) -> Self {
+        Self(revisions)
+    }
+
+    /// Revisions for a computation that has read no inputs or created any outputs.
+    #[inline(always)]
+    pub(crate) fn empty() -> Self {
+        Self(QueryRevisions::empty())
+    }
+
     /// Done being made: from now on they are read, and what is read through a shared reference does not change but by its atomics.
     #[inline(always)]
-    pub(crate) fn publish(self) -> QueryRevisions<Db, Published> {
-        QueryRevisions {
-            changed_at: self.changed_at,
-            durability: self.durability,
-            origin_and_extra: self.origin_and_extra,
-            #[cfg(feature = "accumulator")]
-            accumulated_inputs: self.accumulated_inputs,
-            flags: self.flags,
-            _phase: PhantomData,
-        }
+    pub(crate) fn publish(self) -> QueryRevisions<Db> {
+        self.0
     }
-}
 
-impl<Db: Database> QueryRevisions<Db, Published> {
-    /// Takes revisions that were published back to be changed. It is given the revisions themselves, by value: nobody that reads them
-    /// through a reference can exist while it is, which is the whole of the proof.
+    /// The revision in which an input last changed, as it is to be recorded (as a backdated result's is).
+    #[inline(always)]
+    pub(crate) const fn set_changed_at(&mut self, changed_at: Revision) {
+        self.0.changed_at = changed_at;
+    }
+
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    pub(crate) fn tracked_struct_ids_mut(&mut self) -> Option<&mut ThinVec<(Identity, Id)>> {
+        self.0.tracked_struct_ids_mut()
+    }
+
     #[cfg(feature = "persistence")]
     #[inline(always)]
-    pub(crate) fn reopen(self) -> QueryRevisions<Db, Building> {
-        QueryRevisions {
-            changed_at: self.changed_at,
-            durability: self.durability,
-            origin_and_extra: self.origin_and_extra,
-            #[cfg(feature = "accumulator")]
-            accumulated_inputs: self.accumulated_inputs,
-            flags: self.flags,
-            _phase: PhantomData,
-        }
+    pub(crate) fn shrink_tracked_struct_ids(&mut self) {
+        self.0.shrink_tracked_struct_ids();
+    }
+
+    #[inline(always)]
+    pub(crate) const fn set_cycle_converged(&mut self, cycle_converged: bool) {
+        self.0.set_cycle_converged(cycle_converged);
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_cycle_heads(&mut self, cycle_heads: CycleHeads, iteration: IterationStamp) {
+        self.0.set_cycle_heads(cycle_heads, iteration);
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_fixpoint_initial(
+        self,
+        query: crate::cycle::FunctionKey,
+        iteration: IterationStamp,
+    ) -> Self {
+        Self(self.0.into_fixpoint_initial(query, iteration))
+    }
+
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    pub(crate) fn discard_edges_if_never_change(&mut self) {
+        self.0.discard_edges_if_never_change();
+    }
+
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    pub(crate) fn set_ownership(
+        &mut self,
+        ownership: Option<Box<crate::ownership::MemoOwnership>>,
+    ) {
+        self.0.set_ownership(ownership);
+    }
+
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    pub(crate) fn set_reads(&mut self, keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>) {
+        self.0.set_reads(keys);
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    #[inline(always)]
+    pub(crate) fn set_reads_preserving_extra(
+        &mut self,
+        keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
+    ) {
+        self.0.set_reads_preserving_extra(keys);
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    #[inline(always)]
+    pub(crate) fn set_contribution_snapshot(
+        &mut self,
+        snapshot: Option<
+            std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot<Db>>,
+        >,
+    ) {
+        self.0.set_contribution_snapshot(snapshot);
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    #[inline(always)]
+    pub(crate) fn set_contributors(&mut self, contributors: Option<Arc<[QueryEdge]>>) {
+        self.0.set_contributors(contributors);
     }
 }
 
-/// How far along revisions are: [`Building`] or [`Published`].
-pub trait Phase: sealed::Phase {}
-
-mod sealed {
-    pub trait Phase {}
+impl<Db: Database> QueryRevisions<Db> {
+    /// Takes revisions that were published back to be changed. It is given the revisions themselves, by value (see [`Building`]).
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    pub(crate) const fn reopen(self) -> Building<Db> {
+        Building(self)
+    }
 }
-
-/// The revisions of a query that is still running, or of a memo that was taken out to be made again: they may be changed.
-pub struct Building;
-
-/// The revisions of a memo that is in its table: they are read by any thread and are not changed but by their atomics.
-pub struct Published;
-
-impl sealed::Phase for Building {}
-impl sealed::Phase for Published {}
-impl Phase for Building {}
-impl Phase for Published {}
 
 /// Tracks the way that a memoized value for a query was created.
 ///
@@ -3106,7 +3183,6 @@ pub(crate) mod persistence {
                 changed_at,
                 durability,
                 flags: _,
-                _phase: _,
                 #[cfg(feature = "accumulator")]
                 ref accumulated_inputs,
                 ref origin_and_extra,
@@ -3182,7 +3258,7 @@ pub(crate) mod persistence {
         >,
     }
 
-    impl<'de, Db: Database> serde::Deserialize<'de> for QueryRevisions<Db, super::Building> {
+    impl<'de, Db: Database> serde::Deserialize<'de> for super::Building<Db> {
         fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
         where
             D: serde::Deserializer<'de>,
@@ -3240,7 +3316,7 @@ pub(crate) mod persistence {
             };
             #[cfg(not(feature = "accumulator"))]
             let accumulator_state_flag = 0;
-            Ok(QueryRevisions {
+            Ok(super::Building::begin(QueryRevisions {
                 changed_at: revisions.changed_at,
                 durability: revisions.durability,
                 origin_and_extra: OriginAndExtra::new(revisions.origin, revisions.extra)
@@ -3257,8 +3333,7 @@ pub(crate) mod persistence {
                     u8::from(revisions.verified_final.load(Ordering::Relaxed))
                         | accumulator_state_flag,
                 ),
-                _phase: std::marker::PhantomData,
-            })
+            }))
         }
     }
 
@@ -3403,8 +3478,7 @@ mod tests {
                 extra: (None, vec![], super::empty_cycle_heads()),
             };
             let bytes = rmp_serde::to_vec(&old).unwrap();
-            let restored: super::QueryRevisions<TestDb, super::Building> =
-                rmp_serde::from_slice(&bytes).unwrap();
+            let restored: super::Building<TestDb> = rmp_serde::from_slice(&bytes).unwrap();
             assert!(restored.is_derived_untracked());
             assert_eq!(restored.changed_at, old.changed_at);
             #[cfg(feature = "accumulator")]
@@ -3421,7 +3495,7 @@ mod tests {
     fn layer_invalidation_preserves_cycle_finality_and_vice_versa() {
         use std::sync::atomic::Ordering::Relaxed;
 
-        let revisions = super::QueryRevisions::<TestDb, super::Building>::empty();
+        let revisions = super::QueryRevisions::<TestDb>::empty();
         assert!(revisions.verified_final(Relaxed));
         assert!(!revisions.out_of_date(Relaxed));
         revisions.set_out_of_date(true, Relaxed);

@@ -31,8 +31,11 @@ fn adopt_read<Db: Database>(
     saved: &mut Option<std::sync::Arc<[u8]>>,
 ) {
     // The memo was taken out of its kept entry by value, so nothing reads its revisions: they are made again, and published after.
-    let mut revisions =
-        std::mem::replace(&mut header.revisions, QueryRevisions::empty().publish()).reopen();
+    let mut revisions = std::mem::replace(
+        &mut header.revisions,
+        crate::zalsa_local::Building::empty().publish(),
+    )
+    .reopen();
     adopt_read_into(&mut revisions, read, zalsa, searched, saved);
     header.revisions = revisions.publish();
 }
@@ -41,7 +44,7 @@ fn adopt_read<Db: Database>(
 #[cold]
 #[inline(never)]
 fn adopt_read_into<Db: Database>(
-    revisions: &mut QueryRevisions<Db, crate::zalsa_local::Building>,
+    revisions: &mut crate::zalsa_local::Building<Db>,
     read: &crate::variants::Read<Db>,
     zalsa: &Zalsa<Db>,
     searched: Searched<Db>,
@@ -1442,7 +1445,7 @@ impl<C: super::Inputs> Drop for PoisonProvisionalIfPanicking<'_, C> {
                 thread = ?thread::current().name(),
                 "a query is unwound by a panic or a cancellation, and its memo is poisoned for the revision"
             );
-            let revisions = QueryRevisions::empty().into_fixpoint_initial(
+            let revisions = crate::zalsa_local::Building::empty().into_fixpoint_initial(
                 self.ingredient.function_key(self.id),
                 IterationStamp::initial(self.ingredient.zalsa().runtime().cancellation_count()),
             );

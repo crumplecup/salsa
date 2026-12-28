@@ -17,7 +17,7 @@ where
         zalsa: &crate::zalsa::Zalsa<C::DbView>,
         old_memo: &Memo<C>,
         index: DatabaseKeyIndex,
-        revisions: &mut QueryRevisions<C::DbView, crate::zalsa_local::Building>,
+        revisions: &mut crate::zalsa_local::Building<C::DbView>,
         value: &C::Output,
     ) {
         // Said as an event, so that whatever re-ran and was not found to be what it was is told by reading: a value the
@@ -47,10 +47,7 @@ where
 }
 
 impl<Db: crate::Database> MemoHeader<Db> {
-    fn can_backdate<P: crate::zalsa_local::Phase>(
-        &self,
-        revisions: &QueryRevisions<Db, P>,
-    ) -> bool {
+    fn can_backdate(&self, revisions: &QueryRevisions<Db>) -> bool {
         // We've seen issues where queries weren't re-validated when backdating provisional values
         // in ty. This is more of a bandaid because we're close to a release and don't have the time to prove
         // right now whether backdating could be made safe for queries participating in queries.
@@ -69,7 +66,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         &self,
         zalsa: &crate::zalsa::Zalsa<Db>,
         index: DatabaseKeyIndex,
-        revisions: &mut QueryRevisions<Db, crate::zalsa_local::Building>,
+        revisions: &mut crate::zalsa_local::Building<Db>,
     ) {
         crate::tracing::debug!(
             "{index:?} value is equal, back-dating to {:?}",
@@ -85,7 +82,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
             );
         }
 
-        revisions.changed_at = self.revisions.changed_at;
+        revisions.set_changed_at(self.revisions.changed_at);
     }
 }
 

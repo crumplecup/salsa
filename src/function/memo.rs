@@ -597,7 +597,7 @@ impl<C: Configuration> Memo<C> {
     pub(super) fn new(
         value: Option<C::Output>,
         revision_now: Revision,
-        mut revisions: QueryRevisions<C::DbView, crate::zalsa_local::Building>,
+        mut revisions: crate::zalsa_local::Building<C::DbView>,
     ) -> Self {
         // The ids of the structs this query made are as many as they are, from here on.
         #[cfg(feature = "persistence")]
@@ -982,7 +982,6 @@ pub(crate) mod persistence {
     use crate::function::Configuration;
     use crate::function::memo::{Memo, MemoHeader};
     use crate::revision::Revision;
-    use crate::zalsa_local::QueryRevisions;
     use crate::zalsa_local::persistence::{MappedQueryRevisions, PersistentQueryOrigin};
 
     use serde::Deserialize;
@@ -1295,7 +1294,7 @@ pub(crate) mod persistence {
             pub struct DeserializeMemo<Db: Database> {
                 value: EncodedValue,
                 verified_at: usize,
-                revisions: QueryRevisions<Db, crate::zalsa_local::Building>,
+                revisions: crate::zalsa_local::Building<Db>,
             }
 
             /// The value as the bytes it was saved as.
@@ -1421,7 +1420,7 @@ mod publication_tests {
         let memo = Box::new(Memo::new(
             Some("replacement".to_owned()),
             zalsa.current_revision(),
-            QueryRevisions::empty(),
+            crate::zalsa_local::Building::empty(),
         ));
         let slot = TypedSlot::of_live(ingredient, crate::id::Tagged::tag(key));
         let (replacement, retired) =
@@ -1436,7 +1435,7 @@ mod publication_tests {
         let memo = Box::new(Memo::new(
             Some("latest".to_owned()),
             zalsa.current_revision(),
-            QueryRevisions::empty(),
+            crate::zalsa_local::Building::empty(),
         ));
         let (latest, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot);
         drop(retired);
@@ -1566,11 +1565,7 @@ mod validity_tests {
         let revision = Revision::start().next();
         let header = MemoHeader::new(
             revision,
-            QueryRevisions::<
-                crate::DatabaseImpl<crate::storage_layout::Empty>,
-                crate::zalsa_local::Building,
-            >::empty()
-            .publish(),
+            QueryRevisions::<crate::DatabaseImpl<crate::storage_layout::Empty>>::empty(),
         );
         assert!(header.is_verified_at(revision));
         header.invalidate();

@@ -141,15 +141,14 @@ where
 
         let is_provisional = !cycle_heads.is_empty();
         let mut completed_query = CompletedQuery {
-            revisions: QueryRevisions {
+            revisions: crate::zalsa_local::Building::begin(QueryRevisions {
                 changed_at: current_deps.changed_at,
                 durability: current_deps.durability,
                 origin_and_extra: OriginAndExtra::assigned(active_query_key),
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: Default::default(),
                 flags: crate::sync::atomic::AtomicU8::new(u8::from(!is_provisional)),
-                _phase: std::marker::PhantomData,
-            },
+            }),
             stale_tracked_structs: Vec::new(),
         };
         #[cfg(feature = "persistence")]

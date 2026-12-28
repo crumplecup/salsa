@@ -589,15 +589,14 @@ impl<Db: Database> QueryCompletion<Db> {
             OriginAndExtra::derived(edges, self.extra)
         };
         CompletedQuery {
-            revisions: QueryRevisions {
+            revisions: crate::zalsa_local::Building::begin(QueryRevisions {
                 changed_at: self.changed_at,
                 durability: self.durability,
                 origin_and_extra,
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: self.accumulated_inputs,
                 flags: crate::sync::atomic::AtomicU8::new(u8::from(self.verified_final)),
-                _phase: std::marker::PhantomData,
-            },
+            }),
             stale_tracked_structs: self.stale_tracked_structs,
         }
     }
@@ -627,7 +626,7 @@ fn clear_input_outputs(edges: &mut FxIndexSet<QueryEdge>) {
 /// The state of a completed query.
 pub struct CompletedQuery<Db: crate::Database> {
     /// Inputs and outputs accumulated during query execution.
-    pub(crate) revisions: QueryRevisions<Db, crate::zalsa_local::Building>,
+    pub(crate) revisions: crate::zalsa_local::Building<Db>,
 
     /// The keys of any tracked structs that were created in a previous execution of the
     /// query but not the current one, and should be marked as stale.

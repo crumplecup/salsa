@@ -1,0 +1,13 @@
+label	case	instructions (whole process)
+slice_with_header HEAD d760e7d6	verify_edges 1	1183471
+slice_with_header HEAD d760e7d6	verify_edges 5	1826707
+slice_with_header HEAD d760e7d6	wide_queries executed 8	3656742
+slice_with_header HEAD d760e7d6	wide_queries nested 8	3193917
+phase param (QueryRevisions<Db,P>)	verify_edges 1	1186095
+phase param (QueryRevisions<Db,P>)	verify_edges 5	1829331
+phase param (QueryRevisions<Db,P>)	wide_queries executed 8	3665958
+phase param (QueryRevisions<Db,P>)	wide_queries nested 8	3200161
+Building wrapper	verify_edges 1	1184356
+Building wrapper	verify_edges 5	1827592
+Building wrapper	wide_queries executed 8	3658866
+Building wrapper	wide_queries nested 8	3195771
