@@ -48,7 +48,7 @@ impl ExtraFieldDatabase {
 fn dep_a_db<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query))
 }
 
@@ -56,7 +56,7 @@ fn dep_a_db<'db, 'b>(
 fn dep_b_db<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query))
 }
 
@@ -65,7 +65,7 @@ fn db_field_branch_query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     a: salsa::Branded<'db, 'b, MyInput>,
     b: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(if query.db().extra() == 0 {
         *dep_a_db::in_query(query, a)?
     } else {

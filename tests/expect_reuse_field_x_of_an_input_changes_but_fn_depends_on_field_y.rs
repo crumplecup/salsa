@@ -33,7 +33,7 @@ struct MyInput {
 fn result_depends_on_x<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query
         .db()
         .push_log(format!("result_depends_on_x({:?})", input.id()));
@@ -44,7 +44,7 @@ fn result_depends_on_x<'db, 'b>(
 fn result_depends_on_y<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query
         .db()
         .push_log(format!("result_depends_on_y({:?})", input.id()));

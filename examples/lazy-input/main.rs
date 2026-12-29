@@ -244,7 +244,7 @@ struct ParsedFile<'db> {
 fn compile<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, File>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let parsed = *parse::in_query(query, input)?;
     Ok(*sum::in_query(
         query,
@@ -256,7 +256,7 @@ fn compile<'db, 'b>(
 fn parse<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, File>,
-) -> Result<salsa::Detached<ParsedFile<'static>, LazyInputDatabase>, salsa::Failed> {
+) -> Result<salsa::Detached<ParsedFile<'static>, LazyInputDatabase>, salsa::Stopped> {
     let mut lines = File::contents_in(query.slotted(input), query).lines();
     let value = match lines.next().map(|line| (line.parse::<u32>(), line)) {
         Some((Ok(num), _)) => num,
@@ -293,7 +293,7 @@ fn parse<'db, 'b>(
                 }
             }
         })
-        .collect::<Result<_, salsa::Failed>>()?;
+        .collect::<Result<_, salsa::Stopped>>()?;
     Ok(query.detach(ParsedFile::new_in(query, value, links).key()))
 }
 
@@ -301,7 +301,7 @@ fn parse<'db, 'b>(
 fn sum<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, ParsedFile<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let input = query.slotted(input);
     Ok(ParsedFile::value_in(input, query)
         + ParsedFile::links_in(input, query)
@@ -310,5 +310,5 @@ fn sum<'db, 'b>(
                 sum::in_query(query, query.attach::<ParsedFile<'static>>(file).unwrap())
                     .map(|value| *value)
             })
-            .sum::<Result<u32, salsa::Failed>>()?)
+            .sum::<Result<u32, salsa::Stopped>>()?)
 }

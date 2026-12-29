@@ -28,7 +28,7 @@ use crate::table::column::StructColumns;
 use crate::table::{PageWriter, Slot, Table};
 use crate::tracked_struct::{Identity, IdentityMap};
 use crate::zalsa::{IngredientIndex, Zalsa};
-use crate::{Cancelled, Id, Revision};
+use crate::{Id, Revision};
 
 /// State that is specific to a single execution thread.
 ///
@@ -42,6 +42,9 @@ pub struct ZalsaLocal {
     /// Unwinding note: pushes onto this vector must be popped -- even
     /// during unwinding.
     query_stack: RefCell<QueryStack>,
+
+    /// Why a read last gave no value. It is written only where one does, which is cold.
+    why: std::cell::Cell<Option<crate::Failed>>,
 
     /// Stores the most recent page for a given ingredient.
     /// This is thread-local to avoid contention.
@@ -122,6 +125,7 @@ impl ZalsaLocal {
     pub(crate) fn new() -> Self {
         ZalsaLocal {
             query_stack: RefCell::new(QueryStack::default()),
+            why: std::cell::Cell::new(None),
             most_recent_pages: RefCell::new(FxHashMap::default()),
             cancelled: CancellationToken::default(),
             lanes: RefCell::new(crate::reading::Lanes::default()),
@@ -352,19 +356,36 @@ impl ZalsaLocal {
             .unwrap_or(false)
     }
 
-    /// Marks the running query, if there is one, as given no value by a read of it, and gives back why. It is for a read: a walk
-    /// that only verifies, and meets the same, has given no query anything.
+    /// Keeps why a read gives no value, and says that it does not. A walk that only verifies, and meets the same, has given no
+    /// query anything: the frame is marked by the read ([`Self::mark_stopped`]).
     #[cold]
-    pub(crate) fn stop(&self, failed: crate::Failed) -> crate::Failed {
-        self.with_active_query_mut(|query| query.stopped = Some(failed.clone()));
-        failed
+    pub(crate) fn refused(&self, failed: crate::Failed) -> crate::Stopped {
+        // A session that a read was cancelled in is given back as cancelled, whatever its job makes of it.
+        if let crate::Reason::Cancelled(cancelled) = failed.reason() {
+            cancelled.note();
+        }
+        self.why.set(Some(failed));
+        crate::Stopped::new()
     }
 
-    /// What stopped the running query, if anything did.
+    /// Marks the running query, if there is one, as given no value by a read of it: what it computes is not published.
+    #[cold]
+    pub(crate) fn mark_stopped(&self) {
+        self.with_active_query_mut(|query| query.stopped = true);
+    }
+
+    /// Whether the running query was given no value by a read.
     #[inline]
-    pub(crate) fn take_stopped(&self) -> Option<crate::Failed> {
-        self.with_active_query_mut(|query| query.stopped.take())
-            .flatten()
+    pub(crate) fn take_stopped(&self) -> bool {
+        self.with_active_query_mut(|query| std::mem::take(&mut query.stopped))
+            .unwrap_or(false)
+    }
+
+    /// Why this handle was last stopped.
+    pub(crate) fn why(&self) -> Option<crate::Failed> {
+        let why = self.why.take();
+        self.why.set(why.clone());
+        why
     }
 
     /// Runs `f` on the active query, if there is one.
@@ -506,16 +527,6 @@ impl ZalsaLocal {
     #[inline]
     pub fn should_trigger_local_cancellation(&self) -> bool {
         self.cancelled.should_trigger_local_cancellation()
-    }
-
-    #[cold]
-    pub(crate) fn unwind_pending_write(&self) {
-        Cancelled::PendingWrite.throw();
-    }
-
-    #[cold]
-    pub(crate) fn unwind_cancelled(&self) {
-        Cancelled::Local.throw();
     }
 
     #[inline]

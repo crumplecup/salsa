@@ -36,7 +36,7 @@ struct Name<'db> {
 fn intern_names<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     seed: salsa::Branded<'db, 'b, Seed>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let count = Seed::count_in(query.slotted(seed), query);
     for value in 0..count {
         black_box(Name::new_in(query, value));

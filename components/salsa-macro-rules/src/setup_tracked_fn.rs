@@ -318,8 +318,8 @@ macro_rules! setup_tracked_fn {
                             query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                             $($input_id: $($in_ty)*,)*
                         ) -> ::std::result::Result<
-                            $zalsa::Seared<$db_lt, '__salsa_b, <$output_ty as $zalsa::Fallible>::Value, $zalsa::By<$fn_name>>,
-                            <$output_ty as $zalsa::Fallible>::Error,
+                            $zalsa::Seared<$db_lt, '__salsa_b, <$output_ty as $zalsa::Returns>::Value, $zalsa::By<$fn_name>>,
+                            $zalsa::Stopped,
                         >
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
@@ -331,7 +331,7 @@ macro_rules! setup_tracked_fn {
                                 $fn_name::intern_ingredient_::<$DB>,
                                 ($($($key_expr)*),*),
                             );
-                            query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key).outcome()
+                            query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key)
                         }
                     }
                 } else {
@@ -366,8 +366,8 @@ macro_rules! setup_tracked_fn {
                             query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         ) -> ::std::result::Result<
-                            $zalsa::Seared<$db_lt, '__salsa_b, <$output_ty as $zalsa::Fallible>::Value, $zalsa::By<$fn_name>>,
-                            <$output_ty as $zalsa::Fallible>::Error,
+                            $zalsa::Seared<$db_lt, '__salsa_b, <$output_ty as $zalsa::Returns>::Value, $zalsa::By<$fn_name>>,
+                            $zalsa::Stopped,
                         >
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
@@ -378,7 +378,7 @@ macro_rules! setup_tracked_fn {
                             query.read::<$FnConfiguration<$DB>, $fn_name>(
                                 $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
-                            ).outcome()
+                            )
                         }
                     }
                 }
@@ -476,7 +476,7 @@ macro_rules! setup_tracked_fn {
 
                 type Input<$db_lt> = ($($interned_input_ty),*);
 
-                type Output = $output_ty;
+                type Output = <$output_ty as $zalsa::Returns>::Value;
 
                 type Eviction = $Eviction;
 
@@ -490,7 +490,7 @@ macro_rules! setup_tracked_fn {
                     }
                 )?
 
-                fn execute<$db_lt>(run: $zalsa::function::Run<$db_lt, Self>) -> Self::Output {
+                fn execute<$db_lt>(run: $zalsa::function::Run<$db_lt, Self>) -> $zalsa::Result<Self::Output, $zalsa::Stopped> {
                     $($inner_fn)*
 
                     $zalsa::macro_if! {
@@ -641,7 +641,7 @@ macro_rules! setup_tracked_fn {
                     pub fn specify_in<$db_lt, '__salsa_b, $DB, __M>(
                         query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                         $($input_id: $zalsa::Made<$db_lt, '__salsa_b, $interned_input_ty>,)*
-                        value: $output_ty,
+                        value: <$output_ty as $zalsa::Returns>::Value,
                     )
                     where
                         $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,

@@ -45,7 +45,7 @@ struct MyInput {
 fn intermediate<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<Tracked<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Tracked<'static>, TestDb>, salsa::Stopped> {
     let input = query.slotted(input);
     let tracked = Tracked::new_in(
         query,
@@ -59,7 +59,7 @@ fn intermediate<'db, 'b>(
 fn accumulate<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<(usize, usize), salsa::Failed> {
+) -> Result<(usize, usize), salsa::Stopped> {
     let tracked = *intermediate::in_query(query, input)?;
     let tracked = query.attach::<Tracked<'static>>(tracked).unwrap();
     let one = *read_tracked_1::in_query(query, tracked)?;
@@ -71,7 +71,7 @@ fn accumulate<'db, 'b>(
 fn read_tracked_1<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, Tracked<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Tracked::untracked_1_in(query.slotted(tracked), query))
 }
 
@@ -79,7 +79,7 @@ fn read_tracked_1<'db, 'b>(
 fn read_tracked_2<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, Tracked<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Tracked::untracked_2_in(query.slotted(tracked), query))
 }
 

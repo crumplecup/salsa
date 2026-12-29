@@ -32,7 +32,7 @@ struct Cell {
 fn double<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     cell: Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     DOUBLED.fetch_add(1, Ordering::SeqCst);
     Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
@@ -42,7 +42,7 @@ fn double<'db, 'b>(
 fn many_doubles<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     cell: Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::SeqCst);
     let doubled = double::in_query(query, cell)?;
     Ok((0..1000).map(|_| *doubled).sum())
@@ -73,7 +73,7 @@ fn a_function_written_for_a_query_is_called_as_any_is_and_is_run_with_the_proof(
 }
 
 #[salsa::tracked(returns(copy))]
-fn answer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn answer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     let _ = query.running();
     Ok(42)
 }

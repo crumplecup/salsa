@@ -77,7 +77,7 @@ struct MyInput {
 fn immutable_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::value_in(query.slotted(input), query))
 }
 
@@ -86,7 +86,7 @@ fn mixed_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     immutable_input: salsa::Branded<'db, 'b, MyInput>,
     mutable_input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*immutable_value::in_query(query, immutable_input)?
         + MyInput::value_in(query.slotted(mutable_input), query))
 }
@@ -96,7 +96,7 @@ fn mixed_input_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     immutable_input: salsa::Branded<'db, 'b, MyInput>,
     mutable_input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::value_in(query.slotted(immutable_input), query)
         + MyInput::value_in(query.slotted(mutable_input), query))
 }
@@ -106,7 +106,7 @@ fn mixed_input_value<'db, 'b>(
 fn immutable_value_with_lru<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
     query
         .db()
@@ -119,7 +119,7 @@ fn immutable_value_with_lru<'db, 'b>(
 fn value_from_lru<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
     query.db().push_log(format!("value_from_lru({value})"));
     Ok(*immutable_value_with_lru::in_query(query, input)?)
@@ -135,10 +135,10 @@ struct Output<'db> {
 fn output<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl OutputNeeds>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<Output<'static>, DiscardLoggerDatabase>, salsa::Failed> {
+) -> Result<salsa::Detached<Output<'static>, DiscardLoggerDatabase>, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
     let output = Output::new_in(query, value);
-    specified::specify_in(query, output, Ok(value + 1));
+    specified::specify_in(query, output, value + 1);
     Ok(query.detach(output.slotted().key()))
 }
 
@@ -146,10 +146,10 @@ fn output<'db, 'b>(
 fn output_with_lru<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl OutputNeeds>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<Output<'static>, DiscardLoggerDatabase>, salsa::Failed> {
+) -> Result<salsa::Detached<Output<'static>, DiscardLoggerDatabase>, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
     let output = Output::new_in(query, value);
-    specified::specify_in(query, output, Ok(value + 1));
+    specified::specify_in(query, output, value + 1);
     Ok(query.detach(output.slotted().key()))
 }
 
@@ -157,7 +157,7 @@ fn output_with_lru<'db, 'b>(
 fn specified<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl OutputNeeds>,
     _output: salsa::Branded<'db, 'b, Output<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(0)
 }
 

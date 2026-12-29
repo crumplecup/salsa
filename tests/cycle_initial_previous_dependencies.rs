@@ -33,11 +33,11 @@ struct Input {
     payload: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| Ok(initial_of(db, input)))]
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| initial_of(db, input))]
 fn choose<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     if *choose::in_query(query, input)? == 0 {
         value::in_query(query, input)?;
     }
@@ -48,7 +48,7 @@ fn choose<'db, 'b>(
 fn value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(if *choose::in_query(query, input)? == 0 {
         Input::payload_in(query.slotted(input), query)
     } else {
@@ -64,13 +64,8 @@ fn initial_of(db: &impl Needs, input: Input) -> u32 {
     .unwrap()
 }
 
-fn initial_value(
-    _db: &impl Needs,
-    _id: salsa::Id,
-    previous: Option<&Result<u32, salsa::Failed>>,
-    _input: Input,
-) -> Result<u32, salsa::Failed> {
-    previous.cloned().unwrap_or(Ok(0))
+fn initial_value(_db: &impl Needs, _id: salsa::Id, previous: Option<&u32>, _input: Input) -> u32 {
+    previous.cloned().unwrap_or(0)
 }
 
 /// What `value` is, asked in a database that went through the revisions, and in one that never saw the first: which are the same.

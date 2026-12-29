@@ -66,7 +66,7 @@ struct Setting {
 }
 
 #[salsa::tracked]
-fn intermediate<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn intermediate<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     calls_of(query.db())
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -74,7 +74,7 @@ fn intermediate<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u3
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     Ok(*intermediate::in_query(query)? + 1)
 }
 
@@ -1127,7 +1127,7 @@ struct Node<'db> {
 fn node<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     entry: salsa::Branded<'db, 'b, Entry>,
-) -> Result<salsa::Id, salsa::Failed> {
+) -> Result<salsa::Id, salsa::Stopped> {
     let value = Entry::value_in(query.slotted(entry), query);
     Ok(query
         .detach(Node::new_in(query, value).slotted().key())
@@ -1139,7 +1139,7 @@ struct LruCalls(std::sync::atomic::AtomicUsize);
 fn lru_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     entry: salsa::Branded<'db, 'b, Entry>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     lru_calls_of(query.db())
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

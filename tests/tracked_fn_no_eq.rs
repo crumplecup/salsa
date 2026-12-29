@@ -23,7 +23,7 @@ struct Input {
 fn abs_float<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, Input>,
-) -> Result<f32, salsa::Failed> {
+) -> Result<f32, salsa::Stopped> {
     let number = Input::number_in(query.slotted(input), query);
     query.db().push_log(format!("abs_float({number})"));
     Ok(number.abs() as f32)
@@ -33,7 +33,7 @@ fn abs_float<'db, 'b>(
 fn derived<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let x = *abs_float::in_query(query, input)?;
     query.db().push_log("derived".to_string());
     Ok(x as u32)

@@ -22,22 +22,22 @@ struct Input {
     payload: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| Ok(salsa::with_query(db, |query| Input::initial_in(query.slotted(query.adopt(input).unwrap()), query)).unwrap()))]
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| Input::initial_in(query.slotted(query.adopt(input).unwrap()), query)).unwrap())]
 fn choose<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     if *choose::in_query(query, input)? == 0 {
         value::in_query(query, input)?;
     }
     Ok(1)
 }
 
-#[salsa::tracked(returns(copy), cycle_result = |_, _, _: Input| Ok(0))]
+#[salsa::tracked(returns(copy), cycle_result = |_, _, _: Input| 0)]
 fn value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().push_log("value".to_owned());
     Ok(if *choose::in_query(query, input)? == 0 {
         Input::payload_in(query.slotted(input), query)

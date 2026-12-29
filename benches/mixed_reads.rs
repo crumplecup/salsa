@@ -134,7 +134,7 @@ fn resolve_module<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     project: salsa::Branded<'db, 'b, Project>,
     module: salsa::Detached<ModuleName<'static>, TestDb>,
-) -> Result<salsa::Detached<File, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<File, TestDb>, salsa::Stopped> {
     let name = ModuleName::text_in(query.slotted(query.attach(module).unwrap()), query).as_str();
     Ok(*Project::files_in(query.slotted(project), query)
         .iter()
@@ -170,7 +170,7 @@ struct Definition<'db> {
 fn module_scope<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> Result<salsa::Detached<Scope<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Scope<'static>, TestDb>, salsa::Stopped> {
     let definitions = File::source_in(query.slotted(file), query)
         .lines()
         .enumerate()
@@ -195,7 +195,7 @@ struct Symbol<'db> {
 fn resolve_symbol<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     symbol: salsa::Branded<'db, 'b, Symbol<'db>>,
-) -> Result<salsa::Detached<Definition<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Definition<'static>, TestDb>, salsa::Stopped> {
     let symbol = query.slotted(symbol);
     let name = Symbol::name_in(symbol, query);
     let scope = query.slotted(query.attach(Symbol::scope_in(symbol, query)).unwrap());
@@ -209,7 +209,7 @@ fn resolve_symbol<'db, 'b>(
 fn inferred_type<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     definition: salsa::Branded<'db, 'b, Definition<'db>>,
-) -> Result<salsa::Detached<Name<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Name<'static>, TestDb>, salsa::Stopped> {
     let ty = if Definition::literal_in(query.slotted(definition), query).starts_with('"') {
         "str"
     } else {

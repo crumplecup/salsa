@@ -125,7 +125,7 @@ static DESCRIBED: AtomicUsize = AtomicUsize::new(0);
 fn described<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     DESCRIBED.fetch_add(1, Ordering::Relaxed);
     Ok(format!(
         "{:>32}",

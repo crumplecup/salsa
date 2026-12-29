@@ -39,7 +39,7 @@ struct Entity<'db> {
 fn maybe_entity<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<Option<salsa::Detached<Entity<'static>, TestDb>>, salsa::Failed> {
+) -> Result<Option<salsa::Detached<Entity<'static>, TestDb>>, salsa::Stopped> {
     Ok(Input::enabled_in(query.slotted(input), query).then(|| {
         query.detach(
             Entity::new_in(query, DELETED_VALUE.to_owned())
@@ -53,7 +53,7 @@ fn maybe_entity<'db, 'b>(
 fn consume<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     entity: salsa::Branded<'db, 'b, Entity<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Entity::value_in(query.slotted(entity), query).len())
 }
 

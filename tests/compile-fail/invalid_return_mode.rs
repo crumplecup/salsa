@@ -10,7 +10,7 @@ struct MyInput {
 fn tracked_fn_invalid_return_mode<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok(MyInput::text_in(query.slotted(input), query))
 }
 

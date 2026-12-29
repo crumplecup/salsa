@@ -59,9 +59,11 @@ struct MyInput {
 /// database, which the session admits.
 macro_rules! ask_cancellable {
     ($db:expr, $query:ident $(, $key:expr)*) => {
+        // The value is taken once the session says it was not cancelled: a cancelled read gives an error.
         salsa::with_session($db, |session| {
-            $query::in_session(session $(, session.adopt($key).unwrap())*).unwrap()
+            $query::in_session(session $(, session.adopt($key).unwrap())*)
         })
+        .map(|got| got.unwrap())
     };
 }
 
@@ -79,7 +81,7 @@ macro_rules! ask {
 fn a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     BARRIER.wait();
     BARRIER2.wait();
     Ok(*b::in_query(query, input)?)
@@ -88,28 +90,28 @@ fn a<'db, 'b>(
 fn b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query))
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _| Ok(0))]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
 fn panicking_cycle_query<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     panic!("boom")
 }
 
 #[salsa::tracked(returns(copy))]
 fn uncancelled_query<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(1)
 }
 
 #[salsa::tracked(returns(copy))]
 fn cancel_after_cycle_panic<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     assert!(
         catch_unwind(AssertUnwindSafe(
             || *panicking_cycle_query::in_query(query).unwrap()
@@ -120,10 +122,10 @@ fn cancel_after_cycle_panic<'db, 'b>(
     Ok(*uncancelled_query::in_query(query)?)
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _| Ok(0))]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
 fn cancel_before_nested_cycle_panic<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().cancellation_token().cancel();
     let panic = catch_unwind(AssertUnwindSafe(|| {
         *panicking_cycle_query::in_query(query).unwrap()
@@ -155,7 +157,6 @@ fn cancellation_token() {
         ask_cancellable!(&db, a, input)
     });
     assert!(matches!(res, Err(Cancelled::Local)), "{res:?}");
-    drop(res);
     db.assert_logs(expect![[r#"
         [
             "WillCheckCancellation",

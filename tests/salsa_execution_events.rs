@@ -26,7 +26,7 @@ struct Cell {
 fn inner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*Cell::value_in(query.slotted(cell), query) + 1)
 }
 
@@ -34,7 +34,7 @@ fn inner<'db, 'b>(
 fn outer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*inner::in_query(query, cell)? + 1)
 }
 

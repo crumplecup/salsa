@@ -37,7 +37,7 @@ impl std::fmt::Debug for Log {
 fn push_logs<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     for i in 0..MyInput::count_in(query.slotted(input), query) {
         Log(format!("#{i}")).accumulate_in(query);
     }

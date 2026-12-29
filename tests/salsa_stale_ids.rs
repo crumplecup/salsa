@@ -54,7 +54,7 @@ impl Database for Db {}
 #[salsa::tracked(persist, returns(ref))]
 fn owner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let value = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok(vec![
         query.detach(Module::new_in(query, 1, value).slotted().key()),
@@ -66,7 +66,7 @@ fn owner<'db, 'b>(
 #[salsa::tracked(returns(ref))]
 fn thief<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     Ok(
         if Source::value_in(Source::get_in(query).unwrap(), query) == 1 {
             vec![query.detach(Module::new_in(query, 1, 0).slotted().key())]
@@ -80,7 +80,7 @@ fn thief<'db, 'b>(
 #[salsa::tracked(returns(ref))]
 fn other<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let _ = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok(vec![
         query.detach(Module::new_in(query, 99, 7).slotted().key()),

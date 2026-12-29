@@ -39,14 +39,14 @@ struct Item<'db> {
 fn initial<D: Needs>(
     db: &D,
     _id: salsa::Id,
-) -> Result<salsa::Detached<Item<'static>, <D as salsa::Identity>::Is>, salsa::Failed> {
-    Ok(salsa::with_query(db, |query| query.detach(Item::new_in(query, 42).key())).unwrap())
+) -> salsa::Detached<Item<'static>, <D as salsa::Identity>::Is> {
+    salsa::with_query(db, |query| query.detach(Item::new_in(query, 42).key())).unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, id, _| initial(db, id))]
 fn cycle<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<salsa::Detached<Item<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Item<'static>, TestDb>, salsa::Stopped> {
     Ok(*cycle::in_query(query)?)
 }
 
@@ -60,7 +60,7 @@ fn initializer_cannot_create_tracked_structs() {
 #[salsa::tracked(returns(copy), cycle_result = initial)]
 fn fallback<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<salsa::Detached<Item<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Item<'static>, TestDb>, salsa::Stopped> {
     Ok(*fallback::in_query(query)?)
 }
 
@@ -81,7 +81,7 @@ struct Input {
 fn specified<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
     _item: salsa::Branded<'db, 'b, Item<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(100)
 }
 
@@ -89,18 +89,18 @@ fn specified<'db, 'b>(
 fn initial_item<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Item<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Item<'static>, TestDb>, salsa::Stopped> {
     let revision = Input::revision_in(query.slotted(input), query);
     let item = Item::new_in(query, 42);
-    specified::specify_in(query, item, Ok(revision));
+    specified::specify_in(query, item, revision);
     Ok(query.detach(item.key()))
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| Ok(salsa::with_query(db, |query| *initial_item::in_query(query, query.adopt(input).unwrap()).unwrap()).unwrap()))]
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| *initial_item::in_query(query, query.adopt(input).unwrap()).unwrap()).unwrap())]
 fn cycle_with_helper<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Item<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Item<'static>, TestDb>, salsa::Stopped> {
     Ok(*cycle_with_helper::in_query(query, input)?)
 }
 

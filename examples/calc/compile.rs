@@ -6,7 +6,7 @@ use crate::type_check::type_check_program;
 pub fn compile<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl crate::Db>,
     source_program: salsa::Branded<'db, 'b, SourceProgram>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     let program = *parse_statements::in_query(query, source_program)?;
     type_check_program::in_query(query, query.attach(program).unwrap())?;
     Ok(())

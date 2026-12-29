@@ -60,7 +60,7 @@ help: the trait `serde::Deserialize<'_>` is not implemented for `NotPersistable<
 error[E0277]: the trait bound `NotPersistable<'db>: serde::Serialize` is not satisfied
   --> tests/compile-fail/incomplete_persistence.rs:14:36
    |
-14 | fn query(_db: &impl Needs, _input: NotPersistable<'_>) -> Result<(), salsa::Failed> {
+14 | fn query(_db: &impl Needs, _input: NotPersistable<'_>) -> Result<(), salsa::Stopped> {
    |                                    ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `serde::Serialize` is not implemented for `NotPersistable<'db>`
@@ -94,7 +94,7 @@ note: required by a bound in `query_input_is_persistable`
 error[E0277]: the trait bound `NotPersistable<'db>: serde::Deserialize<'de>` is not satisfied
   --> tests/compile-fail/incomplete_persistence.rs:14:36
    |
-14 | fn query(_db: &impl Needs, _input: NotPersistable<'_>) -> Result<(), salsa::Failed> {
+14 | fn query(_db: &impl Needs, _input: NotPersistable<'_>) -> Result<(), salsa::Stopped> {
    |                                    ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `for<'de> serde::Deserialize<'de>` is not implemented for `NotPersistable<'db>`

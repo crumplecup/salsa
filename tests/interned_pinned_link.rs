@@ -53,7 +53,7 @@ impl Needs for TestDb {}
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Parent<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Parent<'static>, TestDb>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     let child = Child::new_in(query, SameShard(value));
     Ok(query.detach(Parent::new_in(query, query.pinning(child)).key()))
@@ -64,7 +64,7 @@ fn make<'db, 'b>(
 fn churn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     Child::new_in(query, SameShard(1_000 + value));
     Ok(value)

@@ -51,7 +51,7 @@ struct Input {
 fn query_e<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     // First call C to establish the nested cycles
     let c_val = *query_c::in_query(query, input)?;
 
@@ -67,7 +67,7 @@ fn query_e<'db, 'b>(
 fn query_c<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*query_d::in_query(query, input)?)
 }
 
@@ -75,7 +75,7 @@ fn query_c<'db, 'b>(
 fn query_d<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let b_val = *query_b::in_query(query, input)?;
 
     // Create cycle back to E
@@ -88,7 +88,7 @@ fn query_d<'db, 'b>(
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     // First call A - this will detect A<->B cycle and A will complete
     let a_val = *query_a::in_query(query, input)?;
 
@@ -103,7 +103,7 @@ fn query_b<'db, 'b>(
 fn query_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     // Read B to create A<->B cycle
     let b_val = *query_b::in_query(query, input)?;
 
@@ -117,7 +117,7 @@ fn query_a<'db, 'b>(
 fn query_x<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     // This reads A's memoized result which has stale cycle_heads
     Ok(*query_a::in_query(query, input)?)
 }
@@ -125,10 +125,10 @@ fn query_x<'db, 'b>(
 fn initial_zero(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
+    _last_provisional_value: Option<&u32>,
     _input: Input,
-) -> Result<u32, salsa::Failed> {
-    Ok(0)
+) -> u32 {
+    0
 }
 
 #[test]

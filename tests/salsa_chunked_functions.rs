@@ -52,7 +52,7 @@ impl Database for Db {}
 fn derived<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     let n = *Key::n_in(query.slotted(key), query);
     Ok(if n == CHANGING {
         format!(
@@ -67,7 +67,7 @@ fn derived<'db, 'b>(
 #[salsa::tracked(returns(ref))]
 fn keys<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<Vec<salsa::Detached<Key<'static>, Db>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Key<'static>, Db>>, salsa::Stopped> {
     Ok((0..KEYS)
         .map(|n| query.detach(Key::new_in(query, n).key()))
         .collect())

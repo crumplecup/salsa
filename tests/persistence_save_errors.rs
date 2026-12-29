@@ -40,7 +40,7 @@ impl serde::Serialize for Value {
 }
 
 #[salsa::tracked(persist, returns(clone))]
-fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<Value, salsa::Failed> {
+fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<Value, salsa::Stopped> {
     Ok(Value(Setting::value_in(
         Setting::get_in(query).unwrap(),
         query,

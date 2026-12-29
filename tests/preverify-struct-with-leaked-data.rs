@@ -46,7 +46,7 @@ struct MyTracked<'db> {
 fn function<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<(usize, usize), salsa::Failed> {
+) -> Result<(usize, usize), salsa::Stopped> {
     let input = query.slotted(input);
 
     // Read input 1
@@ -72,7 +72,7 @@ fn function<'db, 'b>(
 fn counter_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(MyTracked::counter_in(query.slotted(tracked), query))
 }
 

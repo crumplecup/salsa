@@ -42,7 +42,7 @@ struct StableInput {
 fn read_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     output: salsa::Branded<'db, 'b, Output<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     StableInput::value_in(StableInput::get_in(query).unwrap(), query);
     Ok(Output::value_in(query.slotted(output), query))
 }
@@ -51,7 +51,7 @@ fn read_value<'db, 'b>(
 fn query_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InputValue>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let val = *query_b::in_query(query, input)?;
     let output = Output::new_in(query, val);
     let read = *read_value::in_query(query, output.key())?;
@@ -68,29 +68,29 @@ fn query_a<'db, 'b>(
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InputValue>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*query_a::in_query(query, input)?)
 }
 
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
+    _last_provisional_value: Option<&u32>,
     _input: InputValue,
-) -> Result<u32, salsa::Failed> {
-    Ok(0)
+) -> u32 {
+    0
 }
 
 #[salsa::tracked(returns(copy))]
 fn query_c<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InputValue>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(InputValue::value_in(query.slotted(input), query))
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_d<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn query_d<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     StableInput::value_in(StableInput::get_in(query).unwrap(), query);
     Ok(query
         .db()

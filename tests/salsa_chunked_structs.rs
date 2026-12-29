@@ -54,7 +54,7 @@ impl Database for Db {}
 #[salsa::tracked(returns(ref))]
 fn cells<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<Vec<salsa::Detached<Cell<'static>, Db>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Cell<'static>, Db>>, salsa::Stopped> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok((0..STRUCTS)
         .map(|name| {

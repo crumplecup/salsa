@@ -42,7 +42,7 @@ static RUNS: AtomicUsize = AtomicUsize::new(0);
 fn make_link<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     Ok(query.detach(Value::new_in(query, SameShard(value)).key()))
 }
@@ -51,7 +51,7 @@ fn make_link<'db, 'b>(
 fn read_link<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<Option<u32>, salsa::Failed> {
+) -> Result<Option<u32>, salsa::Stopped> {
     let _ = Input::value_in(query.slotted(input), query);
     RUNS.fetch_add(1, Ordering::SeqCst);
     let Some(link) = *LINK.lock().unwrap() else {

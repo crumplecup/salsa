@@ -1550,7 +1550,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         &self,
         _db: &'z Db,
         _key_index: Id,
-    ) -> Result<Option<&'z crate::zalsa_local::QueryRevisions<Db>>, crate::Failed> {
+    ) -> Result<Option<&'z crate::zalsa_local::QueryRevisions<Db>>, crate::Stopped> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
@@ -1559,7 +1559,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
-                = Result<Option<&'a crate::zalsa_local::QueryRevisions<Db>>, crate::Failed>
+                = Result<Option<&'a crate::zalsa_local::QueryRevisions<Db>>, crate::Stopped>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>

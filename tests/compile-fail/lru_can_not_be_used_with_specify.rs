@@ -10,7 +10,7 @@ struct MyInput {
 fn lru_can_not_be_used_with_specify<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query))
 }
 

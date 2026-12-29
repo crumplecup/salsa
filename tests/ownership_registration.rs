@@ -18,7 +18,7 @@ struct Source {
 fn doubled<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
-) -> Result<u8, salsa::Failed> {
+) -> Result<u8, salsa::Stopped> {
     Ok(*Source::value_in(query.slotted(source), query) * 2)
 }
 

@@ -67,7 +67,7 @@ const MODULES: usize = 8;
 #[salsa::tracked(returns(ref))]
 fn modules<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok((0..MODULES)
         .map(|n| query.detach(Module::new_in(query, n, source + n).slotted().key()))
@@ -78,7 +78,7 @@ fn modules<'db, 'b>(
 #[salsa::tracked(returns(ref))]
 fn the_same_modules<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok((0..MODULES)
         .map(|n| query.detach(Module::new_in(query, n, source + n).slotted().key()))
@@ -89,7 +89,7 @@ fn the_same_modules<'db, 'b>(
 #[salsa::tracked(returns(ref))]
 fn renamed_modules<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok((0..MODULES)
         .map(|n| query.detach(Module::new_in(query, n + 1000, source + n).slotted().key()))
@@ -100,7 +100,7 @@ fn renamed_modules<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn mentions<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Failed> {
+) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     Ok(modules::in_query(query)?[3])
 }
 

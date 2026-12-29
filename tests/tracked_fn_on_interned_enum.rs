@@ -60,7 +60,7 @@ enum EnumOfEnum<'db> {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     enum_: salsa::Branded<'db, 'b, Enum<'db>>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok(match Enum::split(enum_, query) {
         EnumSplit::Name(name) => Name::name_in(query.slotted(name), query).clone(),
         EnumSplit::NameAndAge(name_and_age) => {
@@ -74,7 +74,7 @@ fn tracked_fn<'db, 'b>(
 fn tracked_fn2<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     enum_: salsa::Branded<'db, 'b, EnumOfEnum<'db>>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok(match EnumOfEnum::split(enum_, query) {
         EnumOfEnumSplit::Enum(enum_) => (*tracked_fn::in_query(query, enum_)?).clone(),
         EnumOfEnumSplit::Input(input) => Input::value_in(query.slotted(input), query).clone(),

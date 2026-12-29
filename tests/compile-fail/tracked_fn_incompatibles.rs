@@ -10,7 +10,7 @@ struct MyInput {
 fn tracked_fn_with_data<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*MyInput::field_in(query.slotted(input), query) * 2)
 }
 
@@ -18,7 +18,7 @@ fn tracked_fn_with_data<'db, 'b>(
 fn tracked_fn_with_db<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*MyInput::field_in(query.slotted(input), query) * 2)
 }
 
@@ -26,7 +26,7 @@ fn tracked_fn_with_db<'db, 'b>(
 fn tracked_fn_with_revisions<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*MyInput::field_in(query.slotted(input), query) * 2)
 }
 
@@ -34,7 +34,7 @@ fn tracked_fn_with_revisions<'db, 'b>(
 fn tracked_fn_with_constructor<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*MyInput::field_in(query.slotted(input), query) * 2)
 }
 
@@ -42,7 +42,7 @@ fn tracked_fn_with_constructor<'db, 'b>(
 fn tracked_fn_with_receiver_not_applied_to_impl_block<'db, 'b>(
     &self,
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
 Ok(())}
 
 #[salsa::tracked(specify)]
@@ -50,7 +50,7 @@ fn tracked_fn_with_too_many_arguments_for_specify<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
 Ok(())
 }
 

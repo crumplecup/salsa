@@ -1599,7 +1599,7 @@ mod publication_tests {
     fn payload<'db, 'b>(
         _query: &crate::Query<'db, 'b, impl Needs>,
         _key: crate::Branded<'db, 'b, Key>,
-    ) -> Result<String, salsa::Failed> {
+    ) -> Result<String, salsa::Stopped> {
         Ok("original".to_owned())
     }
 
@@ -1630,7 +1630,7 @@ mod publication_tests {
         let ingredient = payload::fn_ingredient_(&db, zalsa);
         let memo = Box::new(zalsa.store.pools.publishing_once(|publishing| {
             Memo::new(
-                Some(Ok("replacement".to_owned())),
+                Some("replacement".to_owned()),
                 zalsa.current_revision(),
                 crate::zalsa_local::Building::empty(),
                 publishing,
@@ -1645,13 +1645,10 @@ mod publication_tests {
         }));
         assert!(failure.is_err());
         assert_eq!(original, "original");
-        assert_eq!(
-            replacement.value(zalsa).unwrap(),
-            &Ok("replacement".to_owned())
-        );
+        assert_eq!(replacement.value(zalsa).unwrap(), &"replacement".to_owned());
         let memo = Box::new(zalsa.store.pools.publishing_once(|publishing| {
             Memo::new(
-                Some(Ok("latest".to_owned())),
+                Some("latest".to_owned()),
                 zalsa.current_revision(),
                 crate::zalsa_local::Building::empty(),
                 publishing,
@@ -1661,11 +1658,8 @@ mod publication_tests {
             ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot, MayPublish::for_test());
         drop(retired);
         assert_eq!(original, "original");
-        assert_eq!(
-            replacement.value(zalsa).unwrap(),
-            &Ok("replacement".to_owned())
-        );
-        assert_eq!(latest.value(zalsa).unwrap(), &Ok("latest".to_owned()));
+        assert_eq!(replacement.value(zalsa).unwrap(), &"replacement".to_owned());
+        assert_eq!(latest.value(zalsa).unwrap(), &"latest".to_owned());
     }
 }
 
@@ -1739,22 +1733,6 @@ mod _memory_usage {
 
     struct DummyConfiguration;
 
-    /// An output of one word with a niche, as the size below is said for.
-    struct OneWord(NonZeroUsize);
-
-    impl crate::failed::Fallible for OneWord {
-        type Value = NonZeroUsize;
-        type Error = crate::Failed;
-
-        fn from_failure(_: crate::Failed) -> Self {
-            unimplemented!()
-        }
-
-        fn parts(&self) -> Result<&NonZeroUsize, &crate::Failed> {
-            Ok(&self.0)
-        }
-    }
-
     impl super::Configuration for DummyConfiguration {
         const DEBUG_NAME: &'static str = "";
         const LOCATION: Location = Location { file: "", line: 0 };
@@ -1765,14 +1743,16 @@ mod _memory_usage {
         type SalsaStruct<'db> = DummyStruct;
         type StructShape = crate::table::column::Many;
         type Input<'db> = ();
-        type Output = OneWord;
+        type Output = NonZeroUsize;
         type Eviction = crate::function::eviction::NoopEviction;
 
         fn values_equal(_: &Self::Output, _: &Self::Output) -> bool {
             unimplemented!()
         }
 
-        fn execute<'db>(_: crate::function::Run<'db, Self>) -> Self::Output {
+        fn execute<'db>(
+            _: crate::function::Run<'db, Self>,
+        ) -> Result<Self::Output, crate::Stopped> {
             unimplemented!()
         }
 

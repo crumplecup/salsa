@@ -58,7 +58,7 @@ type ChildAndParent = (
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<ChildAndParent, salsa::Failed> {
+) -> Result<ChildAndParent, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     let child = Child::new_in(query, SameShard(value));
     let link = query.detach(child.key());
@@ -71,7 +71,7 @@ fn make<'db, 'b>(
 fn churn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     let child = Child::new_in(query, SameShard(1_000 + value));
     Parent::new_in(query, SameShard(1_000 + value), query.pinning(child));

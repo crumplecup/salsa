@@ -93,7 +93,7 @@ fn batch<'db, 'b>(
             salsa::Detached<TrackedStruct2<'static>, TestDb>,
         >,
     >,
-    salsa::Failed,
+    salsa::Stopped,
 > {
     Ok(MyInputs::field_in(query.slotted(inputs), query)
         .iter()

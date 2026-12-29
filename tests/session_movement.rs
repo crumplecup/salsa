@@ -43,7 +43,7 @@ fn cell(db: &TestDb, value: u32) -> Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(cell), query) * 2)
 }
 
@@ -56,7 +56,7 @@ struct Node<'db> {
 fn node_of<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let value = Cell::value_in(query.slotted(cell), query);
     Ok(query.detach(Node::new_in(query, value + 100).key()))
 }
@@ -65,7 +65,7 @@ fn node_of<'db, 'b>(
 fn weight_of<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*Node::weight_in(query.slotted(node), query) * 2)
 }
 
@@ -162,9 +162,7 @@ fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does(
         handle.cancellation_token().cancel();
         let player = thread::scope(|scope| {
             scope
-                .spawn(move || {
-                    movement.player(&handle, |session| double::in_session(session, key).unwrap())
-                })
+                .spawn(move || movement.player(&handle, |session| double::in_session(session, key)))
                 .join()
                 .unwrap()
         });

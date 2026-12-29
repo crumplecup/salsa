@@ -18,7 +18,7 @@ struct Input {}
 #[must_use = "use the query result"]
 #[deprecated(note = "old query")]
 #[salsa::tracked(returns(copy))]
-fn query<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn query<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     Ok(1)
 }
 
@@ -27,7 +27,7 @@ impl Input {
     #[salsa::tracked(returns(copy))]
     #[must_use = "use the method result"]
     #[deprecated(note = "old method")]
-    fn method<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+    fn method<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
         Ok(2)
     }
 }

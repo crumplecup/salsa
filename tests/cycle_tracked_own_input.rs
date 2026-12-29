@@ -83,7 +83,7 @@ impl Type {
 fn infer_class<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, ClassNode>,
-) -> Result<Type, salsa::Failed> {
+) -> Result<Type, salsa::Stopped> {
     let node = query.slotted(node);
     let name = ClassNode::name_in(node, query).clone();
     let type_params = match ClassNode::type_params_in(node, query) {
@@ -101,7 +101,7 @@ fn infer_class<'db, 'b>(
 fn infer_type_param<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, TypeParamNode>,
-) -> Result<salsa::Detached<TypeParam<'static>, EventLoggerDatabase>, salsa::Failed> {
+) -> Result<salsa::Detached<TypeParam<'static>, EventLoggerDatabase>, salsa::Stopped> {
     fn unknown<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         node: salsa::Slotted<'db, 'b, TypeParamNode>,
@@ -139,10 +139,10 @@ fn infer_type_param<'db, 'b>(
 fn infer_class_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<Type, salsa::Failed>>,
+    _last_provisional_value: Option<&Type>,
     _node: ClassNode,
-) -> Result<Type, salsa::Failed> {
-    Ok(Type::Unknown)
+) -> Type {
+    Type::Unknown
 }
 
 #[test]

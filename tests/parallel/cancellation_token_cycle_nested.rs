@@ -39,14 +39,14 @@ const MAX: CycleValue = CycleValue(3);
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     Ok(*query_b::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     let c_value = *query_c::in_query(query)?;
     Ok(CycleValue(c_value.0 + 1).min(MAX))
 }
@@ -54,7 +54,7 @@ fn query_b<'db, 'b>(
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_c<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     let d_value = *query_d::in_query(query)?;
     let e_value = *query_e::in_query(query)?;
     let b_value = *query_b::in_query(query)?;
@@ -67,21 +67,21 @@ fn query_c<'db, 'b>(
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_d<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     Ok(*query_c::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_e<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     Ok(*query_c::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy))]
 fn query_f<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     let c = *query_c::in_query(query)?;
     // this should trigger cancellation again
     *query_h::in_query(query)?;
@@ -89,7 +89,7 @@ fn query_f<'db, 'b>(
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_h<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), salsa::Failed> {
+fn query_h<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), salsa::Stopped> {
     let _ = query;
     Ok(())
 }
@@ -97,11 +97,11 @@ fn query_h<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), sal
 fn initial(
     db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<CycleValue, salsa::Failed>>,
-) -> Result<CycleValue, salsa::Failed> {
+    _last_provisional_value: Option<&CycleValue>,
+) -> CycleValue {
     db.signal(1);
     db.wait_for(6);
-    Ok(MIN)
+    MIN
 }
 
 /// Test that a multi-threaded cycle completes successfully even when

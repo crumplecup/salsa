@@ -17,7 +17,7 @@ use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{ActiveQueryGuard, DbLocal, QueryEdge, QueryEdgeKind, QueryRevisions};
-use crate::{Cancelled, Cycle, Failed, tracing};
+use crate::{Cancelled, Cycle, Failed, Stopped, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 
 /// A kept result is given back as current: what it read is what its header says it read, and the
@@ -676,13 +676,21 @@ where
         db: &'db C::DbView,
         mut claim: Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
-    ) -> Result<Option<&'db Memo<C>>, Failed> {
+    ) -> Result<Option<&'db Memo<C>>, Stopped> {
         let this = self.ingredient();
         let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
         let zalsa = self.zalsa();
         #[cfg(feature = "persistence")]
         crate::keyed::said_if_describing(C::DEBUG_NAME);
+
+        // A query that was cancelled is not started. Its claim is dropped, and whoever waits for it claims it.
+        if let Some(cancelled) = zalsa.cancellation(claim.guard().zalsa_local()) {
+            return Err(claim
+                .guard()
+                .zalsa_local()
+                .refused(Failed::cancelled(cancelled)));
+        }
 
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
         #[cfg(feature = "persistence")]
@@ -764,7 +772,7 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
         claim: &mut Claim<'db, C>,
-    ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), Failed> {
+    ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), Stopped> {
         let function_key = claim.guard().database_key_index();
         let zalsa = self.zalsa();
         let zalsa_local = claim.guard().zalsa_local();
@@ -781,10 +789,12 @@ where
             opt_old_memo.map(|previous| &previous.memo().header),
         );
 
-        // A read gave no value: what was computed without it is nobody's, and the frame is dropped unpublished.
-        if let Some(failed) = zalsa_local.take_stopped() {
-            return Err(failed);
-        }
+        // A read gave no value: what was computed without it is nobody's, and the frame is dropped unpublished. The mark is for a
+        // body that went on all the same.
+        let stopped = zalsa_local.take_stopped();
+        let (Ok(new_value), false) = (new_value, stopped) else {
+            return Err(Stopped::new());
+        };
 
         // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
         // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
@@ -799,7 +809,7 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
         claim: &mut Claim<'db, C>,
-    ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), Failed> {
+    ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), Stopped> {
         let _cancellation_guard = DisableLocalCancellationGuard::new(claim.guard().zalsa_local());
         claim.guard_mut().set_release_mode(ReleaseMode::Default);
 
@@ -861,7 +871,7 @@ where
             // if they aren't recreated when reaching the final iteration.
             active_query.seed_tracked_struct_ids(&last_stale_tracked_ids);
 
-            let (mut new_value, active_query) = IngredientImpl::<C>::execute_query(
+            let (new_value, active_query) = IngredientImpl::<C>::execute_query(
                 db,
                 zalsa,
                 claim.guard().zalsa_local(),
@@ -873,9 +883,10 @@ where
             );
 
             // A read of the body gave no value.
-            if let Some(failed) = claim.guard().zalsa_local().take_stopped() {
-                break Err(failed);
-            }
+            let stopped = claim.guard().zalsa_local().take_stopped();
+            let (Ok(mut new_value), false) = (new_value, stopped) else {
+                break Err(Stopped::new());
+            };
 
             // Even queries that support cycle recovery usually finish their first iteration
             // without any cycle heads. Pop directly in this common case to avoid copying
@@ -904,8 +915,8 @@ where
                         if R::IMMEDIATE {
                             new_value =
                                 R::initial(db, id.erase(), None, C::id_to_input(zalsa, tag));
-                            if let Some(failed) = claim.guard().zalsa_local().take_stopped() {
-                                break Err(failed);
+                            if claim.guard().zalsa_local().take_stopped() {
+                                break Err(Stopped::new());
                             }
                         }
 
@@ -987,8 +998,8 @@ where
             };
 
             // A read of the callback gave no value.
-            if let Some(failed) = claim.guard().zalsa_local().take_stopped() {
-                break Err(failed);
+            if claim.guard().zalsa_local().take_stopped() {
+                break Err(Stopped::new());
             }
 
             let new_cycle_heads = active_query.take_cycle_heads();
@@ -1028,9 +1039,9 @@ where
 
         let (new_value, completed_query) = match outcome {
             Ok(outcome) => outcome,
-            Err(failed) => {
+            Err(stopped) => {
                 poisoning.abandon();
-                return Err(failed);
+                return Err(stopped);
             }
         };
 
@@ -1056,7 +1067,7 @@ where
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         opt_old_header: Option<&MemoHeader<C::DbView>>,
-    ) -> (C::Output, ActiveQueryGuard<'db, C::DbView>) {
+    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'db, C::DbView>) {
         if let Some(old_header) = opt_old_header {
             old_header.seed_active_query(zalsa, &active_query);
         }
@@ -1089,7 +1100,7 @@ where
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         again: bool,
-    ) -> (C::Output, ActiveQueryGuard<'db, C::DbView>) {
+    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'db, C::DbView>) {
         if crate::tracing::diag_enabled!(INFO, target: "salsa::execution") {
             return Self::execute_and_say_time(db, zalsa, zalsa_local, slot, active_query, again);
         }
@@ -1114,7 +1125,7 @@ where
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         again: bool,
-    ) -> (C::Output, ActiveQueryGuard<'db, C::DbView>) {
+    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'db, C::DbView>) {
         let run = TimedRun::begin();
         let new_value = C::execute(Run::new(
             db,
@@ -1307,7 +1318,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
                 query = ?database_key_index,
                 "Propagating panic for cycle head that panicked in an earlier execution in that revision"
             );
-            Cancelled::PropagatedPanic.throw();
+            Cancelled::propagate_panic();
         }
 
         Some(PreviousIteration {
@@ -1608,7 +1619,7 @@ fn collect_all_cycle_heads<Db: Database>(
             tracing::warn!(
                 "Propagating panic for poisoned cycle head {current_head:?} from {verified_at:?} at {iteration:?}"
             );
-            Cancelled::PropagatedPanic.throw();
+            Cancelled::propagate_panic();
         }
 
         // A query should only ever depend on other heads that are provisional.

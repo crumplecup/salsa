@@ -84,7 +84,7 @@ struct GraphInput {
 fn create_graph<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, GraphInput>,
-) -> Result<Graph, salsa::Failed> {
+) -> Result<Graph, salsa::Stopped> {
     let simple = GraphInput::simple_in(query.slotted(input), query);
     let input = query.detach(input).to_db(query.db());
     Ok(if simple {
@@ -148,7 +148,7 @@ fn keep<'db, 'b, const N: usize>(
 fn cost_to_start<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let node = query.slotted(node);
     let mut min_cost = usize::MAX;
     let graph_input = Node::graph_in(node, query);
@@ -177,10 +177,10 @@ fn cost_to_start<'db, 'b>(
 fn max_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<usize, salsa::Failed>>,
+    _last_provisional_value: Option<&usize>,
     _node: Node,
-) -> Result<usize, salsa::Failed> {
-    Ok(usize::MAX)
+) -> usize {
+    usize::MAX
 }
 
 /// Tests for cycles where the cycle head is stored on a tracked struct
@@ -289,7 +289,7 @@ struct IterationNode<'db> {
 fn create_tracked_in_cycle<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, GraphInput>,
-) -> Result<Vec<salsa::Detached<IterationNode<'static>, EventLoggerDatabase>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<IterationNode<'static>, EventLoggerDatabase>>, salsa::Stopped> {
     // Check if we should create more nodes based on the input.
     let variant = GraphInput::fixpoint_variant_in(query.slotted(input), query);
 
@@ -324,8 +324,7 @@ fn create_tracked_in_cycle<'db, 'b>(
     })
 }
 
-type Nodes<D> =
-    Result<Vec<salsa::Detached<IterationNode<'static>, <D as salsa::Identity>::Is>>, salsa::Failed>;
+type Nodes<D> = Vec<salsa::Detached<IterationNode<'static>, <D as salsa::Identity>::Is>>;
 
 fn initial_with_structs<D: Needs>(
     _db: &D,
@@ -333,7 +332,7 @@ fn initial_with_structs<D: Needs>(
     _last_provisional_value: Option<&Nodes<D>>,
     _input: GraphInput,
 ) -> Nodes<D> {
-    Ok(vec![])
+    vec![]
 }
 
 #[test_log::test]
@@ -420,10 +419,10 @@ fn cycle_tracked_struct_with_tracked_field() {
     common::logger_database!(jars(NameWithOffset<'static>, query_a, query_b));
     impl LocalNeeds for LoggerDatabase {}
 
-    #[salsa::tracked(returns(copy), cycle_initial=|_, _, _| Ok(0))]
+    #[salsa::tracked(returns(copy), cycle_initial=|_, _, _| 0)]
     fn query_a<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         let offset = *query_b::in_query(query)?;
         let tracked = NameWithOffset::new_in(query, "test".to_string(), offset);
         Ok(NameWithOffset::offset_in(tracked.slotted(), query))
@@ -432,7 +431,7 @@ fn cycle_tracked_struct_with_tracked_field() {
     #[salsa::tracked(returns(copy))]
     fn query_b<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         let base_offset = *query_a::in_query(query)?;
         Ok((base_offset + 1).min(5))
     }

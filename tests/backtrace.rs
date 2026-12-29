@@ -44,7 +44,7 @@ struct Thing {
 fn query_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     thing: salsa::Branded<'db, 'b, Thing>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok((*query_b::in_query(query, thing)?).clone())
 }
 
@@ -52,7 +52,7 @@ fn query_a<'db, 'b>(
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     thing: salsa::Branded<'db, 'b, Thing>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok((*query_c::in_query(query, thing)?).clone())
 }
 
@@ -60,7 +60,7 @@ fn query_b<'db, 'b>(
 fn query_c<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     thing: salsa::Branded<'db, 'b, Thing>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok((*query_d::in_query(query, thing)?).clone())
 }
 
@@ -68,7 +68,7 @@ fn query_c<'db, 'b>(
 fn query_d<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     thing: salsa::Branded<'db, 'b, Thing>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok((*query_e::in_query(query, thing)?).clone())
 }
 
@@ -76,7 +76,7 @@ fn query_d<'db, 'b>(
 fn query_e<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     thing: salsa::Branded<'db, 'b, Thing>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     let zalsa = salsa::plumbing::ZalsaDatabase::zalsa(query.db());
     Ok(if Thing::detailed_in(query.slotted(thing), query) {
         format!("{:#}", Backtrace::capture(zalsa).unwrap())
@@ -89,7 +89,7 @@ fn query_e<'db, 'b>(
 fn query_f<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     thing: salsa::Branded<'db, 'b, Thing>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok((*query_cycle::in_query(query, thing)?).clone())
 }
 
@@ -97,7 +97,7 @@ fn query_f<'db, 'b>(
 fn query_cycle<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     thing: salsa::Branded<'db, 'b, Thing>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     let backtrace = (*query_cycle::in_query(query, thing)?).clone();
     Ok(if backtrace.is_empty() {
         (*query_e::in_query(query, thing)?).clone()
@@ -109,10 +109,10 @@ fn query_cycle<'db, 'b>(
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<String, salsa::Failed>>,
+    _last_provisional_value: Option<&String>,
     _thing: Thing,
-) -> Result<String, salsa::Failed> {
-    Ok(String::new())
+) -> String {
+    String::new()
 }
 
 /// A new thing, as the database holds it.

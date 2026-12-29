@@ -13,7 +13,7 @@ common::logger_database!(jars(tracked_fn));
 impl Needs for LoggerDatabase {}
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn<'db, 'b>(_query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn tracked_fn<'db, 'b>(_query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     Ok(44)
 }
 

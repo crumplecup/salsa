@@ -2072,7 +2072,7 @@ mod slot_lifecycle_tests {
     fn original<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         source: salsa::Branded<'db, 'b, Source>,
-    ) -> Result<Option<salsa::Detached<Output<'static>, TestDb>>, salsa::Failed> {
+    ) -> Result<Option<salsa::Detached<Output<'static>, TestDb>>, salsa::Stopped> {
         Ok(
             (*Source::present_in(query.slotted(source), query)).then(|| {
                 let output = Output::new_in(query, "original".into(), "first".into());
@@ -2084,7 +2084,7 @@ mod slot_lifecycle_tests {
     #[salsa::tracked]
     fn replacement<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
-    ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Failed> {
+    ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Stopped> {
         let output = Output::new_in(query, "replacement".into(), "second".into());
         Ok(query.detach(output.key()))
     }
@@ -2093,7 +2093,7 @@ mod slot_lifecycle_tests {
     fn text_of<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         output: salsa::Branded<'db, 'b, Output<'db>>,
-    ) -> Result<String, salsa::Failed> {
+    ) -> Result<String, salsa::Stopped> {
         Ok(Output::text_in(query.slotted(output), query).to_string())
     }
 
@@ -2107,7 +2107,7 @@ mod slot_lifecycle_tests {
     fn text_of_either<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         either: salsa::Branded<'db, 'b, Either<'db>>,
-    ) -> Result<String, salsa::Failed> {
+    ) -> Result<String, salsa::Stopped> {
         Ok(match Either::split(either, query) {
             EitherSplit::Output(output) => {
                 Output::text_in(query.slotted(output), query).to_string()

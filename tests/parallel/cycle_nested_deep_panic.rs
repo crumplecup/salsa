@@ -33,14 +33,14 @@ const MAX: CycleValue = CycleValue(3);
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     Ok(*query_b::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     let c_value = *query_c::in_query(query)?;
     Ok(CycleValue(c_value.0 + 1).min(MAX))
 }
@@ -48,7 +48,7 @@ fn query_b<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 fn query_c<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     let d_value = *query_d::in_query(query)?;
 
     Ok(if d_value > CycleValue(0) {
@@ -64,23 +64,35 @@ fn query_c<'db, 'b>(
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_d<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     Ok(*query_b::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_e<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     Ok(*query_c::in_query(query)?)
 }
 
 fn initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<CycleValue, salsa::Failed>>,
-) -> Result<CycleValue, salsa::Failed> {
-    Ok(MIN)
+    _last_provisional_value: Option<&CycleValue>,
+) -> CycleValue {
+    MIN
+}
+
+/// What a thread asks: a query that is stopped is a panic of the thread's, outside every query, which says why.
+macro_rules! ask_or_say_why {
+    ($db:expr, $query:ident) => {
+        salsa::with_session($db, |session| {
+            $query::in_session(session)
+                .map_err(|stopped| session.why(stopped).expect("why it stopped"))
+        })
+        .unwrap()
+        .unwrap_or_else(|why| panic!("{why}"))
+    };
 }
 
 fn run() {
@@ -94,7 +106,7 @@ fn run() {
         let _span = tracing::debug_span!("t1", thread_id = ?thread::current().id()).entered();
         catch_unwind(|| {
             db_t1.wait_for(1);
-            ask!(&db_t1, query_a)
+            ask_or_say_why!(&db_t1, query_a)
         })
     });
     let t2 = thread::spawn(move || {
@@ -102,14 +114,14 @@ fn run() {
         catch_unwind(|| {
             db_t2.wait_for(1);
 
-            ask!(&db_t2, query_b)
+            ask_or_say_why!(&db_t2, query_b)
         })
     });
     let t3 = thread::spawn(move || {
         let _span = tracing::debug_span!("t3", thread_id = ?thread::current().id()).entered();
         catch_unwind(|| {
             db_t3.signal(2);
-            ask!(&db_t3, query_d)
+            ask_or_say_why!(&db_t3, query_d)
         })
     });
 
@@ -122,7 +134,7 @@ fn run() {
     assert_is_set_cycle_error(r_t3);
 
     // Pulling the cycle again at a later point should still result in a panic.
-    assert_is_set_cycle_error(catch_unwind(|| ask!(&db_t4, query_d)));
+    assert_is_set_cycle_error(catch_unwind(|| ask_or_say_why!(&db_t4, query_d)));
 }
 
 #[test_log::test]

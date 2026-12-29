@@ -20,7 +20,7 @@ struct Value<'db> {
 
 /// Gives back a link that says nothing of who interned the value.
 #[salsa::tracked(returns(copy))]
-fn give<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<Detached<Value<'static>, TestDb>, salsa::Failed> {
+fn give<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<Detached<Value<'static>, TestDb>, salsa::Stopped> {
     Ok(query.detach(Value::new_in(query, 1).key()))
 }
 

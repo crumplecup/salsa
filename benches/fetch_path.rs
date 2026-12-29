@@ -52,12 +52,12 @@ fn nested<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     round: salsa::Branded<'db, 'b, Round>,
     cells: salsa::Branded<'db, 'b, Cells>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let _ = Round::value_in(query.slotted(round), query);
     Cells::list_in(query.slotted(cells), query)
         .iter()
         .map(|&cell| root::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
-        .sum::<Result<_, salsa::Failed>>()
+        .sum::<Result<_, salsa::Stopped>>()
 }
 
 #[salsa::input]
@@ -71,7 +71,7 @@ struct Cells {
 fn root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Cell>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(input), query) + 1)
 }
 

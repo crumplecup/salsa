@@ -15,7 +15,7 @@ pub struct MyTracked<'db> {
 }
 
 #[salsa::tracked]
-fn my_fn<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), salsa::Failed> {
+fn my_fn<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), salsa::Stopped> {
     let x = MyTracked::new_in(query, 22);
     MyTracked::field_in(x.slotted(), query, 22);
 Ok(())

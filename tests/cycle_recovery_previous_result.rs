@@ -57,11 +57,11 @@ struct Literal<'db> {
     value: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(0))]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn u<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let w = *w::in_query(query, input)?;
     if w == 1 {
         c::in_query(query, input)?;
@@ -69,19 +69,19 @@ fn u<'db, 'b>(
     Ok(Input::phase_in(query.slotted(input), query))
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(0))]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn w<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok((*u::in_query(query, input)?).max(1))
 }
 
-#[salsa::tracked(cycle_initial = |_, _, _, _| Ok(()))]
+#[salsa::tracked(cycle_initial = |_, _, _, _| ())]
 fn c<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     if Input::phase_in(query.slotted(input), query) == 3 {
         // b finishes before c discovers its dependency on the outer a.
         b::in_query(query, input)?;
@@ -90,20 +90,20 @@ fn c<'db, 'b>(
     Ok(())
 }
 
-#[salsa::tracked(cycle_initial = |_, _, _, _| Ok(()))]
+#[salsa::tracked(cycle_initial = |_, _, _, _| ())]
 fn b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     c::in_query(query, input)?;
     Ok(())
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(None), cycle_fn = recover)]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| None, cycle_fn = recover)]
 fn a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<Option<salsa::Detached<Literal<'static>, TestDb>>, salsa::Failed> {
+) -> Result<Option<salsa::Detached<Literal<'static>, TestDb>>, salsa::Stopped> {
     Ok(if *choose::in_query(query, input)? == 0 {
         a::in_query(query, input)?;
         let payload = Input::payload_in(query.slotted(input), query);
@@ -117,11 +117,11 @@ fn a<'db, 'b>(
     })
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(99))]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 99)]
 fn choose<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(if *choose::in_query(query, input)? == 99 {
         a::in_query(query, input)?;
         0
@@ -133,12 +133,11 @@ fn choose<'db, 'b>(
 fn recover(
     db: &impl Needs,
     _cycle: &salsa::Cycle,
-    previous: &Result<Option<salsa::Detached<Literal<'static>, TestDb>>, salsa::Failed>,
-    current: Result<Option<salsa::Detached<Literal<'static>, TestDb>>, salsa::Failed>,
+    previous: &Option<salsa::Detached<Literal<'static>, TestDb>>,
+    current: Option<salsa::Detached<Literal<'static>, TestDb>>,
     input: Input,
-) -> Result<Option<salsa::Detached<Literal<'static>, TestDb>>, salsa::Failed> {
-    let previous = previous.clone()?;
-    let current = current?;
+) -> Option<salsa::Detached<Literal<'static>, TestDb>> {
+    let previous = *previous;
     salsa::with_query(db, |query| {
         let input = query.adopt(input).unwrap();
         if Input::read_previous_in_recovery_in(query.slotted(input), query)
@@ -153,7 +152,7 @@ fn recover(
         }
     })
     .unwrap();
-    Ok(current.or(previous))
+    current.or(previous)
 }
 
 #[salsa::tracked(returns(copy))]
@@ -161,7 +160,7 @@ fn read_previous_literal<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
     literal: salsa::Branded<'db, 'b, Literal<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     // Changing the payload forces this query to execute during validation. The
     // previous result's dependencies must be validated before it reads the literal.
     Input::payload_in(query.slotted(input), query);

@@ -64,7 +64,7 @@ static ALONE_RUNS: AtomicUsize = AtomicUsize::new(0);
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs, By<make>>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Result<Option<Detached<Child<'static>, Db, By<make>>>, salsa::Failed> {
+) -> Result<Option<Detached<Child<'static>, Db, By<make>>>, salsa::Stopped> {
     let value = Number::value_in(query.slotted(number), query);
     Ok((value != 0).then(|| query.detach_made(Child::new_in(query, value))))
 }
@@ -74,7 +74,7 @@ fn make<'db, 'b>(
 fn use_made<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Result<Option<u32>, salsa::Failed> {
+) -> Result<Option<u32>, salsa::Stopped> {
     MADE_RUNS.fetch_add(1, Ordering::Relaxed);
     let Some(link) = make::in_query(query, number)?.some() else {
         return Ok(None);
@@ -88,7 +88,7 @@ fn use_made<'db, 'b>(
 fn make_holder<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs, By<make_holder>>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Result<Option<Detached<Holder<'static>, Db>>, salsa::Failed> {
+) -> Result<Option<Detached<Holder<'static>, Db>>, salsa::Stopped> {
     let value = Number::value_in(query.slotted(number), query);
     Ok((value != 0).then(|| {
         let link = query.detach_made(Child::new_in(query, value));
@@ -101,7 +101,7 @@ fn make_holder<'db, 'b>(
 fn use_loose<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Result<Option<u32>, salsa::Failed> {
+) -> Result<Option<u32>, salsa::Stopped> {
     LOOSE_RUNS.fetch_add(1, Ordering::Relaxed);
     let Some(holder) = make_holder::in_query(query, number)?.some() else {
         return Ok(None);
@@ -119,7 +119,7 @@ fn use_loose<'db, 'b>(
 fn use_link_alone<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
-) -> Result<Option<u32>, salsa::Failed> {
+) -> Result<Option<u32>, salsa::Stopped> {
     ALONE_RUNS.fetch_add(1, Ordering::Relaxed);
     let link = Holder::link_in(query.slotted(holder), query);
     let Ok(child) = query.attach::<Child<'static>>(link) else {

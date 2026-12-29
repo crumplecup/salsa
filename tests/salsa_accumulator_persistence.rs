@@ -232,7 +232,7 @@ struct Key<'db> {
 fn leaf<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("leaf");
     let n = *Key::n_in(query.slotted(key), query);
     if State::bits_in(State::get_in(query).unwrap(), query) & (1 << n) != 0 {
@@ -244,7 +244,7 @@ fn leaf<'db, 'b>(
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn branch<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn branch<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("branch");
     Ok(*leaf::in_query(query, Key::new_in(query, 0).key())?
         + *leaf::in_query(query, Key::new_in(query, 1).key())?)
@@ -254,7 +254,7 @@ fn branch<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, sal
 fn keyed_leaf<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let n = *Key::n_in(query.slotted(key), query);
     query.db().record(if n == 0 {
         "keyed_leaf_0"
@@ -277,14 +277,14 @@ fn keyed_leaf<'db, 'b>(
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn keyed_branch<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn keyed_branch<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("keyed_branch");
     Ok(*keyed_leaf::in_query(query, Key::new_in(query, 0).key())?
         + *keyed_leaf::in_query(query, Key::new_in(query, 1).key())?)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("root");
     Diagnostic(99).accumulate_in(query);
     // Call order decides contribution order.
@@ -302,25 +302,25 @@ fn root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa
 #[salsa::tracked(returns(copy))]
 fn inspect_diagnostics<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     query.db().record("inspect_diagnostics");
     Ok(root::accumulated_in::<Diagnostic, _>(query).unwrap().len())
 }
 
 #[salsa::tracked(returns(copy))]
-fn transient<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn transient<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("transient");
     Ok(*branch::in_query(query)?)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn flattened<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn flattened<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("flattened");
     Ok(*transient::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy))]
-fn forwarding<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn forwarding<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("forwarding");
     // Call order decides contribution order.
     Ok(
@@ -335,7 +335,7 @@ fn forwarding<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32,
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn forwarded<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn forwarded<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("forwarded");
     Diagnostic(90).accumulate_in(query);
     Ok(*forwarding::in_query(query)? + *flattened::in_query(query)?)
@@ -346,7 +346,7 @@ fn forwarded<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, 
 #[salsa::tracked(persist, returns(copy))]
 fn variant_forwarded<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     query.db().record("variant_forwarded");
     Diagnostic(90).accumulate_in(query);
     forwarding::in_query(query)?;
@@ -356,14 +356,14 @@ fn variant_forwarded<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn variant_order<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     Ok(Order::reversed_in(Order::get_in(query).unwrap(), query))
 }
 
 #[salsa::tracked(returns(copy))]
 fn summary_forwarding<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     let reversed = *variant_order::in_query(query)?;
     if reversed {
         leaf::in_query(query, Key::new_in(query, 1).key())?;
@@ -378,7 +378,7 @@ fn summary_forwarding<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn variant_restored<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     query.db().record("variant_restored");
     Diagnostic(90).accumulate_in(query);
     Ok(*summary_forwarding::in_query(query)?)
@@ -387,7 +387,7 @@ fn variant_restored<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 fn scalar_forwarding<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     let reversed = *variant_order::in_query(query)?;
     let changed = State::bits_in(State::get_in(query).unwrap(), query) != 0;
     if changed {
@@ -399,7 +399,7 @@ fn scalar_forwarding<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn scalar_variant<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     query.db().record("scalar_variant");
     Diagnostic(90).accumulate_in(query);
     Ok(*scalar_forwarding::in_query(query)?)
@@ -414,7 +414,7 @@ fn native_producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Detached<Key<'static>, Db>,
     offset: u32,
-) -> Result<NativeValue, salsa::Failed> {
+) -> Result<NativeValue, salsa::Stopped> {
     let key = query.attach::<Key<'static>>(key).unwrap();
     let n = *Key::n_in(query.slotted(key), query) + offset;
     query.db().record(if n == 0 {
@@ -439,7 +439,7 @@ fn native_producer<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 fn native_forwarding<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     native_producer::in_query(query, query.detach(Key::new_in(query, 0).key()), 0)?;
     native_producer::in_query(query, query.detach(Key::new_in(query, 1).key()), 0)?;
     Ok(0)
@@ -448,7 +448,7 @@ fn native_forwarding<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn native_variant<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     query.db().record("native_variant");
     Diagnostic(90).accumulate_in(query);
     let reversed = Order::reversed_in(Order::get_in(query).unwrap(), query);
@@ -466,7 +466,7 @@ fn native_variant<'db, 'b>(
 fn guarded_variant<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     query.db().record("guarded_variant");
     match *Key::n_in(query.slotted(key), query) {
         0 => *unsaved_producer::in_query(query)?,
@@ -488,7 +488,7 @@ fn guarded_variant<'db, 'b>(
 fn native_guarded_variant<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     query.db().record("native_guarded_variant");
     TransientDiagnostic(80).accumulate_in(query);
     match *Key::n_in(query.slotted(key), query) {
@@ -507,7 +507,7 @@ fn native_guarded_variant<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 fn unsaved_producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("unsaved_producer");
     if State::bits_in(State::get_in(query).unwrap(), query) != 0 {
         Diagnostic(50).accumulate_in(query);
@@ -518,7 +518,7 @@ fn unsaved_producer<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn unsaved_parent<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("unsaved_parent");
     Ok(*unsaved_producer::in_query(query)?)
 }
@@ -527,7 +527,7 @@ fn unsaved_parent<'db, 'b>(
 fn cutoff_producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     state: salsa::Branded<'db, 'b, State>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("cutoff_producer");
     if State::bits_in(query.slotted(state), query) != 0 {
         Diagnostic(50).accumulate_in(query);
@@ -539,12 +539,14 @@ fn cutoff_producer<'db, 'b>(
 fn producer_fingerprint<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     state: salsa::Branded<'db, 'b, State>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*cutoff_producer::in_query(query, state)?)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn cutoff_parent<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn cutoff_parent<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     query.db().record("cutoff_parent");
     Ok(*cutoff_producer::in_query(
         query,
@@ -555,7 +557,7 @@ fn cutoff_parent<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u
 #[salsa::tracked(returns(copy))]
 fn untracked_forwarding<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("untracked_forwarding");
     query.db().report_untracked_read();
     Ok(*transient::in_query(query)?)
@@ -564,7 +566,7 @@ fn untracked_forwarding<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn untracked_parent<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("untracked_parent");
     Ok(*untracked_forwarding::in_query(query)?)
 }
@@ -577,10 +579,10 @@ struct Scratch<'db> {
 #[salsa::tracked(returns(copy))]
 fn forwarding_with_outputs<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("forwarding_with_outputs");
     let scratch = Scratch::new_in(query, 0);
-    specified_output::specify_in(query, scratch, Ok(1));
+    specified_output::specify_in(query, scratch, 1);
     Ok(*transient::in_query(query)?)
 }
 
@@ -588,7 +590,7 @@ fn forwarding_with_outputs<'db, 'b>(
 fn specified_output<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
     _scratch: salsa::Branded<'db, 'b, Scratch<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(0)
 }
 
@@ -597,7 +599,7 @@ fn side_output_producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Detached<Key<'static>, Db>,
     offset: u32,
-) -> Result<salsa::Detached<Scratch<'static>, Db>, salsa::Failed> {
+) -> Result<salsa::Detached<Scratch<'static>, Db>, salsa::Stopped> {
     let key = query.attach::<Key<'static>>(key).unwrap();
     query.db().record("side_output_producer");
     let n = *Key::n_in(query.slotted(key), query) + offset;
@@ -608,7 +610,7 @@ fn side_output_producer<'db, 'b>(
     };
     let bits = State::bits_in(State::get_in(query).unwrap(), query);
     let scratch = Scratch::new_in(query, base + n);
-    specified_output::specify_in(query, scratch, Ok(bits + n));
+    specified_output::specify_in(query, scratch, bits + n);
     if bits & (1 << n) != 0 {
         Diagnostic(base + n).accumulate_in(query);
         TransientDiagnostic(base + n).accumulate_in(query);
@@ -620,7 +622,7 @@ fn side_output_producer<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn side_output_variant<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     query.db().record("side_output_variant");
     Diagnostic(90).accumulate_in(query);
     let reversed = Order::reversed_in(Order::get_in(query).unwrap(), query);
@@ -643,7 +645,7 @@ struct OwnedOutput<'db> {
 fn owned_specified<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
     _output: salsa::Branded<'db, 'b, OwnedOutput<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(0)
 }
 
@@ -651,7 +653,7 @@ fn owned_specified<'db, 'b>(
 fn observe_output<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     output: salsa::Branded<'db, 'b, OwnedOutput<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("observe_output");
     TransientDiagnostic(100 + OwnedOutput::value_in(query.slotted(output), query))
         .accumulate_in(query);
@@ -662,7 +664,7 @@ fn observe_output<'db, 'b>(
 fn output_owner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<(bool, salsa::Detached<OwnedOutput<'static>, Db>), salsa::Failed> {
+) -> Result<(bool, salsa::Detached<OwnedOutput<'static>, Db>), salsa::Stopped> {
     query.db().record("output_owner");
     let mode = *Key::n_in(query.slotted(key), query);
     let reversed = Order::reversed_in(Order::get_in(query).unwrap(), query);
@@ -689,7 +691,7 @@ fn output_owner<'db, 'b>(
         OwnedOutput::new_in(query, 99, 7);
     }
     if mode == 3 {
-        owned_specified::specify_in(query, output, Ok(u32::from(reversed)));
+        owned_specified::specify_in(query, output, u32::from(reversed));
     }
     if matches!(mode, 0 | 1) {
         observe_output::in_query(query, output.slotted().key())?;
@@ -700,7 +702,7 @@ fn output_owner<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn outputs_parent<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("outputs_parent");
     Ok(*forwarding_with_outputs::in_query(query)?)
 }
@@ -714,7 +716,7 @@ struct TransientKey<'db> {
 fn keyed_forwarding<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, TransientKey<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("keyed_forwarding");
     let n = *TransientKey::n_in(query.slotted(key), query);
     Ok(*leaf::in_query(query, Key::new_in(query, n).key())?)
@@ -723,7 +725,7 @@ fn keyed_forwarding<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn keyed_forwarded<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("keyed_forwarded");
     Ok(*keyed_forwarding::in_query(
         query,
@@ -732,7 +734,7 @@ fn keyed_forwarded<'db, 'b>(
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn plain_leaf<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn plain_leaf<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("plain_leaf");
     if State::bits_in(State::get_in(query).unwrap(), query) != 0 {
         TransientDiagnostic(7).accumulate_in(query);
@@ -741,14 +743,14 @@ fn plain_leaf<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32,
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn mixed<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn mixed<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("mixed");
     Diagnostic(88).accumulate_in(query);
     Ok(*plain_leaf::in_query(query)?)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn mixed_own<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn mixed_own<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("mixed_own");
     Diagnostic(80).accumulate_in(query);
     TransientDiagnostic(State::bits_in(State::get_in(query).unwrap(), query)).accumulate_in(query);
@@ -1311,7 +1313,9 @@ fn concurrent_restored_reads_share_one_decoded_payload_per_contributor() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn interruptible<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn interruptible<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     query.db().record("interruptible");
     let bits = State::bits_in(State::get_in(query).unwrap(), query);
     leaf::in_query(query, Key::new_in(query, 0).key())?;
@@ -4003,7 +4007,7 @@ fn retiring_owned_values_preserves_native_contributions_and_reentry() {
 fn cyclic<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Diagnostic(42).accumulate_in(query);
     Ok(
         if State::bits_in(State::get_in(query).unwrap(), query) == 0 {
@@ -4015,22 +4019,17 @@ fn cyclic<'db, 'b>(
     )
 }
 
-fn initial_cycle(
-    _db: &impl Needs,
-    _id: salsa::Id,
-    _last: Option<&Result<u32, salsa::Failed>>,
-    _key: Key<'_>,
-) -> Result<u32, salsa::Failed> {
-    Ok(0)
+fn initial_cycle(_db: &impl Needs, _id: salsa::Id, _last: Option<&u32>, _key: Key<'_>) -> u32 {
+    0
 }
 
 fn recover_cycle(
     _db: &impl Needs,
     _cycle: &salsa::Cycle,
-    _last: &Result<u32, salsa::Failed>,
-    value: Result<u32, salsa::Failed>,
+    _last: &u32,
+    value: u32,
     _key: Key<'_>,
-) -> Result<u32, salsa::Failed> {
+) -> u32 {
     value
 }
 
@@ -4794,7 +4793,7 @@ fn memo_layer_swaps_keep_diagnostics_with_their_contributors() {
 #[salsa::tracked(returns(copy))]
 fn diagnostic_history_creator<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("diagnostic_history_creator");
     let bits = State::bits_in(State::get_in(query).unwrap(), query);
     OwnedOutput::new_in(query, bits, bits);
@@ -4805,7 +4804,7 @@ fn diagnostic_history_creator<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn diagnostic_history_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("diagnostic_history_root");
     Ok(State::bits_in(State::get_in(query).unwrap(), query)
         + *diagnostic_history_creator::in_query(query)?)

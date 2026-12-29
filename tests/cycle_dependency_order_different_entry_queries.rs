@@ -25,19 +25,13 @@ common::execute_validate_logger_database!(
 impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::tracked(returns(copy), cycle_initial=a_cycle_initial)]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), salsa::Failed> {
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), salsa::Stopped> {
     let b = *query_b::in_query(query)?;
     query_d::in_query(query, query.attach::<Interned<'static>>(b).unwrap())?;
     Ok(())
 }
 
-fn a_cycle_initial(
-    _db: &impl Needs,
-    _id: salsa::Id,
-    _last_provisional_value: Option<&Result<(), salsa::Failed>>,
-) -> Result<(), salsa::Failed> {
-    Ok(())
-}
+fn a_cycle_initial(_db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&()>) {}
 
 #[salsa::interned]
 struct Interned {
@@ -63,16 +57,16 @@ fn b_cycle_initial<D: Needs>(
     db: &D,
     _id: salsa::Id,
     _last_provisional_value: Option<
-        &Result<salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>, salsa::Failed>,
+        &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
     >,
-) -> Result<salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>, salsa::Failed> {
-    Ok(salsa::with_query(db, |query| interned(query, 0)).unwrap())
+) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
+    salsa::with_query(db, |query| interned(query, 0)).unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=b_cycle_initial)]
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Failed> {
+) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Stopped> {
     query_c::in_query(query)?;
     // Keep this value reusable so the test still covers validation ordering.
     query.db().report_untracked_read();
@@ -80,7 +74,7 @@ fn query_b<'db, 'b>(
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), salsa::Failed> {
+fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), salsa::Stopped> {
     query_a::in_query(query)?;
     Ok(())
 }
@@ -89,7 +83,7 @@ fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), sal
 fn query_d<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     _i: salsa::Branded<'db, 'b, Interned<'db>>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     StableInput::value_in(StableInput::get_in(query).unwrap(), query);
     Ok(())
 }

@@ -94,7 +94,6 @@ where
         let revision = zalsa.current_revision();
         let database_key_index = self.database_key_index(key);
 
-        zalsa.unwind_if_revision_cancelled(zalsa_local);
         // The key is of a struct that the running query made, which `specify_in` takes the proof of: its slot is there to be had.
         let this = self;
         let at = Keyed::open(this, key).unwrap_or_else(|gone| {

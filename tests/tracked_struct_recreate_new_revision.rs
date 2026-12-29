@@ -39,7 +39,7 @@ struct TrackedStruct<'db> {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<Option<salsa::Detached<TrackedStruct<'static>, TestDb>>, salsa::Failed> {
+) -> Result<Option<salsa::Detached<TrackedStruct<'static>, TestDb>>, salsa::Stopped> {
     Ok(if MyInput::field_in(query.slotted(input), query) == 1 {
         Some(query.detach(TrackedStruct::new_in(query, 1).slotted().key()))
     } else {

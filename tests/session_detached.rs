@@ -52,7 +52,7 @@ struct Node<'db> {
 fn node_of<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<Option<salsa::Detached<Node<'static>, TestDb>>, salsa::Failed> {
+) -> Result<Option<salsa::Detached<Node<'static>, TestDb>>, salsa::Stopped> {
     let value = *Cell::value_in(query.slotted(cell), query);
     Ok((value > 0).then(|| query.detach(Node::new_in(query, value + 100).slotted().key())))
 }
@@ -61,7 +61,7 @@ fn node_of<'db, 'b>(
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 

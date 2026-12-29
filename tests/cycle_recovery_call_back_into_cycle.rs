@@ -13,34 +13,30 @@ impl Needs for DatabaseWithValue {}
 #[salsa::tracked(returns(copy))]
 fn fallback_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*self::query::in_query(query)? + query.db().get_value())
 }
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=cycle_initial)]
-fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     let val = *self::query::in_query(query)?;
     Ok(if val < 5 { val + 1 } else { val })
 }
 
-fn cycle_initial(
-    _db: &impl Needs,
-    _id: salsa::Id,
-    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
-) -> Result<u32, salsa::Failed> {
-    Ok(0)
+fn cycle_initial(_db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&u32>) -> u32 {
+    0
 }
 
 fn cycle_fn(
     db: &impl Needs,
     _cycle: &salsa::Cycle,
-    last_provisional_value: &Result<u32, salsa::Failed>,
-    value: Result<u32, salsa::Failed>,
-) -> Result<u32, salsa::Failed> {
+    last_provisional_value: &u32,
+    value: u32,
+) -> u32 {
     if &value == last_provisional_value {
         value
     } else {
-        Ok(salsa::with_query(db, |query| *fallback_value::in_query(query).unwrap()).unwrap())
+        salsa::with_query(db, |query| *fallback_value::in_query(query).unwrap()).unwrap()
     }
 }
 

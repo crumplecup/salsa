@@ -48,7 +48,7 @@ fn root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     round: salsa::Branded<'db, 'b, Round>,
     input: salsa::Branded<'db, 'b, Cell>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Round::value_in(query.slotted(round), query) + Cell::value_in(query.slotted(input), query))
 }
 

@@ -42,7 +42,7 @@ struct MyInput {
 fn final_result_depends_on_x<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query
         .db()
         .push_log(format!("final_result_depends_on_x({:?})", input.id()));
@@ -55,7 +55,7 @@ fn final_result_depends_on_x<'db, 'b>(
 fn final_result_depends_on_y<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query
         .db()
         .push_log(format!("final_result_depends_on_y({:?})", input.id()));
@@ -78,7 +78,7 @@ struct MyTracked<'db> {
 fn intermediate_result<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<MyTracked<'static>, LoggerDatabase>, salsa::Failed> {
+) -> Result<salsa::Detached<MyTracked<'static>, LoggerDatabase>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     Ok(query.detach(
         MyTracked::new_in(query, field.div_ceil(2), field / 2)

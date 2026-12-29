@@ -37,7 +37,7 @@ struct Log(#[allow(dead_code)] String);
 fn push_logs<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     let slot = query.slotted(input);
     let (a, b) = (
         MyInput::field_a_in(slot, query),
@@ -61,7 +61,7 @@ fn push_logs<'db, 'b>(
 fn push_a_logs<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     let field_a = MyInput::field_a_in(query.slotted(input), query);
     query.db().push_log(format!("push_a_logs({field_a})"));
 
@@ -75,7 +75,7 @@ fn push_a_logs<'db, 'b>(
 fn push_b_logs<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     let field_a = MyInput::field_b_in(query.slotted(input), query);
     query.db().push_log(format!("push_b_logs({field_a})"));
 

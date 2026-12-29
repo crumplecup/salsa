@@ -66,7 +66,7 @@ impl Database for Db {}
 fn modules<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     switch: salsa::Branded<'db, 'b, Switch>,
-) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let mut found = vec![query.detach(Module::new_in(query, "a".to_owned()).slotted().key())];
     if Switch::on_in(query.slotted(switch), query) {
         found.push(query.detach(Module::new_in(query, "b".to_owned()).slotted().key()));
@@ -80,7 +80,7 @@ fn modules<'db, 'b>(
 fn describe<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item<'db>>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     let _ = Switch::on_in(Switch::get_in(query).unwrap(), query);
     let item = query.slotted(item);
     let module = *Item::module_in(item, query);
@@ -209,7 +209,7 @@ fn a_query_says_which_keys_it_holds_a_memo_for() {
 fn stable<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Item::n_in(query.slotted(item), query) * 10)
 }
 

@@ -83,7 +83,7 @@ macro_rules! make_input {
 fn names<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<Vec<salsa::Detached<Name<'static>, TestDb>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Name<'static>, TestDb>>, salsa::Stopped> {
     let input = query.slotted(input);
     Ok((0..*Input::n_in(input, query))
         .map(|i| {
@@ -97,7 +97,7 @@ fn names<'db, 'b>(
 fn node<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let slotted = query.slotted(input);
     let name = names::in_query(query, input)?.first().copied();
     let name =
@@ -113,7 +113,7 @@ fn node<'db, 'b>(
 fn summary<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     let node = query
         .attach::<Node<'static>>(*node::in_query(query, input)?)
         .unwrap();
@@ -167,14 +167,14 @@ struct Made<'db> {
 fn maker<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Made<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Made<'static>, TestDb>, salsa::Stopped> {
     let slotted = query.slotted(input);
     let made = Made::new_in(query, Input::text_in(slotted, query).clone());
     if *Input::n_in(slotted, query) != 0 {
         specified::specify_in(
             query,
             made,
-            Ok(format!("specified {}", Input::text_in(slotted, query))),
+            format!("specified {}", Input::text_in(slotted, query)),
         );
     }
     Ok(query.detach(made.slotted().key()))
@@ -184,7 +184,7 @@ fn maker<'db, 'b>(
 fn specified<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     made: salsa::Branded<'db, 'b, Made<'db>>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok(format!(
         "computed {}",
         Made::value_in(query.slotted(made), query)

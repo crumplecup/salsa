@@ -416,7 +416,7 @@ pub(crate) fn eviction_label(ingredient: &str) -> String {
 pub use self::accumulator::{Accumulator, AccumulatorReadError};
 pub use self::active_query::{Backtrace, current_query_inputs, current_query_inputs_in_order};
 pub use self::cancelled::Cancelled;
-pub use self::failed::{Failed, Fallible};
+pub use self::failed::{CycleFound, Failed, Reason, Stopped};
 pub use self::zalsa::Has;
 
 #[cfg(feature = "persistence")]
@@ -491,7 +491,7 @@ pub mod plumbing {
     pub use std::option::Option::{self, None, Some};
     pub use std::result::Result;
 
-    pub use crate::failed::Fallible;
+    pub use crate::failed::{Returns, Stopped};
     pub use crate::statistics::note_site;
 
     #[cfg(feature = "accumulator")]

@@ -41,17 +41,17 @@ struct InvalidInput3 {
 }
 
 #[salsa::tracked(persist)]
-fn tracked_fn<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) -> Result<String, salsa::Failed> {
+fn tracked_fn<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) -> Result<String, salsa::Stopped> {
     Ok(Input::text_in(query.slotted(input), query).clone())
 }
 
 #[salsa::tracked(persist())]
-fn tracked_fn2<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) -> Result<String, salsa::Failed> {
+fn tracked_fn2<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) -> Result<String, salsa::Stopped> {
     Ok(Input::text_in(query.slotted(input), query).clone())
 }
 
 #[salsa::tracked(persist(serialize = serde::Serialize::serialize, deserialize = serde::Deserialize::deserialize))]
-fn invalid_tracked_fn<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) -> Result<String, salsa::Failed> {
+fn invalid_tracked_fn<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) -> Result<String, salsa::Stopped> {
     Ok(Input::text_in(query.slotted(input), query).clone())
 }
 

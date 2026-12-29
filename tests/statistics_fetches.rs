@@ -41,7 +41,7 @@ fn cell(db: &TestDb, value: u32) -> Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
@@ -49,7 +49,7 @@ fn double<'db, 'b>(
 fn quad<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     // The first read runs `double` and is not a hit, and the rest are.
     Ok(double::in_session(query, cell).unwrap()
         + double::in_session(query, cell).unwrap()

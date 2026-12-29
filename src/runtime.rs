@@ -158,7 +158,7 @@ impl Running<'_> {
                 // If the other thread panicked, then we consider this thread
                 // cancelled. The assumption is that the panic will be detected
                 // by the other thread and responded to appropriately.
-                Cancelled::PropagatedPanic.throw()
+                Cancelled::propagate_panic()
             }
             WaitResult::Cancelled => false,
             WaitResult::Completed => true,

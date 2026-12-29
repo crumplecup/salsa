@@ -34,7 +34,7 @@ struct Values(u32);
 fn compute_single<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, List>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     Values(List::value_in(query.slotted(input), query)).accumulate_in(query);
     Ok(())
 }
@@ -43,7 +43,7 @@ fn compute_single<'db, 'b>(
 fn compute<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, List>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     compute_single::in_query(query, input)?;
     if let Some(next) = List::next_in(query.slotted(input), query) {
         compute::in_query(query, query.adopt(next).unwrap())?;

@@ -15,8 +15,8 @@
 #[non_exhaustive]
 pub enum AccumulatorReadError {
     /// The function whose values were asked for gave none.
-    Failed {
-        failed: crate::Failed,
+    Stopped {
+        stopped: crate::Stopped,
         location: &'static std::panic::Location<'static>,
     },
     /// Saved contributions were found for a type that has no persistence codec.
@@ -36,9 +36,9 @@ pub enum AccumulatorReadError {
 impl AccumulatorReadError {
     #[cold]
     #[track_caller]
-    pub(crate) fn failed(failed: crate::Failed) -> Self {
-        Self::Failed {
-            failed,
+    pub(crate) fn stopped(stopped: crate::Stopped) -> Self {
+        Self::Stopped {
+            stopped,
             location: std::panic::Location::caller(),
         }
     }
@@ -46,7 +46,7 @@ impl AccumulatorReadError {
     /// The call site that requested the failed accumulated read.
     pub fn location(&self) -> &'static std::panic::Location<'static> {
         match self {
-            Self::Failed { location, .. } => location,
+            Self::Stopped { location, .. } => location,
             Self::MissingCodec { location, .. } => location,
             #[cfg(feature = "persistence")]
             Self::Decode { location, .. } => location,
@@ -76,7 +76,7 @@ impl AccumulatorReadError {
 impl std::fmt::Display for AccumulatorReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Failed { failed, .. } => write!(f, "{failed}"),
+            Self::Stopped { stopped, .. } => write!(f, "{stopped}"),
             Self::MissingCodec { accumulator, .. } => {
                 write!(
                     f,
@@ -203,7 +203,7 @@ impl std::error::Error for AccumulatorReadError {
         match self {
             #[cfg(feature = "persistence")]
             Self::Decode { source, .. } => Some(source),
-            Self::Failed { failed, .. } => Some(failed),
+            Self::Stopped { stopped, .. } => Some(stopped),
             Self::MissingCodec { .. } => None,
         }
     }

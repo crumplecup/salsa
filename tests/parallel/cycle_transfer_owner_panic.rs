@@ -49,7 +49,7 @@ impl PartialEq for Value {
 fn owner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<Value, salsa::Failed> {
+) -> Result<Value, salsa::Stopped> {
     Ok(Value {
         epoch: Input::epoch_in(query.slotted(input), query),
         value: *participant::in_query(query, input)?,
@@ -59,21 +59,21 @@ fn owner<'db, 'b>(
 fn initial_owner(
     db: &impl Needs,
     _: salsa::Id,
-    _last_provisional_value: Option<&Result<Value, salsa::Failed>>,
+    _last_provisional_value: Option<&Value>,
     input: Input,
-) -> Result<Value, salsa::Failed> {
+) -> Value {
     let epoch = salsa::with_query(db, |query| {
         Input::epoch_in(query.slotted(query.adopt(input).unwrap()), query)
     })
     .unwrap();
-    Ok(Value { epoch, value: 0 })
+    Value { epoch, value: 0 }
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(0))]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn participant<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let slot = query.slotted(input);
     if Input::epoch_in(slot, query) == 1 {
         query.db().signal(1);
@@ -86,11 +86,11 @@ fn participant<'db, 'b>(
     Ok((value + 1).min(3))
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(0))]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn inner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*participant::in_query(query, input)?)
 }
 

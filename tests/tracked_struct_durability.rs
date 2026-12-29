@@ -78,7 +78,7 @@ struct Inference<'db> {
 fn index<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> Result<salsa::Detached<Index<'static>, Database>, salsa::Failed> {
+) -> Result<salsa::Detached<Index<'static>, Database>, salsa::Stopped> {
     let _ = File::field_in(query.slotted(file), query);
     let plain = query.detach(file).to_db(query.db());
     let definition = query.detach(Definition::new_in(query, plain).slotted().key());
@@ -90,7 +90,7 @@ fn index<'db, 'b>(
 fn definitions<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> Result<salsa::Detached<Definitions<'static>, Database>, salsa::Failed> {
+) -> Result<salsa::Detached<Definitions<'static>, Database>, salsa::Stopped> {
     let index = *index::in_query(query, file)?;
     Ok(Index::definitions_in(
         query.slotted(query.attach::<Index<'static>>(index).unwrap()),
@@ -102,7 +102,7 @@ fn definitions<'db, 'b>(
 fn infer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     definition: salsa::Branded<'db, 'b, Definition<'db>>,
-) -> Result<salsa::Detached<Inference<'static>, Database>, salsa::Failed> {
+) -> Result<salsa::Detached<Inference<'static>, Database>, salsa::Stopped> {
     let file = Definition::file_in(query.slotted(definition), query);
     let file = query.adopt(file).unwrap();
     Ok(if File::field_in(query.slotted(file), query) < 1 {
@@ -128,7 +128,7 @@ fn infer<'db, 'b>(
 fn check<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> Result<salsa::Detached<Inference<'static>, Database>, salsa::Failed> {
+) -> Result<salsa::Detached<Inference<'static>, Database>, salsa::Stopped> {
     let defs = *definitions::in_query(query, file)?;
     let definition = Definitions::definition_in(
         query.slotted(query.attach::<Definitions<'static>>(defs).unwrap()),

@@ -88,7 +88,7 @@ fn source_of<'db, 'b>(
 fn first<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Result<Vec<u32>, salsa::Failed> {
+) -> Result<Vec<u32>, salsa::Stopped> {
     let value = *Source::value_in(source_of(query, arguments), query);
     Ok(vec![
         value
@@ -104,7 +104,7 @@ fn first<'db, 'b>(
 fn second<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Result<Vec<u32>, salsa::Failed> {
+) -> Result<Vec<u32>, salsa::Stopped> {
     Ok(vec![
         *Source::value_in(source_of(query, arguments), query);
         8
@@ -338,7 +338,7 @@ fn retirement_work_is_independent_of_shared_and_completed_history() {
 fn footprint<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Result<Vec<u32>, salsa::Failed> {
+) -> Result<Vec<u32>, salsa::Stopped> {
     // Keep the read set identical with and without the ownership callback.
     let source = source_of(query, arguments);
     std::hint::black_box(Source::owners_in(source, query));

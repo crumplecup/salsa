@@ -40,7 +40,7 @@ struct TrackedStruct<'db> {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InputStruct>,
-) -> Result<salsa::Detached<TrackedStruct<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<TrackedStruct<'static>, TestDb>, salsa::Stopped> {
     let field = InputStruct::field_in(query.slotted(input), query);
     Ok(query.detach(TrackedStruct::new_in(query, field * 2).slotted().key()))
 }

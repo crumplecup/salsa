@@ -36,7 +36,7 @@ struct MyTracked<'db> {
 fn tracked_fn<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> Result<Detached<MyTracked<'static>, TestDb>, salsa::Failed> {
+) -> Result<Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let made = MyTracked::new_in(query, MyInput::field_in(query.slotted(input), query) * 2);
     Ok(query.detach(made.key()))
 }

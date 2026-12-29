@@ -1,13 +1,13 @@
 error: #[salsa::tracked] must also be applied to the impl block for tracked methods
  --> tests/compile-fail/tracked_method_on_untracked_impl.rs:8:41
   |
-8 |     fn tracked_method_on_untracked_impl(self, db: &impl Db) -> Result<u32, salsa::Failed> {
+8 |     fn tracked_method_on_untracked_impl(self, db: &impl Db) -> Result<u32, salsa::Stopped> {
   |                                         ^^^^
 
 error[E0405]: cannot find trait `Db` in this scope
  --> tests/compile-fail/tracked_method_on_untracked_impl.rs:8:57
   |
-8 |     fn tracked_method_on_untracked_impl(self, db: &impl Db) -> Result<u32, salsa::Failed> {
+8 |     fn tracked_method_on_untracked_impl(self, db: &impl Db) -> Result<u32, salsa::Stopped> {
   |                                                         ^^ not found in this scope
 
 error[E0425]: cannot find value `input` in this scope

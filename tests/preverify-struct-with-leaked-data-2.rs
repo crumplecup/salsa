@@ -46,7 +46,7 @@ struct MyTracked<'db> {
 fn function<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<(usize, usize), salsa::Failed> {
+) -> Result<(usize, usize), salsa::Stopped> {
     let slot = query.slotted(input);
 
     // Read input 1
@@ -74,7 +74,7 @@ fn counter_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
     tracked: salsa::Detached<MyTracked<'static>, EventLoggerDatabase>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     // Read input 2. This will cause us to re-execute on revision 2.
     let _field2 = MyInput::field2_in(query.slotted(input), query);
 

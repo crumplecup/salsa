@@ -1,10 +1,10 @@
-//! A query's own failure is its `Err`, published as any result is. A read that gives no value returns why, and nothing computed
-//! without it is published. A panic is neither: it is a bug, and unwinds.
+//! A read gives its value or `Stopped`. A query's own failure is part of its value, published as any value is. Nothing computed
+//! without a value that was asked for is published, and why it was not given is asked of the session. A panic unwinds.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use salsa::{Branded, Database, Durability, Failed, Query, Setter};
+use salsa::{Branded, Database, Durability, Query, Reason, Setter, Stopped};
 
 trait Needs:
     salsa::Database
@@ -45,53 +45,45 @@ struct MyInput {
     field: u32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Why {
-    Odd(u32),
-    Read(Failed),
-}
-
-impl From<Failed> for Why {
-    fn from(failed: Failed) -> Self {
-        Why::Read(failed)
-    }
-}
+/// An error of the queries' own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Odd(u32);
 
 /// How many times the body of each has run.
 static HALVED: AtomicUsize = AtomicUsize::new(0);
 static SWALLOWED: AtomicUsize = AtomicUsize::new(0);
 
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(copy))]
 fn halve<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> Result<u32, Why> {
+) -> Result<Result<u32, Odd>, Stopped> {
     HALVED.fetch_add(1, Ordering::SeqCst);
     let n = MyInput::field_in(query.slotted(input), query);
-    match n.is_multiple_of(2) {
+    Ok(match n.is_multiple_of(2) {
         true => Ok(n / 2),
-        false => Err(Why::Odd(n)),
-    }
+        false => Err(Odd(n)),
+    })
 }
 
-/// Passes the failure up with `?`.
-#[salsa::tracked(returns(clone))]
+/// Passes the query's own error up, and `Stopped` if that is what it is given.
+#[salsa::tracked(returns(copy))]
 fn halve_and_double<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> Result<u32, Why> {
+) -> Result<Result<u32, Odd>, Stopped> {
     let half = *halve::in_query(query, input)?;
-    Ok(half * 2)
+    Ok(half.map(|half| half * 2))
 }
 
-#[salsa::tracked(returns(clone))]
-fn reads_itself<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Failed> {
+#[salsa::tracked(returns(copy))]
+fn reads_itself<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Stopped> {
     Ok(*reads_itself::in_query(query)?)
 }
 
 /// Carries on without what it could not read.
 #[salsa::tracked(returns(copy))]
-fn zero_if_it_cannot<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Failed> {
+fn zero_if_it_cannot<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Stopped> {
     SWALLOWED.fetch_add(1, Ordering::SeqCst);
     Ok(reads_itself::in_query(query).map_or(0, |value| *value))
 }
@@ -101,7 +93,7 @@ fn zero_if_it_cannot<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32,
 fn first<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> Result<u32, Failed> {
+) -> Result<u32, Stopped> {
     match MyInput::field_in(query.slotted(input), query) {
         0 => Ok(1),
         _ => Ok(*second::in_query(query, input)?),
@@ -112,7 +104,7 @@ fn first<'db, 'b>(
 fn second<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> Result<u32, Failed> {
+) -> Result<u32, Stopped> {
     Ok(*first::in_query(query, input)?)
 }
 
@@ -122,8 +114,8 @@ static CUT_SHORT: AtomicBool = AtomicBool::new(false);
 static CLIMBED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// Climbs to five by fixpoint.
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _| Ok(0))]
-fn climbs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Failed> {
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
+fn climbs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Stopped> {
     let below = *climbs::in_query(query)?;
     CLIMBED.lock().unwrap().push(below);
     if below == 2 && CUT_SHORT.swap(false, Ordering::SeqCst) {
@@ -133,7 +125,7 @@ fn climbs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Failed> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn explodes<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Failed> {
+fn explodes<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Stopped> {
     let _ = query;
     panic!("a bug")
 }
@@ -147,65 +139,69 @@ fn input(db: &TestDb, field: u32) -> MyInput {
     .unwrap()
 }
 
+/// What a query gives a session, or, where it is stopped, why.
 macro_rules! ask {
     ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session)).unwrap()
+        salsa::with_session($db, |session| {
+            $query::in_session(session)
+                .map_err(|stopped| session.why(stopped).expect("why it stopped"))
+        })
+        .unwrap()
     };
     ($db:expr, $query:ident, $input:expr) => {
         salsa::with_session($db, |session| {
             $query::in_session(session, session.adopt($input).unwrap())
+                .map_err(|stopped| session.why(stopped).expect("why it stopped"))
         })
         .unwrap()
     };
 }
 
-#[test]
-fn an_error_of_a_query_is_its_result_and_is_published() {
-    let mut db = TestDb::default();
-    let n = input(&db, 3);
-
-    assert_eq!(ask!(&db, halve, n), Err(Why::Odd(3)));
-    assert_eq!(ask!(&db, halve_and_double, n), Err(Why::Odd(3)));
-    // Nothing it read has changed, so it is not run again in another revision either.
-    db.synthetic_write(Durability::LOW);
-    assert_eq!(ask!(&db, halve, n), Err(Why::Odd(3)));
-    assert_eq!(HALVED.load(Ordering::SeqCst), 1);
-
-    n.set_field(&mut db).to(4);
-    assert_eq!(ask!(&db, halve_and_double, n), Ok(4));
+fn is_cycle(asked: Result<u32, salsa::Failed>) -> bool {
+    matches!(asked, Err(failed) if matches!(failed.reason(), Reason::Cycle(_)))
 }
 
 #[test]
-fn a_cycle_is_returned_and_not_published() {
+fn an_error_of_a_query_is_part_of_its_value_and_is_published() {
+    let mut db = TestDb::default();
+    let n = input(&db, 3);
+
+    assert_eq!(ask!(&db, halve, n), Ok(Err(Odd(3))));
+    assert_eq!(ask!(&db, halve_and_double, n), Ok(Err(Odd(3))));
+    // Nothing it read has changed, so it is not run again in another revision either.
+    db.synthetic_write(Durability::LOW);
+    assert_eq!(ask!(&db, halve, n), Ok(Err(Odd(3))));
+    assert_eq!(HALVED.load(Ordering::SeqCst), 1);
+
+    n.set_field(&mut db).to(4);
+    assert_eq!(ask!(&db, halve_and_double, n), Ok(Ok(4)));
+}
+
+#[test]
+fn a_cycle_stops_the_read_and_is_not_published() {
     let db = TestDb::default();
-    let Err(Failed::Cycle(found)) = ask!(&db, reads_itself) else {
-        panic!("a query that reads itself has no value");
-    };
-    assert!(
-        Failed::Cycle(found)
-            .to_string()
-            .starts_with("dependency graph cycle")
-    );
-    assert!(ask!(&db, reads_itself).is_err());
+    let failed = ask!(&db, reads_itself).unwrap_err();
+    assert!(failed.to_string().starts_with("dependency graph cycle"));
+    assert!(is_cycle(ask!(&db, reads_itself)));
 }
 
 #[test]
 fn a_query_that_carries_on_without_a_value_publishes_nothing() {
     let db = TestDb::default();
-    assert!(ask!(&db, zero_if_it_cannot).is_err());
-    assert!(ask!(&db, zero_if_it_cannot).is_err());
+    assert!(is_cycle(ask!(&db, zero_if_it_cannot)));
+    assert!(is_cycle(ask!(&db, zero_if_it_cannot)));
     assert_eq!(SWALLOWED.load(Ordering::SeqCst), 2);
 }
 
 #[test]
-fn a_cycle_that_appears_when_a_memo_is_verified_is_returned() {
+fn a_cycle_that_appears_when_a_memo_is_verified_stops_the_read() {
     let mut db = TestDb::default();
     let n = input(&db, 0);
     assert_eq!(ask!(&db, second, n), Ok(1));
 
     n.set_field(&mut db).to(1);
-    assert!(matches!(ask!(&db, second, n), Err(Failed::Cycle(_))));
-    assert!(matches!(ask!(&db, first, n), Err(Failed::Cycle(_))));
+    assert!(is_cycle(ask!(&db, second, n)));
+    assert!(is_cycle(ask!(&db, first, n)));
 
     n.set_field(&mut db).to(0);
     assert_eq!(ask!(&db, second, n), Ok(1));
@@ -215,7 +211,7 @@ fn a_cycle_that_appears_when_a_memo_is_verified_is_returned() {
 fn a_fixpoint_iteration_that_is_given_no_value_leaves_none_behind() {
     let db = TestDb::default();
     CUT_SHORT.store(true, Ordering::SeqCst);
-    assert!(matches!(ask!(&db, climbs), Err(Failed::Cycle(_))));
+    assert!(is_cycle(ask!(&db, climbs)));
     assert_eq!(std::mem::take(&mut *CLIMBED.lock().unwrap()), [0, 1, 2]);
 
     // In the same revision: it starts over, and not from the value it had reached.

@@ -35,7 +35,7 @@ struct Integers(u32);
 fn compute<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, List>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let input = query.slotted(input);
     query
         .db()

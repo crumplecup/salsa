@@ -149,7 +149,7 @@ static CHECKED: AtomicUsize = AtomicUsize::new(0);
 fn check<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     CHECKED.fetch_add(1, Ordering::Relaxed);
     let value = Cell::value_in(query.slotted(cell), query);
     if value.is_multiple_of(4) {
@@ -159,11 +159,11 @@ fn check<'db, 'b>(
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
+fn root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Stopped> {
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)
         .iter()
         .map(|&cell| check::in_query(query, query.adopt(cell).unwrap()).map(|value| *value))
-        .sum::<Result<_, salsa::Failed>>()
+        .sum::<Result<_, salsa::Stopped>>()
 }
 
 fn computed(cells: usize) -> TestDb {

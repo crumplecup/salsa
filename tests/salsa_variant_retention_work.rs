@@ -61,7 +61,7 @@ struct Diagnostic;
 fn native<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let input = query.slotted(input);
     let previous = match *Input::previous_in(input, query) {
         Some(previous) => *native::in_query(query, query.adopt(previous).unwrap())?,

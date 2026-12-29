@@ -49,7 +49,7 @@ struct DefaultTracked<'db> {
 fn default_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, DefaultInput>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     let input: &String = DefaultInput::text_in(query.slotted(input), query);
 
     let interned = DefaultInterned::new_in(query, input.clone());
@@ -85,7 +85,7 @@ struct CopyInput {
 fn copy_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, CopyInput>,
-) -> Result<&'static str, salsa::Failed> {
+) -> Result<&'static str, salsa::Stopped> {
     let input: &'static str = CopyInput::text_in(query.slotted(input), query);
     Ok(input)
 }
@@ -113,7 +113,7 @@ struct CloneInput {
 fn clone_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, CloneInput>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     let input: String = CloneInput::text_in(query.slotted(input), query);
     Ok(input)
 }
@@ -141,7 +141,7 @@ struct RefInput {
 fn ref_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, RefInput>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     let input: &String = RefInput::text_in(query.slotted(input), query);
     Ok(input.to_owned())
 }
@@ -169,7 +169,7 @@ struct DerefInput {
 fn deref_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, DerefInput>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     let input: &str = DerefInput::text_in(query.slotted(input), query);
     Ok(input.to_owned())
 }
@@ -197,7 +197,7 @@ struct AsRefInput {
 fn as_ref_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, AsRefInput>,
-) -> Result<Option<String>, salsa::Failed> {
+) -> Result<Option<String>, salsa::Stopped> {
     let input: Option<&String> = AsRefInput::text_in(query.slotted(input), query);
     Ok(input.cloned())
 }
@@ -227,7 +227,7 @@ struct AsDerefInput {
 fn as_deref_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, AsDerefInput>,
-) -> Result<Option<String>, salsa::Failed> {
+) -> Result<Option<String>, salsa::Stopped> {
     let input: Option<&str> = AsDerefInput::text_in(query.slotted(input), query);
     Ok(input.map(|s| s.to_owned()))
 }
@@ -238,7 +238,7 @@ impl AsDerefInput {
     fn as_deref_method<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Self>,
-    ) -> Result<Option<String>, salsa::Failed> {
+    ) -> Result<Option<String>, salsa::Stopped> {
         let input: Option<&str> = AsDerefInput::text_in(query.slotted(this), query);
         Ok(input.map(|s| s.to_owned()))
     }

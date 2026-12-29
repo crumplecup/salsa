@@ -64,7 +64,7 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa::Failed> {
+fn push_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa::Stopped> {
     push_a_logs::in_query(query, MyInput::new_in(query, 1).key())?;
     Ok(())
 }
@@ -73,7 +73,7 @@ fn push_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa::F
 fn push_a_logs<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     Log("log a".to_string()).accumulate_in(query);
     if MyInput::n_in(query.slotted(input), query) == 1 {
         push_b_logs::in_query(query)?;
@@ -87,13 +87,13 @@ fn push_a_logs<'db, 'b>(
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_b_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa::Failed> {
+fn push_b_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa::Stopped> {
     Log("log b".to_string()).accumulate_in(query);
     Ok(())
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_c_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa::Failed> {
+fn push_c_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa::Stopped> {
     Log("log c".to_string()).accumulate_in(query);
     push_d_logs(query);
     push_e_logs::in_query(query)?;
@@ -108,7 +108,7 @@ fn push_d_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_e_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa::Failed> {
+fn push_e_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa::Stopped> {
     Log("log e".to_string()).accumulate_in(query);
     Ok(())
 }

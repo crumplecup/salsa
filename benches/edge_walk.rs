@@ -88,7 +88,7 @@ static RENDERED: AtomicUsize = AtomicUsize::new(0);
 fn render<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     RENDERED.fetch_add(1, Ordering::Relaxed);
     let mut hash = Cell::value_in(query.slotted(cell), query) as u64;
     for step in 0..Settings::work_in(Settings::get_in(query).unwrap(), query) as u64 {
@@ -101,7 +101,7 @@ fn render<'db, 'b>(
 fn row_sum<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     row: salsa::Branded<'db, 'b, Row>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let first = Row::first_in(query.slotted(row), query);
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)[first..first + WIDTH]
         .iter()

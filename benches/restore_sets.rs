@@ -62,7 +62,7 @@ fn reach<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let nodes = Nodes::all_in(query.slotted(nodes), query);
     let read = |at: usize| Node::value_in(query.slotted(query.adopt(nodes[at]).unwrap()), query);
     // The scatter of the inputs all the memos share, and one that is its own: a write to that changes one memo.
@@ -77,7 +77,7 @@ fn member<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(*reach::in_query(query, nodes, own)? + 1)
 }
 
@@ -86,7 +86,7 @@ fn member<'db, 'b>(
 fn group_sum<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     // Read in an order that is not the order the inputs were made in, so the numbers a save gives edges as it reaches them are not in the
     // order of their keys, as in a workspace.
     let all = Nodes::all_in(query.slotted(nodes), query);
@@ -105,7 +105,7 @@ fn wide_reach<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let own_node = Nodes::all_in(query.slotted(nodes), query)[GROUP + own];
     Ok(*group_sum::in_query(query, nodes)?
         + Node::value_in(query.slotted(query.adopt(own_node).unwrap()), query))
@@ -116,7 +116,7 @@ fn wide<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(*wide_reach::in_query(query, nodes, own)? + 1)
 }
 
@@ -125,7 +125,7 @@ fn plain<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let at = Nodes::all_in(query.slotted(nodes), query)[own % NODES];
     Ok(Node::value_in(query.slotted(query.adopt(at).unwrap()), query) + own)
 }

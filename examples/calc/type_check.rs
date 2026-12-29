@@ -13,7 +13,7 @@ use crate::ir::{
 pub fn type_check_program<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl crate::Db>,
     program: salsa::Branded<'db, 'b, Program<'db>>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     let kept = query.detach(query.slotted(program).key());
     for statement in Program::statements_in(query.slotted(program), query) {
         match &statement.data {
@@ -31,7 +31,7 @@ pub fn type_check_function<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl crate::Db>,
     function: Kept<Function<'static>>,
     program: Kept<Program<'static>>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     let function = query.slotted(query.attach(function).unwrap());
     CheckExpression::new(query, program, Function::args_in(function, query))
         .check(Function::body_in(function, query));
@@ -43,7 +43,7 @@ pub fn find_function<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl crate::Db>,
     program: Kept<Program<'static>>,
     name: Kept<FunctionId<'static>>,
-) -> Result<Option<Kept<Function<'static>>>, salsa::Failed> {
+) -> Result<Option<Kept<Function<'static>>>, salsa::Stopped> {
     let program = query.slotted(query.attach(program).unwrap());
     Ok(Program::statements_in(program, query)
         .iter()

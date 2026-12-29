@@ -12,12 +12,12 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 #[salsa::tracked(returns(copy))]
-fn fallback_value(_db: &impl Needs) -> Result<u32, salsa::Failed> {
+fn fallback_value(_db: &impl Needs) -> Result<u32, salsa::Stopped> {
     Ok(10)
 }
 
-#[salsa::tracked(returns(copy), cycle_fn = |db, _, _, _| Ok(salsa::with_query(db, |query| *fallback_value::in_query(query).unwrap()).unwrap()), cycle_initial = |_, _, _| Ok(0))]
-fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+#[salsa::tracked(returns(copy), cycle_fn = |db, _, _, _| salsa::with_query(db, |query| *fallback_value::in_query(query).unwrap()).unwrap(), cycle_initial = |_, _, _| 0)]
+fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     let val = *self::query::in_query(query)?;
     Ok(if val < 5 { val + 1 } else { val })
 }

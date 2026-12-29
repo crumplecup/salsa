@@ -50,7 +50,7 @@ fn shout<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
     key: salsa::Detached<Key<'static>, Db>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     let key = query.attach::<Key<'static>>(key).unwrap();
 
     EXECUTED.fetch_add(1, Ordering::SeqCst);

@@ -83,36 +83,40 @@ claims before it answers is not tested, as the model drops a task in one step.
 
 ## Failures
 
-Decided 2026-12-29: every fetch returns a `Result`, and what a read cannot give is returned, not thrown.
+Decided 2026-12-29: what a read cannot give is returned, not thrown, and it is not a value of any query.
 
-- **A query's own error** is its `Err`, published as any result is: a fact about the key.
-- **A read that gives no value** (a cycle with no recovery, a cancellation, a spill or restore read that fails) returns why, as
-  `Failed`. Nothing computed by a query that was given one is published: the read marks the frame that read, so a body that
-  swallows the error publishes nothing either. Whoever asks again is computed for.
+- **A read gives its value or `Stopped`.** `Stopped` has no size. A tracked function returns `Result<T, salsa::Stopped>` and its
+  memo holds `T`. A query's own failure is part of `T`, as in `Result<Result<T, E>, Stopped>`, and is published as any value is.
+- **Why a read was stopped** (a cycle with no recovery, a cancellation) is kept by the handle where it arises, on the cold path,
+  and asked of the session with the `Stopped` it gave (`Session::why`).
+- **Nothing computed without a value is published.** The read marks the frame that read, so a body that swallows the error
+  publishes nothing either. Whoever asks again is computed for.
 - **A panic** is a bug. salsa does not catch it or turn it into data.
 
-A first version caught a panic and published it as the query's error. It was taken out: it ran on unwinding, told failures apart
-by looking at the payload and its message, and cleaned up what the unwound body had half done.
+Two earlier forms were taken out. A panic was caught and published as the query's error: it ran on unwinding and told failures
+apart by the payload's message. Then every value was a `Result` whose error was made of the failure: a second tag on every hit,
+and an error that had to be lent because no memo could hold it.
 
-`prototypes/steal/outcomes.rs` checks an older form, in which a failure was published and cycle members shared its fate. A failure
-that is not published has no fate to share; the model has not been changed to say so.
+`prototypes/steal/outcomes.rs` checks an older form, in which a failure was published and cycle members shared its fate.
 
 ### Built
 
-On `fetch-returns-result`. A cycle with no recovery is `Failed::Cycle`, whether it is met by a run or by the verification of a
-memo (which takes it as changed, and lets the run meet it). `accumulated_in` returns it. A fetch gives it as the query's own
-error: the miss makes `E::from(failed)` and lends it until the next revision, in no memo. So a fetch hands back the query's
-`Result` and no other round it, and a hit builds and tests no second tag. A fixpoint iteration that
-is given no value leaves a memo that says it was abandoned, which is not the poison a panic leaves: whoever finds it starts over.
-`accumulated_in` is one function and returns `AccumulatorReadError`; the variant that threw it is gone.
+On `fetch-returns-result`. A cycle met by a run or by the verification of a memo (which takes it as changed, and lets the run meet
+it) stops the read. So does a cancellation: `with_session` still gives the job back as cancelled, and a query that polls has
+`check_cancelled()`. A fixpoint iteration that is stopped leaves a memo that says it was abandoned: whoever finds it starts over.
 
-Still unwinding: cancellation, salsa's own spill and restore errors, and the propagation of a panic to the threads that wait.
+Still unwinding: salsa's own spill and restore errors, and the propagation of a panic to the threads that wait.
 
-The signature change costs, measured with callgrind on the eviction benchmark with the accessors inlined on both sides: a hit 4
-instructions cheaper than without `Result`, a miss 54 dearer, and a memo whose value has no niche 8 bytes larger. Returning the
-cycle costs, over that: a hit 4 more instructions (101), which are reloads of one pointer and no branch, and a miss 31 more.
-With a second `Result` round the fetch a hit was 105; with the miss inlined into the hit's function, 108.
-`prototypes/migrate/` (not committed) holds the script that rewrote the signatures and calls, for jung.
+Instructions per hit on the eviction benchmark (callgrind, accessors inlined): 97 before fetches returned anything but the value,
+101 with the lent error, 94 with `Stopped`.
+
+### Open
+
+- **A cycle whose head is stopped while another task takes part.** The abandonment does not give the participants' provisional
+  memos the protection the poison of a panic gives them. `cycle_nested_deep_panic` failed once in a full run. The design that
+  removes the case is provisional values that only the iteration holds (`prototypes/iterate/`).
+- **A mixed cycle depends on who is asked first**, upstream and here. A rule that asks for one recovering member, and picks the
+  head the same way every time, would not.
 
 ## Recording a read
 

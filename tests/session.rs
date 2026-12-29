@@ -32,7 +32,7 @@ struct Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
@@ -41,7 +41,7 @@ fn double<'db, 'b>(
 fn label<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok(format!(
         "cell {}",
         Cell::value_in(query.slotted(cell), query)
@@ -163,7 +163,7 @@ fn offset<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
     by: u32,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Ok(*Cell::value_in(query.slotted(cell), query) + by)
 }

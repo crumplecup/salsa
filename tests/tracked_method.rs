@@ -57,7 +57,7 @@ impl MyInput {
     fn tracked_fn<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, MyInput>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(MyInput::field_in(query.slotted(this), query) * 2)
     }
 
@@ -65,7 +65,7 @@ impl MyInput {
     fn tracked_fn_ref<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, MyInput>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(MyInput::field_in(query.slotted(this), query) * 3)
     }
 
@@ -73,7 +73,7 @@ impl MyInput {
     fn tracked_unit<'db, 'b>(
         _query: &salsa::Query<'db, 'b, impl Needs>,
         _this: salsa::Branded<'db, 'b, MyInput>,
-    ) -> Result<(), salsa::Failed> {
+    ) -> Result<(), salsa::Stopped> {
         Ok(())
     }
 }
@@ -84,7 +84,7 @@ impl TrackedTrait for MyInput {
     fn tracked_trait_fn<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, MyInput>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(MyInput::field_in(query.slotted(this), query) * 4)
     }
 }

@@ -52,7 +52,7 @@ struct Input {
 fn query_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     Ok(*query_b::in_query(query, input)?)
 }
 
@@ -60,7 +60,7 @@ fn query_a<'db, 'b>(
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     let c_value = *query_c::in_query(query, input)?;
     Ok(CycleValue(c_value.0 + Input::value_in(query.slotted(input), query).max(1)).min(MAX))
 }
@@ -69,7 +69,7 @@ fn query_b<'db, 'b>(
 fn query_c<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     let d_value = *query_d::in_query(query, input)?;
 
     Ok(if d_value > CycleValue(0) {
@@ -86,7 +86,7 @@ fn query_c<'db, 'b>(
 fn query_d<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     Ok(*query_c::in_query(query, input)?)
 }
 
@@ -94,17 +94,17 @@ fn query_d<'db, 'b>(
 fn query_e<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     Ok(*query_c::in_query(query, input)?)
 }
 
 fn initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<CycleValue, salsa::Failed>>,
+    _last_provisional_value: Option<&CycleValue>,
     _input: Input,
-) -> Result<CycleValue, salsa::Failed> {
-    Ok(MIN)
+) -> CycleValue {
+    MIN
 }
 
 #[test_log::test]

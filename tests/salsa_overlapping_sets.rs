@@ -64,7 +64,7 @@ impl Database for Db {}
 fn total<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let cells: usize = Group::cells_in(query.slotted(group), query)
         .iter()
         .map(|&cell| Cell::value_in(query.slotted(query.adopt(cell).unwrap()), query))
@@ -77,7 +77,7 @@ fn member<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
     key: salsa::Detached<Key<'static>, Db>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let key = query.attach::<Key<'static>>(key).unwrap();
 
     Ok(*total::in_query(query, group)? + *Key::n_in(query.slotted(key), query))

@@ -70,7 +70,7 @@ impl<'de> serde::Deserialize<'de> for Counted {
 fn described<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<Counted, salsa::Failed> {
+) -> Result<Counted, salsa::Stopped> {
     DESCRIBED.fetch_add(1, Ordering::SeqCst);
     let value = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok(Counted(format!(
@@ -85,7 +85,7 @@ fn described<'db, 'b>(
 fn plain<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     PLAIN.fetch_add(1, Ordering::SeqCst);
     Ok(*Key::n_in(query.slotted(key), query)
         + Source::value_in(Source::get_in(query).unwrap(), query))

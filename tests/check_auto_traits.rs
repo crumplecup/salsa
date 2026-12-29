@@ -45,7 +45,7 @@ struct MyInterned<'db> {
 fn test<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     let input = is_send(is_sync(input.keyed()));
     let field = MyInput::field_in(query.slotted(query.reopen::<MyInput>(input)), query).clone();
     let interned = is_send(is_sync(MyInterned::new_in(query, field)));

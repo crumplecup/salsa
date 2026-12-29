@@ -11,7 +11,7 @@ struct NotPersistable<'db> {
 trait Needs: salsa::Database + salsa::Has<NotPersistable<'static>> {}
 
 #[salsa::tracked(persist)]
-fn query(_db: &impl Needs, _input: NotPersistable<'_>) -> Result<(), salsa::Failed> {
+fn query(_db: &impl Needs, _input: NotPersistable<'_>) -> Result<(), salsa::Stopped> {
 Ok(())}
 
 fn main() {}

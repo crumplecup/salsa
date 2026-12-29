@@ -83,7 +83,7 @@ fn compute<'db, 'b>(
 fn memo<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<Payload, salsa::Failed> {
+) -> Result<Payload, salsa::Stopped> {
     Ok(compute(query, input))
 }
 
@@ -91,7 +91,7 @@ fn memo<'db, 'b>(
 fn transient<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<Payload, salsa::Failed> {
+) -> Result<Payload, salsa::Stopped> {
     Ok(compute(query, input))
 }
 
@@ -110,7 +110,7 @@ enum Either<'db> {
 fn either_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Either<'db>>,
-) -> Result<Payload, salsa::Failed> {
+) -> Result<Payload, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Ok(Payload {
         value: match Either::split(key, query) {
@@ -126,7 +126,7 @@ fn paired_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     first: salsa::Branded<'db, 'b, Input>,
     second: salsa::Branded<'db, 'b, Input>,
-) -> Result<Payload, salsa::Failed> {
+) -> Result<Payload, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Ok(Payload {
         value: Input::value_in(query.slotted(first), query)
@@ -154,7 +154,7 @@ struct Reusable<'db> {
 fn reusable<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Reusable<'static>, Db>, salsa::Failed> {
+) -> Result<salsa::Detached<Reusable<'static>, Db>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     Ok(query.detach(Reusable::new_in(query, ReusableNumber(value)).key()))
 }
@@ -163,7 +163,7 @@ fn reusable<'db, 'b>(
 fn reusable_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Reusable<'db>>,
-) -> Result<Payload, salsa::Failed> {
+) -> Result<Payload, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Ok(Payload {
         value: Reusable::number_in(query.slotted(key), query).0,
@@ -181,7 +181,7 @@ struct Produced<'db> {
 fn produced<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Produced<'static>, Db>, salsa::Failed> {
+) -> Result<salsa::Detached<Produced<'static>, Db>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     Ok(query.detach(Produced::new_in(query, value).slotted().key()))
 }
@@ -190,7 +190,7 @@ fn produced<'db, 'b>(
 fn produced_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Produced<'db>>,
-) -> Result<Payload, salsa::Failed> {
+) -> Result<Payload, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Ok(Payload {
         value: *Produced::value_in(query.slotted(key), query),

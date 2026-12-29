@@ -9,13 +9,12 @@ thread_local! {
     static LATCH: Cell<(u64, u8)> = const { Cell::new((0, 0)) };
 }
 
-/// A panic payload indicating that execution of a salsa query was cancelled.
+/// Why a query was not let go on.
 ///
-/// This can occur for a few reasons:
-/// *
-/// *
-/// *
-#[derive(Debug)]
+/// `Local` and `PendingWrite` are never thrown: the read that meets them says so ([`Failed`](crate::Failed)), and the session
+/// the job ran in is given back as cancelled. `PropagatedPanic` is how a panic reaches the threads that waited on the query that
+/// panicked, and unwinds them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Cancelled {
     /// The query was operating but the local database execution has been cancelled.
@@ -29,19 +28,20 @@ pub enum Cancelled {
 }
 
 impl Cancelled {
+    /// Unwinds a thread that waited on a query that panicked, which is the one thing that is thrown.
     #[cold]
-    pub(crate) fn throw(self) -> ! {
-        self.note();
+    pub(crate) fn propagate_panic() -> ! {
+        Cancelled::PropagatedPanic.note();
         // We use resume and not panic here to avoid running the panic
         // hook (that is, to avoid collecting and printing backtrace).
-        panic::resume_unwind(Box::new(self));
+        panic::resume_unwind(Box::new(Cancelled::PropagatedPanic));
     }
 
     /// Notes on the thread that this was raised. It is not inlined into the places that raise, so that
     /// what they cost to compile, and to inline into their callers, is as it was.
     #[cold]
     #[inline(never)]
-    fn note(&self) {
+    pub(crate) fn note(&self) {
         LATCH.with(|latch| latch.set((latch.get().0.wrapping_add(1), self.code())));
     }
 
@@ -76,8 +76,8 @@ impl Cancelled {
         }
     }
 
-    /// Runs `f`, and catches any salsa cancellation.
-    pub fn catch<F, T>(f: F) -> Result<T, Cancelled>
+    /// Runs `f`, and catches a panic that was propagated to it.
+    pub(crate) fn catch<F, T>(f: F) -> Result<T, Cancelled>
     where
         F: FnOnce() -> T + UnwindSafe,
     {

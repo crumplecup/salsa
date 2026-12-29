@@ -30,12 +30,12 @@ impl Drop for Value {
 }
 
 #[salsa::tracked(returns(ref))]
-fn first(_db: &impl Needs, _key: Key) -> Result<Value, salsa::Failed> {
+fn first(_db: &impl Needs, _key: Key) -> Result<Value, salsa::Stopped> {
     Ok(Value)
 }
 
 #[salsa::tracked(returns(ref))]
-fn second(_db: &impl Needs, _key: Key) -> Result<Value, salsa::Failed> {
+fn second(_db: &impl Needs, _key: Key) -> Result<Value, salsa::Stopped> {
     Ok(Value)
 }
 

@@ -55,7 +55,7 @@ fn cell(db: &TestDb, value: u32) -> Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     DOUBLED.fetch_add(1, Ordering::SeqCst);
     Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
@@ -65,7 +65,7 @@ fn double<'db, 'b>(
 fn many_doubles<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let doubled = double::in_query(query, cell)?;
     Ok((0..1000).map(|_| *doubled).sum())
 }
@@ -111,7 +111,7 @@ impl Cell {
     fn tripled<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         TRIPLED.fetch_add(1, Ordering::SeqCst);
         Ok(*Cell::value_in(query.slotted(this), query) * 3)
     }
@@ -121,7 +121,7 @@ impl Cell {
     fn quadrupled<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(*Cell::value_in(query.slotted(this), query) * 4)
     }
 
@@ -131,7 +131,7 @@ impl Cell {
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
         by: u32,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(*Cell::value_in(query.slotted(this), query) * by)
     }
 }
@@ -141,7 +141,7 @@ impl Cell {
 fn many_triples<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let tripled = Cell_tripled::in_query(query, cell)?;
     let quadrupled = Cell_quadrupled::in_query(query, cell)?;
     Ok((0..100).map(|_| *tripled + *quadrupled).sum())

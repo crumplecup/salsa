@@ -37,7 +37,7 @@ impl MyInput {
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Self>,
         other: salsa::Branded<'db, 'b, Self>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(
             Self::field_in(query.slotted(this), query)
                 + Self::field_in(query.slotted(other), query),
@@ -54,7 +54,7 @@ impl TrackedTrait for MyInput {
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Self>,
         ty: Self::Type,
-    ) -> Result<Self::Type, salsa::Failed> {
+    ) -> Result<Self::Type, salsa::Stopped> {
         Self::untracked_trait_fn();
         Ok(*MyInput_tracked_fn::in_query(query, this, this)? + ty)
     }

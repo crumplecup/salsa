@@ -59,7 +59,7 @@ struct Child<'db> {
 fn overridable<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     owner: salsa::Branded<'db, 'b, Owner<'db>>,
-) -> Result<salsa::Detached<Child<'static>, DiscardLoggerDatabase>, salsa::Failed> {
+) -> Result<salsa::Detached<Child<'static>, DiscardLoggerDatabase>, salsa::Stopped> {
     let value = Owner::value_in(query.slotted(owner), query);
     Ok(query.detach(Child::new_in(query, value + 10).slotted().key()))
 }
@@ -74,12 +74,12 @@ type Children = (
 fn specify_over_derived_memo<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<Children, salsa::Failed> {
+) -> Result<Children, salsa::Stopped> {
     let owner = Owner::new_in(query, 1);
     let derived = *overridable::in_query(query, owner.slotted().key())?;
     Ok(if Input::specify_in(query.slotted(input), query) {
         let replacement = Child::new_in(query, 99);
-        overridable::specify_in(query, owner, Ok(query.detach(replacement.slotted().key())));
+        overridable::specify_in(query, owner, query.detach(replacement.slotted().key()));
         (
             query.detach(replacement.slotted().key()),
             *overridable::in_query(query, owner.slotted().key())?,
@@ -99,10 +99,10 @@ type OwnerAndChild = (
 fn assign_before_later_input<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, AssignInput>,
-) -> Result<OwnerAndChild, salsa::Failed> {
+) -> Result<OwnerAndChild, salsa::Stopped> {
     let owner = Owner::new_in(query, 2);
     let child = query.detach(Child::new_in(query, 77).slotted().key());
-    overridable::specify_in(query, owner, Ok(child));
+    overridable::specify_in(query, owner, child);
     AssignInput::later_in(query.slotted(input), query);
     Ok((query.detach(owner.slotted().key()), child))
 }

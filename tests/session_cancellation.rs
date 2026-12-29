@@ -1,13 +1,18 @@
-//! A session says whether it was cancelled: `Ok` means no cancellation was raised while the job ran,
-//! even if the job caught an unwind of its own and went on.
+//! A session says whether it was cancelled: `Ok` means no read was cancelled while the job ran, even if the job took the
+//! error and went on.
 
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use salsa::{Cancelled, Database};
+use salsa::{Cancelled, Database, Reason};
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> {}
+trait Needs:
+    salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<carries_on> + salsa::Has<polls>
+{
+}
 
-#[salsa::db(jars(Cell, double))]
+#[salsa::db(jars(Cell, double, carries_on, polls))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -26,7 +31,7 @@ struct Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(cell), query) * 2)
 }
 
@@ -38,12 +43,42 @@ fn new_cell(db: &TestDb, value: u32) -> Cell {
     .unwrap()
 }
 
-/// A database whose handle was asked to cancel, so that the next query it runs unwinds.
+/// A database whose handle was asked to cancel, so that the next query it is asked for gives no value.
 fn cancelled_db() -> (TestDb, Cell) {
     let db = TestDb::default();
     let cell = new_cell(&db, 4);
     db.cancellation_token().cancel();
     (db, cell)
+}
+
+/// Held by a test that sets [`CANCEL_ONCE`], which is one for them all.
+static FLAG: Mutex<()> = Mutex::new(());
+
+/// Set for [`carries_on`] and [`polls`] to cancel their own handle, once.
+static CANCEL_ONCE: AtomicBool = AtomicBool::new(false);
+
+/// Takes the error of a cancelled read and returns a value all the same.
+#[salsa::tracked(returns(copy))]
+fn carries_on<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> Result<u32, salsa::Stopped> {
+    if CANCEL_ONCE.swap(false, Ordering::SeqCst) {
+        query.db().cancellation_token().cancel();
+    }
+    Ok(double::in_query(query, cell).map_or(0, |doubled| *doubled))
+}
+
+/// Asks whether it may go on, is told it may not, and returns a value all the same.
+#[salsa::tracked(returns(copy))]
+fn polls<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
+    if CANCEL_ONCE.swap(false, Ordering::SeqCst) {
+        query.db().cancellation_token().cancel();
+    }
+    Ok(match query.db().check_cancelled() {
+        Ok(()) => 1,
+        Err(_) => 0,
+    })
 }
 
 #[test]
@@ -60,40 +95,72 @@ fn a_job_that_is_not_cancelled_is_ok() {
 fn a_cancellation_that_ends_the_job_is_given_back() {
     let (db, cell) = cancelled_db();
     let got = salsa::with_session(&db, |session| {
-        double::in_session(session, session.adopt(cell).unwrap()).unwrap()
+        double::in_session(session, session.adopt(cell).unwrap())
     });
     assert!(matches!(got, Err(Cancelled::Local)), "{got:?}");
+}
+
+#[test]
+fn a_read_that_is_cancelled_says_why() {
+    let (db, cell) = cancelled_db();
+    let _ = salsa::with_session(&db, |session| {
+        let key = session.adopt(cell).unwrap();
+        let stopped = double::in_session(session, key).unwrap_err();
+        let why = session.why(stopped).unwrap();
+        assert!(matches!(why.reason(), Reason::Cancelled(Cancelled::Local)));
+    });
 }
 
 #[test]
 fn a_cancellation_the_job_swallowed_is_given_back_all_the_same() {
     let (db, cell) = cancelled_db();
     let got = salsa::with_session(&db, |session| {
-        let key = session.adopt(cell).unwrap();
-        // The job catches the unwind and goes on, as code that is careless of unwinding may.
-        let swallowed = Cancelled::catch(AssertUnwindSafe(|| {
-            double::in_session(session, key).unwrap()
-        }));
-        assert!(swallowed.is_err());
+        // The job takes the error and goes on, as code that is careless of it may.
+        let _ = double::in_session(session, session.adopt(cell).unwrap());
         "finished as if nothing happened"
     });
     assert!(matches!(got, Err(Cancelled::Local)), "{got:?}");
 }
 
 #[test]
+fn a_query_that_carries_on_after_a_cancelled_read_publishes_nothing() {
+    let _flag = FLAG.lock().unwrap();
+    let db = TestDb::default();
+    let cell = new_cell(&db, 4);
+    CANCEL_ONCE.store(true, Ordering::SeqCst);
+    let ask = || {
+        salsa::with_session(&db, |session| {
+            carries_on::in_session(session, session.adopt(cell).unwrap())
+        })
+    };
+    assert!(matches!(ask(), Err(Cancelled::Local)));
+    assert_eq!(ask().unwrap(), Ok(8));
+}
+
+#[test]
+fn a_query_that_is_told_to_stop_and_does_not_publishes_nothing() {
+    let _flag = FLAG.lock().unwrap();
+    let db = TestDb::default();
+    CANCEL_ONCE.store(true, Ordering::SeqCst);
+    let ask = || salsa::with_session(&db, |session| polls::in_session(session));
+    assert!(matches!(ask(), Err(Cancelled::Local)));
+    assert_eq!(ask().unwrap(), Ok(1));
+}
+
+#[test]
 fn a_cancellation_does_not_outlast_its_session() {
     let (db, cell) = cancelled_db();
     let first = salsa::with_session(&db, |session| {
-        double::in_session(session, session.adopt(cell).unwrap()).unwrap()
+        double::in_session(session, session.adopt(cell).unwrap())
     });
     assert!(first.is_err());
 
     // The cancellation ended with the session that it ended: the next one on the same thread is not cancelled.
     let cell = new_cell(&db, 5);
     let second = salsa::with_session(&db, |session| {
-        double::in_session(session, session.adopt(cell).unwrap()).unwrap()
+        double::in_session(session, session.adopt(cell).unwrap())
     });
-    assert_eq!(second.unwrap(), 10);
+    assert_eq!(second.unwrap(), Ok(10));
 }
 
 #[test]
@@ -102,7 +169,7 @@ fn a_cancelled_session_inside_a_session_cancels_the_one_around_it() {
     let got = salsa::with_session(&db, |_outer| {
         // The inner result is dropped, so the outer job would return normally.
         let _ = salsa::with_session(&db, |session| {
-            double::in_session(session, session.adopt(cell).unwrap()).unwrap()
+            double::in_session(session, session.adopt(cell).unwrap())
         });
         7
     });

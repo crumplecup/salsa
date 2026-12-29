@@ -40,7 +40,7 @@ struct Integers(u32);
 fn compute<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, List>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let input = query.slotted(input);
     query.db().push_log(format!("compute({:?})", input.id()));
 
@@ -60,7 +60,7 @@ fn compute<'db, 'b>(
 fn accumulated<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, List>,
-) -> Result<Vec<u32>, salsa::Failed> {
+) -> Result<Vec<u32>, salsa::Stopped> {
     query
         .db()
         .push_log(format!("accumulated({:?})", input.id()));

@@ -137,7 +137,7 @@ mod tests {
     fn intern<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         source: salsa::Branded<'db, 'b, Source>,
-    ) -> Result<salsa::Detached<Symbol<'static>, TestDb>, salsa::Failed> {
+    ) -> Result<salsa::Detached<Symbol<'static>, TestDb>, salsa::Stopped> {
         let text = Source::text_in(query.slotted(source), query).clone();
         Ok(query.detach(Symbol::new_in(query, SameShard(text)).key()))
     }

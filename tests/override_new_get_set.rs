@@ -56,7 +56,7 @@ struct MyTracked<'db> {
 fn tracked_text<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     _input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let made = MyTracked::from_string_in(query, "tracked".to_string());
     Ok(MyTracked::text_in(made.slotted(), query).len())
 }

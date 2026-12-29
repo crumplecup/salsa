@@ -40,7 +40,7 @@ fn cell(db: &TestDb, value: u32) -> Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
@@ -49,7 +49,7 @@ fn double<'db, 'b>(
 fn read_each_time<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok((0..100)
         .map(|_| double::in_session(query, cell).unwrap())
         .sum())
@@ -60,7 +60,7 @@ fn read_each_time<'db, 'b>(
 fn read_once<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let doubled = double::in_query(query, cell)?;
     Ok((0..100).map(|_| *doubled).sum())
 }
@@ -104,7 +104,7 @@ impl Cell {
     fn tripled<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(*Cell::value_in(query.slotted(this), query) * 3)
     }
 }

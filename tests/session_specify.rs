@@ -40,11 +40,11 @@ struct MyTracked<'db> {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<Detached<MyTracked<'static>, TestDb>, salsa::Failed> {
+) -> Result<Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     let made = MyTracked::new_in(query, field * 2);
     if field != 0 {
-        extra::specify_in(query, made, Ok(2222));
+        extra::specify_in(query, made, 2222);
     }
     Ok(query.detach(made.key()))
 }
@@ -53,7 +53,7 @@ fn tracked_fn<'db, 'b>(
 fn extra<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
     _input: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(0)
 }
 

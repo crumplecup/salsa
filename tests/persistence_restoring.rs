@@ -27,7 +27,7 @@ impl<'de> serde::Deserialize<'de> for Held {
 static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[salsa::tracked(persist, returns(clone))]
-fn held<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<Held, salsa::Failed> {
+fn held<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<Held, salsa::Stopped> {
     RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(Held(7))
 }

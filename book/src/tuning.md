@@ -82,6 +82,6 @@ implemented via panicking, and Salsa internals are intended to be panic-safe.
 
 If you have a query that contains a long loop which does not execute any intermediate queries,
 salsa won't be able to cancel it automatically. You may wish to check for cancellation yourself
-by invoking `db.unwind_if_revision_cancelled()`.
+by invoking `db.check_cancelled()?`.
 
 For more details on cancellation, see the tests for cancellation behavior in the Salsa repo.

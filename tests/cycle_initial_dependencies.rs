@@ -61,18 +61,18 @@ struct Interned<'db> {
 fn head<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Interned<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Interned<'static>, TestDb>, salsa::Stopped> {
     // The first read creates the cycle's initial value.
     let initial = *head::in_query(query, input)?;
     reader::in_query(query, input)?;
     Ok(initial)
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(0))]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn reader<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     // Start a subcycle before reading the head's initial value.
     reader::in_query(query, input)?;
     let head = *head::in_query(query, input)?;
@@ -88,7 +88,7 @@ fn consume<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
     value: salsa::Branded<'db, 'b, Interned<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     // Reexecute during reader validation, before using the interned argument.
     Input::revision_in(query.slotted(input), query);
     Ok(Interned::value_in(query.slotted(value), query))
@@ -98,15 +98,15 @@ fn initial<D: Needs>(
     db: &D,
     _id: salsa::Id,
     _last_provisional_value: Option<
-        &Result<salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>, salsa::Failed>,
+        &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
     >,
     input: Input,
-) -> Result<salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>, salsa::Failed> {
-    Ok(salsa::with_query(db, |query| {
+) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
+    salsa::with_query(db, |query| {
         let input = query.slotted(query.adopt(input).unwrap());
         query.detach(Interned::new_in(query, Input::value_in(input, query)).key())
     })
-    .unwrap())
+    .unwrap()
 }
 
 fn new_input(db: &TestDb) -> Input {

@@ -114,7 +114,7 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Failed>
+        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Stopped>
         where
             C: Inputs;
 
@@ -124,7 +124,7 @@ pub(crate) mod sealed {
             zalsa_local: &'db DbLocal<C::DbView>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
-        ) -> Result<&'db Memo<C>, crate::Failed>
+        ) -> Result<&'db Memo<C>, crate::Stopped>
         where
             C: Inputs;
     }
@@ -136,7 +136,7 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Failed>
+        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Stopped>
         where
             C: Inputs,
         {
@@ -148,7 +148,7 @@ pub(crate) mod sealed {
             zalsa_local: &'db DbLocal<C::DbView>,
             _db: &'db C::DbView,
             cycle: InCycle<'db, C>,
-        ) -> Result<&'db Memo<C>, crate::Failed>
+        ) -> Result<&'db Memo<C>, crate::Stopped>
         where
             C: Inputs,
         {
@@ -164,7 +164,7 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Failed>
+        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Stopped>
         where
             C: Inputs,
         {
@@ -176,7 +176,7 @@ pub(crate) mod sealed {
             zalsa_local: &'db DbLocal<C::DbView>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
-        ) -> Result<&'db Memo<C>, crate::Failed>
+        ) -> Result<&'db Memo<C>, crate::Stopped>
         where
             C: Inputs,
         {

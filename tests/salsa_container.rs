@@ -38,7 +38,7 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::Relaxed);
     Ok(Node::value_in(query.slotted(node), query) * 2)
 }

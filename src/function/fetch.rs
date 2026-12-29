@@ -1,5 +1,4 @@
 use crate::cycle::IterationStamp;
-use crate::failed::Fallible;
 use crate::function::claim::{InCycle, Keyed, Tried};
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
@@ -11,7 +10,7 @@ use crate::zalsa::Zalsa;
 use crate::zalsa_local::DbLocal;
 #[cfg(any(not(feature = "persistence"), feature = "accumulator"))]
 use crate::zalsa_local::ZalsaLocal;
-use crate::{Cancelled, Failed, Id};
+use crate::{Cancelled, Failed, Id, Stopped};
 
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
@@ -26,8 +25,10 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
-    ) -> &'db C::Output {
-        self.zalsa().unwind_if_revision_cancelled(zalsa_local);
+    ) -> Result<&'db C::Output, Stopped> {
+        if let Some(cancelled) = self.zalsa().check_cancellation(zalsa_local) {
+            return Err(self.refuse_cancelled(zalsa_local, cancelled));
+        }
 
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!(
@@ -49,8 +50,10 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
-    ) -> &'db C::Output {
-        self.zalsa().unwind_if_revision_cancelled(zalsa_local);
+    ) -> Result<&'db C::Output, Stopped> {
+        if let Some(cancelled) = self.zalsa().check_cancellation(zalsa_local) {
+            return Err(self.refuse_cancelled(zalsa_local, cancelled));
+        }
 
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!(
@@ -71,7 +74,7 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
         slot: TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> &'db C::Output {
+    ) -> Result<&'db C::Output, Stopped> {
         let this = self.ingredient();
         let zalsa = self.zalsa();
 
@@ -96,7 +99,8 @@ where
                             column: &this.column,
                         },
                     );
-                    self.finish_read(zalsa_local, id, memo, memo_value, zalsa.reading(), || None)
+                    Ok(self
+                        .finish_read(zalsa_local, id, memo, memo_value, zalsa.reading(), || None))
                 }
                 None => self.read_missed(db, zalsa_local, id),
             }
@@ -110,7 +114,16 @@ where
                 Some((memo, memo_value)) => {
                     crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
                     let visits = || Some(page.unwrap_or_else(|| slot.page()).visits());
-                    self.finish_read(zalsa_local, id, memo, memo_value, zalsa.reading(), visits)
+                    Ok(
+                        self.finish_read(
+                            zalsa_local,
+                            id,
+                            memo,
+                            memo_value,
+                            zalsa.reading(),
+                            visits,
+                        ),
+                    )
                 }
                 None => self.read_missed(db, zalsa_local, id),
             }
@@ -165,7 +178,7 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
-    ) -> &'db C::Output {
+    ) -> Result<&'db C::Output, Stopped> {
         let this = self.ingredient();
         let zalsa = self.zalsa();
         crate::statistics::note_fetch_cold(this.index.erase());
@@ -173,7 +186,11 @@ where
         loop {
             let memo = match self.refresh_memo_cold::<true>(db, zalsa_local, id) {
                 Ok(memo) => memo,
-                Err(failed) => return self.refuse(zalsa_local, failed),
+                // The query that is reading gets no value, and so publishes none.
+                Err(stopped) => {
+                    zalsa_local.mark_stopped();
+                    return Err(stopped);
+                }
             };
             #[cfg(feature = "persistence")]
             {
@@ -186,25 +203,16 @@ where
             }
             // The memo that was refreshed holds a value, which it says: one that somehow does not is refreshed again.
             if let Some(value) = memo.value(zalsa) {
-                return self.finish_read(zalsa_local, id, memo, value, zalsa.reading(), visits);
+                return Ok(self.finish_read(zalsa_local, id, memo, value, zalsa.reading(), visits));
             }
         }
     }
 
-    /// What a reader is given where a read gets no value: the query's own error, made of why. It is lent until the next revision
-    /// and is in no memo, and the frame that read is marked, so nothing computed from it is published.
     #[cold]
     #[inline(never)]
-    fn refuse(self, zalsa_local: &DbLocal<C::DbView>, failed: Failed) -> &'db C::Output {
-        let failed = zalsa_local.stop(failed);
-        let refusals = self.ingredient().refusals.get_or_init(Default::default);
-        // One is kept for each reason, so asking again for what fails takes no more.
-        if let Some((_, (_, made))) = refusals.iter().find(|(_, (why, _))| *why == failed) {
-            return made;
-        }
-        let made = <C::Output as Fallible>::from_failure(failed.clone());
-        let index = refusals.push((failed, made));
-        &refusals[index].1
+    fn refuse_cancelled(self, zalsa_local: &DbLocal<C::DbView>, cancelled: Cancelled) -> Stopped {
+        zalsa_local.mark_stopped();
+        zalsa_local.refused(Failed::cancelled(cancelled))
     }
 }
 
@@ -250,7 +258,7 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
-    ) -> Result<&'db Memo<C>, Failed> {
+    ) -> Result<&'db Memo<C>, Stopped> {
         Self::refresh_memo_for::<false>(bound, db, zalsa_local, id)
     }
 
@@ -261,7 +269,7 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
-    ) -> Result<&'db Memo<C>, Failed> {
+    ) -> Result<&'db Memo<C>, Stopped> {
         // Resolve the table once, but reload the pointer after acquiring the claim.
         // Keep retries out of the first probe so a hit can return directly.
         let slot = TypedSlot::of_live(this, id);
@@ -361,7 +369,7 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
-    ) -> Result<&'db Memo<C>, Failed> {
+    ) -> Result<&'db Memo<C>, Stopped> {
         // Found again, here: a hit is not given the slot, so it is never kept in memory for a miss that may not come.
         let at = Keyed::live(self, id);
         let this = self.ingredient();
@@ -383,7 +391,7 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
         at: Keyed<'db, C>,
-    ) -> Result<Option<&'db Memo<C>>, Failed> {
+    ) -> Result<Option<&'db Memo<C>>, Stopped> {
         let zalsa = self.zalsa();
         // Try to claim this query: if someone else has claimed it already, go back and start again.
         let claim = match at.try_claim(self, zalsa_local, Reentrancy::Allow) {
@@ -434,7 +442,7 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
         cycle: InCycle<'db, C>,
-    ) -> Result<&'db Memo<C>, Failed> {
+    ) -> Result<&'db Memo<C>, Stopped> {
         <C::Cycle as super::cycle_strategy::sealed::Dispatch<C>>::read_in_cycle(
             self,
             zalsa_local,
@@ -449,13 +457,13 @@ where
         self,
         zalsa_local: &'db DbLocal<C::DbView>,
         database_key_index: crate::cycle::FunctionKey,
-    ) -> Failed {
+    ) -> Stopped {
         let stack = zalsa_local.query_stack_keys();
-        Failed::cycle(format!(
+        zalsa_local.refused(Failed::cycle(format!(
             "dependency graph cycle when querying {database_key_index:#?}, \
         set cycle_fn/cycle_initial to fixpoint iterate.\n\
         Query stack:\n{stack:#?}"
-        ))
+        )))
     }
 
     /// A read in a cycle of a query that recovers from it: no provisional value of its own is there to be had, so it is made, and
@@ -465,7 +473,7 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
         cycle: InCycle<'db, C>,
-    ) -> Result<&'db Memo<C>, Failed> {
+    ) -> Result<&'db Memo<C>, Stopped> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
         let id = cycle.tag();
@@ -489,7 +497,7 @@ where
             let revisions = &memo.header.revisions;
             // Don't replace a poisoned memo from this execution with a new initial value.
             if !memo.holds_value() {
-                Cancelled::PropagatedPanic.throw();
+                Cancelled::propagate_panic();
             }
 
             // An existing cycle head can reuse its memo directly. Otherwise, call
@@ -536,8 +544,8 @@ where
             C::id_to_input(zalsa, id),
         );
         // A read of the callback gave no value, so there is no initial value to iterate from.
-        if let Some(failed) = zalsa_local.take_stopped() {
-            return Err(failed);
+        if zalsa_local.take_stopped() {
+            return Err(Stopped::new());
         }
 
         let revisions = complete_cycle_query(zalsa, active_query, iteration)

@@ -30,7 +30,7 @@ struct Output<'db> {
 fn query_c<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*query_d::in_query(query, input)?)
 }
 
@@ -38,7 +38,7 @@ fn query_c<'db, 'b>(
 fn query_d<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let value = *query_c::in_query(query, input)?;
     let slot = query.slotted(input);
     Ok(if value < Input::max_in(slot, query) * 2 {
@@ -55,10 +55,10 @@ fn query_d<'db, 'b>(
 fn query_a_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
+    _last_provisional_value: Option<&u32>,
     _input: Input,
-) -> Result<u32, salsa::Failed> {
-    Ok(0)
+) -> u32 {
+    0
 }
 
 /// Only the first iteration depends on `input.value`. It's important that the entire query
@@ -78,7 +78,7 @@ fn first_iteration_input_only() {
     fn query_a<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(*query_b::in_query(query, input)?)
     }
 
@@ -86,7 +86,7 @@ fn first_iteration_input_only() {
     fn query_b<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         let value = *query_a::in_query(query, input)?;
         let slot = query.slotted(input);
 
@@ -182,7 +182,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
         fn context<'db, 'b>(
             query: &salsa::Query<'db, 'b, impl LocalNeeds>,
             this: salsa::Branded<'db, 'b, Self>,
-        ) -> Result<u32, salsa::Failed> {
+        ) -> Result<u32, salsa::Stopped> {
             let scope = ClassLiteral::scope_in(query.slotted(this), query);
             // Access a field on `scope` that changed in the new revision.
             Ok(Scope::field_in(
@@ -202,7 +202,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     fn create_interned<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         scope: salsa::Branded<'db, 'b, Scope<'db>>,
-    ) -> Result<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>, salsa::Failed> {
+    ) -> Result<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>, salsa::Stopped> {
         let scope = query.detach(scope);
         Ok(query.detach(ClassLiteral::new_in(query, scope).key()))
     }
@@ -216,7 +216,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     fn cycle_head<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> Result<Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>>, salsa::Failed>
+    ) -> Result<Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>>, salsa::Stopped>
     {
         let b = *cycle_outer::in_query(query, input)?;
         tracing::info!("query_b = {b:?}");
@@ -233,10 +233,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
         })
     }
 
-    type Head<D> = Result<
-        Option<salsa::Detached<ClassLiteral<'static>, <D as salsa::Identity>::Is>>,
-        salsa::Failed,
-    >;
+    type Head<D> = Option<salsa::Detached<ClassLiteral<'static>, <D as salsa::Identity>::Is>>;
 
     fn head_initial<D: LocalNeeds>(
         _db: &D,
@@ -244,14 +241,14 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
         _last_provisional_value: Option<&Head<D>>,
         _input: Input,
     ) -> Head<D> {
-        Ok(None)
+        None
     }
 
     #[salsa::tracked(returns(copy))]
     fn cycle_outer<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> Result<Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>>, salsa::Failed>
+    ) -> Result<Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>>, salsa::Stopped>
     {
         Ok(*cycle_participant::in_query(query, input)?)
     }
@@ -260,7 +257,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     fn cycle_participant<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> Result<Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>>, salsa::Failed>
+    ) -> Result<Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>>, salsa::Stopped>
     {
         let value = *cycle_head::in_query(query, input)?;
         tracing::info!("cycle_head = {value:?}");
@@ -278,7 +275,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     fn index<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> Result<Index, salsa::Failed> {
+    ) -> Result<Index, salsa::Stopped> {
         let value = Input::value_in(query.slotted(input), query);
         let scope = Scope::new_in(query, value * 2);
         Ok(Index {
@@ -290,7 +287,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     fn entry<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         let _ = Input::value_in(query.slotted(input), query);
         let head = *cycle_head::in_query(query, input)?;
 

@@ -37,7 +37,7 @@ struct Tracked<'db> {
 fn query_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<Tracked<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Tracked<'static>, TestDb>, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
     Ok(query.detach(Tracked::new_in(query, format!("{value}")).slotted().key()))
 }
@@ -49,7 +49,7 @@ fn join<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Detached<Tracked<'static>, TestDb>,
     with: String,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     let tracked = query.attach::<Tracked<'static>>(tracked).unwrap();
     Ok(format!(
         "{}{}",

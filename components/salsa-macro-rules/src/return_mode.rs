@@ -103,13 +103,13 @@ macro_rules! return_mode_ty {
     };
 }
 
-/// What a fetch of a tracked function gives: the value as the return mode gives it, or the error.
+/// What a fetch of a tracked function gives: the value as the return mode gives it, or that it was stopped.
 #[macro_export]
 macro_rules! fetched_ty {
     ($mode:tt, $db_lt:lifetime, $output_ty:ty) => {
         ::core::result::Result<
-            $crate::return_mode_ty!($mode, $db_lt, <$output_ty as ::salsa::Fallible>::Value),
-            <$output_ty as ::salsa::Fallible>::Error,
+            $crate::return_mode_ty!($mode, $db_lt, <$output_ty as ::salsa::plumbing::Returns>::Value),
+            ::salsa::Stopped,
         >
     };
 }
@@ -118,17 +118,15 @@ macro_rules! fetched_ty {
 #[macro_export]
 macro_rules! fetched_expression {
     ($mode:tt, $output_ty:ty, $result:ident) => {
-        match ::salsa::Fallible::parts($result) {
+        match $result {
             ::core::result::Result::Ok(value) => {
                 ::core::result::Result::Ok($crate::return_mode_expression!(
                     $mode,
-                    <$output_ty as ::salsa::Fallible>::Value,
+                    <$output_ty as ::salsa::plumbing::Returns>::Value,
                     value,
                 ))
             }
-            ::core::result::Result::Err(error) => {
-                ::core::result::Result::Err(::core::clone::Clone::clone(error))
-            }
+            ::core::result::Result::Err(stopped) => ::core::result::Result::Err(stopped),
         }
     };
 }

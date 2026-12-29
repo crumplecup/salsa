@@ -251,8 +251,11 @@ mod tests {
         assert_eq!(panic.downcast::<ApplicationFailure>().unwrap().0, 42);
 
         let cancellation =
-            crate::Cancelled::catch(|| SpillError::catch(|| crate::Cancelled::Local.throw()));
-        assert!(matches!(cancellation, Err(crate::Cancelled::Local)));
+            crate::Cancelled::catch(|| SpillError::catch(|| crate::Cancelled::propagate_panic()));
+        assert!(matches!(
+            cancellation,
+            Err(crate::Cancelled::PropagatedPanic)
+        ));
     }
 
     #[test]

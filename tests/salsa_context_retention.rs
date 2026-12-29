@@ -94,7 +94,7 @@ struct Pair<'db> {
 fn pair<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     context: salsa::Branded<'db, 'b, Context>,
-) -> Result<salsa::Detached<Pair<'static>, Db>, salsa::Failed> {
+) -> Result<salsa::Detached<Pair<'static>, Db>, salsa::Stopped> {
     let value = Context::value_in(query.slotted(context), query);
     Ok(query.detach(
         Pair::new_in(query, value, Payload::new(value))
@@ -108,7 +108,7 @@ fn pair<'db, 'b>(
 fn direct<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     context: salsa::Branded<'db, 'b, Context>,
-) -> Result<Payload, salsa::Failed> {
+) -> Result<Payload, salsa::Stopped> {
     Ok(Payload::new(Context::value_in(
         query.slotted(context),
         query,
@@ -119,7 +119,7 @@ fn direct<'db, 'b>(
 fn read_map<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     context: salsa::Branded<'db, 'b, Context>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let pair = query
         .attach::<Pair<'static>>(*pair::in_query(query, context)?)
         .unwrap();
@@ -211,7 +211,7 @@ struct Maps {
 fn maps<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> Result<Maps, salsa::Failed> {
+) -> Result<Maps, salsa::Stopped> {
     OWNERS.fetch_add(1, Ordering::SeqCst);
     let slotted = query.slotted(inputs);
     Ok(Maps {
@@ -230,7 +230,7 @@ fn maps<'db, 'b>(
 fn external_map<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> Result<Arc<Payload>, salsa::Failed> {
+) -> Result<Arc<Payload>, salsa::Stopped> {
     Ok(Arc::clone(&maps::in_query(query, inputs)?.external))
 }
 
@@ -238,7 +238,7 @@ fn external_map<'db, 'b>(
 fn local_map<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> Result<Arc<Payload>, salsa::Failed> {
+) -> Result<Arc<Payload>, salsa::Stopped> {
     Ok(Arc::clone(&maps::in_query(query, inputs)?.local))
 }
 
@@ -246,7 +246,7 @@ fn local_map<'db, 'b>(
 fn external_consumer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> Result<u8, salsa::Failed> {
+) -> Result<u8, salsa::Stopped> {
     EXTERNAL_READS.fetch_add(1, Ordering::SeqCst);
     Ok(external_map::in_query(query, inputs)?.bytes[0])
 }
@@ -255,7 +255,7 @@ fn external_consumer<'db, 'b>(
 fn local_consumer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> Result<u8, salsa::Failed> {
+) -> Result<u8, salsa::Stopped> {
     LOCAL_READS.fetch_add(1, Ordering::SeqCst);
     Ok(local_map::in_query(query, inputs)?.bytes[0])
 }
@@ -265,7 +265,7 @@ fn local_consumer<'db, 'b>(
 fn remembered_module<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Failed> {
+) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     Ok(maps::in_query(query, inputs)?.module)
 }
 
@@ -275,7 +275,7 @@ fn remembered_module<'db, 'b>(
 fn module_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     module: salsa::Branded<'db, 'b, Module<'db>>,
-) -> Result<Payload, salsa::Failed> {
+) -> Result<Payload, salsa::Stopped> {
     Ok(Payload::new(*Module::name_in(query.slotted(module), query)))
 }
 
@@ -292,7 +292,7 @@ struct ModuleContext {
 fn referenced_module<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     context: salsa::Branded<'db, 'b, ModuleContext>,
-) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Failed> {
+) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     let dependency = ModuleContext::dependency_in(query.slotted(context), query);
     Ok(maps::in_query(query, query.adopt(dependency).unwrap())?.module)
 }
@@ -301,7 +301,7 @@ fn referenced_module<'db, 'b>(
 fn context_module<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     context: salsa::Branded<'db, 'b, ModuleContext>,
-) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Failed> {
+) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
     let shared = *referenced_module::in_query(query, context)?;
     let shared = query.attach::<Module<'static>>(shared).unwrap();
@@ -314,7 +314,7 @@ fn context_module<'db, 'b>(
 fn child_module<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     module: salsa::Branded<'db, 'b, Module<'db>>,
-) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Failed> {
+) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
     let name = *Module::name_in(query.slotted(module), query) + 1;
     Ok(query.detach(Module::new_in(query, name).slotted().key()))
@@ -324,7 +324,7 @@ fn child_module<'db, 'b>(
 fn scratch_module_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     module: salsa::Branded<'db, 'b, Module<'db>>,
-) -> Result<Payload, salsa::Failed> {
+) -> Result<Payload, salsa::Stopped> {
     Ok(Payload::new(*Module::name_in(query.slotted(module), query)))
 }
 

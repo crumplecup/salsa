@@ -62,7 +62,7 @@ impl Db for TestDb {}
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Db>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*Input::x_in(query.slotted(input), query) * 2)
 }
 
@@ -71,14 +71,14 @@ fn sum<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Db>,
     a: salsa::Branded<'db, 'b, Input>,
     b: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*Input::x_in(query.slotted(a), query) + *Input::x_in(query.slotted(b), query))
 }
 
 #[salsa::tracked]
 fn answer<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl salsa::Has<Input>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(42)
 }
 
@@ -118,7 +118,7 @@ struct Out<'db> {
 fn make_out<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Db>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Out<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Out<'static>, TestDb>, salsa::Stopped> {
     let doubled = *double::in_query(query, input)?;
     Ok(query.detach(Out::new_in(query, doubled + 1).slotted().key()))
 }

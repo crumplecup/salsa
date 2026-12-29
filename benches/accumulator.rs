@@ -50,13 +50,13 @@ struct Expression<'db> {
 fn root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<Vec<usize>, salsa::Failed> {
+) -> Result<Vec<usize>, salsa::Stopped> {
     (0..Input::expressions_in(query.slotted(input), query))
         .map(|i| {
             infer_expression::in_query(query, Expression::new_in(query, i).key())
                 .map(|value| *value)
         })
-        .collect::<Result<Vec<_>, salsa::Failed>>()
+        .collect::<Result<Vec<_>, salsa::Stopped>>()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -64,7 +64,7 @@ fn root<'db, 'b>(
 fn infer_expression<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     expression: salsa::Branded<'db, 'b, Expression<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let number = Expression::number_in(query.slotted(expression), query);
 
     if number.is_multiple_of(10) {

@@ -53,7 +53,7 @@ struct MyInterned<'db> {
 fn input_to_interned<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<MyInterned<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<MyInterned<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     Ok(query.detach(MyInterned::new_in(query, field).key()))
 }
@@ -62,7 +62,7 @@ fn input_to_interned<'db, 'b>(
 fn input_to_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     Ok(query.detach(MyTracked::new_in(query, field).slotted().key()))
 }
@@ -71,7 +71,7 @@ fn input_to_tracked<'db, 'b>(
 fn maybe_input_to_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<Option<salsa::Detached<MyTracked<'static>, TestDb>>, salsa::Failed> {
+) -> Result<Option<salsa::Detached<MyTracked<'static>, TestDb>>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     Ok((!field.is_empty()).then(|| query.detach(MyTracked::new_in(query, field).slotted().key())))
 }
@@ -80,7 +80,7 @@ fn maybe_input_to_tracked<'db, 'b>(
 fn tracked_field_length<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(MyTracked::field_in(query.slotted(tracked), query).len())
 }
 
@@ -88,21 +88,21 @@ fn tracked_field_length<'db, 'b>(
 fn interned_field_length<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     interned: salsa::Branded<'db, 'b, MyInterned<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(MyInterned::field_in(query.slotted(interned), query).len())
 }
 
 #[salsa::tracked(returns(clone))]
 fn input_to_string<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok("a".repeat(1000))
 }
 
 #[salsa::tracked(returns(clone), heap_size = string_size_of)]
 fn input_to_string_get_size<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok("a".repeat(1000))
 }
 
@@ -110,7 +110,7 @@ fn input_to_string_get_size<'db, 'b>(
 fn input_to_length<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl LengthNeeds>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query).len())
 }
 
@@ -118,7 +118,7 @@ fn input_to_length<'db, 'b>(
 fn cycle_input_to_length<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok((*cycle_input_to_length::in_query(query, input)?)
         .max(MyInput::field_in(query.slotted(input), query).len()))
 }
@@ -126,24 +126,24 @@ fn cycle_input_to_length<'db, 'b>(
 fn cycle_recover_length(
     _db: &impl Needs,
     _cycle: &salsa::Cycle,
-    _last_provisional_value: &Result<usize, salsa::Failed>,
-    value: Result<usize, salsa::Failed>,
+    _last_provisional_value: &usize,
+    value: usize,
     _input: MyInput,
-) -> Result<usize, salsa::Failed> {
+) -> usize {
     value
 }
 
 fn cycle_initial_length(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<usize, salsa::Failed>>,
+    _last_provisional_value: Option<&usize>,
     _input: MyInput,
-) -> Result<usize, salsa::Failed> {
-    Ok(0)
+) -> usize {
+    0
 }
 
-fn string_size_of(x: &Result<String, salsa::Failed>) -> usize {
-    x.as_ref().map_or(0, String::capacity)
+fn string_size_of(x: &String) -> usize {
+    x.capacity()
 }
 
 fn string_tuple_size_of((x,): &(String,)) -> usize {
@@ -160,7 +160,7 @@ type TrackedPair = (
 fn input_to_tracked_tuple<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<TrackedPair, salsa::Failed> {
+) -> Result<TrackedPair, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     let first = MyTracked::new_in(query, field.clone());
     let second = MyTracked::new_in(query, field);
@@ -479,10 +479,10 @@ fn test() {
             (
                 "input_to_interned",
                 IngredientInfo {
-                    debug_name: "core::result::Result<salsa::session::Detached<memory_usage::MyInterned<'_>, memory_usage::TestDb>, salsa::failed::Failed>",
+                    debug_name: "salsa::session::Detached<memory_usage::MyInterned<'_>, memory_usage::TestDb>",
                     count: 3,
                     size_of_metadata: 168,
-                    size_of_fields: 48,
+                    size_of_fields: 24,
                     heap_size_of_fields: None,
                     page_info: None,
                 },
@@ -490,7 +490,7 @@ fn test() {
             (
                 "input_to_string",
                 IngredientInfo {
-                    debug_name: "core::result::Result<alloc::string::String, salsa::failed::Failed>",
+                    debug_name: "alloc::string::String",
                     count: 1,
                     size_of_metadata: 40,
                     size_of_fields: 24,
@@ -501,7 +501,7 @@ fn test() {
             (
                 "input_to_string_get_size",
                 IngredientInfo {
-                    debug_name: "core::result::Result<alloc::string::String, salsa::failed::Failed>",
+                    debug_name: "alloc::string::String",
                     count: 1,
                     size_of_metadata: 40,
                     size_of_fields: 24,
@@ -514,10 +514,10 @@ fn test() {
             (
                 "input_to_tracked",
                 IngredientInfo {
-                    debug_name: "core::result::Result<salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>, salsa::failed::Failed>",
+                    debug_name: "salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>",
                     count: 2,
                     size_of_metadata: 272,
-                    size_of_fields: 32,
+                    size_of_fields: 16,
                     heap_size_of_fields: None,
                     page_info: None,
                 },
@@ -525,9 +525,9 @@ fn test() {
             (
                 "input_to_tracked_tuple",
                 IngredientInfo {
-                    debug_name: "core::result::Result<(salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>, salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>), salsa::failed::Failed>",
+                    debug_name: "(salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>, salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>)",
                     count: 1,
-                    size_of_metadata: 168,
+                    size_of_metadata: 160,
                     size_of_fields: 16,
                     heap_size_of_fields: None,
                     page_info: None,

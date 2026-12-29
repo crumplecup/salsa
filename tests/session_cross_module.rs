@@ -23,7 +23,7 @@ mod producer {
     pub fn double<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(Cell::value_in(query.slotted(cell), query) * 2)
     }
 
@@ -32,7 +32,7 @@ mod producer {
     pub fn label<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
-    ) -> Result<String, salsa::Failed> {
+    ) -> Result<String, salsa::Stopped> {
         Ok(format!(
             "cell {}",
             Cell::value_in(query.slotted(cell), query)
@@ -44,7 +44,7 @@ mod producer {
     pub(crate) fn make<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
-    ) -> Result<salsa::Detached<Item<'static>, crate::TestDb>, salsa::Failed> {
+    ) -> Result<salsa::Detached<Item<'static>, crate::TestDb>, salsa::Stopped> {
         let value = Cell::value_in(query.slotted(cell), query);
         Ok(query.detach(Item::new_in(query, value + 100).slotted().key()))
     }
@@ -53,7 +53,7 @@ mod producer {
     pub fn number_of<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         item: salsa::Branded<'db, 'b, Item<'db>>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(Item::number_in(query.slotted(item), query))
     }
 
@@ -61,7 +61,7 @@ mod producer {
     pub(crate) fn triple<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(Cell::value_in(query.slotted(cell), query) * 3)
     }
 
@@ -73,7 +73,7 @@ mod producer {
         pub(crate) fn quadruple<'db, 'b>(
             query: &salsa::Query<'db, 'b, impl Needs>,
             cell: salsa::Branded<'db, 'b, Cell>,
-        ) -> Result<u32, salsa::Failed> {
+        ) -> Result<u32, salsa::Stopped> {
             Ok(Cell::value_in(query.slotted(cell), query) * 4)
         }
     }
@@ -182,7 +182,7 @@ fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session(
 fn reads_in_a_query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let doubled = double::in_query(query, cell)?;
     let tripled = triple::in_query(query, cell)?;
     Ok(*doubled + *tripled)

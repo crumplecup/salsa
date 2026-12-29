@@ -59,7 +59,7 @@ struct MyTracked<'db> {
 fn the_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     let tracked = *make_tracked_struct::in_query(query, input)?;
     let tracked = query.attach::<MyTracked<'static>>(tracked).unwrap();
     Ok(*read_tracked_struct::in_query(query, tracked)?)
@@ -69,7 +69,7 @@ fn the_fn<'db, 'b>(
 fn make_tracked_struct<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<MyTracked<'static>, ExecuteValidateLoggerDatabase>, salsa::Failed> {
+) -> Result<salsa::Detached<MyTracked<'static>, ExecuteValidateLoggerDatabase>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     Ok(query.detach(MyTracked::new_in(query, BadEq::from(field)).slotted().key()))
 }
@@ -78,7 +78,7 @@ fn make_tracked_struct<'db, 'b>(
 fn read_tracked_struct<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     Ok(MyTracked::field_in(query.slotted(tracked), query).field)
 }
 

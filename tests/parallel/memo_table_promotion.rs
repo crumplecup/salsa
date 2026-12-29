@@ -21,7 +21,7 @@ struct File {
 fn byte_len<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(File::text_in(query.slotted(file), query).len())
 }
 
@@ -29,7 +29,7 @@ fn byte_len<'db, 'b>(
 fn line_count<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(File::text_in(query.slotted(file), query).lines().count())
 }
 

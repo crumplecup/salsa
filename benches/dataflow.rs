@@ -79,7 +79,7 @@ impl Type {
 fn infer_use<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     u: salsa::Branded<'db, 'b, Use>,
-) -> Result<Type, salsa::Failed> {
+) -> Result<Type, salsa::Stopped> {
     let defs = Use::reaching_definitions_in(query.slotted(u), query);
     let infer = |def: Definition| {
         (*infer_definition::in_query(query, query.adopt(def).unwrap()).unwrap()).clone()
@@ -95,7 +95,7 @@ fn infer_use<'db, 'b>(
 fn infer_definition<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     def: salsa::Branded<'db, 'b, Definition>,
-) -> Result<Type, salsa::Failed> {
+) -> Result<Type, salsa::Stopped> {
     let def = query.slotted(def);
     let increment_ty = Type::Values(Box::from([Definition::increment_in(def, query)]));
     Ok(if let Some(base) = Definition::base_in(def, query) {
@@ -143,39 +143,39 @@ fn type_of_definition(db: &TestDb, def: Definition) -> Type {
 fn def_cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    last_provisional_value: Option<&Result<Type, salsa::Failed>>,
+    last_provisional_value: Option<&Type>,
     _def: Definition,
-) -> Result<Type, salsa::Failed> {
-    last_provisional_value.cloned().unwrap_or(Ok(Type::Bottom))
+) -> Type {
+    last_provisional_value.cloned().unwrap_or(Type::Bottom)
 }
 
 fn def_cycle_recover(
     _db: &impl Needs,
     cycle: &salsa::Cycle,
-    _last_provisional_value: &Result<Type, salsa::Failed>,
-    value: Result<Type, salsa::Failed>,
+    _last_provisional_value: &Type,
+    value: Type,
     _def: Definition,
-) -> Result<Type, salsa::Failed> {
-    Ok(cycle_recover(value?, cycle.iteration()))
+) -> Type {
+    cycle_recover(value, cycle.iteration())
 }
 
 fn use_cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    last_provisional_value: Option<&Result<Type, salsa::Failed>>,
+    last_provisional_value: Option<&Type>,
     _use: Use,
-) -> Result<Type, salsa::Failed> {
-    last_provisional_value.cloned().unwrap_or(Ok(Type::Bottom))
+) -> Type {
+    last_provisional_value.cloned().unwrap_or(Type::Bottom)
 }
 
 fn use_cycle_recover(
     _db: &impl Needs,
     cycle: &salsa::Cycle,
-    _last_provisional_value: &Result<Type, salsa::Failed>,
-    value: Result<Type, salsa::Failed>,
+    _last_provisional_value: &Type,
+    value: Type,
     _use: Use,
-) -> Result<Type, salsa::Failed> {
-    Ok(cycle_recover(value?, cycle.iteration()))
+) -> Type {
+    cycle_recover(value, cycle.iteration())
 }
 
 fn cycle_recover(value: Type, count: u32) -> Type {

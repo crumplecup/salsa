@@ -32,7 +32,7 @@ static RUNS: AtomicUsize = AtomicUsize::new(0);
 fn kept<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Result<Detached<Number, Db>, salsa::Failed> {
+) -> Result<Detached<Number, Db>, salsa::Stopped> {
     RUNS.fetch_add(1, Ordering::Relaxed);
     Ok(query.detach(number))
 }
@@ -111,7 +111,7 @@ static SEGMENT_RUNS: AtomicUsize = AtomicUsize::new(0);
 fn kept_in_segments<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Result<Detached<Number, Db>, salsa::Failed> {
+) -> Result<Detached<Number, Db>, salsa::Stopped> {
     SEGMENT_RUNS.fetch_add(1, Ordering::Relaxed);
     Ok(query.detach(number))
 }

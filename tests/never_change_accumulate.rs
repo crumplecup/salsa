@@ -32,7 +32,7 @@ struct Log(#[allow(dead_code)] u32);
 fn push_log<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     Log(MyInput::value_in(query.slotted(input), query)).accumulate_in(query);
     Ok(())
 }
@@ -41,7 +41,7 @@ fn push_log<'db, 'b>(
 fn outer<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     push_log::in_query(query, input)?;
     Ok(())
 }

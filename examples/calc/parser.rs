@@ -11,7 +11,7 @@ use crate::ir::{
 pub fn parse_statements<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl crate::Db>,
     source: salsa::Branded<'db, 'b, SourceProgram>,
-) -> Result<salsa::Detached<Program<'static>, crate::db::CalcDatabaseImpl>, salsa::Failed> {
+) -> Result<salsa::Detached<Program<'static>, crate::db::CalcDatabaseImpl>, salsa::Stopped> {
     // Get the source text from the database
     let source_text = SourceProgram::text_in(query.slotted(source), query);
 

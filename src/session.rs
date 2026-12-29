@@ -589,15 +589,15 @@ impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
         &self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> Seared<'s, 'b, C::Output, By<F>>
+    ) -> Result<Seared<'s, 'b, C::Output, By<F>>, crate::Stopped>
     where
         C: Inputs<DbView = Db>,
     {
-        Seared {
-            value: self.session.fetch::<C>(ingredient, key),
+        Ok(Seared {
+            value: self.session.fetch::<C>(ingredient, key)?,
             _brand: Brand(PhantomData),
             _read: PhantomData,
-        }
+        })
     }
 }
 
@@ -632,14 +632,14 @@ pub trait KeyedFn<Db: Database>: TrackedFn<Db> {
         &self,
         session: &Session<'s, 'b, Db>,
         key: Branded<'s, 'b, Self::Key<'s>>,
-    ) -> &'s Self::Output;
+    ) -> Result<&'s Self::Output, crate::Stopped>;
 
     /// The value for `key`, read by the running query, and held: see [`Seared`].
     fn read<'s, 'b, M>(
         &self,
         query: &Query<'s, 'b, Db, M>,
         key: Branded<'s, 'b, Self::Key<'s>>,
-    ) -> Seared<'s, 'b, Self::Output, By<Self::Marker>>;
+    ) -> Result<Seared<'s, 'b, Self::Output, By<Self::Marker>>, crate::Stopped>;
 }
 
 /// A link in a value that the running query read, which the kind of struct it names can be opened from (`OpensFrom`): what `Query::open`
@@ -691,21 +691,6 @@ impl<'s, 'b, T, R> Seared<'s, 'b, Option<T>, R> {
             _brand: Brand(PhantomData),
             _read: PhantomData,
         })
-    }
-}
-
-impl<'s, 'b, T: crate::Fallible, R> Seared<'s, 'b, T, R> {
-    /// What was read is a value or why there is none, and the value is read too.
-    #[inline(always)]
-    pub fn outcome(self) -> Result<Seared<'s, 'b, T::Value, R>, T::Error> {
-        match self.value.parts() {
-            Ok(value) => Ok(Seared {
-                value,
-                _brand: Brand(PhantomData),
-                _read: PhantomData,
-            }),
-            Err(error) => Err(error.clone()),
-        }
     }
 }
 
@@ -1082,6 +1067,11 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         adopt_id_to(self.zalsa, id)
     }
 
+    /// Why a read of this session, or of the queries it ran, last gave no value. It is asked for with the proof that one did.
+    pub fn why(&self, _stopped: crate::Stopped) -> Option<crate::Failed> {
+        self.zalsa_local.why()
+    }
+
     /// The value of the query of `C` for `key`.
     ///
     /// `ingredient` finds the query's ingredient in a storage; it is given this session's, so what it
@@ -1091,7 +1081,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         &self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> &'s C::Output
+    ) -> Result<&'s C::Output, crate::Stopped>
     where
         C: Inputs<DbView = Db>,
     {

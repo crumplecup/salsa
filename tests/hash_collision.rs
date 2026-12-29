@@ -29,7 +29,7 @@ fn hello() {
     fn hello<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         bool: salsa::Branded<'db, 'b, Bool>,
-    ) -> Result<(), salsa::Failed> {
+    ) -> Result<(), salsa::Stopped> {
         if Bool::value_in(query.slotted(bool), query) {
             True::new_in(query);
         } else {

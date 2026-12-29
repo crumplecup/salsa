@@ -73,7 +73,7 @@ fn input() {
 fn leak_debug_string<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok(format!(
         "{:?}",
         MyInput::debug_in(query.slotted(input), query)
@@ -121,7 +121,7 @@ fn untracked_dependencies() {
 fn dep_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query))
 }
 
@@ -129,7 +129,7 @@ fn dep_a<'db, 'b>(
 fn dep_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query))
 }
 
@@ -139,7 +139,7 @@ fn debug_branch_query<'db, 'b>(
     selector: salsa::Branded<'db, 'b, MyInput>,
     a: salsa::Branded<'db, 'b, MyInput>,
     b: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     // `Debug` for salsa structs is explicitly untracked; branching on it is unsound.
     // This test demonstrates it can break the backdate invariant.
     let s = format!("{:?}", MyInput::debug_in(query.slotted(selector), query));

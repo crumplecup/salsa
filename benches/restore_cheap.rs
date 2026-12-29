@@ -166,7 +166,7 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 fn leaf_saved<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::Relaxed);
     Ok(mix(Node::value_in(query.slotted(node), query)))
 }
@@ -175,7 +175,7 @@ fn leaf_saved<'db, 'b>(
 fn leaf_left<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::Relaxed);
     Ok(mix(Node::value_in(query.slotted(node), query)))
 }
@@ -184,7 +184,7 @@ fn leaf_left<'db, 'b>(
 fn total_saved<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::Relaxed);
     Node::children_in(query.slotted(node), query)
         .iter()
@@ -198,7 +198,7 @@ fn total_saved<'db, 'b>(
 fn total_left<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::Relaxed);
     Node::children_in(query.slotted(node), query)
         .iter()

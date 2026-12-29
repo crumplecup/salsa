@@ -56,7 +56,7 @@ struct Cells {
 fn root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Cell>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(input), query) + 1)
 }
 
@@ -67,13 +67,13 @@ fn root<'db, 'b>(
 fn nested_proof<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cells: salsa::Branded<'db, 'b, Cells>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let cells = query.slotted(cells);
     let _ = Cells::round_in(cells, query);
     Cells::list_in(cells, query)
         .iter()
         .map(|&cell| root::in_query(query, query.adopt(cell).unwrap()).map(|value| *value))
-        .sum::<Result<_, salsa::Failed>>()
+        .sum::<Result<_, salsa::Stopped>>()
 }
 
 /// The handles kept with no lifetime: a field of a struct holds `Detached<Cell, TestDb>`, and this query is generic over its
@@ -83,13 +83,13 @@ fn nested_proof<'db, 'b>(
 fn nested_kept<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cells: salsa::Branded<'db, 'b, Cells>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let cells = query.slotted(cells);
     let _ = Cells::round_in(cells, query);
     Cells::kept_in(cells, query)
         .iter()
         .map(|&kept| root::in_query(query, query.attach::<Cell>(kept).unwrap()).map(|value| *value))
-        .sum::<Result<_, salsa::Failed>>()
+        .sum::<Result<_, salsa::Stopped>>()
 }
 
 #[inline(never)]

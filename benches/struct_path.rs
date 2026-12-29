@@ -66,7 +66,7 @@ type NameKey = salsa::Detached<Name<'static>, TestDb>;
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     seed: salsa::Branded<'db, 'b, Seed>,
-) -> Result<Vec<salsa::Detached<Made<'static>, TestDb>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Made<'static>, TestDb>>, salsa::Stopped> {
     let value = Seed::value_in(query.slotted(seed), query);
     Ok((0..COUNT)
         .map(|i| query.detach(Made::new_in(query, value + i).key()))
@@ -79,7 +79,7 @@ fn make<'db, 'b>(
 fn make_some<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     seed: salsa::Branded<'db, 'b, Seed>,
-) -> Result<Vec<salsa::Detached<Made<'static>, TestDb>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Made<'static>, TestDb>>, salsa::Stopped> {
     Ok((0..Seed::value_in(query.slotted(seed), query))
         .map(|i| query.detach(Made::new_in(query, i).key()))
         .collect())
@@ -91,7 +91,7 @@ fn make_some<'db, 'b>(
 fn make_names<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make_names>>,
     seed: salsa::Branded<'db, 'b, Seed>,
-) -> Result<Vec<salsa::Detached<Name<'static>, TestDb, salsa::By<make_names>>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Name<'static>, TestDb, salsa::By<make_names>>>, salsa::Stopped> {
     let _ = Seed::value_in(query.slotted(seed), query);
     Ok((0..COUNT)
         .map(|i| query.detach_made(Name::new_made(query, i)))
@@ -103,7 +103,7 @@ fn make_names<'db, 'b>(
 fn read_made<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     made: salsa::Branded<'db, 'b, Made<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Made::value_in(query.slotted(made), query) + 1)
 }
 
@@ -112,7 +112,7 @@ fn read_made<'db, 'b>(
 fn read_name<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, Name<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Name::value_in(query.slotted(name), query) + 1)
 }
 
@@ -126,7 +126,7 @@ fn read_links<'db, 'b>(
     trigger: salsa::Branded<'db, 'b, Seed>,
     seed: salsa::Branded<'db, 'b, Seed>,
     held: bool,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let _ = Seed::value_in(query.slotted(trigger), query);
     let links = make_names::in_query(query, seed)?;
     let mut sum = 0;

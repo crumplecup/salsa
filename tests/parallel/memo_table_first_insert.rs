@@ -20,7 +20,7 @@ struct Input {
 fn query_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().signal(1);
     query.db().wait_for(2);
     Ok(Input::value_in(query.slotted(input), query))
@@ -30,7 +30,7 @@ fn query_a<'db, 'b>(
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().wait_for(1);
     query.db().signal(2);
     Ok(Input::value_in(query.slotted(input), query))

@@ -47,7 +47,7 @@ enum MyList {
 fn create_tracked_list<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let input = query.detach(input).to_db(query.db());
     let t0 = MyTracked::new_in(query, input, MyList::None);
     let t1 = MyTracked::new_in(query, input, MyList::Next(query.detach(t0.slotted().key())));

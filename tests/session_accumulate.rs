@@ -31,7 +31,7 @@ struct Note(u32);
 fn notes<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     for i in 0..MyInput::count_in(query.slotted(input), query) {
         Note(i).accumulate_in(query);
     }

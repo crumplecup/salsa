@@ -36,7 +36,7 @@ struct Holder<'db> {
 fn make<'db, 'b>(
     query: &Query<'db, 'b, impl Needs, By<make>>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
-) -> Result<Detached<Child<'static>, TestDb, By<make>>, salsa::Failed> {
+) -> Result<Detached<Child<'static>, TestDb, By<make>>, salsa::Stopped> {
     let _ = holder;
     Ok(query.detach_made(Child::new_in(query, 1)))
 }
@@ -46,7 +46,7 @@ fn make<'db, 'b>(
 fn pass<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
-) -> Result<Detached<Child<'static>, TestDb, By<make>>, salsa::Failed> {
+) -> Result<Detached<Child<'static>, TestDb, By<make>>, salsa::Stopped> {
     Ok(Holder::link_in(query.slotted(holder), query))
 }
 

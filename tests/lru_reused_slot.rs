@@ -40,7 +40,7 @@ struct Node<'db> {
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<Node<'static>, LoggerDatabase>, salsa::Failed> {
+) -> Result<salsa::Detached<Node<'static>, LoggerDatabase>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     Ok(query.detach(Node::new_in(query, field).slotted().key()))
 }
@@ -49,7 +49,7 @@ fn make<'db, 'b>(
 fn eval<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let value = Node::value_in(query.slotted(node), query);
     query.db().push_log(format!("eval({value})"));
     Ok(value)

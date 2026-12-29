@@ -128,7 +128,10 @@ where
     ) -> VerifyResult {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         let (_, zalsa_local) = db.zalsas();
-        zalsa.unwind_if_revision_cancelled(zalsa_local);
+        // A walk that was cancelled verifies nothing: what asked is taken as changed, and is told when it asks to run.
+        if zalsa.check_cancellation(zalsa_local).is_some() {
+            return VerifyResult::changed();
+        }
 
         // The slot is stable across retries, but its contents can change while
         // we wait for another thread to release the claim.
@@ -880,7 +883,7 @@ fn validate_same_iteration<Db: Database>(
                 if verified_at == zalsa.current_revision()
                     && iteration.cancellation_count() == zalsa.runtime().cancellation_count()
                 {
-                    Cancelled::PropagatedPanic.throw();
+                    Cancelled::propagate_panic();
                 }
                 false
             }

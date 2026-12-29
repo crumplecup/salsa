@@ -53,7 +53,7 @@ struct MyInput {
 fn get_hot_potato<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<Arc<HotPotato>, salsa::Failed> {
+) -> Result<Arc<HotPotato>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     query.db().push_log(format!("get_hot_potato({field:?})"));
     Ok(Arc::new(HotPotato::new(field)))
@@ -63,7 +63,7 @@ fn get_hot_potato<'db, 'b>(
 fn get_hot_potato2<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     query.db().push_log(format!("get_hot_potato2({field:?})"));
     Ok(get_hot_potato::in_query(query, input)?.0)
@@ -191,7 +191,7 @@ fn eviction_defaults_to_lru() {
     fn read<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         let field = MyInput::field_in(query.slotted(input), query);
         query.db().push_log(format!("read({field})"));
         Ok(field)

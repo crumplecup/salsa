@@ -49,7 +49,7 @@ impl Needs for TestDb {}
 fn producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs, salsa::By<producer>>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Value<'static>, TestDb, salsa::By<producer>>, salsa::Failed> {
+) -> Result<salsa::Detached<Value<'static>, TestDb, salsa::By<producer>>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     Ok(query.detach_made(Value::new_made(query, SameShard(value))))
 }
@@ -59,7 +59,7 @@ fn producer<'db, 'b>(
 fn churn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     Value::new_in(query, SameShard(1_000 + value));
     Ok(value)
@@ -70,7 +70,7 @@ fn churn<'db, 'b>(
 fn consumer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let held = producer::in_query(query, input)?;
     let value = query.slotted(query.open::<Value<'_>>(held));
     Ok(Value::value_in(value, query).0)
@@ -82,7 +82,7 @@ fn pair<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     value: salsa::Branded<'db, 'b, Value<'db>>,
     plus: u32,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(Value::value_in(query.slotted(value), query).0 + plus)
 }
 
@@ -90,7 +90,7 @@ fn pair<'db, 'b>(
 fn caller<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let held = producer::in_query(query, input)?;
     let value = query.open::<Value<'_>>(held);
     Ok(*pair::in_query(query, value, 3)?)

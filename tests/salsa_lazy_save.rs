@@ -45,7 +45,7 @@ struct Untouched {
 #[salsa::tracked(returns(copy), persist)]
 fn of_the_edited<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     RUNS.fetch_add(1, Ordering::Relaxed);
     Ok(Edited::value_in(Edited::get_in(query).unwrap(), query) * 10)
 }
@@ -53,7 +53,7 @@ fn of_the_edited<'db, 'b>(
 #[salsa::tracked(returns(copy), persist)]
 fn of_the_untouched<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     RUNS.fetch_add(1, Ordering::Relaxed);
     Ok(Untouched::value_in(Untouched::get_in(query).unwrap(), query) * 10)
 }
@@ -215,14 +215,14 @@ struct Made<'db> {
 
 /// What a maker reads the setting by, as cfgs are read: a query, which the swap that ends a flip puts back as it was.
 #[salsa::tracked(returns(copy), persist)]
-fn setting<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
+fn setting<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Stopped> {
     Ok(Edited::value_in(Edited::get_in(query).unwrap(), query))
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<salsa::Detached<Made<'static>, Db>, salsa::Failed> {
+) -> Result<salsa::Detached<Made<'static>, Db>, salsa::Stopped> {
     Ok(query.detach(
         Made::new_in(query, 0, *setting::in_query(query)?)
             .slotted()
@@ -235,7 +235,7 @@ static READS: AtomicUsize = AtomicUsize::new(0);
 #[salsa::tracked(returns(copy), persist)]
 fn what_it_says<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     READS.fetch_add(1, Ordering::Relaxed);
     let made = query
         .attach::<Made<'static>>(*make::in_query(query)?)

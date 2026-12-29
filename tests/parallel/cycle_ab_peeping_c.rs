@@ -28,7 +28,7 @@ const MAX: CycleValue = CycleValue(10);
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
 fn query_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     let b_value = *query_b::in_query(query)?;
 
     // When we reach the mid point, signal stage 1 (unblocking T2)
@@ -44,15 +44,15 @@ fn query_a<'db, 'b>(
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<CycleValue, salsa::Failed>>,
-) -> Result<CycleValue, salsa::Failed> {
-    Ok(MIN)
+    _last_provisional_value: Option<&CycleValue>,
+) -> CycleValue {
+    MIN
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     let a_value = *query_a::in_query(query)?;
 
     Ok(CycleValue(a_value.0 + 1).min(MAX))
@@ -61,7 +61,7 @@ fn query_b<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 fn query_c<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<CycleValue, salsa::Failed> {
+) -> Result<CycleValue, salsa::Stopped> {
     // Wait until T1 has reached MID then execute `query_b`.
     // This should block and (due to the configuration on our database) signal stage 2.
     query.db().wait_for(1);

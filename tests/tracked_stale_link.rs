@@ -51,7 +51,7 @@ impl Needs for TestDb {}
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<Option<salsa::Detached<Holder<'static>, TestDb>>, salsa::Failed> {
+) -> Result<Option<salsa::Detached<Holder<'static>, TestDb>>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     if value == 0 {
         return Ok(None);
@@ -66,7 +66,7 @@ fn make<'db, 'b>(
 fn read_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
-) -> Result<Option<u32>, salsa::Failed> {
+) -> Result<Option<u32>, salsa::Stopped> {
     let link = Holder::link_in(query.slotted(holder), query);
     let Ok(child) = query.attach::<Child<'static>>(link) else {
         return Ok(None);
@@ -79,7 +79,7 @@ fn read_tracked<'db, 'b>(
 fn read_untracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
-) -> Result<Option<u32>, salsa::Failed> {
+) -> Result<Option<u32>, salsa::Stopped> {
     let link = Holder::link_in(query.slotted(holder), query);
     let Ok(child) = query.attach::<Child<'static>>(link) else {
         return Ok(None);

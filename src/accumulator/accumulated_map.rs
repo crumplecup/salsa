@@ -13,7 +13,7 @@ use crate::zalsa::StoresJar;
 /// What a read of the values a query accumulated gives: the query's own, and whether anything it read has any, or why the read
 /// of the query gave nothing.
 pub type ReadAccumulated<'db, Db> =
-    Result<(Option<&'db AccumulatedMap<Db>>, InputAccumulatedValues), crate::Failed>;
+    Result<(Option<&'db AccumulatedMap<Db>>, InputAccumulatedValues), crate::Stopped>;
 
 /// What a memo holds of the values its query accumulated: the cells of the database, in the shape of its jars, and (after a restore)
 /// the bytes of the cells that have not been read, which are decoded into their cell when the accumulator that reads them says its type.

@@ -28,7 +28,7 @@ trait Needs:
 fn intern_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     Ok(query.detach(Value::new_in(query, value).key()))
 }

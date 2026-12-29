@@ -588,7 +588,7 @@ impl<'me, Db: Database> ClaimGuard<'me, Db> {
         // propagating a panic so unwinding cannot release the claim again.
         std::mem::forget(self);
         if matches!(wait_result, Some(WaitResult::Panicked)) {
-            crate::Cancelled::PropagatedPanic.throw();
+            crate::Cancelled::propagate_panic();
         }
         wait_result.is_some()
     }

@@ -65,7 +65,7 @@ impl Drop for Bomb {
 fn create_tracked_struct<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     this: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let identity = MyInput::identity_in(query.slotted(this), query);
     let made = MyTracked::new_in(query, identity, Bomb { identity });
     Ok(query.detach(made.slotted().key()))

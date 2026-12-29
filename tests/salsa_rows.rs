@@ -144,7 +144,7 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 fn shape<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> Result<Tree, salsa::Failed> {
+) -> Result<Tree, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::Relaxed);
     let value = Node::value_in(query.slotted(node), query);
     Ok(Tree::Pair(Arc::new((

@@ -32,7 +32,7 @@ fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
     _field: StaticField,
-) -> Result<StaticQueryResult, salsa::Failed> {
+) -> Result<StaticQueryResult, salsa::Stopped> {
     _ = MyInput::field_in(query.slotted(input), query);
     Ok(StaticQueryResult)
 }

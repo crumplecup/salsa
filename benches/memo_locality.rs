@@ -119,7 +119,7 @@ struct Unrelated {
 fn render<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(cell), query) * 3)
 }
 
@@ -127,12 +127,12 @@ fn render<'db, 'b>(
 fn row_sum<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     row: salsa::Branded<'db, 'b, Row>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let first = Row::first_in(query.slotted(row), query);
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)[first..first + WIDTH]
         .iter()
         .map(|&cell| render::in_query(query, query.adopt(cell).unwrap()).map(|value| *value))
-        .sum::<Result<_, salsa::Failed>>()
+        .sum::<Result<_, salsa::Stopped>>()
 }
 
 fn computed(rows: usize, shuffled: bool) -> TestDb {

@@ -182,7 +182,7 @@ struct WarmupInput {
 fn warmup_query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, WarmupInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(WarmupInput::value_in(query.slotted(input), query))
 }
 
@@ -197,7 +197,7 @@ struct InputValue {
 fn read_input_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InputValue>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(InputValue::value_in(query.slotted(input), query))
 }
 
@@ -212,7 +212,7 @@ struct InternedValue<'db> {
 fn read_interned_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     interned: salsa::Branded<'db, 'b, InternedValue<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(InternedValue::value_in(query.slotted(interned), query))
 }
 
@@ -235,7 +235,7 @@ struct TrackedValue<'db> {
 fn make_tracked_values<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, TrackedInput>,
-) -> Result<Vec<salsa::Detached<TrackedValue<'static>, TestDb>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<TrackedValue<'static>, TestDb>>, salsa::Stopped> {
     let count = TrackedInput::count_in(query.slotted(input), query);
 
     Ok((0..count)
@@ -248,7 +248,7 @@ fn make_tracked_values<'db, 'b>(
 fn read_tracked_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, TrackedValue<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(TrackedValue::value_in(query.slotted(tracked), query))
 }
 
@@ -257,7 +257,7 @@ fn read_tracked_field<'db, 'b>(
 fn read_untracked_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, TrackedValue<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(*TrackedValue::index_in(query.slotted(tracked), query))
 }
 

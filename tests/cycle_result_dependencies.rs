@@ -22,15 +22,15 @@ struct Input {
 fn has_cycle<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<i32, salsa::Failed> {
+) -> Result<i32, salsa::Stopped> {
     Ok(*has_cycle::in_query(query, input)?)
 }
 
-fn cycle_result(db: &impl Needs, _id: salsa::Id, input: Input) -> Result<i32, salsa::Failed> {
-    Ok(salsa::with_query(db, |query| {
+fn cycle_result(db: &impl Needs, _id: salsa::Id, input: Input) -> i32 {
+    salsa::with_query(db, |query| {
         Input::value_in(query.slotted(query.adopt(input).unwrap()), query)
     })
-    .unwrap())
+    .unwrap()
 }
 
 #[test]

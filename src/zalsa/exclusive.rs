@@ -1423,7 +1423,7 @@ mod field_inspection_tests {
     fn make<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         setting: salsa::Branded<'db, 'b, Setting>,
-    ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Failed> {
+    ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Stopped> {
         let value = *Setting::value_in(query.slotted(setting), query);
         Ok(query.detach(Output::new_in(query, value).key()))
     }
@@ -1450,7 +1450,7 @@ mod field_inspection_tests {
     fn payload<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         setting: salsa::Branded<'db, 'b, Setting>,
-    ) -> Result<String, salsa::Failed> {
+    ) -> Result<String, salsa::Stopped> {
         Ok(Setting::value_in(query.slotted(setting), query).to_string())
     }
 

@@ -77,7 +77,7 @@ impl Database for Db {}
 fn saved<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
-) -> Result<Vec<u32>, salsa::Failed> {
+) -> Result<Vec<u32>, salsa::Stopped> {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
     Ok(vec![Source::value_in(query.slotted(source), query); 16])
 }
@@ -86,7 +86,7 @@ fn saved<'db, 'b>(
 fn transient<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
     Ok(Source::value_in(query.slotted(source), query))
 }
@@ -96,7 +96,7 @@ fn composite<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
     offset: u32,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
     Ok(Source::value_in(query.slotted(source), query) + offset)
 }

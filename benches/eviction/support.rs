@@ -52,7 +52,7 @@ pub(crate) struct NoEviction {
 pub(crate) fn no_eviction_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, NoEviction>,
-) -> Result<Value, salsa::Failed> {
+) -> Result<Value, salsa::Stopped> {
     Ok(compute_value(NoEviction::value_in(
         query.slotted(item),
         query,
@@ -69,7 +69,7 @@ pub(crate) struct Lru {
 pub(crate) fn lru_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Lru>,
-) -> Result<Value, salsa::Failed> {
+) -> Result<Value, salsa::Stopped> {
     Ok(compute_value(Lru::value_in(query.slotted(item), query)))
 }
 
@@ -124,7 +124,7 @@ pub(crate) struct Sieve {
 pub(crate) fn sieve_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl SieveNeeds>,
     item: salsa::Branded<'db, 'b, Sieve>,
-) -> Result<Value, salsa::Failed> {
+) -> Result<Value, salsa::Stopped> {
     Ok(compute_value(Sieve::value_in(query.slotted(item), query)))
 }
 

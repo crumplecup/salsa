@@ -118,7 +118,6 @@ persist_by_serde!(
     f32,
     f64,
     String,
-    crate::Failed,
 );
 
 /// What a tracked function returns: the value or the error, told apart by a tag, as serde tells a `Result` apart. A pair of which

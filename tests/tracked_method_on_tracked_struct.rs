@@ -33,7 +33,7 @@ impl Input {
     fn source_tree<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Input>,
-    ) -> Result<salsa::Detached<SourceTree<'static>, TestDb>, salsa::Failed> {
+    ) -> Result<salsa::Detached<SourceTree<'static>, TestDb>, salsa::Stopped> {
         let name = Input::name_in(query.slotted(this), query).clone();
         Ok(query.detach(SourceTree::new_in(query, name).slotted().key()))
     }
@@ -50,7 +50,7 @@ impl<'db1> SourceTree<'db1> {
     pub fn inherent_item_name<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, SourceTree<'db>>,
-    ) -> Result<String, salsa::Failed> {
+    ) -> Result<String, salsa::Stopped> {
         Ok(SourceTree::name_in(query.slotted(this), query).clone())
     }
 }
@@ -63,7 +63,7 @@ impl<'db1> ItemName for SourceTree<'db1> {
     fn trait_item_name<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, SourceTree<'db>>,
-    ) -> Result<String, salsa::Failed> {
+    ) -> Result<String, salsa::Stopped> {
         Ok(SourceTree::name_in(query.slotted(this), query).clone())
     }
 }

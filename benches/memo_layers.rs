@@ -127,7 +127,7 @@ struct Item {
 fn scaled<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Item::value_in(query.slotted(item), query)
         * Setting::value_in(Setting::get_in(query).unwrap(), query))
 }
@@ -140,7 +140,7 @@ static REPORTED: AtomicUsize = AtomicUsize::new(0);
 fn report<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     REPORTED.fetch_add(1, Ordering::Relaxed);
     Ok(render(*scaled::in_query(query, item)?))
 }

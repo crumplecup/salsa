@@ -36,7 +36,7 @@ struct Integers(u32);
 fn compute<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, List>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     let slot = query.slotted(input);
     let (value, next) = (List::value_in(slot, query), List::next_in(slot, query));
     eprintln!("{:?}(value={value:?}, next={next:?})", slot.id());

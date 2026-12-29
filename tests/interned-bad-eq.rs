@@ -49,7 +49,7 @@ impl PartialEq for Wrapper {
 fn consumer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<salsa::Detached<Value<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Value<'static>, TestDb>, salsa::Stopped> {
     Ok(producer::in_query(query, input)?.value)
 }
 
@@ -57,7 +57,7 @@ fn consumer<'db, 'b>(
 fn producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<Wrapper, salsa::Failed> {
+) -> Result<Wrapper, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     Ok(Wrapper {
         value: query.detach(Value::new_in(query, value).key()),

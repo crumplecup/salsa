@@ -45,7 +45,7 @@ struct Config {
 fn parent<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let config = Config::get_in(query).unwrap();
     let _ = Config::stamp_in(config, query);
     let types = Config::types_in(config, query);
@@ -66,7 +66,7 @@ macro_rules! wide {
             fn $name<'db, 'b>(
                 query: &salsa::Query<'db, 'b, impl Needs>,
                 cell: salsa::Branded<'db, 'b, Cell>,
-            ) -> Result<u32, salsa::Failed> {
+            ) -> Result<u32, salsa::Stopped> {
                 Ok(Cell::value_in(query.slotted(cell), query).wrapping_add($n))
             }
         )*
@@ -93,7 +93,7 @@ macro_rules! wide {
         const QUERIES_IN: &[for<'s, 'b> fn(
             &salsa::Session<'s, 'b, TestDb>,
             salsa::Branded<'s, 'b, Cell>,
-        ) -> Result<u32, salsa::Failed>] = &[$($name::in_session),*];
+        ) -> Result<u32, salsa::Stopped>] = &[$($name::in_session),*];
     };
 }
 
@@ -435,7 +435,7 @@ macro_rules! pairs {
                 query: &salsa::Query<'db, 'b, impl Needs>,
                 cell: salsa::Branded<'db, 'b, Cell>,
                 by: u32,
-            ) -> Result<u32, salsa::Failed> {
+            ) -> Result<u32, salsa::Stopped> {
                 Ok(Cell::value_in(query.slotted(cell), query).wrapping_add(by).wrapping_add($n))
             }
         )*
@@ -445,7 +445,7 @@ macro_rules! pairs {
             &salsa::Session<'s, 'b, TestDb>,
             salsa::Branded<'s, 'b, Cell>,
             u32,
-        ) -> Result<u32, salsa::Failed>] = &[$($name::in_session),*];
+        ) -> Result<u32, salsa::Stopped>] = &[$($name::in_session),*];
     };
 }
 
@@ -554,7 +554,7 @@ struct Node<'db> {
 fn node_of<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let value = Cell::value_in(query.slotted(cell), query);
     Ok(query.detach(Node::new_in(query, value).key()))
 }

@@ -230,7 +230,7 @@ struct WarmupInput {
 fn warmup_query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, WarmupInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(WarmupInput::value_in(query.slotted(input), query))
 }
 
@@ -276,7 +276,7 @@ struct TrackedValue<'db> {
 fn create_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, TrackedInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(create_tracked_with(query, input, |index| index))
 }
 
@@ -285,7 +285,7 @@ fn create_tracked<'db, 'b>(
 fn create_repeated<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, TrackedInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(create_tracked_with(query, input, |_| 0))
 }
 
@@ -313,7 +313,7 @@ fn create_tracked_with<'db, 'b>(
 fn intern_distinct_values<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InternInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let input = query.slotted(input);
     let count = InternInput::count_in(input, query);
     let value = InternInput::value_in(input, query);
@@ -333,7 +333,7 @@ fn intern_distinct_values<'db, 'b>(
 fn intern_same_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InternInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     let input = query.slotted(input);
     let count = InternInput::count_in(input, query);
     let value = InternInput::value_in(input, query);

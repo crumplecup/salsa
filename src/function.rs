@@ -11,6 +11,7 @@ use crate::Database;
 use crate::zalsa::ZalsaDatabase;
 use std::any::Any;
 use std::fmt;
+#[cfg(all(feature = "accumulator", feature = "persistence"))]
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
@@ -208,7 +209,7 @@ pub trait Configuration: Any + Sized {
     type Input<'db>: Send + Sync;
 
     /// The value computed by the function.
-    type Output: Send + Sync + 'static + crate::failed::Fallible;
+    type Output: Send + Sync + 'static;
 
     /// The eviction policy for this function's memoized values.
     type Eviction: EvictionPolicy;
@@ -237,7 +238,7 @@ pub trait Configuration: Any + Sized {
     ///
     /// This invokes the function the user wrote, with what the fetch that is running it has: the database, the key, and the guard of
     /// the key's slot (see [`Run`]).
-    fn execute<'db>(run: Run<'db, Self>) -> Self::Output;
+    fn execute<'db>(run: Run<'db, Self>) -> Result<Self::Output, crate::Stopped>;
 
     /// Serialize the output type using `serde`.
     ///
@@ -460,12 +461,7 @@ pub struct IngredientImpl<C: Configuration> {
     /// their retained variant is adopted or replaced after the read.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     contribution_reads: ContributionReads<C::DbView>,
-
-    /// What readers were lent this revision where a read got no value, by why.
-    refusals: Refusals<C::Output>,
 }
-
-type Refusals<Output> = OnceLock<Box<boxcar::Vec<(crate::Failed, Output)>>>;
 
 #[cfg(feature = "persistence")]
 impl<C: Configuration> Drop for IngredientImpl<C> {
@@ -526,7 +522,6 @@ where
             staged_slots: Default::default(),
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             contribution_reads: OnceLock::new(),
-            refusals: OnceLock::new(),
             sync_table: SyncTable::new(function_index),
         }
     }
@@ -1004,7 +999,7 @@ where
         &'db self,
         db: &'db C::DbView,
         key_index: Id<Self::Key>,
-    ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>>, crate::Failed> {
+    ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>>, crate::Stopped> {
         let view = db;
         let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
         Ok(Some(
@@ -1637,9 +1632,6 @@ where
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if let Some(reads) = self.contribution_reads.get_mut() {
             reads.clear();
-        }
-        if let Some(refusals) = self.refusals.get_mut() {
-            refusals.clear();
         }
         let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
         let column = &*self.column;

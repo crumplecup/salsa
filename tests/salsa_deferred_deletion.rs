@@ -46,7 +46,7 @@ impl Database for Db {}
 #[salsa::tracked(returns(ref))]
 fn modules<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let source = Source::get_in(query).unwrap();
     let names: &[usize] = if Source::value_in(source, query) == 2 {
         &[0, 2, 3]

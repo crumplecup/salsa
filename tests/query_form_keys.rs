@@ -31,7 +31,7 @@ fn add3<'db, 'b>(
     b: Branded<'db, 'b, N>,
     c: Branded<'db, 'b, N>,
     scale: u32,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok((*add::in_query(query, a, b)? + N::value_in(query.slotted(c), query)) * scale)
 }
 
@@ -40,7 +40,7 @@ fn add<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     a: Branded<'db, 'b, N>,
     b: Branded<'db, 'b, N>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     ADDED.fetch_add(1, Ordering::SeqCst);
     Ok(N::value_in(query.slotted(a), query) + N::value_in(query.slotted(b), query))
 }

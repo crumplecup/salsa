@@ -157,7 +157,7 @@ fn transient_key<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     state: salsa::Branded<'db, 'b, State>,
     n: u32,
-) -> Result<salsa::Detached<TransientKey<'static>, Db>, salsa::Failed> {
+) -> Result<salsa::Detached<TransientKey<'static>, Db>, salsa::Stopped> {
     let _ = State::bits_in(query.slotted(state), query);
     Ok(query.detach(TransientKey::new_in(query, SameShard(n)).key()))
 }
@@ -267,7 +267,7 @@ fn transient_key_of(db: &Db, n: u32) -> salsa::Detached<TransientKey<'static>, D
 fn leaf<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let n = Key::n_in(query.slotted(key), query);
     query.db().record(if n == 0 { "leaf_0" } else { "leaf_1" });
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
@@ -293,7 +293,7 @@ struct SavedScratch<'db> {
 fn output_leaf<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     scratch: salsa::Branded<'db, 'b, SavedScratch<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("output_leaf");
     let n = *SavedScratch::n_in(query.slotted(scratch), query);
     #[cfg(feature = "accumulator")]
@@ -307,7 +307,7 @@ fn output_leaf<'db, 'b>(
 fn specified<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
     _scratch: salsa::Branded<'db, 'b, Scratch<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     unreachable!("the forwarding query supplies this result")
 }
 
@@ -315,7 +315,7 @@ fn specified<'db, 'b>(
 fn forwarding<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("forwarding");
     let outputs = Key::n_in(query.slotted(key), query);
     if outputs == 3 {
@@ -324,7 +324,7 @@ fn forwarding<'db, 'b>(
     } else if outputs != 0 {
         let scratch = Scratch::new_in(query, outputs);
         if outputs == 2 {
-            specified::specify_in(query, scratch, Ok(outputs));
+            specified::specify_in(query, scratch, outputs);
         }
     }
     // Call order decides contribution order.
@@ -341,7 +341,7 @@ fn forwarding<'db, 'b>(
 fn root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("root");
     // The repeated leaf also checks DAG deduplication in the observed build.
     Ok(*forwarding::in_query(query, key)? + *leaf::in_query(query, Key::new_in(query, 1).key())?)
@@ -586,7 +586,7 @@ struct NativeValue(u32);
 fn native_producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<NativeValue, salsa::Failed> {
+) -> Result<NativeValue, salsa::Stopped> {
     query.db().record("native_producer");
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     if bits != 0 {
@@ -601,7 +601,7 @@ fn native_producer<'db, 'b>(
 #[salsa::tracked(returns(clone))]
 fn native_constant<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<NativeValue, salsa::Failed> {
+) -> Result<NativeValue, salsa::Stopped> {
     query.db().record("native_constant");
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     if bits != 0 {
@@ -612,7 +612,7 @@ fn native_constant<'db, 'b>(
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_left<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn native_left<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("native_left");
     Ok(
         native_producer::in_query(query, Key::new_in(query, 0).key())?.0
@@ -621,13 +621,13 @@ fn native_left<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_right<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn native_right<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("native_right");
     Ok(native_producer::in_query(query, Key::new_in(query, 0).key())?.0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn native_root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("native_root");
     // Call order decides contribution order.
     Ok(
@@ -766,7 +766,7 @@ fn retained_native_contributors_reuse_across_restarts() {
 #[salsa::tracked(persist, returns(copy))]
 fn native_changing_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("native_changing_root");
     Ok(*State::bits_in(State::get_in(query).unwrap(), query)
         + native_producer::in_query(query, Key::new_in(query, 0).key())?.0
@@ -843,7 +843,7 @@ fn retained_native_payloads_reuse_after_input_changes() {
 fn native_fingerprint<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("native_fingerprint");
     Ok(native_producer::in_query(query, key)?.0)
 }
@@ -852,7 +852,7 @@ fn native_fingerprint<'db, 'b>(
 fn native_cutoff_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("native_cutoff_root");
     Ok(native_producer::in_query(query, key)?.0)
 }
@@ -935,7 +935,7 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
 fn native_output<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<NativeValue, salsa::Failed> {
+) -> Result<NativeValue, salsa::Stopped> {
     query.db().record("native_output");
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     let output = SavedScratch::new_in(query, bits);
@@ -956,7 +956,7 @@ fn native_output<'db, 'b>(
 fn native_output_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("native_output_root");
     Ok(native_output::in_query(query, key)?.0)
 }
@@ -1028,7 +1028,7 @@ fn native_persisted_output_owners_preserve_snapshot_reuse() {
 fn native_output_consumer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     output: salsa::Branded<'db, 'b, SavedScratch<'db>>,
-) -> Result<NativeValue, salsa::Failed> {
+) -> Result<NativeValue, salsa::Stopped> {
     query.db().record("native_output_consumer");
     let bits = *SavedScratch::n_in(query.slotted(output), query);
     #[cfg(feature = "accumulator")]
@@ -1041,7 +1041,7 @@ fn native_output_consumer<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn persisted_output_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("persisted_output_root");
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     let output = SavedScratch::new_in(query, bits);
@@ -1106,7 +1106,7 @@ fn native_tracked_arguments_preserve_snapshot_reuse() {
 fn native_output_variant_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     query.db().record("native_output_variant_root");
     native_output::in_query(query, key)?;
     Ok(*Order::reversed_in(Order::get_in(query).unwrap(), query))
@@ -1175,7 +1175,7 @@ fn retained_native_output_contributors_preserve_snapshot_reuse() {
 #[salsa::tracked(returns(clone))]
 fn transient_producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<NativeValue, salsa::Failed> {
+) -> Result<NativeValue, salsa::Stopped> {
     query.db().record("transient_producer");
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     #[cfg(feature = "accumulator")]
@@ -1188,7 +1188,7 @@ fn transient_producer<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn transient_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("transient_root");
     Ok(*State::bits_in(State::get_in(query).unwrap(), query)
         + transient_producer::in_query(query)?.0)
@@ -1235,7 +1235,7 @@ fn live_native_payload_variants_do_not_require_a_disk_codec() {
 fn transient_key_producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, TransientKey<'db>>,
-) -> Result<NativeValue, salsa::Failed> {
+) -> Result<NativeValue, salsa::Stopped> {
     query.db().record("transient_key_producer");
     let value = *State::bits_in(State::get_in(query).unwrap(), query)
         + TransientKey::n_in(query.slotted(key), query).0;
@@ -1249,7 +1249,7 @@ fn transient_key_producer<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn transient_key_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("transient_key_root");
     let state = State::get_in(query).unwrap().key();
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
@@ -1330,7 +1330,7 @@ fn native_argument_variants_reject_reused_slots_and_restart() {
 #[salsa::tracked(returns(clone))]
 fn native_output_only<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<NativeValue, salsa::Failed> {
+) -> Result<NativeValue, salsa::Stopped> {
     query.db().record("native_output_only");
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     SavedScratch::new_in(query, bits % 2);
@@ -1342,7 +1342,7 @@ fn native_output_only<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn native_output_only_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("native_output_only_root");
     Ok(*State::bits_in(State::get_in(query).unwrap(), query)
         + native_output_only::in_query(query)?.0)
@@ -1548,7 +1548,7 @@ fn damaged_creator_guards_preserve_independent_diagnostics() {
 #[salsa::tracked(returns(clone))]
 fn native_output_with_reader<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<NativeValue, salsa::Failed> {
+) -> Result<NativeValue, salsa::Stopped> {
     query.db().record("native_output_with_reader");
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     let scratch = SavedScratch::new_in(query, bits % 2);
@@ -1561,7 +1561,7 @@ fn native_output_with_reader<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn native_output_with_reader_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("native_output_with_reader_root");
     Ok(*State::bits_in(State::get_in(query).unwrap(), query)
         + native_output_with_reader::in_query(query)?.0)
@@ -1678,7 +1678,7 @@ struct HistoricalOutput<'db> {
 fn historical_shared<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     output: salsa::Branded<'db, 'b, HistoricalOutput<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("historical_shared");
     let value = HistoricalOutput::value_in(query.slotted(output), query);
     #[cfg(feature = "accumulator")]
@@ -1690,7 +1690,7 @@ fn historical_shared<'db, 'b>(
 fn historical_left<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     output: salsa::Branded<'db, 'b, HistoricalOutput<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("historical_left");
     let value = HistoricalOutput::value_in(query.slotted(output), query);
     #[cfg(feature = "accumulator")]
@@ -1704,7 +1704,7 @@ fn historical_left<'db, 'b>(
 fn historical_right<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     output: salsa::Branded<'db, 'b, HistoricalOutput<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("historical_right");
     let value = HistoricalOutput::value_in(query.slotted(output), query);
     #[cfg(feature = "accumulator")]
@@ -1717,7 +1717,7 @@ fn historical_right<'db, 'b>(
 #[salsa::tracked(returns(clone))]
 fn historical_creator<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<NativeValue, salsa::Failed> {
+) -> Result<NativeValue, salsa::Stopped> {
     query.db().record("historical_creator");
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     let output = HistoricalOutput::new_in(query, bits % 3, bits);
@@ -1736,7 +1736,7 @@ fn historical_creator<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn historical_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("historical_root");
     Ok(*State::bits_in(State::get_in(query).unwrap(), query)
         + historical_creator::in_query(query)?.0)
@@ -1745,7 +1745,7 @@ fn historical_root<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn historical_wrapper<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("historical_wrapper");
     Ok(*historical_root::in_query(query)?)
 }
@@ -1753,7 +1753,7 @@ fn historical_wrapper<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn historical_value_child<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("historical_value_child");
     Ok(historical_creator::in_query(query)?.0)
 }
@@ -1761,7 +1761,7 @@ fn historical_value_child<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn historical_value_parent<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     query.db().record("historical_value_parent");
     historical_value_child::in_query(query)?;
     Ok(*Order::reversed_in(Order::get_in(query).unwrap(), query))
@@ -1984,7 +1984,7 @@ fn retained_snapshots_can_be_captured_by_new_callers() {
 #[salsa::tracked(returns(clone))]
 fn historical_transient<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<NativeValue, salsa::Failed> {
+) -> Result<NativeValue, salsa::Stopped> {
     query.db().record("historical_transient");
     let bits = *State::bits_in(State::get_in(query).unwrap(), query);
     #[cfg(feature = "accumulator")]
@@ -1997,7 +1997,7 @@ fn historical_transient<'db, 'b>(
 #[salsa::tracked(persist, returns(copy))]
 fn historical_transient_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().record("historical_transient_root");
     Ok(*State::bits_in(State::get_in(query).unwrap(), query)
         + historical_transient::in_query(query)?.0)

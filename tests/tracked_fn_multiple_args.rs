@@ -36,7 +36,7 @@ fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
     interned: salsa::Branded<'db, 'b, MyInterned<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query)
         + MyInterned::field_in(query.slotted(interned), query))
 }

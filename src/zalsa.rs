@@ -29,6 +29,7 @@ use std::panic::RefUnwindSafe;
 #[cfg(feature = "persistence")]
 use rustc_hash::FxHashMap;
 
+use crate::Cancelled;
 #[cfg(feature = "persistence")]
 use crate::DatabaseKeyIndex;
 #[cfg(feature = "persistence")]
@@ -1006,23 +1007,23 @@ impl<Db: Database> Zalsa<Db> {
         drained
     }
 
-    /// Starts unwinding the stack if the current revision is cancelled.
-    ///
-    /// This method can be called by query implementations that perform
-    /// potentially expensive computations, in order to speed up propagation of
-    /// cancellation.
-    ///
-    /// Cancellation will automatically be triggered by salsa on any query
-    /// invocation.
+    /// Why a query may not go on, if it may not: this handle was asked to stop, or a write is waiting.
     #[inline]
-    pub(crate) fn unwind_if_revision_cancelled(&self, zalsa_local: &ZalsaLocal) {
-        self.event(|| crate::Event::new(crate::EventKind::WillCheckCancellation));
+    pub(crate) fn cancellation(&self, zalsa_local: &ZalsaLocal) -> Option<Cancelled> {
         if zalsa_local.should_trigger_local_cancellation() {
-            zalsa_local.unwind_cancelled();
+            Some(Cancelled::Local)
+        } else if self.runtime().load_cancellation_flag() {
+            Some(Cancelled::PendingWrite)
+        } else {
+            None
         }
-        if self.runtime().load_cancellation_flag() {
-            zalsa_local.unwind_pending_write();
-        }
+    }
+
+    /// [`Self::cancellation`] where a query asks for something, which the database is told of.
+    #[inline]
+    pub(crate) fn check_cancellation(&self, zalsa_local: &ZalsaLocal) -> Option<Cancelled> {
+        self.event(|| crate::Event::new(crate::EventKind::WillCheckCancellation));
+        self.cancellation(zalsa_local)
     }
 }
 

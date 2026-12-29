@@ -24,7 +24,7 @@ fn foo(
     _db: &impl Needs,
     _: salsa::Detached<Interned<'static>, TestDb>,
     _: salsa::Detached<Interned<'static>, TestDb>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     Ok(())
 }
 

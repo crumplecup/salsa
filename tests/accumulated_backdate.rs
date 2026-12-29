@@ -36,7 +36,7 @@ struct Log(#[allow(dead_code)] String);
 fn compile<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, File>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*parse::in_query(query, input)?)
 }
 
@@ -44,7 +44,7 @@ fn compile<'db, 'b>(
 fn parse<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, File>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let value: Result<u32, _> = File::content_in(query.slotted(input), query).parse();
 
     Ok(match value {

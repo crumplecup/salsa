@@ -35,7 +35,7 @@ mod schema {
     pub fn text<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         path: salsa::Branded<'db, 'b, Path<'db, _>>,
-    ) -> Result<String, salsa::Failed> {
+    ) -> Result<String, salsa::Stopped> {
         super::RUNS.fetch_add(1, super::Ordering::Relaxed);
         let name = Path::name_in(query.slotted(path), query);
         let name = query.slotted(query.attach(name).unwrap());
@@ -171,7 +171,7 @@ fn identity_parameter_does_not_prevent_reclamation() {
     fn intern_value<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> Result<salsa::Detached<Value<'static, _>, _>, salsa::Failed> {
+    ) -> Result<salsa::Detached<Value<'static, _>, _>, salsa::Stopped> {
         let value = Input::value_in(query.slotted(input), query);
         Ok(query.detach(Value::new_in(query, SameShard(value), PhantomData).key()))
     }

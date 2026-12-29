@@ -375,21 +375,24 @@ pub trait Database: Send + ZalsaDatabase + Identity {
         Cow::Borrowed(self.zalsa().ingredient_at(ingredient_index).debug_name())
     }
 
-    /// Starts unwinding the stack if the current revision is cancelled.
+    /// Whether the query that is running may go on. Query implementations that compute for long call this, so that a
+    /// cancellation is met sooner than at their next read.
     ///
-    /// This method can be called by query implementations that perform
-    /// potentially expensive computations, in order to speed up propagation of
-    /// cancellation.
+    /// An `Err` is returned as the query's own, with `?`. The query that was told it publishes nothing, whatever it goes on to
+    /// return.
     ///
-    /// Cancellation will automatically be triggered by salsa on any query
-    /// invocation.
+    /// Every read checks for this by itself. A `salsa_event` is emitted when it is checked.
     ///
-    /// This method should not be overridden by `Database` implementors. A
-    /// `salsa_event` is emitted when this method is called, so that should be
-    /// used instead.
-    fn unwind_if_revision_cancelled(&self) {
+    /// This method should not be overridden by `Database` implementors.
+    fn check_cancelled(&self) -> Result<(), crate::Stopped> {
         let (zalsa, zalsa_local) = self.zalsas();
-        zalsa.unwind_if_revision_cancelled(zalsa_local);
+        match zalsa.check_cancellation(zalsa_local) {
+            None => Ok(()),
+            Some(cancelled) => {
+                zalsa_local.mark_stopped();
+                Err(zalsa_local.refused(crate::Failed::cancelled(cancelled)))
+            }
+        }
     }
 
     /// Execute `op` with the database in thread-local storage for debug print-outs.

@@ -36,11 +36,11 @@ struct MyTracked<'db> {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let slot = query.slotted(input);
     query.db().push_log(format!("tracked_fn({:?})", slot.id()));
     let t = MyTracked::new_in(query, MyInput::field_in(slot, query) * 2);
-    tracked_fn_extra::specify_in(query, t, Ok(2222));
+    tracked_fn_extra::specify_in(query, t, 2222);
     Ok(*tracked_fn_extra::in_query(query, t.slotted().key())?)
 }
 
@@ -48,10 +48,10 @@ fn tracked_fn<'db, 'b>(
 fn tracked_fn_specify_twice<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     let t = MyTracked::new_in(query, MyInput::field_in(query.slotted(input), query) * 2);
-    tracked_fn_extra::specify_in(query, t, Ok(1111));
-    tracked_fn_extra::specify_in(query, t, Ok(2222));
+    tracked_fn_extra::specify_in(query, t, 1111);
+    tracked_fn_extra::specify_in(query, t, 2222);
     Ok(())
 }
 
@@ -59,7 +59,7 @@ fn tracked_fn_specify_twice<'db, 'b>(
 fn tracked_fn_extra<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query
         .db()
         .push_log(format!("tracked_fn_extra({:?})", input.id()));

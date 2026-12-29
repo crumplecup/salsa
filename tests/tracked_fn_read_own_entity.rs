@@ -32,7 +32,7 @@ struct MyInput {
 fn final_result<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().push_log(format!(
         "final_result({:?})",
         MyInput::debug_in(query.slotted(input), query)
@@ -53,7 +53,7 @@ struct MyTracked<'db> {
 fn intermediate_result<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<MyTracked<'static>, LoggerDatabase>, salsa::Failed> {
+) -> Result<salsa::Detached<MyTracked<'static>, LoggerDatabase>, salsa::Stopped> {
     let input = query.slotted(input);
     query.db().push_log(format!(
         "intermediate_result({:?})",

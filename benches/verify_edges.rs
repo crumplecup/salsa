@@ -57,7 +57,7 @@ struct Cells {
 fn middle<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(cell), query) + 1)
 }
 
@@ -66,11 +66,11 @@ fn middle<'db, 'b>(
 fn top<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cells: salsa::Branded<'db, 'b, Cells>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Cells::list_in(query.slotted(cells), query)
         .iter()
         .map(|&cell| middle::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
-        .sum::<Result<_, salsa::Failed>>()
+        .sum::<Result<_, salsa::Stopped>>()
 }
 
 #[inline(never)]

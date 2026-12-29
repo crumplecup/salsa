@@ -73,7 +73,7 @@ fn leaf<'db, 'b>(query: &Query<'db, 'b, impl Needs>, n: u32) -> u32 {
 fn leaf_query<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     key: Branded<'db, 'b, Key<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let n = Key::n_in(query.slotted(key), query);
     query.db().record("leaf");
     if diagnostics_wanted(query) & (1 << n) != 0 {
@@ -95,13 +95,13 @@ fn reversed<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> bool {
 }
 
 #[salsa::tracked(returns(copy))]
-fn transient<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn transient<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("transient");
     Ok(leaf(query, 0) + leaf(query, 1))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn root<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn root<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("root");
     // Call order decides contribution order.
     Ok(if reversed(query) {
@@ -114,7 +114,7 @@ fn root<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Faile
 }
 
 #[salsa::tracked(returns(copy))]
-fn unsaved_producer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn unsaved_producer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     if diagnostics_wanted(query) != 0 {
         Diagnostic(10).accumulate_in(query);
     }
@@ -122,19 +122,19 @@ fn unsaved_producer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, 
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn unsaved_parent<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn unsaved_parent<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     Ok(*unsaved_producer::in_query(query)?)
 }
 
 /// No transient links: an empty diagnostic graph can be reused across a restore.
 #[salsa::tracked(persist, returns(copy))]
-fn direct<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn direct<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().record("direct");
     Ok(leaf(query, 0))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn optional<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+fn optional<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     Ok(if reversed(query) {
         leaf(query, 1)
     } else {

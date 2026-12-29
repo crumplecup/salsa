@@ -25,7 +25,11 @@ where
     {
         let zalsa = self.zalsa();
         let (_, zalsa_local) = db.zalsas();
-        zalsa.unwind_if_revision_cancelled(zalsa_local);
+        if let Some(cancelled) = zalsa.check_cancellation(zalsa_local) {
+            zalsa_local.mark_stopped();
+            let stopped = zalsa_local.refused(crate::Failed::cancelled(cancelled));
+            return Err(AccumulatorReadError::stopped(stopped));
+        }
 
         // NOTE: We don't have a precise way to track accumulated values at present,
         // so we report any read of them as an untracked read.
@@ -60,7 +64,10 @@ where
         // untracked read above: enclosing queries inherit this contributor graph.
         let memo = match IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key) {
             Ok(memo) => memo,
-            Err(failed) => return Err(AccumulatorReadError::failed(zalsa_local.stop(failed))),
+            Err(stopped) => {
+                zalsa_local.mark_stopped();
+                return Err(AccumulatorReadError::stopped(stopped));
+            }
         };
         self.record_memo_read(zalsa, zalsa_local, key, memo, zalsa.reading(), || {
             self.memo_slot_at(zalsa, key).ok().map(|slot| slot.visits())
@@ -96,7 +103,10 @@ where
                 .accumulated_revisions(db, k.key_index())
             {
                 Ok(revisions) => revisions,
-                Err(failed) => return Err(AccumulatorReadError::failed(zalsa_local.stop(failed))),
+                Err(stopped) => {
+                    zalsa_local.mark_stopped();
+                    return Err(AccumulatorReadError::stopped(stopped));
+                }
             };
             #[cfg(feature = "persistence")]
             let Some(revisions) = revisions else {
@@ -112,7 +122,10 @@ where
             #[cfg(not(feature = "persistence"))]
             let (accumulated_map, input) = match ingredient.accumulated(db, k.key_index()) {
                 Ok(accumulated) => accumulated,
-                Err(failed) => return Err(AccumulatorReadError::failed(zalsa_local.stop(failed))),
+                Err(stopped) => {
+                    zalsa_local.mark_stopped();
+                    return Err(AccumulatorReadError::stopped(stopped));
+                }
             };
             #[cfg(feature = "persistence")]
             if let Some(snapshot) = revisions.contribution_snapshot(zalsa.reading()) {

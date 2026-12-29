@@ -131,7 +131,7 @@ struct MyTracked<'db> {
 #[salsa::tracked(returns(copy), persist)]
 fn unit_to_interned<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Result<salsa::Id, salsa::Failed> {
+) -> Result<salsa::Id, salsa::Stopped> {
     Ok(query
         .detach(MyInterned::new_in(query, "a".repeat(50)).key())
         .id())
@@ -141,7 +141,7 @@ fn unit_to_interned<'db, 'b>(
 fn input_to_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Id, salsa::Failed> {
+) -> Result<salsa::Id, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     Ok(query
         .detach(MyTracked::new_in(query, "a".repeat(field)).slotted().key())
@@ -153,7 +153,7 @@ fn input_pair_to_string<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input1: salsa::Branded<'db, 'b, MyInput>,
     input2: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<String, salsa::Failed> {
+) -> Result<String, salsa::Stopped> {
     Ok("a".repeat(
         MyInput::field_in(query.slotted(input1), query)
             + MyInput::field_in(query.slotted(input2), query),
@@ -388,10 +388,6 @@ fn everything() {
                       "sets": [],
                       "9:257": {
                         "value": [
-                          129,
-                          162,
-                          79,
-                          107,
                           205,
                           1,
                           129
@@ -417,10 +413,6 @@ fn everything() {
                       "sets": [],
                       "2:3": {
                         "value": [
-                          129,
-                          162,
-                          79,
-                          107,
                           205,
                           2,
                           1
@@ -464,10 +456,6 @@ fn everything() {
                       "sets": [],
                       "12:641": {
                         "value": [
-                          129,
-                          162,
-                          79,
-                          107,
                           163,
                           97,
                           97,
@@ -569,7 +557,7 @@ fn partial_query() {
     fn query<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
-    ) -> Result<usize, salsa::Failed> {
+    ) -> Result<usize, salsa::Stopped> {
         Ok(*inner_query::in_query(query, input)? + 1)
     }
 
@@ -577,7 +565,7 @@ fn partial_query() {
     fn inner_query<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
-    ) -> Result<usize, salsa::Failed> {
+    ) -> Result<usize, salsa::Stopped> {
         Ok(MyInput::field_in(query.slotted(input), query))
     }
 
@@ -640,10 +628,6 @@ fn partial_query() {
                       ],
                       "2:1": {
                         "value": [
-                          129,
-                          162,
-                          79,
-                          107,
                           1
                         ],
                         "verified_at": 0,
@@ -741,7 +725,7 @@ fn partial_query_interned() {
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
         value: usize,
-    ) -> Result<salsa::Id, salsa::Failed> {
+    ) -> Result<salsa::Id, salsa::Stopped> {
         Ok(*do_intern::in_query(query, input, value)?)
     }
 
@@ -750,7 +734,7 @@ fn partial_query_interned() {
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
         value: usize,
-    ) -> Result<salsa::Id, salsa::Failed> {
+    ) -> Result<salsa::Id, salsa::Stopped> {
         let _i = MyInput::field_in(query.slotted(input), query); // Only low durability interned values are garbage collected.
         Ok(query
             .detach(MyInterned::new_in(query, value.to_string()).key())
@@ -862,10 +846,6 @@ fn partial_query_interned() {
                       ],
                       "14:129": {
                         "value": [
-                          129,
-                          162,
-                          79,
-                          107,
                           205,
                           1,
                           129
@@ -985,9 +965,9 @@ fn invalid_specified_dependency() {
     #[salsa::tracked(returns(copy))]
     fn specify<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
-    ) -> Result<(), salsa::Failed> {
+    ) -> Result<(), salsa::Stopped> {
         let tracked = MyTracked::new_in(query, "a".to_string());
-        specified_query::specify_in(query, tracked, Ok(2222));
+        specified_query::specify_in(query, tracked, 2222);
         Ok(())
     }
 
@@ -995,7 +975,7 @@ fn invalid_specified_dependency() {
     fn specified_query<'db, 'b>(
         _query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         _tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(0)
     }
 

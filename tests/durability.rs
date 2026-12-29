@@ -27,7 +27,7 @@ fn add3<'db, 'b>(
     a: salsa::Branded<'db, 'b, N>,
     b: salsa::Branded<'db, 'b, N>,
     c: salsa::Branded<'db, 'b, N>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*add::in_query(query, a, b)? + N::value_in(query.slotted(c), query))
 }
 
@@ -36,7 +36,7 @@ fn add<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     a: salsa::Branded<'db, 'b, N>,
     b: salsa::Branded<'db, 'b, N>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(N::value_in(query.slotted(a), query) + N::value_in(query.slotted(b), query))
 }
 

@@ -258,7 +258,7 @@ struct WarmupInput {
 fn warmup_query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, WarmupInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(WarmupInput::value_in(query.slotted(input), query))
 }
 
@@ -286,7 +286,7 @@ enum SupertypeInput {
 fn supertype_root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, SupertypeInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(match SupertypeInput::split(input, query) {
         SupertypeInputSplit::A(input) => QueryInput::value_in(query.slotted(input), query),
         SupertypeInputSplit::B(input) => OtherQueryInput::value_in(query.slotted(input), query),
@@ -300,7 +300,7 @@ fn supertype_root<'db, 'b>(
 fn root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(*branch_a::in_query(query, input)? + *branch_b::in_query(query, input)?)
 }
 
@@ -309,7 +309,7 @@ fn root<'db, 'b>(
 fn branch_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(*leaf_a1::in_query(query, input)? + *leaf_a2::in_query(query, input)?)
 }
 
@@ -318,7 +318,7 @@ fn branch_a<'db, 'b>(
 fn branch_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(*leaf_b1::in_query(query, input)? + *leaf_b2::in_query(query, input)?)
 }
 
@@ -327,7 +327,7 @@ fn branch_b<'db, 'b>(
 fn leaf_a1<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(QueryInput::value_in(query.slotted(input), query) + 1)
 }
 
@@ -336,7 +336,7 @@ fn leaf_a1<'db, 'b>(
 fn leaf_a2<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(QueryInput::value_in(query.slotted(input), query) + 2)
 }
 
@@ -345,7 +345,7 @@ fn leaf_a2<'db, 'b>(
 fn leaf_b1<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(QueryInput::value_in(query.slotted(input), query) + 3)
 }
 
@@ -354,7 +354,7 @@ fn leaf_b1<'db, 'b>(
 fn leaf_b2<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(QueryInput::value_in(query.slotted(input), query) + 4)
 }
 

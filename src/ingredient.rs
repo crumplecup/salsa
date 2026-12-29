@@ -243,7 +243,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &'db self,
         _db: &'db Db,
         _key_index: Id<Self::Key>,
-    ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<Db>>, crate::Failed> {
+    ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<Db>>, crate::Stopped> {
         Ok(None)
     }
 

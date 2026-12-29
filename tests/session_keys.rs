@@ -51,7 +51,7 @@ enum Thing<'db> {
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let weight = *Cell::value_in(query.slotted(cell), query) + 100;
     Ok(query.detach(Node::new_in(query, weight).slotted().key()))
 }
@@ -60,7 +60,7 @@ fn make<'db, 'b>(
 fn weight_of<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*Node::weight_in(query.slotted(node), query) * 2)
 }
 
@@ -68,7 +68,7 @@ fn weight_of<'db, 'b>(
 fn length_of<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, Name<'db>>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Name::text_in(query.slotted(name), query).len())
 }
 
@@ -76,7 +76,7 @@ fn length_of<'db, 'b>(
 fn describe<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     thing: salsa::Branded<'db, 'b, Thing<'db>>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(match Thing::split(thing, query) {
         ThingSplit::Cell(cell) => *Cell::value_in(query.slotted(cell), query),
         ThingSplit::Name(name) => Name::text_in(query.slotted(name), query).len() as u32,
@@ -90,7 +90,7 @@ impl<'db> Node<'db> {
     fn tripled<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         node: salsa::Branded<'db, 'b, Self>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(*Node::weight_in(query.slotted(node), query) * 3)
     }
 }

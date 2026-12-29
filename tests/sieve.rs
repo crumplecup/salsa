@@ -24,7 +24,7 @@ struct MyInput {
 fn read<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     this: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(this), query);
     query.db().push_log(format!("read({field})"));
     Ok(field)

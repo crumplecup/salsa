@@ -25,7 +25,7 @@ struct Input {
 fn entry<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(*query::in_query(query, input)?)
 }
 
@@ -33,7 +33,7 @@ fn entry<'db, 'b>(
 fn query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     let val = *self::query::in_query(query, input)?;
     Ok(if val < 5 { val + 1 } else { val })
 }
@@ -41,19 +41,19 @@ fn query<'db, 'b>(
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
+    _last_provisional_value: Option<&u32>,
     _input: Input,
-) -> Result<u32, salsa::Failed> {
-    Ok(0)
+) -> u32 {
+    0
 }
 
 fn cycle_fn(
     db: &impl Needs,
     _cycle: &salsa::Cycle,
-    _last_provisional_value: &Result<u32, salsa::Failed>,
-    value: Result<u32, salsa::Failed>,
+    _last_provisional_value: &u32,
+    value: u32,
     input: Input,
-) -> Result<u32, salsa::Failed> {
+) -> u32 {
     salsa::with_query(db, |query| {
         Input::value_in(query.slotted(query.adopt(input).unwrap()), query)
     })

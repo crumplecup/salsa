@@ -36,7 +36,7 @@ impl Database for Db {}
 fn reads<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(cell), query))
 }
 
@@ -44,7 +44,7 @@ fn reads<'db, 'b>(
 fn first<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(*reads::in_query(query, cell)? + 1)
 }
 
@@ -52,7 +52,7 @@ fn first<'db, 'b>(
 fn second<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Result<usize, salsa::Failed> {
+) -> Result<usize, salsa::Stopped> {
     Ok(*reads::in_query(query, cell)? + 2)
 }
 

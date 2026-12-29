@@ -49,15 +49,15 @@ const NUM_WORKERS: usize = 4;
 
 #[salsa::tracked(
     returns(copy),
-    cycle_fn = |_, _, previous: &Result<u32, salsa::Failed>, _, _, _, _| previous.clone().map(|previous| (previous + 1).min(FIXPOINT_LIMIT)),
-    cycle_initial = |_, _, _, _, _, _| Ok(0)
+    cycle_fn = |_, _, previous: &u32, _, _, _, _| (previous + 1).min(FIXPOINT_LIMIT),
+    cycle_initial = |_, _, _, _, _, _| 0
 )]
 fn implicit_attribute_inner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     scope: u32,
     index: u32,
     infer: bool,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     Ok(if infer {
         for chunk in 0..index / CHUNK_SIZE {
             analyze_non_terminal_call_range::in_query(query, scope, chunk)?;
@@ -79,13 +79,13 @@ fn implicit_attribute_inner<'db, 'b>(
 #[salsa::tracked(
     returns(copy),
     cycle_fn = |_, _, _, _, _, _| panic!("range cycle"),
-    cycle_initial = |_, _, _, _, _| Ok(())
+    cycle_initial = |_, _, _, _, _| ()
 )]
 fn analyze_non_terminal_call_range<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     scope: u32,
     chunk: u32,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     for expression in chunk * CHUNK_SIZE..(chunk + 1) * CHUNK_SIZE {
         implicit_attribute_inner::in_query(query, scope, expression, true)?;
     }

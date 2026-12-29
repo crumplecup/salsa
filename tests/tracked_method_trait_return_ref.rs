@@ -24,7 +24,7 @@ impl Trait for Input {
     fn test<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Input>,
-    ) -> Result<Vec<String>, salsa::Failed> {
+    ) -> Result<Vec<String>, salsa::Stopped> {
         Ok((0..Input::number_in(query.slotted(this), query))
             .map(|i| format!("test {i}"))
             .collect())

@@ -63,7 +63,7 @@ struct MyTracked<'db> {
 fn the_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Failed> {
+) -> Result<(), salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     let tracked0 = MyTracked::new_in(query, BadHash::from(field));
     assert_eq!(MyTracked::field_in(tracked0.slotted(), query).field, field);
@@ -103,7 +103,7 @@ fn run(db: &TestDb, input: MyInput) {
 fn create_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Failed> {
+) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     Ok(query.detach(
         MyTracked::new_in(query, BadHash::from(field))
@@ -116,7 +116,7 @@ fn create_tracked<'db, 'b>(
 fn with_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> Result<u64, salsa::Failed> {
+) -> Result<u64, salsa::Stopped> {
     Ok(MyTracked::field_in(query.slotted(tracked), query).field)
 }
 

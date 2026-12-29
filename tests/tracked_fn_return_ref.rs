@@ -22,7 +22,7 @@ struct Input {
 fn test<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, Input>,
-) -> Result<Vec<String>, salsa::Failed> {
+) -> Result<Vec<String>, salsa::Stopped> {
     Ok((0..Input::number_in(query.slotted(input), query))
         .map(|i| format!("test {i}"))
         .collect())

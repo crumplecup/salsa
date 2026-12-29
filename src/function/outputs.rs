@@ -155,7 +155,7 @@ mod tests {
     fn make<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         source: salsa::Branded<'db, 'b, Source>,
-    ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Failed> {
+    ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Stopped> {
         let value = Source::value_in(query.slotted(source), query).clone();
         Ok(query.detach(Output::new_in(query, "output".into(), value).key()))
     }

@@ -36,22 +36,22 @@ struct Input {
     value: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| Ok(salsa::with_query(db, |query| Input::value_in(query.slotted(query.adopt(input).unwrap()), query)).unwrap()))]
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| Input::value_in(query.slotted(query.adopt(input).unwrap()), query)).unwrap())]
 fn outer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().push_log("outer".to_owned());
     // Establish a provisional value before entering the inner cycle.
     outer::in_query(query, input)?;
     Ok(*inner::in_query(query, input)?)
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| Ok(salsa::with_query(db, |query| *outer::in_query(query, query.adopt(input).unwrap()).unwrap()).unwrap()))]
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| *outer::in_query(query, query.adopt(input).unwrap()).unwrap()).unwrap())]
 fn inner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Result<u32, salsa::Failed> {
+) -> Result<u32, salsa::Stopped> {
     query.db().push_log("inner".to_owned());
     Ok(*inner::in_query(query, input)?)
 }

@@ -21,7 +21,7 @@ struct Child<'db> {
 #[salsa::tracked(returns(copy))]
 fn give<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
-) -> Result<Detached<Child<'static>, TestDb>, salsa::Failed> {
+) -> Result<Detached<Child<'static>, TestDb>, salsa::Stopped> {
     Ok(query.detach(Child::new_in(query, 1).key()))
 }
 

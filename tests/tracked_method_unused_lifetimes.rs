@@ -29,7 +29,7 @@ impl Call {
     fn big<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Call>,
-    ) -> Result<Vec<u32>, salsa::Failed> {
+    ) -> Result<Vec<u32>, salsa::Stopped> {
         Ok(vec![*Call::id_in(query.slotted(this), query)])
     }
 
@@ -37,7 +37,7 @@ impl Call {
     fn small<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Call>,
-    ) -> Result<u32, salsa::Failed> {
+    ) -> Result<u32, salsa::Stopped> {
         Ok(*Call::id_in(query.slotted(this), query))
     }
 }

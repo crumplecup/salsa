@@ -57,7 +57,7 @@ impl Database for Db {}
 fn lookup<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, Name<'db>>,
-) -> Result<Option<u32>, salsa::Failed> {
+) -> Result<Option<u32>, salsa::Stopped> {
     let text = Name::text_in(query.slotted(name), query);
     salsa::keyed::read(query, scope_of(query, text), name.id(), Durability::LOW);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
@@ -196,7 +196,7 @@ fn contains<'db, 'b>(
     held: salsa::Branded<'db, 'b, Held>,
     name: salsa::Detached<Name<'static>, Db>,
     whole: bool,
-) -> Result<bool, salsa::Failed> {
+) -> Result<bool, salsa::Stopped> {
     let name = query.slotted(query.attach::<Name<'static>>(name).unwrap());
     let text = Name::text_in(name, query);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
@@ -215,7 +215,7 @@ fn contains<'db, 'b>(
 fn unrecorded_durability<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     held: salsa::Branded<'db, 'b, Held>,
-) -> Result<Durability, salsa::Failed> {
+) -> Result<Durability, salsa::Stopped> {
     let held = query.slotted(held);
     Ok(salsa::keyed::unrecorded(query.db(), || Held::names_in(held, query)).1)
 }
@@ -329,7 +329,7 @@ struct SavedName<'db> {
 fn saved_lookup<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, SavedName<'db>>,
-) -> Result<Option<u32>, salsa::Failed> {
+) -> Result<Option<u32>, salsa::Stopped> {
     let text = SavedName::text_in(query.slotted(name), query);
     salsa::keyed::read(query, scope_of(query, text), name.id(), Durability::LOW);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
@@ -476,7 +476,7 @@ fn far_key(n: u32) -> salsa::Id {
 fn unsaved_far_lookup<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, SavedName<'db>>,
-) -> Result<Option<u32>, salsa::Failed> {
+) -> Result<Option<u32>, salsa::Stopped> {
     let text = SavedName::text_in(query.slotted(name), query);
     salsa::keyed::read(query, scope_of(query, text), far_key(0), Durability::LOW);
     Ok(SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied()))
@@ -486,7 +486,7 @@ fn unsaved_far_lookup<'db, 'b>(
 fn saved_far_lookup<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, SavedName<'db>>,
-) -> Result<Option<u32>, salsa::Failed> {
+) -> Result<Option<u32>, salsa::Stopped> {
     let text = SavedName::text_in(query.slotted(name), query);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
     Ok(*unsaved_far_lookup::in_query(query, name)?)

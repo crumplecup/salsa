@@ -56,7 +56,7 @@ struct Diagnostic(#[allow(dead_code)] String);
 fn check_file<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> Result<Vec<u32>, salsa::Failed> {
+) -> Result<Vec<u32>, salsa::Stopped> {
     let file = query.slotted(file);
     let name = File::name_in(file, query);
     let issues = File::issues_in(file, query);
@@ -105,19 +105,19 @@ fn diagnostics_of(db: &LoggerDatabase, file: File) -> String {
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Result<Vec<u32>, salsa::Failed>>,
+    _last_provisional_value: Option<&Vec<u32>>,
     _file: File,
-) -> Result<Vec<u32>, salsa::Failed> {
-    Ok(vec![])
+) -> Vec<u32> {
+    vec![]
 }
 
 fn cycle_fn(
     _db: &impl Needs,
     _cycle: &salsa::Cycle,
-    _last_provisional_value: &Result<Vec<u32>, salsa::Failed>,
-    value: Result<Vec<u32>, salsa::Failed>,
+    _last_provisional_value: &Vec<u32>,
+    value: Vec<u32>,
     _file: File,
-) -> Result<Vec<u32>, salsa::Failed> {
+) -> Vec<u32> {
     value
 }
 

@@ -9,15 +9,15 @@ struct Tracked<'db> {
 #[salsa::tracked]
 impl<'db> Tracked<'db> {
     #[salsa::tracked]
-    fn with_receiver(self, db: &impl salsa::Database) -> Result<(), salsa::Failed> {
+    fn with_receiver(self, db: &impl salsa::Database) -> Result<(), salsa::Stopped> {
 Ok(())}
 
     #[salsa::tracked]
-    fn with_database(db: &impl salsa::Database) -> Result<(), salsa::Failed> {
+    fn with_database(db: &impl salsa::Database) -> Result<(), salsa::Stopped> {
 Ok(())}
 
     #[salsa::tracked]
-    fn no_args() -> Result<(), salsa::Failed> {
+    fn no_args() -> Result<(), salsa::Stopped> {
 Ok(())}
 }
 
