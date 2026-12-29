@@ -71,6 +71,16 @@ nothing stuck, nothing round, no claim lost or left over. The checker was checke
 ask, a waiting task that does not give and an owner that does not answer after letting go each leave some world stuck, and
 answering before the claim has arrived goes round for ever. How much work a loser does again is not modelled.
 
+### A task that goes away
+
+`prototypes/steal/departs.rs`. Cancelled or panicking, a task is only dropped. Dropping a `Claim` frees its slot, and dropping a
+`Request` tells the asker to look again; the task's inbox goes with it, so what was on the way to it is dropped the same way. There
+is no cleanup to write or forget, and a claim can no longer be lost. A hand-over keeps the request it answers until it arrives, and
+a task wakes on the claim it waits for however that reaches it: the checker found both, as a loop and a deadlock. With one task
+leaving at any point: two tasks over every graph on three keys (846,492 states), and three over a sample of 378 of the 13,824
+worlds (16,405,597 states), nothing stuck, round or lost. Disabling either drop is caught. The order of fields that frees a task's
+claims before it answers is not tested, as the model drops a task in one step.
+
 ## Asking
 
 The asker sends the key and a way to answer to the owner's inbox. The owner answers at a gate: when it finishes a query, when it
@@ -158,7 +168,7 @@ claimed is settled by stealing, above: only claims move, so no unfinished fixpoi
 
 1. **A handle that drops during a revision** still owns claims and memos that others may ask for. Something that stays must take them
    over, and that hand-over is not designed.
-2. **A task that goes away.** Cancelled or panicking, it holds claims and owes answers. Stealing is not checked against that.
+2. **A panic.** Below, a task waiting on one that panicked runs the query again. salsa today passes the panic on to it.
 3. **A long query body has no gate**, so whoever asks its thread waits until it ends.
 4. **Cost.** A hit looks in the handle's table before the index. Not measured.
 5. **Other shared writes.** Memos are not the only ones: the interned slot's last-interned revision, the tracked struct's read-lock
