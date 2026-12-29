@@ -15,3 +15,7 @@ fast_path	lru	boxcar-buckets	211038
 fast_path	lru	state in the column page (typed-sieve-in-page)	211038
 fill_and_evict	lru	boxcar-buckets	567439
 fill_and_evict	lru	state in the column page (typed-sieve-in-page)	568108
+fast_path	no_eviction	revision compared as words, value taken once (hit path)	126046
+fill_and_evict	no_eviction	revision compared as words, value taken once (hit path)	444168
+fast_path	sieve	revision compared as words, value taken once (hit path)	149598
+fill_and_evict	sieve	revision compared as words, value taken once (hit path)	496265

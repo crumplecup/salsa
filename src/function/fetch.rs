@@ -121,18 +121,26 @@ where
         };
         #[cfg(not(feature = "persistence"))]
         let page = slot.page_if_made();
+        // A hit is a memo that holds a value and is current: the value is taken from it once, by the check that it holds one, and not
+        // asked for again after the version check.
         #[cfg(not(feature = "persistence"))]
-        let memo = match this.verify_hit::<true>(zalsa, id, page.and_then(|page| page.get())) {
-            Some(memo) => {
-                crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
-                memo
-            }
-            None => {
-                crate::statistics::note_fetch_cold(this.index.erase());
-                self.refresh_memo_cold::<true>(db, zalsa_local, id)
-            }
-        };
-
+        let (memo, memo_value) =
+            match this.verify_valued_hit(zalsa, id, page.and_then(|page| page.get())) {
+                Some(hit) => {
+                    crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
+                    hit
+                }
+                None => {
+                    crate::statistics::note_fetch_cold(this.index.erase());
+                    let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id);
+                    // The memo that was refreshed holds a value, which it says: one that somehow does not is refreshed again.
+                    let Some(memo_value) = memo.value(zalsa) else {
+                        return self.read_slot_again(db, zalsa_local, id);
+                    };
+                    (memo, memo_value)
+                }
+            };
+        #[cfg(feature = "persistence")]
         // The memo that was found or refreshed holds a value, which it says: one that somehow does not is refreshed again.
         let Some(memo_value) = memo.value(zalsa) else {
             return self.read_slot_again(db, zalsa_local, id);
@@ -306,6 +314,27 @@ where
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         self.verify_hit::<NEEDS_VALUE>(zalsa, id, slot.get())
+    }
+
+    /// `memo`, the one a slot holds, and the value it holds, if it holds one and is a current answer.
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    fn verify_valued_hit<'db>(
+        &'db self,
+        zalsa: &'db Zalsa<C::DbView>,
+        id: Id<C::StructShape>,
+        memo: Option<&'db Memo<C>>,
+    ) -> Option<(&'db Memo<C>, &'db C::Output)> {
+        let memo = memo?;
+        let value = memo.value_in_ram()?;
+        self.shallow_verify_final_memo(
+            zalsa,
+            id.erase(),
+            &memo.header,
+            #[cfg(feature = "detailed-trace")]
+            true,
+        )
+        .then_some((memo, value))
     }
 
     /// `memo`, the one a slot holds, if it is a current answer.

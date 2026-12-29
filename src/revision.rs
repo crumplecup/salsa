@@ -144,6 +144,12 @@ impl AtomicRevision {
         }
     }
 
+    /// Whether this is `revision`: the words are compared, so nothing is decoded.
+    #[inline]
+    pub fn is(&self, revision: Revision) -> bool {
+        self.data.load(Ordering::Acquire) == Self::word(revision)
+    }
+
     pub fn store(&self, r: Revision) {
         self.data.store(Self::word(r), Ordering::Release);
     }

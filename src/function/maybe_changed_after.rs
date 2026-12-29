@@ -424,7 +424,6 @@ impl<Db: crate::Database> MemoHeader<Db> {
             memo = self.tracing_debug(has_value),
             database_key_index = database_key_index.named(zalsa)
         );
-        let verified_at = self.verified_at.load();
         let revision_now = zalsa.current_revision();
 
         if self
@@ -434,7 +433,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
             return ShallowUpdate::No;
         }
 
-        if verified_at == revision_now {
+        if self.verified_at.is(revision_now) {
             // Already verified.
             return ShallowUpdate::Verified;
         }
@@ -443,7 +442,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
             zalsa,
             #[cfg(feature = "detailed-trace")]
             database_key_index,
-            verified_at,
+            self.verified_at.load(),
         )
     }
 

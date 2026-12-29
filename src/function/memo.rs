@@ -484,7 +484,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// A revision stamp alone cannot make an explicitly invalidated memo current.
     #[cfg(feature = "persistence")]
     pub(crate) fn is_verified_at(&self, revision: Revision) -> bool {
-        self.verified_at.load() == revision && !self.revisions.out_of_date(Ordering::Acquire)
+        self.verified_at.is(revision) && !self.revisions.out_of_date(Ordering::Acquire)
     }
 
     #[cfg(feature = "persistence")]
@@ -768,6 +768,13 @@ impl<C: Configuration> Memo<C> {
         #[cfg(not(feature = "persistence"))]
         let value = self.value.as_ref()?;
         Some(value)
+    }
+
+    /// The value if the memo holds one in memory, which without persistence is where a value is.
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    pub(super) fn value_in_ram(&self) -> Option<&C::Output> {
+        self.value.as_ref()
     }
 
     /// The value, read back from `spill` (the database's store) if it was spilled.
