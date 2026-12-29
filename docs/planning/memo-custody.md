@@ -115,8 +115,31 @@ Instructions per hit on the eviction benchmark (callgrind, accessors inlined): 9
 - **A cycle whose head is stopped while another task takes part.** The abandonment does not give the participants' provisional
   memos the protection the poison of a panic gives them. `cycle_nested_deep_panic` failed once in a full run. The design that
   removes the case is provisional values that only the iteration holds (`prototypes/iterate/`).
-- **A mixed cycle depends on who is asked first**, upstream and here. A rule that asks for one recovering member, and picks the
-  head the same way every time, would not.
+- **A mixed cycle depends on who is asked first**, upstream and here. See the rule below, which is modelled and not built.
+
+## A cycle rule that does not depend on the asker
+
+Modelled 2026-12-29, not built. Today the query a cycle closes on must be able to recover. Instead: **every cycle must have a
+query that can recover in it**. An iteration holds the provisional values itself and publishes them all at once. When a cycle
+closes on a query that cannot start, and the path back holds one that can, the iteration starts over and enters that one first.
+A path with none stops the read.
+
+It needs no check of the whole cycle: a depth-first walk meets every cycle at an edge back to a key on the path, so a walk that
+ends with every such edge on a key that can start has one in every cycle. Entering the head first changes the walk; seeding its
+value alone does not, and the model finds that it never ends.
+
+`prototypes/iterate/rules.rs` (not committed): one task, keys that read others and may stop after the first, every order of
+asking. The outcome is compared with the graph's own (the least fixed point, stopped where a key reaches a cycle with no key
+that can recover).
+
+| Graphs | Depend on the order, today's rule | The new rule |
+|---|---|---|
+| all 262,144 on three keys | 33,424 | 0 |
+| 2,000,000 drawn on four | 296,117 | 0 |
+| 300,000 drawn on five | 36,643 | 0 |
+
+Not modelled: two tasks meeting in one cycle, and what starting over costs. Behaviour that would change: cycles that fail today
+only because of who asked, as `two_mixed_panic` does, would converge.
 
 ## Recording a read
 
