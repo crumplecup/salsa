@@ -62,28 +62,16 @@ impl Id {
     pub const MAX_U32: u32 = u32::MAX - 0xFF;
     pub const MAX_USIZE: usize = Self::MAX_U32 as usize;
 
-    /// Create a `salsa::Id` from a u32 value, without a generation. This
-    /// value should be less than [`Self::MAX_U32`].
+    /// Create a `salsa::Id` from a u32 value, without a generation. A value that is not less than [`Self::MAX_U32`] is the last index
+    /// there is.
     ///
     /// In general, you should not need to create salsa ids yourself,
     /// but it can be useful if you are using the type as a general
     /// purpose "identifier" internally.
-    ///
-    /// # Safety
-    ///
-    /// The supplied value must be less than [`Self::MAX_U32`].
     #[doc(hidden)]
-    #[track_caller]
     #[inline]
-    pub const unsafe fn from_index(index: u32) -> Self {
-        debug_assert!(index < Self::MAX_U32);
-
-        Id {
-            // SAFETY: Caller obligation.
-            index: unsafe { NonZeroU32::new_unchecked(index + 1) },
-            generation: 0,
-            kind: PhantomData,
-        }
+    pub const fn from_index(index: u32) -> Self {
+        Self::clamped(index)
     }
 
     /// The id of `index`, or of the last index there is when it is beyond: for what makes an index that is in
@@ -95,29 +83,6 @@ impl Id {
         Id {
             index: NonZeroU32::MIN.saturating_add(index),
             generation: 0,
-            kind: PhantomData,
-        }
-    }
-
-    /// Create a `salsa::Id` from a `u64` value.
-    ///
-    /// This should only be used to recreate an `Id` together with `Id::as_u64`.
-    ///
-    /// # Safety
-    ///
-    /// The data bits of the supplied value must represent a valid `Id` returned
-    /// by `Id::as_u64`.
-    #[doc(hidden)]
-    #[track_caller]
-    #[inline]
-    pub const unsafe fn from_bits_unchecked(bits: u64) -> Self {
-        // SAFETY: Caller obligation.
-        let index = unsafe { NonZeroU32::new_unchecked(bits as u32) };
-        let generation = (bits >> 32) as u32;
-
-        Id {
-            index,
-            generation,
             kind: PhantomData,
         }
     }
