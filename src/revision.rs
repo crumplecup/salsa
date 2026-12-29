@@ -80,9 +80,19 @@ impl std::fmt::Debug for Revision {
     }
 }
 
+/// A revision that is shared. What is stored is one less than the revision, so that every word of it is a revision (a revision is never
+/// zero) and a load is an addition that cannot overflow: it needs no proof that a stored word is not zero.
 #[derive(Debug)]
 pub struct AtomicRevision {
     data: AtomicUsize,
+}
+
+impl AtomicRevision {
+    /// The word of a revision.
+    #[inline]
+    const fn word(revision: Revision) -> usize {
+        revision.as_usize() - 1
+    }
 }
 
 #[cfg(feature = "persistence")]
@@ -91,7 +101,7 @@ impl serde::Serialize for AtomicRevision {
     where
         S: serde::Serializer,
     {
-        serde::Serialize::serialize(&self.data.load(Ordering::Relaxed), serializer)
+        serde::Serialize::serialize(&self.load().as_usize(), serializer)
     }
 }
 
@@ -109,7 +119,7 @@ impl<'de> serde::Deserialize<'de> for AtomicRevision {
 impl From<Revision> for AtomicRevision {
     fn from(value: Revision) -> Self {
         Self {
-            data: AtomicUsize::new(value.as_usize()),
+            data: AtomicUsize::new(Self::word(value)),
         }
     }
 }
@@ -117,34 +127,32 @@ impl From<Revision> for AtomicRevision {
 impl AtomicRevision {
     pub const fn start() -> Self {
         Self {
-            data: AtomicUsize::new(START),
+            data: AtomicUsize::new(START - 1),
         }
     }
 
     pub const fn new(revision: Revision) -> Self {
         Self {
-            data: AtomicUsize::new(revision.as_usize()),
+            data: AtomicUsize::new(Self::word(revision)),
         }
     }
 
     #[inline]
     pub fn load(&self) -> Revision {
         Revision {
-            // SAFETY: We know that the value is non-zero because we only ever store `START` which 1, or a
-            // Revision which is guaranteed to be non-zero.
-            generation: unsafe { NonZeroUsize::new_unchecked(self.data.load(Ordering::Acquire)) },
+            generation: NonZeroUsize::MIN.saturating_add(self.data.load(Ordering::Acquire)),
         }
     }
 
     pub fn store(&self, r: Revision) {
-        self.data.store(r.as_usize(), Ordering::Release);
+        self.data.store(Self::word(r), Ordering::Release);
     }
 }
 
 impl Clone for AtomicRevision {
     fn clone(&self) -> Self {
         Self {
-            data: AtomicUsize::new(self.load().as_usize()),
+            data: AtomicUsize::new(Self::word(self.load())),
         }
     }
 }
