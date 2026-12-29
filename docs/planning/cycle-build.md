@@ -16,6 +16,12 @@ A task waits or takes, and no circle of waiting can form. Nothing has to be foun
 | Transfer of a claim to a cycle head: `TRANSFER_TARGET`, `CLAIMED_TWICE`, `mark_as_transfer_target`, `try_claim_transferred`, `peek_claim_transferred`, `transfer`, `give_up_transfer`, `ReleaseMode`, `Reentrancy` | `function/sync.rs`, and through `ingredient.rs` and `ingredient_at.rs` | the task keeps the claims of a cycle's members until its head is done |
 | `ClaimResult::Cycle` across threads | `function/sync.rs`, `function/claim.rs` | a key is in a cycle only if it is on this task's own path |
 
+**Built so far:** `function/custody.rs`, the claims and the waiting, compiled for tests only. Nothing claims with it yet. A task
+keeps its list of claims itself and moves it to the shared state only while it waits, so a running task has nothing that could be
+taken. A free word is claimed without a lock. Threads found what the models could not, as they take a claim in one step: a waiter
+that wakes must see that a release would still wake it (the same owner *and* the word still marked), since the word can be given
+up and claimed again by the same task before it looks.
+
 Stays: every claimer (`fetch`, `maybe_changed_after`, `specify`, restore in `keep.rs`, the variant search, `outputs.rs`), the
 claim word per key, and publishing as what gives a claim up.
 

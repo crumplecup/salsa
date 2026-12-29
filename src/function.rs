@@ -37,6 +37,8 @@ mod accumulated;
 pub(crate) mod accumulator_graph;
 mod backdate;
 mod claim;
+#[cfg(test)]
+mod custody;
 pub(crate) use claim::MayPublish;
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
