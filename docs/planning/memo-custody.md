@@ -138,7 +138,14 @@ that can recover).
 | 2,000,000 drawn on four | 296,117 | 0 |
 | 300,000 drawn on five | 36,643 | 0 |
 
-Not modelled: two tasks meeting in one cycle, and what starting over costs. Behaviour that would change: cycles that fail today
+`prototypes/iterate/two.rs` (not committed) runs the rule in two tasks under the stealing rule: claims move from a waiting task
+to an elder one with those taken after, and the loser drops what it had computed. Every interleaving, every graph on three keys,
+every pair of keys asked: 129,644,989 states and 1,071,504 hand-overs, with nothing stuck, nothing going round and no wrong
+outcome or published value. Never handing over leaves states stuck, and publishing a value before it is settled gives wrong
+outcomes, so the check sees both.
+
+Not modelled: more than two tasks, a task that leaves in the middle of an iteration, a hand-over in flight, and what starting
+over costs. Behaviour that would change: cycles that fail today
 only because of who asked, as `two_mixed_panic` does, would converge.
 
 ## Recording a read
