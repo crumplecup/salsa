@@ -318,8 +318,8 @@ fn verify_header<Db: Database>(
         true,
     );
     if update.yes() && !header.may_be_provisional() {
-        if update != ShallowUpdate::Verified {
-            header.update_shallow(zalsa, key, update);
+        if let ShallowUpdate::HigherDurability(unchanged) = update {
+            unchanged.stamp(zalsa, key);
         }
         true
     } else {

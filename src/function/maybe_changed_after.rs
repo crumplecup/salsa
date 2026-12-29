@@ -354,8 +354,8 @@ where
             return false;
         }
 
-        if update != ShallowUpdate::Verified {
-            header.update_shallow(zalsa, self.database_key_index(id), update);
+        if let ShallowUpdate::HigherDurability(unchanged) = update {
+            unchanged.stamp(zalsa, self.database_key_index(id));
         }
         true
     }
@@ -391,7 +391,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
                 has_value,
             )
         {
-            self.update_shallow(zalsa, database_key_index, can_shallow_update);
+            if let ShallowUpdate::HigherDurability(unchanged) = can_shallow_update {
+                unchanged.stamp(zalsa, database_key_index);
+            }
             true
         } else {
             self.deep_verify_memo(
@@ -417,7 +419,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         zalsa: &Zalsa<Db>,
         #[cfg(feature = "detailed-trace")] database_key_index: DatabaseKeyIndex,
         #[cfg(feature = "detailed-trace")] has_value: bool,
-    ) -> ShallowUpdate {
+    ) -> ShallowUpdate<'_, Db> {
         #[cfg(feature = "detailed-trace")]
         crate::tracing::debug!(
             "{database_key_index:?}: shallow_verify_memo(memo = {memo:#?})",
@@ -438,22 +440,27 @@ impl<Db: crate::Database> MemoHeader<Db> {
             return ShallowUpdate::Verified;
         }
 
-        self.shallow_verify_memo_cold(
+        // The token is made here, where what it holds is seen to be `self`, and costs nothing.
+        if self.unchanged_at_durability(
             zalsa,
             #[cfg(feature = "detailed-trace")]
             database_key_index,
             self.verified_at.load(),
-        )
+        ) {
+            ShallowUpdate::HigherDurability(Unchanged(self))
+        } else {
+            ShallowUpdate::No
+        }
     }
 
     #[cold]
     #[inline(never)]
-    fn shallow_verify_memo_cold(
+    fn unchanged_at_durability(
         &self,
         zalsa: &Zalsa<Db>,
         #[cfg(feature = "detailed-trace")] database_key_index: DatabaseKeyIndex,
         verified_at: Revision,
-    ) -> ShallowUpdate {
+    ) -> bool {
         let last_changed = zalsa.last_changed_revision(self.revisions.durability);
         #[cfg(feature = "detailed-trace")]
         crate::tracing::trace!(
@@ -463,24 +470,8 @@ impl<Db: crate::Database> MemoHeader<Db> {
             last_changed <= verified_at,
             database_key_index = database_key_index.named(zalsa)
         );
-        if last_changed <= verified_at {
-            // No input of the suitable durability has changed since last verified.
-            ShallowUpdate::HigherDurability
-        } else {
-            ShallowUpdate::No
-        }
-    }
-
-    pub(super) fn update_shallow(
-        &self,
-        zalsa: &Zalsa<Db>,
-        database_key_index: DatabaseKeyIndex,
-        update: ShallowUpdate,
-    ) {
-        if let ShallowUpdate::HigherDurability = update {
-            self.mark_as_verified(zalsa, database_key_index);
-            self.mark_outputs_as_verified(zalsa, database_key_index);
-        }
+        // No input of the suitable durability has changed since last verified.
+        last_changed <= verified_at
     }
 
     /// Validates this memo if it is a provisional memo. Returns true for:
@@ -954,24 +945,34 @@ fn validate_same_iteration<Db: Database>(
     })
 }
 
-#[derive(Copy, Clone, Eq, PartialEq)]
-pub(super) enum ShallowUpdate {
+pub(super) enum ShallowUpdate<'h, Db: crate::Database> {
     /// The memo is from this revision and has already been verified
     Verified,
 
     /// The revision for the memo's durability hasn't changed. It can be marked as verified
     /// in this revision.
-    HigherDurability,
+    HigherDurability(Unchanged<'h, Db>),
 
     /// The memo requires a deep verification.
     No,
 }
 
-impl ShallowUpdate {
+impl<Db: crate::Database> ShallowUpdate<'_, Db> {
     pub(super) fn yes(&self) -> bool {
-        matches!(
-            self,
-            ShallowUpdate::Verified | ShallowUpdate::HigherDurability
-        )
+        !matches!(self, ShallowUpdate::No)
+    }
+}
+
+/// The proof that nothing of the durability of a memo has changed since it was verified, which is
+/// what lets it be stamped without a walk of what it read and without its claim. Only the
+/// durability check makes one, and it holds the header the check was made of: no other can be
+/// stamped with it.
+pub(super) struct Unchanged<'h, Db: crate::Database>(&'h MemoHeader<Db>);
+
+impl<Db: crate::Database> Unchanged<'_, Db> {
+    /// Says that the memo is valid in this revision, and what it output with it.
+    pub(super) fn stamp(self, zalsa: &Zalsa<Db>, database_key_index: DatabaseKeyIndex) {
+        self.0.mark_as_verified(zalsa, database_key_index);
+        self.0.mark_outputs_as_verified(zalsa, database_key_index);
     }
 }
