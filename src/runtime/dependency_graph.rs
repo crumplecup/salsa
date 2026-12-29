@@ -1,5 +1,3 @@
-use std::pin::Pin;
-
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -91,12 +89,9 @@ impl DependencyGraph {
         to_id: ThreadNo,
         query_mutex_guard: QueryMutexGuard,
     ) -> WaitResult {
-        let cvar = std::pin::pin!(EdgeCondvar::default());
-        let cvar = cvar.as_ref();
-        // SAFETY: We are blocking until the result is removed from `DependencyGraph::wait_results`
-        // at which point the `edge` won't signal the condvar anymore.
-        // As such we are keeping the cond var alive until the reference in the edge drops.
-        unsafe { me.add_edge(from_id, database_key, to_id, cvar) };
+        // The edge holds the other half of the condvar, so it is alive for as long as either of them is.
+        let cvar = EdgeCondvar::default();
+        me.add_edge(from_id, database_key, to_id, cvar.clone());
 
         // Release the mutex that prevents `database_key`
         // from completing, now that the edge has been added.
@@ -115,22 +110,17 @@ impl DependencyGraph {
     /// to add a dependency edge from `from_id` to `to_id`, which is
     /// computing `database_key`.
     ///
-    /// # Safety
-    ///
-    /// The caller needs to keep the referent of `cvar` alive until the corresponding
-    /// [`Self::wait_results`] entry has been inserted.
-    unsafe fn add_edge(
+    fn add_edge(
         &mut self,
         from_id: ThreadNo,
         database_key: DatabaseKeyIndex,
         to_id: ThreadNo,
-        cvar: Pin<&EdgeCondvar>,
+        cvar: EdgeCondvar,
     ) {
         assert_ne!(from_id, to_id);
         debug_assert!(!self.edges.contains_key(&from_id));
         debug_assert!(!self.depends_on(to_id, from_id));
-        // SAFETY: The caller is responsible for ensuring that the `EdgeGuard` outlives the `Edge`.
-        let edge = unsafe { edge::Edge::new(to_id, cvar) };
+        let edge = edge::Edge::new(to_id, cvar);
         self.edges.insert(from_id, edge);
         self.query_dependents
             .entry(database_key)
@@ -577,20 +567,16 @@ where
 }
 
 mod edge {
-    use crate::sync::{Condvar, MutexGuard, ThreadNo};
+    use crate::sync::{Arc, Condvar, MutexGuard, ThreadNo};
 
-    use std::pin::Pin;
-
-    #[derive(Default, Debug)]
-    pub(super) struct EdgeCondvar {
-        condvar: Condvar,
-        _phantom_pin: std::marker::PhantomPinned,
-    }
+    /// A condvar that a blocked thread waits on and the edge it is blocked by signals: each holds a half, so neither can outlive it.
+    #[derive(Default, Clone, Debug)]
+    pub(super) struct EdgeCondvar(Arc<Condvar>);
 
     impl EdgeCondvar {
         #[inline]
         pub(super) fn wait<'a, T>(&self, mutex_guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
-            self.condvar.wait(mutex_guard)
+            self.0.wait(mutex_guard)
         }
     }
 
@@ -600,27 +586,20 @@ mod edge {
 
         /// Signalled whenever a query with dependents completes.
         /// Allows those dependents to check if they are ready to unblock.
-        /// `condvar: unsafe<'stack_frame> Pin<&'stack_frame Condvar>`
-        condvar: Pin<&'static EdgeCondvar>,
+        condvar: EdgeCondvar,
     }
 
     impl Edge {
-        /// # SAFETY
-        ///
-        /// The caller must ensure that the [`EdgeCondvar`] is kept alive until the [`Edge`] is dropped.
-        pub(super) unsafe fn new(blocked_on_id: ThreadNo, condvar: Pin<&EdgeCondvar>) -> Self {
+        pub(super) fn new(blocked_on_id: ThreadNo, condvar: EdgeCondvar) -> Self {
             Self {
                 blocked_on_id,
-                // SAFETY: The caller is responsible for ensuring that the `EdgeCondvar` outlives the `Edge`.
-                condvar: unsafe {
-                    std::mem::transmute::<Pin<&EdgeCondvar>, Pin<&'static EdgeCondvar>>(condvar)
-                },
+                condvar,
             }
         }
 
         #[inline]
         pub(super) fn notify(self) {
-            self.condvar.condvar.notify_one();
+            self.condvar.0.notify_one();
         }
     }
 }
