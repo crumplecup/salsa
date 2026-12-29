@@ -60,8 +60,16 @@ only by the table of slots, one for each key when the table is made, and carries
 nor one from another table compiles. A world cannot be copied: the checker rebuilds one by replaying the order of its steps. A
 claim can still be dropped, which Rust cannot forbid; the checker looks for that. A checker ran every interleaving of two and of three tasks
 over every graph on three keys (146,448 and 1,555,002 states) using only those operations: nothing was stuck, nothing went round, no
-claim was lost, doubled or left over. Without the rule the same model deadlocks. The model hands over at once: messages in flight,
-and how much work a loser does again, are not modelled.
+claim was lost, doubled or left over. Without the rule the same model deadlocks. That model hands over at once.
+
+`prototypes/steal/messages.rs` puts the hand-over in flight: a request and its answer are tokens, delivered in any order and as late
+as may be. An answer holds the request it answers, so a request is answered once and to the one that asked. An owner keeps a
+request until it can answer: it gives only while waiting, only to an elder, and only a claim that has reached it; otherwise it says
+to look again once the key is no longer its own. A loser asks the new owner for what it lost. A claim that reaches a task that no
+longer wants it goes back when that task ends. Two tasks (274,788 states) and three (15,240,162) over every graph on three keys:
+nothing stuck, nothing round, no claim lost or left over. The checker was checked by breaking the protocol: a loser that does not
+ask, a waiting task that does not give and an owner that does not answer after letting go each leave some world stuck, and
+answering before the claim has arrived goes round for ever. How much work a loser does again is not modelled.
 
 ## Asking
 
@@ -150,7 +158,7 @@ claimed is settled by stealing, above: only claims move, so no unfinished fixpoi
 
 1. **A handle that drops during a revision** still owns claims and memos that others may ask for. Something that stays must take them
    over, and that hand-over is not designed.
-2. **Stealing with messages.** The rule is checked with an instant hand-over. A request and its answer in flight are not.
+2. **A task that goes away.** Cancelled or panicking, it holds claims and owes answers. Stealing is not checked against that.
 3. **A long query body has no gate**, so whoever asks its thread waits until it ends.
 4. **Cost.** A hit looks in the handle's table before the index. Not measured.
 5. **Other shared writes.** Memos are not the only ones: the interned slot's last-interned revision, the tracked struct's read-lock
