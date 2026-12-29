@@ -7,8 +7,7 @@ use crate::function::claim::Claim;
 #[cfg(feature = "persistence")]
 use crate::function::claim::{Keyed, Tried};
 use crate::function::memo::{Memo, MemoHeader, Previous};
-use crate::function::sync::ReleaseMode;
-use crate::function::{ClaimGuard, ClaimResult, IngredientImpl, Reentrancy, Run};
+use crate::function::{ClaimGuard, IngredientImpl, Run};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
 use crate::ingredient_cache::Bound;
 use crate::plumbing::ZalsaLocal;
@@ -507,7 +506,7 @@ where
             return;
         }
         let zalsa_local = crate::plumbing::ZalsaDatabase::zalsa_local(db);
-        let Tried::Claimed(claim) =
+        let Some(Tried::Claimed(claim)) =
             at.try_claim(bound, zalsa_local, crate::function::sync::Reentrancy::Deny)
         else {
             return;
@@ -677,6 +676,10 @@ where
         mut claim: Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
     ) -> Result<Option<&'db Memo<C>>, Stopped> {
+        // A claim that was taken while this task waited, verifying what the query read, is another's to compute.
+        if !claim.guard().holds() {
+            return Err(Stopped::new());
+        }
         let this = self.ingredient();
         let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
@@ -811,7 +814,7 @@ where
         claim: &mut Claim<'db, C>,
     ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), Stopped> {
         let _cancellation_guard = DisableLocalCancellationGuard::new(claim.guard().zalsa_local());
-        claim.guard_mut().set_release_mode(ReleaseMode::Default);
+        claim.guard_mut().give_up_when_done();
 
         let this = self.ingredient();
         let function_key = claim.guard().database_key_index();
@@ -882,8 +885,8 @@ where
                     .map(|memo| &memo.header),
             );
 
-            // A read of the body gave no value.
-            let stopped = claim.guard().zalsa_local().take_stopped();
+            // A read of the body gave no value, or the claim of this query was taken while one waited.
+            let stopped = claim.guard().zalsa_local().take_stopped() || !claim.guard().holds();
             let (Ok(mut new_value), false) = (new_value, stopped) else {
                 break Err(Stopped::new());
             };
@@ -907,7 +910,6 @@ where
                     QueryExecutionOutcome::Participant {
                         active_query,
                         cycle_heads,
-                        outer_cycle,
                     } => {
                         // For FallbackImmediate, use the fallback value instead of the computed value
                         // for all cycle participants. This ensures that the results don't depend on the query call order, see
@@ -924,7 +926,6 @@ where
                             active_query,
                             claim.guard_mut(),
                             cycle_heads,
-                            outer_cycle,
                             iteration,
                         );
 
@@ -1278,7 +1279,6 @@ enum QueryExecutionOutcome<'db, Db: crate::Database> {
     Participant {
         active_query: ActiveQueryGuard<'db, Db>,
         cycle_heads: CycleHeads,
-        outer_cycle: crate::cycle::FunctionKey,
     },
     CycleHead {
         active_query: ActiveQueryGuard<'db, Db>,
@@ -1300,9 +1300,8 @@ impl<Db: crate::Database> MemoHeader<Db> {
             return None;
         }
 
-        // The `DependencyGraph` locking propagates panics when another thread is blocked on a panicking query.
-        // However, the locking doesn't handle the case where a thread fetches the result of a panicking
-        // cycle head query **after** all locks were released. That's what we do here.
+        // A thread that waits for a claim of a query that panics is told. That does not reach a thread that fetches the result of a
+        // panicking cycle head **after** its claims were released. That is what is done here.
         // We could consider re-executing the entire cycle but:
         // a) It's tricky to ensure that all queries participating in the cycle will re-execute
         //    (we can't rely on `iteration` being updated for nested cycles because the nested cycles may have completed successfully).
@@ -1377,17 +1376,12 @@ fn try_complete_query<'db, Db: Database>(
     let (max_iteration, depends_on_self) =
         collect_all_cycle_heads(zalsa, &mut cycle_heads, database_key_index, iteration);
 
-    let outer_cycle = outer_cycle(
-        zalsa,
-        claim_guard.zalsa_local(),
-        &cycle_heads,
-        database_key_index,
-    );
+    let outer_cycle = outer_cycle(claim_guard.zalsa_local(), &cycle_heads, database_key_index);
 
     // Did the new result we got depend on our own provisional value, in a cycle?
     // If not, return because this query is not a cycle head.
     if !depends_on_self {
-        let Some(outer_cycle) = outer_cycle else {
+        let Some(_) = outer_cycle else {
             panic!(
                 "cycle participant with non-empty cycle heads and that doesn't depend on itself must have an outer cycle responsible to finalize the query later (query: {database_key_index:?}, cycle heads: {cycle_heads:?})."
             );
@@ -1396,7 +1390,6 @@ fn try_complete_query<'db, Db: Database>(
         return QueryExecutionOutcome::Participant {
             active_query,
             cycle_heads,
-            outer_cycle,
         };
     }
 
@@ -1503,6 +1496,10 @@ impl<C: super::Inputs> PoisonProvisionalIfPanicking<'_, '_, C> {
     }
 
     fn leave_valueless(&mut self, revisions: crate::zalsa_local::Building<C::DbView>) {
+        // What is in the slot of a claim that was taken is the work of the task that took it.
+        if !self.claim.guard().holds() {
+            return;
+        }
         let zalsa = self.ingredient.zalsa();
         let memo = zalsa.store.pools.publishing_once(|publishing| {
             Memo::new(None, zalsa.current_revision(), revisions, publishing)
@@ -1529,8 +1526,7 @@ impl<C: super::Inputs> Drop for PoisonProvisionalIfPanicking<'_, '_, C> {
 /// Returns the key of any potential outer cycle head or `None` if there is no outer cycle.
 ///
 /// That is, any query that's currently blocked on the result computed by this query (claiming it results in a cycle).
-fn outer_cycle<Db: Database>(
-    zalsa: &Zalsa<Db>,
+fn outer_cycle(
     zalsa_local: &ZalsaLocal,
     cycle_heads: &CycleHeads,
     current_key: crate::cycle::FunctionKey,
@@ -1550,17 +1546,11 @@ fn outer_cycle<Db: Database>(
         return Some(same_thread);
     }
 
-    // Check for any outer cycle head running on a different thread.
+    // A head that is not on the stack of queries is one that a walk verifying memos is at.
+    let claims = zalsa_local.claims();
     cycle_heads
         .iter_not_eq(current_key)
-        .find(|head| {
-            let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
-
-            matches!(
-                function.peek_claim(head.database_key_index.key_index(), Reentrancy::Deny),
-                Some(ClaimResult::Cycle { inner: false })
-            )
-        })
+        .find(|head| claims.is_on_path(head.database_key_index))
         .map(|head| head.database_key_index)
 }
 
@@ -1687,14 +1677,11 @@ fn complete_cycle_participant<'db, Db: Database>(
     active_query: ActiveQueryGuard<'db, Db>,
     claim_guard: &mut ClaimGuard<'db, Db>,
     cycle_heads: CycleHeads,
-    outer_cycle: crate::cycle::FunctionKey,
     iteration: IterationStamp,
 ) -> CompletedQuery<'db, Db> {
-    // For as long as this query participates in any cycle, don't release its lock, instead
-    // transfer it to an outer cycle head. This prevents any other thread
-    // from claiming this query (all cycle heads are potential entry points to the same cycle),
-    // which would result in them competing for the same locks (we want the locks to converge to a single cycle head).
-    claim_guard.set_release_mode(ReleaseMode::TransferTo(outer_cycle));
+    // For as long as this query participates in any cycle, its claim is kept for the head to give up. No other task claims it
+    // meanwhile, so a cycle's claims stay with one task.
+    claim_guard.keep_for_head();
     let zalsa = claim_guard.zalsa();
 
     let database_key_index = active_query.database_key_index;
@@ -1765,9 +1752,8 @@ fn try_complete_cycle_head<'db, Db: Database>(
             .revisions
             .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
 
-        // Transfer ownership of this query to the outer cycle, so that it can claim it
-        // and other threads don't compete for the same lock.
-        claim_guard.set_release_mode(ReleaseMode::TransferTo(outer_cycle));
+        // Its claim is the outer head's to give up.
+        claim_guard.keep_for_head();
 
         return (completed_query, None);
     }

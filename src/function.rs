@@ -4,7 +4,7 @@ pub(crate) use memo::ErasedMemo;
 pub(crate) use memo::MemoHeader;
 #[cfg(feature = "persistence")]
 pub(crate) use memo::Shown;
-pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner, SyncTable};
+pub(crate) use sync::{ClaimGuard, Custody, HandleClaims, Outermost, Reentrancy, SyncTable};
 
 use crate::Database;
 #[cfg(feature = "persistence")]
@@ -37,8 +37,7 @@ mod accumulated;
 pub(crate) mod accumulator_graph;
 mod backdate;
 mod claim;
-#[cfg(test)]
-mod custody;
+pub(crate) mod custody;
 pub(crate) use claim::MayPublish;
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
@@ -1042,29 +1041,13 @@ where
         Some(&self.sync_table)
     }
 
-    fn peek_claim<'db>(
+    fn claim_word<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
         key: Id<Self::Key>,
-        reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db, ()>> {
-        Some(match self.memo_slot_at(zalsa, key) {
-            Ok(slot) => self
-                .sync_table
-                .peek_claim(zalsa, key.many(), slot.claim_cell(), reentrant),
-            // A struct that is gone is not computing anything.
-            Err(_) => ClaimResult::Claimed(()),
-        })
-    }
-
-    fn mark_as_transfer_target<'db>(
-        &'db self,
-        zalsa: &'db Zalsa<C::DbView>,
-        key: Id<Self::Key>,
-    ) -> Option<SyncOwner> {
-        let slot = self.memo_slot_at(zalsa, key).ok()?;
-        self.sync_table
-            .mark_as_transfer_target(key.many(), slot.claim_cell())
+    ) -> Option<&'db crate::sync::atomic::AtomicU64> {
+        // A struct that is gone is not computing anything.
+        Some(self.memo_slot_at(zalsa, key).ok()?.claim_cell().word())
     }
 
     #[cfg(feature = "persistence")]

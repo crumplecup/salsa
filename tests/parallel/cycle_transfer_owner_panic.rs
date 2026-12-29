@@ -94,30 +94,24 @@ fn inner<'db, 'b>(
     Ok(*participant::in_query(query, input)?)
 }
 
-// Regression test for panic propagation when two threads evaluate mutually
-// recursive queries. The test first caches their results, changes an input, then
-// starts one thread evaluating `participant` and another evaluating `owner`.
-// The cycle converges, but `owner` panics when comparing its new result with the
-// cached result from the previous revision. The waiting participant thread must
-// also report a panic, rather than successfully returning a value.
+// A thread that waits for a member of a cycle is told when the head of the cycle panics. The member's claim is kept for the head,
+// so it is the head that gives it up as it unwinds.
 //
-// Internally, `participant` transfers its claim to `owner` and waits for it.
-// Previously, this wait discarded `WaitResult::Panicked` and retried the fetch,
-// which returned the already-finalized participant memo. It must instead
-// propagate `Cancelled::PropagatedPanic`.
+// The test first caches the results, changes an input, and has one thread compute the cycle from `owner` while another asks for
+// `participant`, which it has to wait for. The cycle converges, and `owner` panics when comparing its new result with the cached
+// one. The waiting thread must report a panic too, rather than successfully returning a value.
 #[test]
-fn transfer_wait_propagates_panic_after_convergence() {
-    check_transfer_wait_propagates_panic(false);
+fn a_waiter_for_a_member_is_told_that_the_head_panicked() {
+    check_waiter_is_told(false);
 }
 
 #[test]
-fn nested_transfer_wait_propagates_panic_after_convergence() {
-    // In addition to owner -> participant -> owner, form participant -> inner ->
-    // participant so that a cycle head transfers through try_complete_cycle_head.
-    check_transfer_wait_propagates_panic(true);
+fn a_waiter_for_a_member_is_told_through_a_nested_head() {
+    // In addition to owner -> participant -> owner, form participant -> inner -> participant.
+    check_waiter_is_told(true);
 }
 
-fn check_transfer_wait_propagates_panic(nested: bool) {
+fn check_waiter_is_told(nested: bool) {
     let mut db = Knobs::default();
     let input = make!(&db, Input, 0, nested);
     assert_eq!(ask!(&db, owner, input).value, 3);
@@ -125,13 +119,12 @@ fn check_transfer_wait_propagates_panic(nested: bool) {
     input.set_epoch(&mut db).to(1);
     let db_waiter = db.clone();
     let db_owner = db.clone();
-    db_owner.signal_on_will_block(2);
+    db_waiter.signal_on_will_block(2);
 
-    // Start the participant first, then make the owner block on it. The
-    // participant closes the cycle and transfers its claim to the owner.
-    let waiter = thread::spawn(move || ask!(&db_waiter, participant, input));
-    db.wait_for(1);
+    // The owner computes the participant, which signals once it has its claim and goes on only when the waiter waits for it.
     let owner = thread::spawn(move || ask!(&db_owner, owner, input));
+    db.wait_for(1);
+    let waiter = thread::spawn(move || ask!(&db_waiter, participant, input));
 
     let owner_result = owner.join();
     let waiter_result = waiter.join();
@@ -140,7 +133,7 @@ fn check_transfer_wait_propagates_panic(nested: bool) {
         owner_panic.downcast_ref::<&str>(),
         Some(&"panic during backdating after convergence")
     );
-    let waiter_panic = waiter_result.expect_err("the transfer wait should propagate the panic");
+    let waiter_panic = waiter_result.expect_err("the wait should propagate the panic");
     assert!(matches!(
         waiter_panic.downcast_ref::<salsa::Cancelled>(),
         Some(salsa::Cancelled::PropagatedPanic)

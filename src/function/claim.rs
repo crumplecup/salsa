@@ -7,11 +7,11 @@
 //! trying to claim a key that is already claimed further down gives.
 
 use crate::Id;
+use crate::function::custody::Stop;
 use crate::function::memo::Memo;
 use crate::function::sync::{ClaimGuard, ClaimResult, Reentrancy};
 use crate::function::{Configuration, IngredientImpl, Inputs};
 use crate::ingredient_cache::Bound;
-use crate::runtime::Running;
 use crate::table::memo::TypedSlot;
 use crate::zalsa_local::DbLocal;
 
@@ -30,9 +30,7 @@ impl MayPublish {
 /// What trying to claim a key comes to.
 pub(super) enum Tried<'db, C: Configuration> {
     Claimed(Claim<'db, C>),
-    /// Another thread is running it.
-    Running(Running<'db>),
-    /// It is claimed by this query or one that waits for it.
+    /// It is claimed further down the path, which is a cycle.
     Cycle(InCycle<'db, C>),
 }
 
@@ -123,24 +121,46 @@ impl<'db, C: Inputs> Keyed<'db, C> {
         &self.slot
     }
 
-    /// Claims the query of this key, or blocks while another thread runs it.
-    #[inline(always)]
+    /// Claims the query of this key if it can be had without waiting: `None` if another task has it.
     pub(super) fn try_claim(
         self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         zalsa_local: &'db DbLocal<C::DbView>,
         reentrant: Reentrancy,
-    ) -> Tried<'db, C> {
-        match ingredient.ingredient().sync_table.try_claim(
+    ) -> Option<Tried<'db, C>> {
+        let claimed = ingredient.ingredient().sync_table.try_claim(
             ingredient.zalsa(),
             zalsa_local,
             self.tag.many(),
             self.slot.claim_cell(),
             reentrant,
-        ) {
+        )?;
+        Some(self.tried(claimed))
+    }
+
+    /// Claims the query of this key, waiting while another task has it.
+    #[inline(always)]
+    pub(super) fn claim(
+        self,
+        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        zalsa_local: &'db DbLocal<C::DbView>,
+        reentrant: Reentrancy,
+    ) -> Result<Tried<'db, C>, Stop> {
+        let claimed = ingredient.ingredient().sync_table.claim(
+            ingredient.zalsa(),
+            zalsa_local,
+            self.tag.many(),
+            self.slot.claim_cell(),
+            reentrant,
+        )?;
+        Ok(self.tried(claimed))
+    }
+
+    #[inline(always)]
+    fn tried(self, claimed: ClaimResult<ClaimGuard<'db, C::DbView>>) -> Tried<'db, C> {
+        match claimed {
             ClaimResult::Claimed(guard) => Tried::Claimed(Claim { guard, at: self }),
-            ClaimResult::Running(running) => Tried::Running(running),
-            ClaimResult::Cycle { .. } => Tried::Cycle(InCycle { at: self }),
+            ClaimResult::Cycle => Tried::Cycle(InCycle { at: self }),
         }
     }
 }
@@ -174,21 +194,17 @@ impl<'db, C: Configuration> Claim<'db, C> {
 }
 
 impl<'db, C: Inputs> Claim<'db, C> {
-    /// Publishes the result of the query and gives the claim up, which wakes whoever waits on it: after the memo is there.
+    /// Publishes the result of the query and is done with the claim: given up, which wakes whoever waits on it after the memo
+    /// is there, or left for the head of its cycle.
     ///
-    /// None if the claim went to another query and this thread waited for it, after which the memo is to be fetched again.
+    /// None if the claim was lost to an elder task, which computes the query itself: nothing is published.
     #[inline(always)]
     pub(super) fn publish(
         self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
     ) -> Option<&'db Memo<C>> {
-        let published = self.insert(ingredient, memo);
-        if self.guard.complete() {
-            None
-        } else {
-            Some(published)
-        }
+        self.guard.holds().then(|| self.insert(ingredient, memo))
     }
 
     /// Publishes a memo and keeps the claim: an iteration of a cycle, which the next replaces, or a kept result, whose claim

@@ -3,9 +3,10 @@ use crate::Database;
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
 use crate::function::claim::{Keyed, Tried};
+use crate::function::custody::Stop;
 use crate::function::memo::{ErasedMemo, MemoHeader, Previous, Shown};
-use crate::function::sync::{ClaimGuard, ClaimResult};
-use crate::function::{IngredientImpl, Reentrancy};
+use crate::function::sync::ClaimGuard;
+use crate::function::{IngredientImpl, Outermost, Reentrancy};
 use crate::ingredient_cache::Bound;
 use std::sync::atomic::Ordering;
 
@@ -243,16 +244,23 @@ where
             }
         }
 
-        let claim = match at.try_claim(bound, zalsa_local, Reentrancy::Deny) {
-            Tried::Claimed(claim) => claim,
-            Tried::Running(blocked_on) => {
-                let _ = blocked_on.block_on(zalsa);
-                return None;
-            }
+        let _outermost = Outermost::of(zalsa, zalsa_local);
+        let depth = zalsa_local.claims().depth();
+        let claim = match at.claim(bound, zalsa_local, Reentrancy::Deny) {
+            Ok(Tried::Claimed(claim)) => claim,
             // A cycle in what was read is not one in what runs: take it as changed, and let the run meet it if it is. A query that
             // recovers from cycles reads no query of its own cycle once it has finished, so a cycle met here is a new one, and
             // running it is what makes its initial value.
-            Tried::Cycle(_) => return Some(VerifyResult::changed()),
+            Ok(Tried::Cycle(_)) => return Some(VerifyResult::changed()),
+            // Claims taken for this walk were lost: it is made again if none below it was, and otherwise what asked is told it
+            // changed, and finds its own claim gone when it comes to run.
+            Err(Stop::Lost) => {
+                return match zalsa_local.claims().lost_above(depth) {
+                    true => None,
+                    false => Some(VerifyResult::changed()),
+                };
+            }
+            Err(Stop::OwnerPanicked) => Cancelled::propagate_panic(),
         };
         match verify(
             db,
@@ -848,18 +856,13 @@ fn validate_same_iteration<Db: Database>(
         let head_key_index = head_database_key.key_index();
         let function = zalsa.ingredient_at_function(head_database_key.ingredient_index());
 
-        match function.peek_claim(head_key_index, Reentrancy::Deny) {
-            // What is at a function's index is a function: if it is not one it has no claim to wait for, and so no cycle with this query.
-            None => return false,
-            Some(ClaimResult::Claimed(())) => return false,
-            Some(ClaimResult::Running(running)) => {
-                crate::tracing::trace!("Ingredient {head_database_key:?} is running: {running:?}");
-                return false;
-            }
-            Some(ClaimResult::Cycle { .. }) => {
-                // Waiting for this head would form a cycle, so this query participates in it.
-                crate::tracing::trace!("Waiting for {head_database_key:?} results in a cycle");
-            }
+        // A cycle is one task's: a head that this one has not claimed, or whose struct is gone, is not iterating here.
+        if function
+            .claim_word(head_key_index)
+            .and_then(crate::function::custody::owner)
+            != Some(crate::function::sync::this_task())
+        {
+            return false;
         }
 
         match function

@@ -46,6 +46,9 @@ pub struct ZalsaLocal {
     /// Why a read last gave no value. It is written only where one does, which is cold.
     why: std::cell::Cell<Option<crate::Failed>>,
 
+    /// The queries that this handle has claimed. Empty between reads.
+    claims: RefCell<crate::function::HandleClaims>,
+
     /// Stores the most recent page for a given ingredient.
     /// This is thread-local to avoid contention.
     ///
@@ -126,6 +129,7 @@ impl ZalsaLocal {
         ZalsaLocal {
             query_stack: RefCell::new(QueryStack::default()),
             why: std::cell::Cell::new(None),
+            claims: RefCell::default(),
             most_recent_pages: RefCell::new(FxHashMap::default()),
             cancelled: CancellationToken::default(),
             lanes: RefCell::new(crate::reading::Lanes::default()),
@@ -354,6 +358,12 @@ impl ZalsaLocal {
     pub(crate) fn add_output(&self, entity: DatabaseKeyIndex) -> bool {
         self.with_active_query_mut(|query| query.add_output(entity))
             .unwrap_or(false)
+    }
+
+    /// The claims of this handle, to be looked at or changed, and let go of before anything else is asked of the handle.
+    #[inline]
+    pub(crate) fn claims(&self) -> std::cell::RefMut<'_, crate::function::HandleClaims> {
+        self.claims.borrow_mut()
     }
 
     /// Keeps why a read gives no value, and says that it does not. A walk that only verifies, and meets the same, has given no

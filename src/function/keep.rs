@@ -49,7 +49,7 @@ pub(super) trait KeepSource<Db: Database> {
         zalsa_local: &'db DbLocal<Db>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db, ClaimGuard<'db, Db>>>;
+    ) -> Option<ClaimResult<ClaimGuard<'db, Db>>>;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
     fn verify(&self, database: &Db, id: Id);
     fn memo<'z>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Option<&'z Self::Memo>;
@@ -410,15 +410,10 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
         zalsa_local: &'db DbLocal<C::DbView>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db, ClaimGuard<'db, C::DbView>>> {
+    ) -> Option<ClaimResult<ClaimGuard<'db, C::DbView>>> {
         let (tag, slot) = self.memo_slot_tagged(zalsa, key).ok()?;
-        Some(self.sync_table.try_claim(
-            zalsa,
-            zalsa_local,
-            tag.many(),
-            slot.claim_cell(),
-            reentrant,
-        ))
+        self.sync_table
+            .try_claim(zalsa, zalsa_local, tag.many(), slot.claim_cell(), reentrant)
     }
 
     fn verify(&self, database: &C::DbView, id: Id) {

@@ -125,7 +125,8 @@ mod tests {
     use super::*;
     use crate as salsa;
     use crate::Setter;
-    use crate::function::{ClaimResult, Reentrancy};
+    use crate::function::Reentrancy;
+    use crate::function::sync::ClaimResult;
     use crate::plumbing::{AsId, ZalsaDatabase};
 
     #[salsa::input(persist)]
@@ -201,7 +202,7 @@ mod tests {
         let (tag, slot) = function
             .memo_slot_tagged(db.zalsa(), source.as_id())
             .unwrap();
-        let ClaimResult::Claimed(claim) = function.sync_table.try_claim(
+        let Some(ClaimResult::Claimed(claim)) = function.sync_table.try_claim(
             db.zalsa(),
             db.zalsa_local(),
             tag.many(),

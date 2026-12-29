@@ -1,9 +1,10 @@
 use crate::cycle::IterationStamp;
 use crate::function::claim::{InCycle, Keyed, Tried};
+use crate::function::custody::Stop;
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
 use crate::function::memo::{Memo, Previous};
-use crate::function::{ColumnPages, IngredientImpl, Reentrancy};
+use crate::function::{ColumnPages, IngredientImpl, Outermost, Reentrancy};
 use crate::ingredient_cache::Bound;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
@@ -374,12 +375,18 @@ where
         let at = Keyed::live(self, id);
         let this = self.ingredient();
         let zalsa = self.zalsa();
+        let _outermost = Outermost::of(zalsa, zalsa_local);
+        let depth = zalsa_local.claims().depth();
         loop {
-            if let Some(memo) = self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, at)? {
-                return Ok(memo);
+            match self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, at) {
+                Ok(Some(memo)) => return Ok(memo),
+                Ok(None) => {}
+                // Claims taken for this read were lost, and none below it: it is asked again, of whoever has them now.
+                Err(_) if zalsa_local.claims().lost_above(depth) => continue,
+                Err(stopped) => return Err(stopped),
             }
 
-            // A different thread may have finished the query while we waited.
+            // The query may have been finished by another task.
             if let Some(memo) = this.fetch_hot::<NEEDS_VALUE>(zalsa, id, at.slot()) {
                 return Ok(memo);
             }
@@ -392,17 +399,15 @@ where
         db: &'db C::DbView,
         at: Keyed<'db, C>,
     ) -> Result<Option<&'db Memo<C>>, Stopped> {
-        let zalsa = self.zalsa();
-        // Try to claim this query: if someone else has claimed it already, go back and start again.
-        let claim = match at.try_claim(self, zalsa_local, Reentrancy::Allow) {
-            Tried::Claimed(claim) => claim,
-            Tried::Running(blocked_on) => {
-                let _ = blocked_on.block_on(zalsa);
-                return Ok(None);
-            }
-            Tried::Cycle(cycle) => {
+        // Claim this query, waiting while another task has it.
+        let claim = match at.claim(self, zalsa_local, Reentrancy::Allow) {
+            Ok(Tried::Claimed(claim)) => claim,
+            Ok(Tried::Cycle(cycle)) => {
                 return self.fetch_cold_cycle(zalsa_local, db, cycle).map(Some);
             }
+            // Claims of this handle were taken while it waited.
+            Err(Stop::Lost) => return Err(Stopped::new()),
+            Err(Stop::OwnerPanicked) => Cancelled::propagate_panic(),
         };
 
         // Now that we've claimed the item, check again to see if there's a "hot" value.

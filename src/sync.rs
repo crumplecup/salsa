@@ -10,11 +10,12 @@ pub(crate) fn current_thread_id() -> thread::ThreadId {
     ID.with(|id| *id)
 }
 
-/// The number that salsa gives a thread the first time the thread claims or blocks: what a claim cell can hold, and what the
-/// dependency graph names a thread by. [`ThreadNo::id`] gives the standard id back, for an event.
+/// The number that salsa gives a thread the first time the thread claims: what a claim cell holds to name the task that has the
+/// claim, and the task's age, the smaller the elder (`function::custody`). [`ThreadNo::id`] gives the standard id back, for an
+/// event.
 ///
 /// A number names the thread it was given to for as long as that thread lives, and is given to another one only after the thread
-/// has ended, when nothing can hold a claim or wait for it: a thread releases every claim and edge before it ends. So a number that
+/// has ended, when nothing can hold a claim or wait for it: a thread releases every claim before it ends. So a number that
 /// is held anywhere names a thread that is running, and a process that makes and ends threads for as long as it likes does not run
 /// out of numbers: it takes as many threads running at once as a number can name (2^32).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -158,10 +159,6 @@ pub mod shim {
             self.0.wait(guard).unwrap()
         }
 
-        pub fn notify_one(&self) {
-            self.0.notify_one();
-        }
-
         pub fn notify_all(&self) {
             self.0.notify_all();
         }
@@ -210,10 +207,6 @@ pub mod shim {
         pub fn wait<'a, T>(&self, mut guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
             self.0.wait(&mut guard);
             guard
-        }
-
-        pub fn notify_one(&self) {
-            self.0.notify_one();
         }
 
         pub fn notify_all(&self) {

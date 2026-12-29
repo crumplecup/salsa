@@ -16,13 +16,30 @@ A task waits or takes, and no circle of waiting can form. Nothing has to be foun
 | Transfer of a claim to a cycle head: `TRANSFER_TARGET`, `CLAIMED_TWICE`, `mark_as_transfer_target`, `try_claim_transferred`, `peek_claim_transferred`, `transfer`, `give_up_transfer`, `ReleaseMode`, `Reentrancy` | `function/sync.rs`, and through `ingredient.rs` and `ingredient_at.rs` | the task keeps the claims of a cycle's members until its head is done |
 | `ClaimResult::Cycle` across threads | `function/sync.rs`, `function/claim.rs` | a key is in a cycle only if it is on this task's own path |
 
-**Built so far:** `function/custody.rs`, the claims and the waiting, compiled for tests only. Nothing claims with it yet. A task
-keeps its list of claims itself and moves it to the shared state only while it waits, so a running task has nothing that could be
-taken. A free word is claimed without a lock. Threads found what the models could not, as they take a claim in one step: a waiter
-that wakes must see that a release would still wake it (the same owner *and* the word still marked), since the word can be given
-up and claimed again by the same task before it looks. Under shuttle
-(`RUSTFLAGS="--cfg shuttle" cargo nextest run --lib custody --target-dir target/shuttle`) four scenarios at 40,000 schedules
-each pass, and with that fix taken out three of them deadlock.
+**Built 2026-12-29.** `function/custody.rs` is the claims and the waiting, and knows nothing of queries; `function/sync.rs` ties
+it to a storage. What the engine asked of it that the table above did not say:
+
+- A task is a thread, and a thread's number is its age. A clone of a handle on the same thread must see the claim as its own.
+- A claim kept for a cycle's head is told from one on the path, or every re-read of a member would be a cycle.
+- A handle lists its claims by key, and looks a key's word up only for a claim that is not the one at hand.
+- A panic reaches the threads that wait for the claims it gives up.
+
+Four mistakes that tests found, each with what guards it now:
+
+- A waiter must see that a release would still wake it: the same owner *and* the word still marked. The word can be given up and
+  claimed again by the same task before it looks. Under shuttle
+  (`RUSTFLAGS="--cfg shuttle" cargo nextest run --lib custody --target-dir target/shuttle`) three of four scenarios deadlock
+  without it.
+- `bool::then_some` makes its value whether or not it is used, and the value here gave up every claim when dropped.
+- A run that lost its claim must not abandon what is in the slot: it is the work of the task that took the claim.
+- The record that claims were lost stands until the read that acts on it: the frames that unwind to it give up what they hold.
+
+The integration tests do not run under shuttle on this branch: each schedule makes a storage, and a process has one
+(`83e15bda`).
+
+`cycle_transfer_owner_panic` tested the handing of a claim to a head, which is gone. It now sets up what it was for directly: one
+thread computes the cycle and the other waits for a member of it. Which query heads a cycle can now depend on which thread is
+elder, and only a head compares its result with the old one.
 
 Stays: every claimer (`fetch`, `maybe_changed_after`, `specify`, restore in `keep.rs`, the variant search, `outputs.rs`), the
 claim word per key, and publishing as what gives a claim up.

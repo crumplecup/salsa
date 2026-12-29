@@ -245,52 +245,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
     }
 
-    pub(crate) fn peek_claim(
-        &self,
-        _key: Id,
-        _reentrant: crate::function::Reentrancy,
-    ) -> Option<crate::function::ClaimResult<'z, ()>> {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _zalsa: &'o Zalsa<Db>,
-            _key: Id,
-            _reentrant: crate::function::Reentrancy,
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
-            type Out<'a>
-                = Option<crate::function::ClaimResult<'a, ()>>
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.peek_claim(self._zalsa, self._key.of_kind(), self._reentrant)
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <Option<crate::function::ClaimResult<'a, ()>> as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _zalsa: self.zalsa,
-                    _key,
-                    _reentrant,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <Option<crate::function::ClaimResult<'z, ()>> as Absent>::absent(),
-        }
-    }
-
-    pub(crate) fn mark_as_transfer_target(&self, _key: Id) -> Option<crate::function::SyncOwner> {
+    pub(crate) fn claim_word(&self, _key: Id) -> Option<&'z crate::sync::atomic::AtomicU64> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>,
@@ -299,20 +254,20 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
-                = Option<crate::function::SyncOwner>
+                = Option<&'a crate::sync::atomic::AtomicU64>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                ingredient.mark_as_transfer_target(self._zalsa, self._key.of_kind())
+                ingredient.claim_word(self._zalsa, self._key.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                <Option<crate::function::SyncOwner> as Absent>::absent()
+                None
             }
         }
         match self.slot {
@@ -325,7 +280,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<crate::function::SyncOwner> as Absent>::absent(),
+            None => None,
         }
     }
 

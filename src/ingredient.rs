@@ -264,24 +264,13 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         None
     }
 
-    /// As `SyncTable::peek_claim` for the query at `key`, whose cell is found by its slot: the key of a struct that is gone is not claimed.
+    /// The word that the claim of the query at `key` is had in, found by its slot: the key of a struct that is gone has none.
     #[doc(hidden)]
-    fn peek_claim<'db>(
+    fn claim_word<'db>(
         &'db self,
         _zalsa: &'db Zalsa<Db>,
         _key: Id<Self::Key>,
-        _reentrant: crate::function::Reentrancy,
-    ) -> Option<crate::function::ClaimResult<'db, ()>> {
-        None
-    }
-
-    /// As `SyncTable::mark_as_transfer_target` for the query at `key`.
-    #[doc(hidden)]
-    fn mark_as_transfer_target<'db>(
-        &'db self,
-        _zalsa: &'db Zalsa<Db>,
-        _key: Id<Self::Key>,
-    ) -> Option<crate::function::SyncOwner> {
+    ) -> Option<&'db crate::sync::atomic::AtomicU64> {
         None
     }
 

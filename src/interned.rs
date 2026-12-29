@@ -288,9 +288,11 @@ impl<C: Configuration> Value<C> {
             8
         };
         let head = (std::mem::size_of::<LruEntry>() + 8).next_multiple_of(align);
+        // Shuttle's atomics are larger than the ones salsa runs with, so the size says nothing there.
         assert!(
-            std::mem::size_of::<Self>()
-                <= head + std::mem::size_of::<C::Fields>().next_multiple_of(align)
+            cfg!(shuttle)
+                || std::mem::size_of::<Self>()
+                    <= head + std::mem::size_of::<C::Fields>().next_multiple_of(align)
         );
     };
 }

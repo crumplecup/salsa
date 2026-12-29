@@ -100,8 +100,8 @@ where
             panic!("cannot specify a value for a struct that is gone: {gone:?}")
         });
         let claim = match at.try_claim(this, zalsa_local, Reentrancy::Deny) {
-            Tried::Claimed(claim) => claim,
-            Tried::Running(_) | Tried::Cycle(_) => {
+            Some(Tried::Claimed(claim)) => claim,
+            None | Some(Tried::Cycle(_)) => {
                 // The one-shot query is already running and therefore wins this revision.
                 return;
             }
