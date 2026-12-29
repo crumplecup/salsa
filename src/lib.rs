@@ -282,6 +282,7 @@ mod durability;
 mod error_sizes;
 mod event;
 mod existence;
+mod failed;
 pub mod frozen;
 mod generation;
 mod layout;
@@ -415,6 +416,7 @@ pub(crate) fn eviction_label(ingredient: &str) -> String {
 pub use self::accumulator::{Accumulator, AccumulatorReadError};
 pub use self::active_query::{Backtrace, current_query_inputs, current_query_inputs_in_order};
 pub use self::cancelled::Cancelled;
+pub use self::failed::{Failed, Fallible};
 pub use self::zalsa::Has;
 
 #[cfg(feature = "persistence")]
@@ -489,14 +491,15 @@ pub mod plumbing {
     pub use std::option::Option::{self, None, Some};
     pub use std::result::Result;
 
+    pub use crate::failed::Fallible;
     pub use crate::statistics::note_site;
 
     #[cfg(feature = "accumulator")]
     pub use salsa_macro_rules::setup_accumulator_impl;
     pub use salsa_macro_rules::{
-        gate_accumulated, macro_if, maybe_default, maybe_default_tt, return_mode_expression,
-        return_mode_ty, setup_input_struct, setup_interned_struct, setup_tracked_fn,
-        setup_tracked_struct, unexpected_cycle_recovery,
+        fetched_expression, fetched_ty, gate_accumulated, macro_if, maybe_default,
+        maybe_default_tt, return_mode_expression, return_mode_ty, setup_input_struct,
+        setup_interned_struct, setup_tracked_fn, setup_tracked_struct, unexpected_cycle_recovery,
     };
 
     #[cfg(feature = "accumulator")]

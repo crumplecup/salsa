@@ -95,6 +95,25 @@ pub struct Run<'db, C: Configuration> {
 }
 
 impl<'db, C: Inputs> Run<'db, C> {
+    /// Runs the body of a `fallible` query: a panic in it is what the query comes to, published as any result is, and not an
+    /// unwind through whoever asked. The query then counts as having read something untracked, so that it runs again in the next
+    /// revision: what it had read when it panicked need not be all that the panic came of.
+    pub fn fallible(self, body: impl FnOnce(Self) -> C::Output) -> C::Output
+    where
+        C::Output: crate::Fallible,
+    {
+        let (zalsa, zalsa_local) = (self.zalsa, self.zalsa_local);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(self))) {
+            Ok(value) => value,
+            Err(payload) => {
+                let failed = crate::failed::caught(payload)
+                    .unwrap_or_else(|raised| std::panic::resume_unwind(raised));
+                zalsa_local.report_untracked_read(zalsa.current_revision());
+                <C::Output as crate::Fallible>::from_failure(failed)
+            }
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn new(
         db: &'db C::DbView,

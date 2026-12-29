@@ -694,6 +694,21 @@ impl<'s, 'b, T, R> Seared<'s, 'b, Option<T>, R> {
     }
 }
 
+impl<'s, 'b, T: crate::Fallible, R> Seared<'s, 'b, T, R> {
+    /// What was read is a value or why there is none, and the value is read too.
+    #[inline(always)]
+    pub fn outcome(self) -> Result<Seared<'s, 'b, T::Value, R>, T::Error> {
+        match self.value.parts() {
+            Ok(value) => Ok(Seared {
+                value,
+                _brand: Brand(PhantomData),
+                _read: PhantomData,
+            }),
+            Err(error) => Err(error.clone()),
+        }
+    }
+}
+
 impl<'s, 'b, T: ?Sized, R> Seared<'s, 'b, T, R> {
     /// A part of a value that was read is read too: a field, an element, what a reference in it names. It is what a function
     /// that wants the handle in a value passes on, and it keeps the proof of the whole.

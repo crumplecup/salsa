@@ -654,9 +654,10 @@ fn maybe_changed_after_cold_cycle<Db: Database>(
         CycleRecoveryStrategy::Panic => {
             let stack = zalsa_local.query_stack_keys();
             panic!(
-                "dependency graph cycle when validating {database_key_index:#?}, \
+                "{} validating {database_key_index:#?}, \
                 set cycle_fn/cycle_initial to fixpoint iterate.\n\
                 Query stack:\n{stack:#?}",
+                crate::failed::CYCLE_PANIC,
             );
         }
         // We flatten the dependencies of queries with cycle handling that participate in a query.

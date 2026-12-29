@@ -102,3 +102,33 @@ macro_rules! return_mode_ty {
         <$field_ty as ::salsa::SalsaAsDeref>::AsDeref<$db_lt>
     };
 }
+
+/// What a fetch of a tracked function gives: the value as the return mode gives it, or the error.
+#[macro_export]
+macro_rules! fetched_ty {
+    ($mode:tt, $db_lt:lifetime, $output_ty:ty) => {
+        ::core::result::Result<
+            $crate::return_mode_ty!($mode, $db_lt, <$output_ty as ::salsa::Fallible>::Value),
+            <$output_ty as ::salsa::Fallible>::Error,
+        >
+    };
+}
+
+/// A fetched result, as [`fetched_ty`] says it.
+#[macro_export]
+macro_rules! fetched_expression {
+    ($mode:tt, $output_ty:ty, $result:ident) => {
+        match ::salsa::Fallible::parts($result) {
+            ::core::result::Result::Ok(value) => {
+                ::core::result::Result::Ok($crate::return_mode_expression!(
+                    $mode,
+                    <$output_ty as ::salsa::Fallible>::Value,
+                    value,
+                ))
+            }
+            ::core::result::Result::Err(error) => {
+                ::core::result::Result::Err(::core::clone::Clone::clone(error))
+            }
+        }
+    };
+}

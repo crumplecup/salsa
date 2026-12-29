@@ -36,6 +36,9 @@ macro_rules! setup_tracked_fn {
         // Return type of the function (may reference `$generics`).
         output_ty: $output_ty:ty,
 
+        // Whether a panic in the body is the function's result: it is, unless the function recovers from cycles.
+        catches: $catches:tt,
+
         // Function body, may reference identifiers defined in `$input_pats` and the generics from `$generics`
         inner_fn: {$($inner_fn:tt)*},
 
@@ -292,7 +295,7 @@ macro_rules! setup_tracked_fn {
                         pub fn in_session<$db_lt, '__salsa_b, $DB>(
                             session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
                             $($input_id: $($in_ty)*,)*
-                        ) -> $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty)
+                        ) -> $zalsa::fetched_ty!(($return_mode, __), $db_lt, $output_ty)
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
@@ -304,7 +307,7 @@ macro_rules! setup_tracked_fn {
                                 ($($($key_expr)*),*),
                             );
                             let result = session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key);
-                            $zalsa::return_mode_expression!(($return_mode, __), $output_ty, result,)
+                            $zalsa::fetched_expression!(($return_mode, __), $output_ty, result)
                         }
 
                         /// The same, read by the query that is running, and held: see [`Seared`]. The arguments are
@@ -314,7 +317,10 @@ macro_rules! setup_tracked_fn {
                         pub fn in_query<$db_lt, '__salsa_b, $DB, __M>(
                             query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                             $($input_id: $($in_ty)*,)*
-                        ) -> $zalsa::Seared<$db_lt, '__salsa_b, $output_ty, $zalsa::By<$fn_name>>
+                        ) -> ::std::result::Result<
+                            $zalsa::Seared<$db_lt, '__salsa_b, <$output_ty as $zalsa::Fallible>::Value, $zalsa::By<$fn_name>>,
+                            <$output_ty as $zalsa::Fallible>::Error,
+                        >
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
@@ -325,7 +331,7 @@ macro_rules! setup_tracked_fn {
                                 $fn_name::intern_ingredient_::<$DB>,
                                 ($($($key_expr)*),*),
                             );
-                            query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key)
+                            query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key).outcome()
                         }
                     }
                 } else {
@@ -337,7 +343,7 @@ macro_rules! setup_tracked_fn {
                         pub fn in_session<$db_lt, '__salsa_b, $DB>(
                             session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
-                        ) -> $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty)
+                        ) -> $zalsa::fetched_ty!(($return_mode, __), $db_lt, $output_ty)
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
@@ -348,7 +354,7 @@ macro_rules! setup_tracked_fn {
                                 $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
                             );
-                            $zalsa::return_mode_expression!(($return_mode, __), $output_ty, result,)
+                            $zalsa::fetched_expression!(($return_mode, __), $output_ty, result)
                         }
 
                         /// The same, read by the query that is running, and held: see [`Seared`].
@@ -357,7 +363,10 @@ macro_rules! setup_tracked_fn {
                         pub fn in_query<$db_lt, '__salsa_b, $DB, __M>(
                             query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
-                        ) -> $zalsa::Seared<$db_lt, '__salsa_b, $output_ty, $zalsa::By<$fn_name>>
+                        ) -> ::std::result::Result<
+                            $zalsa::Seared<$db_lt, '__salsa_b, <$output_ty as $zalsa::Fallible>::Value, $zalsa::By<$fn_name>>,
+                            <$output_ty as $zalsa::Fallible>::Error,
+                        >
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
@@ -367,7 +376,7 @@ macro_rules! setup_tracked_fn {
                             query.read::<$FnConfiguration<$DB>, $fn_name>(
                                 $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
-                            )
+                            ).outcome()
                         }
                     }
                 }
@@ -378,7 +387,7 @@ macro_rules! setup_tracked_fn {
                     if $track_sites {
                 impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::TrackedFn<$DB> for $Handle {
                     type Input<$db_lt> = ($($input_ty,)*);
-                    type Returned<$db_lt> = $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty);
+                    type Returned<$db_lt> = $zalsa::fetched_ty!(($return_mode, __), $db_lt, $output_ty);
 
                     #[inline(always)]
                     #[track_caller]
@@ -390,7 +399,7 @@ macro_rules! setup_tracked_fn {
                     } else {
                 impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::TrackedFn<$DB> for $Handle {
                     type Input<$db_lt> = ($($input_ty,)*);
-                    type Returned<$db_lt> = $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty);
+                    type Returned<$db_lt> = $zalsa::fetched_ty!(($return_mode, __), $db_lt, $output_ty);
 
                     #[inline(always)]
                     fn call<$db_lt>(&self, db: &$db_lt $DB, input: Self::Input<$db_lt>) -> Self::Returned<$db_lt> {
@@ -482,7 +491,8 @@ macro_rules! setup_tracked_fn {
                 fn execute<$db_lt>(run: $zalsa::function::Run<$db_lt, Self>) -> Self::Output {
                     $($inner_fn)*
 
-                    $zalsa::macro_if! {
+                    let body = |run: $zalsa::function::Run<$db_lt, Self>| {
+                        $zalsa::macro_if! {
                         if $query_form {
                             $zalsa::macro_if! {
                                 if $needs_interner {
@@ -496,6 +506,14 @@ macro_rules! setup_tracked_fn {
                             let $db = run.db();
                             let ($($input_id),*): ($($interned_input_ty),*) = run.input();
                             $inner($db, $($input_id),*)
+                        }
+                        }
+                    };
+                    $zalsa::macro_if! {
+                        if $catches {
+                            run.fallible(body)
+                        } else {
+                            body(run)
                         }
                     }
                 }

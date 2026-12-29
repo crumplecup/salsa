@@ -463,9 +463,10 @@ where
     ) -> ! {
         let stack = zalsa_local.query_stack_keys();
         panic!(
-            "dependency graph cycle when querying {database_key_index:#?}, \
+            "{} querying {database_key_index:#?}, \
         set cycle_fn/cycle_initial to fixpoint iterate.\n\
         Query stack:\n{stack:#?}",
+            crate::failed::CYCLE_PANIC,
         );
     }
 
