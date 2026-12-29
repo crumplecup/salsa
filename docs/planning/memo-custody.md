@@ -55,8 +55,10 @@ cycle's members end up with one task, which finds them as a single task does. Th
 is a `Yielding`, made once from a task seen to be waiting and an asker compared as elder. Forging a claim or a `Yielding`, giving
 twice, stepping a blocked task or the same one twice, and touching the world while a yield is pending do not compile. Ages and
 keys are enums and not numbers, and the module that holds the tokens is under clippy lints that refuse indexing, `unwrap`,
-`expect`, `panic!` and `unreachable!`, so a place that could panic is a build error. Its `fork`, which copies a whole world for the
-checker, makes claims and would not exist in salsa. A checker ran every interleaving of two and of three tasks
+`expect`, `panic!` and `unreachable!`, so a place that could panic is a build error. A claim is made
+only by the table of slots, one for each key when the table is made, and carries a brand of that table, so neither a second claim
+nor one from another table compiles. A world cannot be copied: the checker rebuilds one by replaying the order of its steps. A
+claim can still be dropped, which Rust cannot forbid; the checker looks for that. A checker ran every interleaving of two and of three tasks
 over every graph on three keys (146,448 and 1,555,002 states) using only those operations: nothing was stuck, nothing went round, no
 claim was lost, doubled or left over. Without the rule the same model deadlocks. The model hands over at once: messages in flight,
 and how much work a loser does again, are not modelled.
