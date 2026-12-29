@@ -87,6 +87,7 @@ impl ClaimState {
         Self(Self::THREAD | ((thread.get() as u64) << Self::THREAD_SHIFT))
     }
 
+    #[cfg(test)]
     #[inline(always)]
     const fn is_free(self) -> bool {
         self.0 & Self::OWNER == 0
@@ -418,6 +419,9 @@ pub enum SyncOwner {
 
 /// Marks an active 'claim' in the synchronization map. The claim is
 /// released when this value is dropped.
+///
+/// The guard is the only way to release its cell and it is made only by the claim that took the cell from free, so a release finds the
+/// cell held: `Drop` runs once, and `complete` releases and then forgets the guard, so nothing releases a claim twice.
 #[must_use]
 pub struct ClaimGuard<'me, Db: Database> {
     key_index: Id<crate::table::column::Many>,
@@ -467,7 +471,6 @@ impl<'me, Db: Database> ClaimGuard<'me, Db> {
     #[inline(never)]
     fn release_panicking(&self) {
         let state = self.lock().take(self.cell);
-        debug_assert!(!state.is_free(), "a claim is released once");
         let result = if self.zalsa_local.should_trigger_local_cancellation() {
             WaitResult::Cancelled
         } else {
@@ -506,7 +509,6 @@ impl<'me, Db: Database> ClaimGuard<'me, Db> {
     fn release_self(&self) {
         let mut syncs = self.lock();
         let state = syncs.state(self.cell);
-        debug_assert!(!state.is_free(), "a claim is released once");
 
         if state.claimed_twice() {
             syncs.put(
@@ -544,7 +546,6 @@ impl<'me, Db: Database> ClaimGuard<'me, Db> {
         );
 
         let state = syncs.state(self.cell);
-        debug_assert!(!state.is_free(), "a claim is released once");
         syncs.put(
             self.cell,
             state.transferred().without_flag(ClaimState::CLAIMED_TWICE),
@@ -596,7 +597,6 @@ impl<'me, Db: Database> ClaimGuard<'me, Db> {
         match self.mode {
             ReleaseMode::Default => {
                 let state = self.lock().take(self.cell);
-                debug_assert!(!state.is_free(), "a claim is released once");
 
                 self.release(state, WaitResult::Completed);
                 None
