@@ -106,13 +106,28 @@ cycle is caught at the door. The walk has no panic call. The comparison costs ab
 1,213,408 for 4096 nodes); salsa's deep verification today takes a claim for each memo it walks, which the sketch does not compare.
 
 Rank is used rather than the order of verification because the durability shortcut marks a memo verified without walking what it read.
-Not done: a fixpoint cycle (a candidate is to publish its members as one node with one rank), and growth past the capacity.
+Not done: growth past the capacity.
+
+### Fixpoint cycles: published as one memo
+
+`prototypes/boundary/cycle.rs`, with the walk of `replace.rs` unchanged. What a running fixpoint holds is in an `Iterating`, which
+is `!Send` and which the storage does not take. Only a round that changes nothing turns it into a `Settled`, which the storage does.
+So no provisional value is ever in storage, and the inside has no provisional flag to check.
+
+Publishing makes one memo for the cycle, holding the reads from outside it, and makes each member read that memo and nothing else.
+There is no edge between members, so the walk never meets the cycle, and the outside reads are walked once however many members
+there are. salsa already does this for the head of a cycle, whose reads it rewrites to name only what is outside. In the sketch,
+a changed input puts every member and their reader out of date; the same result backdates them and the reader stands; a member
+that has left a cycle does not pass for current. An unfinished fixpoint cannot be published.
+
+Not done: finding the members (the sketch is told them), a user's recovery function, and a cycle whose members two tasks have
+claimed, which needs the `Iterating` to be handed from one to the other through a gate.
 
 ## Not settled
 
 1. **A handle that drops during a revision** still owns claims and memos that others may ask for. Something that stays must take them
    over, and that hand-over is not designed.
-2. **Cycles.** A chain of requests has to replace the dependency graph, and provisional memos have to cross threads.
+2. **Cycles across tasks.** A chain of requests has to replace the dependency graph, and an unfinished fixpoint has to cross threads.
 3. **A long query body has no gate**, so whoever asks its thread waits until it ends.
 4. **Cost.** A hit looks in the handle's table before the index. Not measured.
 5. **Other shared writes.** Memos are not the only ones: the interned slot's last-interned revision, the tracked struct's read-lock
