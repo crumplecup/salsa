@@ -39,3 +39,5 @@ fast_path	no_eviction	a read gives its value or a zero-sized Stopped	96353
 fill_and_evict	no_eviction	a read gives its value or a zero-sized Stopped	455017
 fast_path	no_eviction	queries claim by age	94305
 fill_and_evict	no_eviction	queries claim by age	489476
+fast_path	no_eviction	publishing takes a proof the claim is held	94305
+fill_and_evict	no_eviction	publishing takes a proof the claim is held	461004
