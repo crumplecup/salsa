@@ -18,7 +18,8 @@ use crate::zalsa_local::DbLocal;
 /// The right to publish a memo to a slot. Only this module makes one.
 pub(crate) struct MayPublish(());
 
-#[cfg(test)]
+// The one test that needs it is not run under shuttle.
+#[cfg(all(test, not(shuttle)))]
 impl MayPublish {
     /// For a test of the table, which has no query to claim.
     pub(crate) fn for_test() -> Self {

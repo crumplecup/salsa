@@ -4218,6 +4218,7 @@ impl ZalsaLocal {
 #[cfg(test)]
 mod tests {
     /// A proof for a test that reads only what is held in the origin itself: the pools of a storage that no one else uses.
+    #[cfg(not(shuttle))]
     fn reading() -> crate::reading::Reading<'static, TestDb> {
         static POOLS: std::sync::LazyLock<crate::reading::Pools<TestDb>> =
             std::sync::LazyLock::new(crate::reading::Pools::default);
@@ -4232,7 +4233,6 @@ mod tests {
 
     #[cfg(feature = "persistence")]
     use super::QueryEdgeKind;
-    #[cfg(not(shuttle))]
     use super::QueryRevisionsExtraInner;
     #[cfg(feature = "persistence")]
     use super::persistence::PersistentQueryOrigin;

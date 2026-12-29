@@ -87,7 +87,7 @@ impl ClaimState {
         Self(Self::THREAD | ((thread.get() as u64) << Self::THREAD_SHIFT))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(shuttle)))]
     #[inline(always)]
     const fn is_free(self) -> bool {
         self.0 & Self::OWNER == 0

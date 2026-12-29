@@ -315,6 +315,20 @@ impl Drop for Task<'_, '_> {
     }
 }
 
+/// Every claim that a task has is its own, and no two are numbered alike.
+#[cfg(test)]
+fn audit(task: &Task<'_, '_>) {
+    for (at, held) in task.held.iter().enumerate() {
+        assert_eq!(held.word.owner(), Some(task.age));
+        assert!(held.taking <= task.takings);
+        assert!(
+            task.held[..at]
+                .iter()
+                .all(|earlier| earlier.taking != held.taking)
+        );
+    }
+}
+
 #[cfg(all(test, not(shuttle)))]
 mod tests {
     use super::*;
@@ -324,19 +338,6 @@ mod tests {
     fn until_waiting(custody: &Custody<'_>, tasks: usize) {
         while custody.parked.lock().len() < tasks {
             thread::yield_now();
-        }
-    }
-
-    /// Every claim that a task has is its own, and no two are numbered alike.
-    fn audit(task: &Task<'_, '_>) {
-        for (at, held) in task.held.iter().enumerate() {
-            assert_eq!(held.word.owner(), Some(task.age));
-            assert!(held.taking <= task.takings);
-            assert!(
-                task.held[..at]
-                    .iter()
-                    .all(|earlier| earlier.taking != held.taking)
-            );
         }
     }
 
@@ -523,5 +524,92 @@ mod tests {
             }
         });
         assert!(words.iter().all(|word| word.owner().is_none()));
+    }
+}
+
+/// The interleavings that threads show by chance, searched for. Shuttle says so itself when every thread is stuck.
+#[cfg(all(test, shuttle))]
+mod shuttle_tests {
+    use super::*;
+    use crate::sync::thread;
+
+    /// Words and a custody for the threads of one execution, which are not scoped: they are never freed.
+    fn world<const N: usize>() -> (&'static [Word; N], &'static Custody<'static>) {
+        (
+            Box::leak(Box::new(std::array::from_fn(|_| Word::default()))),
+            Box::leak(Box::default()),
+        )
+    }
+
+    /// Many schedules drawn at random, and many of the kind that finds an order of a few steps.
+    fn search(scenario: fn()) {
+        shuttle::check_random(scenario, 20_000);
+        shuttle::check_pct(scenario, 20_000, 3);
+    }
+
+    /// A thread for each list, the first the eldest, which claims its words in order, goes back to the first when it loses,
+    /// and gives them up by going away.
+    fn each_claims(wanted: &[&'static [usize]]) {
+        let (words, custody) = world::<3>();
+        let threads: Vec<_> = wanted
+            .iter()
+            .map(|&wanted| {
+                let mut task = custody.task();
+                thread::spawn(move || {
+                    'again: loop {
+                        for &at in wanted {
+                            if task.claim(&words[at]).is_err() {
+                                continue 'again;
+                            }
+                            audit(&task);
+                        }
+                        break;
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert!(words.iter().all(|word| word.owner().is_none()));
+    }
+
+    #[test]
+    fn two_that_cross() {
+        search(|| each_claims(&[&[0, 1], &[1, 0]]));
+    }
+
+    #[test]
+    fn three_in_a_ring() {
+        search(|| each_claims(&[&[0, 1], &[1, 2], &[2, 0]]));
+    }
+
+    #[test]
+    fn three_over_three_words() {
+        search(|| each_claims(&[&[0, 1, 2], &[2, 1, 0], &[1, 0, 2]]));
+    }
+
+    /// The elder gives a word up and claims it again while the younger waits for it.
+    #[test]
+    fn a_word_that_comes_back_to_the_task_that_gave_it_up() {
+        search(|| {
+            let (words, custody) = world::<1>();
+            let mut elder = custody.task();
+            let mut younger = custody.task();
+            let first = thread::spawn(move || {
+                for _ in 0..2 {
+                    // The eldest loses nothing: what it claims it holds until it gives it up.
+                    let mark = elder.claim(&words[0]).unwrap();
+                    assert!(elder.holds(&mark));
+                    assert!(elder.release(mark));
+                }
+            });
+            let second = thread::spawn(move || {
+                let mark = younger.claim(&words[0]).unwrap();
+                assert!(younger.release(mark));
+            });
+            first.join().unwrap();
+            second.join().unwrap();
+        });
     }
 }
