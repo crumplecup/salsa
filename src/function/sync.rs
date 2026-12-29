@@ -245,16 +245,21 @@ pub(crate) struct Outermost<'me, Db: Database> {
 }
 
 impl<'me, Db: Database> Outermost<'me, Db> {
-    /// `Some` for a read that no other is below, which is one that holds no claim yet.
-    pub(crate) fn of(zalsa: &'me Zalsa<Db>, zalsa_local: &'me DbLocal<Db>) -> Option<Self> {
+    /// `Some` for a read that no other is below, which is one that began with no claim: `depth` is how many it began with.
+    #[inline]
+    pub(crate) fn of(
+        zalsa: &'me Zalsa<Db>,
+        zalsa_local: &'me DbLocal<Db>,
+        depth: usize,
+    ) -> Option<Self> {
         // Not `then_some`: what it is given is made, and dropped, whether the condition holds or not, and dropping one gives up
         // every claim.
-        let depth = zalsa_local.claims().depth();
         (depth == 0).then(|| Self { zalsa, zalsa_local })
     }
 }
 
 impl<Db: Database> Drop for Outermost<'_, Db> {
+    #[inline]
     fn drop(&mut self) {
         let mut claims = self.zalsa_local.claims();
         if claims.depth() > 0 {

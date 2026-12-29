@@ -244,8 +244,8 @@ where
             }
         }
 
-        let _outermost = Outermost::of(zalsa, zalsa_local);
         let depth = zalsa_local.claims().depth();
+        let _outermost = Outermost::of(zalsa, zalsa_local, depth);
         let claim = match at.claim(bound, zalsa_local, Reentrancy::Deny) {
             Ok(Tried::Claimed(claim)) => claim,
             // A cycle in what was read is not one in what runs: take it as changed, and let the run meet it if it is. A query that

@@ -375,8 +375,8 @@ where
         let at = Keyed::live(self, id);
         let this = self.ingredient();
         let zalsa = self.zalsa();
-        let _outermost = Outermost::of(zalsa, zalsa_local);
         let depth = zalsa_local.claims().depth();
+        let _outermost = Outermost::of(zalsa, zalsa_local, depth);
         loop {
             match self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, at) {
                 Ok(Some(memo)) => return Ok(memo),

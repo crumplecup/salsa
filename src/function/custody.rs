@@ -155,8 +155,10 @@ impl<K: Copy + PartialEq> Claims<K> {
 
     /// Whether what `mark` was made for is still the handle's. Claims are lost only while a task waits, so this answer stands
     /// until the next claim.
+    #[inline]
     pub(crate) fn holds(&self, mark: &Mark) -> bool {
-        self.at(mark).is_some()
+        // A claim is lost only with a loss recorded, and the record stands until whatever held a lost claim has unwound.
+        self.lost_from.is_none() || self.at(mark).is_some()
     }
 
     /// Whether the key is claimed by a computation that is on the path.
@@ -173,10 +175,16 @@ impl<K: Copy + PartialEq> Claims<K> {
         }
     }
 
+    #[inline]
     fn at(&self, mark: &Mark) -> Option<usize> {
-        self.held
-            .iter()
-            .rposition(|held| held.taking == mark.taking)
+        // The claim asked about is nearly always the last one taken.
+        match self.held.last() {
+            Some(last) if last.taking == mark.taking => Some(self.held.len() - 1),
+            _ => self
+                .held
+                .iter()
+                .rposition(|held| held.taking == mark.taking),
+        }
     }
 
     fn push(&mut self, key: K, kept: Kept) -> Mark {
