@@ -56,16 +56,25 @@ thread: the `unsafe` is in the dependency, and there is no atomic on the read.
 table and tokens back the same way. The storage then has `&mut`: it stamps memos, builds the index for the next revision and empties
 the claims, all as plain writes.
 
+## Async
+
+Decided 2026-12-29: tracked functions are async. An asker awaits its answer. Where a caller cannot await, such as jung inside
+`rustc_type_ir`'s synchronous `Interner`, it blocks on the future, which is one more gate: it answers its inbox while it waits.
+
+A query that reaches itself through other queries needs one indirection in the future. A std-only sketch of the shape (two queries, a
+closed `match` for dispatch, generic over the database trait) compiles with `Box::pin` on the miss path and nothing else: no `dyn`, no
+`unsafe`, no box on a hit, and user functions write no box of their own. So a miss costs one allocation more than it does today, which
+breaks the cost rule unless the miss saves as much. Neither that nor what a hit costs as a future has been measured. A verification
+walk written as a loop with its own stack would need no box; running a user function still would.
+
 ## Not settled
 
-1. **A query cannot await.** Tracked functions are synchronous. An asker inside one can only block its thread, as it does today.
-   Awaiting needs async tracked functions, which changes the API that jung and Cordial use.
-2. **A handle that drops during a revision** still owns claims and memos that others may ask for. Something that stays must take them
+1. **A handle that drops during a revision** still owns claims and memos that others may ask for. Something that stays must take them
    over, and that hand-over is not designed.
-3. **Cycles.** A chain of requests has to replace the dependency graph, and provisional memos have to cross threads.
-4. **A long query body has no gate**, so whoever asks its thread waits until it ends.
-5. **Cost.** A hit looks in the handle's table before the index. Not measured.
-6. **Other shared writes.** Memos are not the only ones: the interned slot's last-interned revision, the tracked struct's read-lock
+2. **Cycles.** A chain of requests has to replace the dependency graph, and provisional memos have to cross threads.
+3. **A long query body has no gate**, so whoever asks its thread waits until it ends.
+4. **Cost.** A hit looks in the handle's table before the index. Not measured.
+5. **Other shared writes.** Memos are not the only ones: the interned slot's last-interned revision, the tracked struct's read-lock
    stamp, the SIEVE bits, and the outputs that a verification marks are all written during a revision. Each needs its own answer.
 
 ## What is there today
