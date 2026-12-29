@@ -2,7 +2,7 @@ use crate::Database;
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
-use crate::function::memo::{ErasedMemo, Memo, MemoHeader};
+use crate::function::memo::{ErasedMemo, Memo, MemoHeader, Previous};
 use crate::function::sync::{ClaimGuard, ClaimResult};
 use crate::function::{IngredientImpl, Reentrancy, SyncTable};
 use crate::ingredient_cache::Bound;
@@ -294,7 +294,7 @@ where
             ColdResult::Verified(result) => Some(result),
             ColdResult::Reexecute { claim_guard } => {
                 // The claim is held, so the memo that was verified is the one in the slot, and it is the query's own.
-                let Some(old_memo) = memo_slot.get() else {
+                let Some(previous) = Previous::under(&claim_guard, memo_slot) else {
                     return Some(VerifyResult::changed());
                 };
 
@@ -303,7 +303,7 @@ where
                     return Some(VerifyResult::changed());
                 }
 
-                if !old_memo.holds_value() {
+                if !previous.memo().holds_value() {
                     return Some(VerifyResult::changed());
                 }
 
@@ -313,7 +313,7 @@ where
                 else {
                     return Some(VerifyResult::changed());
                 };
-                let memo = bound.execute(db, claim_guard, Some(old_memo), &slot)?;
+                let memo = bound.execute(db, claim_guard, Some(previous), &slot)?;
                 let changed_at = memo.header.revisions.changed_at;
 
                 // Always assume that a provisional value has changed.

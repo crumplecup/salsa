@@ -1,7 +1,7 @@
 use crate::Backtrace;
 use crate::DatabaseKeyIndex;
 use crate::function::IngredientImpl;
-use crate::function::memo::{Memo, MemoHeader};
+use crate::function::memo::{MemoHeader, Previous};
 use std::fmt;
 
 impl<C> IngredientImpl<C>
@@ -14,17 +14,18 @@ where
     pub(super) fn backdate_if_appropriate(
         &self,
         zalsa: &crate::zalsa::Zalsa<C::DbView>,
-        old_memo: &Memo<C>,
+        previous: Previous<'_, C>,
         index: DatabaseKeyIndex,
         revisions: &mut crate::zalsa_local::Building<C::DbView>,
         value: &C::Output,
     ) {
         // Said as an event, so that whatever re-ran and was not found to be what it was is told by reading: a value the
         // old memo does not hold in memory cannot be compared, and a query that cannot be backdated never is.
+        let old_memo = previous.memo();
         let verdict = if !old_memo.header.can_backdate(revisions) {
             "not backdated: in a cycle, provisional, or less durable than before"
         } else {
-            match old_memo.value(zalsa) {
+            match previous.value(zalsa) {
                 None if old_memo.holds_value() => {
                     "not backdated: the old value is in the spill store, not in memory"
                 }

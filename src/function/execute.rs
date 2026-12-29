@@ -3,7 +3,7 @@ use indexmap::map::Entry;
 
 use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, IterationStamp, ProvisionalStatus};
-use crate::function::memo::{Memo, MemoHeader};
+use crate::function::memo::{Memo, MemoHeader, Previous};
 use crate::function::sync::ReleaseMode;
 use crate::function::{ClaimGuard, ClaimResult, IngredientImpl, Reentrancy, Run};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
@@ -523,7 +523,7 @@ where
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
         claim: &ClaimGuard<'db, C::DbView>,
-        opt_old_memo: Option<&'db Memo<C>>,
+        opt_old_memo: Option<Previous<'db, C>>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         if !bound
@@ -545,7 +545,7 @@ where
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
         claim: &ClaimGuard<'db, C::DbView>,
-        opt_old_memo: Option<&'db Memo<C>>,
+        opt_old_memo: Option<Previous<'db, C>>,
         needs_value: bool,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
@@ -580,7 +580,8 @@ where
                 persist: C::PERSIST,
                 needs_value,
                 old_has_outputs: opt_old_memo.is_some_and(|old| {
-                    old.header
+                    old.memo()
+                        .header
                         .tracked_output_ids(zalsa.reading())
                         .next()
                         .is_some()
@@ -642,9 +643,9 @@ where
             // Decoded to be compared, as a run's value is compared with them: a restored memo nothing has read is still bytes.
             && let (Some(before), Some(value)) = (old.value(zalsa), memo.value(zalsa))
             && C::values_equal(before, value)
-            && memo.header.revisions.durability >= old.header.revisions.durability
+            && memo.header.revisions.durability >= old.memo().header.revisions.durability
         {
-            memo.header.revisions.changed_at = old.header.revisions.changed_at;
+            memo.header.revisions.changed_at = old.memo().header.revisions.changed_at;
         }
         crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
         Some(bound.insert_memo(id, memo, slot))
@@ -674,7 +675,7 @@ where
         self,
         db: &'db C::DbView,
         mut claim_guard: ClaimGuard<'db, C::DbView>,
-        opt_old_memo: Option<&'db Memo<C>>,
+        opt_old_memo: Option<Previous<'db, C>>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         let this = self.ingredient();
@@ -725,14 +726,14 @@ where
             &mut completed_query.stale_tracked_structs,
         );
 
-        if let Some(old_memo) = opt_old_memo {
+        if let Some(previous) = opt_old_memo {
             // If the new value is equal to the old one, then it didn't
             // really change, even if some of its inputs have. So we can
             // "backdate" its `changed_at` revision to be the same as the
             // old value.
             this.backdate_if_appropriate(
                 zalsa,
-                old_memo,
+                previous,
                 database_key_index,
                 &mut completed_query.revisions,
                 &new_value,
@@ -740,7 +741,8 @@ where
 
             // Diff the new outputs with the old, to discard any no-longer-emitted
             // outputs and update the tracked struct IDs for seeding the next revision.
-            old_memo
+            previous
+                .memo()
                 .header
                 .diff_outputs(zalsa, database_key_index, &completed_query);
         }
@@ -772,7 +774,7 @@ where
     pub(super) fn execute_once(
         self,
         db: &'db C::DbView,
-        opt_old_memo: Option<&'db Memo<C>>,
+        opt_old_memo: Option<Previous<'db, C>>,
         claim_guard: &mut ClaimGuard<'db, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> (C::Output, CompletedQuery<'db, C::DbView>) {
@@ -789,7 +791,7 @@ where
             zalsa_local,
             slot,
             active_query,
-            opt_old_memo.map(|memo| &memo.header),
+            opt_old_memo.map(|previous| &previous.memo().header),
         );
 
         // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
@@ -803,7 +805,7 @@ where
     pub(super) fn execute_maybe_iterate<R: super::Recovery<C>>(
         self,
         db: &'db C::DbView,
-        opt_old_memo: Option<&'db Memo<C>>,
+        opt_old_memo: Option<Previous<'db, C>>,
         claim_guard: &mut ClaimGuard<'db, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> (C::Output, CompletedQuery<'db, C::DbView>) {
@@ -833,7 +835,7 @@ where
         // fixpoint queries: a memo from an abandoned cancellation epoch in this revision doesn't
         // seed the retry, while a memo from an older revision remains useful for backdating and
         // output bookkeeping. Cancellation counts are only comparable within a revision.
-        if let Some(old_memo) = opt_old_memo
+        if let Some(old_memo) = opt_old_memo.map(Previous::memo)
             && old_memo.header.verified_at.load() == current_revision
         {
             match old_memo.header.previous_iteration(
@@ -873,7 +875,7 @@ where
                 slot,
                 active_query,
                 last_provisional_memo_opt
-                    .or(opt_old_memo)
+                    .or(opt_old_memo.map(Previous::memo))
                     .map(|memo| &memo.header),
             );
 

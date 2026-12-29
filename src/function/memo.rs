@@ -5,6 +5,7 @@ use std::fmt::{Debug, Formatter};
 use crate::cycle::{CycleHeads, empty_cycle_heads};
 #[cfg(feature = "persistence")]
 use crate::function::maybe_changed_after::ShallowUpdate;
+use crate::function::sync::ClaimGuard;
 use crate::function::{Configuration, IngredientImpl};
 use crate::key::DatabaseKeyIndex;
 use crate::revision::AtomicRevision;
@@ -157,6 +158,43 @@ pub(super) enum Eviction {
     NoValue,
     /// The memo's origin is not one whose value can be computed again.
     Refused,
+}
+
+/// The memo a claimed query held when a run of it, or a value given to it, began: what the new result is compared with.
+///
+/// Only [`Previous::under`] makes one, and it takes a claim: the memo was read while the claim was held, not before it was taken,
+/// when another thread could still have replaced it. That the slot is the one the claim was made on is the caller's to see to.
+pub struct Previous<'db, C: Configuration>(&'db Memo<C>);
+
+impl<C: Configuration> Clone for Previous<'_, C> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Configuration> Copy for Previous<'_, C> {}
+
+impl<'db, C: Configuration> Previous<'db, C> {
+    /// The memo `slot` holds, if it holds one.
+    #[inline(always)]
+    pub(super) fn under(
+        _claim: &ClaimGuard<'_, C::DbView>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+    ) -> Option<Self> {
+        slot.get().map(Self)
+    }
+
+    #[inline(always)]
+    pub(super) fn memo(self) -> &'db Memo<C> {
+        self.0
+    }
+
+    /// The value it held, to compare a new one with.
+    #[inline(always)]
+    pub(super) fn value(self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&'db C::Output> {
+        self.0.value(zalsa)
+    }
 }
 
 /// A memoized query result.

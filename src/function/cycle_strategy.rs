@@ -101,6 +101,7 @@ pub(crate) mod sealed {
     use crate::Id;
     use crate::active_query::CompletedQuery;
     use crate::cycle::FunctionKey;
+    use crate::function::memo::Previous;
     use crate::function::sync::ClaimGuard;
     use crate::function::{Configuration, Inputs, Memo};
     use crate::ingredient_cache::Bound;
@@ -114,7 +115,7 @@ pub(crate) mod sealed {
         fn run<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
-            opt_old_memo: Option<&'db Memo<C>>,
+            opt_old_memo: Option<Previous<'db, C>>,
             claim_guard: &mut ClaimGuard<'db, C::DbView>,
             slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         ) -> (C::Output, CompletedQuery<'db, C::DbView>)
@@ -139,7 +140,7 @@ pub(crate) mod sealed {
         fn run<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
-            opt_old_memo: Option<&'db Memo<C>>,
+            opt_old_memo: Option<Previous<'db, C>>,
             claim_guard: &mut ClaimGuard<'db, C::DbView>,
             slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         ) -> (C::Output, CompletedQuery<'db, C::DbView>)
@@ -169,7 +170,7 @@ pub(crate) mod sealed {
         fn run<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
-            opt_old_memo: Option<&'db Memo<C>>,
+            opt_old_memo: Option<Previous<'db, C>>,
             claim_guard: &mut ClaimGuard<'db, C::DbView>,
             slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         ) -> (C::Output, CompletedQuery<'db, C::DbView>)

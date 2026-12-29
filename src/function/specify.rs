@@ -4,7 +4,7 @@ use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::active_query::CompletedQuery;
 use crate::cycle::CycleHeads;
 use crate::function::IngredientImpl;
-use crate::function::memo::{ErasedMemo, Memo};
+use crate::function::memo::{ErasedMemo, Memo, Previous};
 use crate::function::sync::{ClaimResult, Reentrancy};
 use crate::ingredient_cache::Bound;
 use crate::runtime::Stamp;
@@ -100,7 +100,7 @@ where
         let slot = TypedSlot::open(this, key).unwrap_or_else(|gone| {
             panic!("cannot specify a value for a struct that is gone: {gone:?}")
         });
-        let _claim_guard = match ingredient.sync_table.try_claim(
+        let claim_guard = match ingredient.sync_table.try_claim(
             zalsa,
             zalsa_local,
             key.many(),
@@ -116,9 +116,9 @@ where
 
         // Re-read the memo after claiming the query so that no concurrent execution or
         // specification can replace it while we decide whether to keep or overwrite it.
-        let old_memo = ingredient.get_memo_from_table_for(zalsa, key);
+        let previous = Previous::under(&claim_guard, &slot);
 
-        if let Some(old_memo) = old_memo
+        if let Some(old_memo) = previous.map(Previous::memo)
             && old_memo.header.verified_at.load() == revision
             && old_memo.holds_value()
         {
@@ -163,7 +163,8 @@ where
                 .set_cycle_heads(cycle_heads, Default::default());
         }
 
-        if let Some(old_memo) = old_memo {
+        if let Some(previous) = previous {
+            let old_memo = previous.memo();
             completed_query.stale_tracked_structs.extend_from_slice(
                 old_memo
                     .header
@@ -172,7 +173,7 @@ where
             );
             ingredient.backdate_if_appropriate(
                 zalsa,
-                old_memo,
+                previous,
                 database_key_index,
                 &mut completed_query.revisions,
                 &value,

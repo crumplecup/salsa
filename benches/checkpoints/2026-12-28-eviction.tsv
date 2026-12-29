@@ -21,3 +21,5 @@ fast_path	sieve	revision compared as words, value taken once (hit path)	149598
 fill_and_evict	sieve	revision compared as words, value taken once (hit path)	496265
 fast_path	no_eviction	shallow verification stamps through a token only the durability check makes	126046
 fill_and_evict	no_eviction	shallow verification stamps through a token only the durability check makes	444168
+fast_path	no_eviction	backdating takes the old memo as read under the claim	126046
+fill_and_evict	no_eviction	backdating takes the old memo as read under the claim	443981

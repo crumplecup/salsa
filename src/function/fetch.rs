@@ -1,7 +1,7 @@
 use crate::cycle::IterationStamp;
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
-use crate::function::memo::Memo;
+use crate::function::memo::{Memo, Previous};
 use crate::function::sync::ClaimResult;
 use crate::function::{ColumnPages, IngredientImpl, Reentrancy};
 use crate::ingredient_cache::Bound;
@@ -419,9 +419,9 @@ where
         };
 
         // Now that we've claimed the item, check again to see if there's a "hot" value.
-        let opt_old_memo = slot.get();
+        let opt_old_memo = Previous::under(&claim_guard, slot);
 
-        if let Some(old_memo) = opt_old_memo
+        if let Some(old_memo) = opt_old_memo.map(Previous::memo)
             && (!NEEDS_VALUE || old_memo.holds_value())
             && old_memo.header.verify_memo(
                 db,
