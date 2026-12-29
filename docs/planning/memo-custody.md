@@ -110,6 +110,24 @@ than without `Result`, a miss 54 dearer. A memo whose value has no niche is 8 by
 5 KB over three queries, which would matter at jung's 181 and has not been measured there. `prototypes/migrate/` (not committed)
 holds the script that rewrote the signatures and calls, for jung.
 
+## Recording a read
+
+Not built in salsa. Today a read is recorded by finding the running query again: the stack of frames is borrowed through a
+`RefCell`, its last frame taken if there is one, and the edge pushed into a list. `Query` is already the proof that a query runs.
+
+- A query's frame is a local of the call that runs it, and `Query` holds it by `&mut`. There is no stack of frames to keep: who
+  asked for a query is a chain of borrowed links, which the cycle check walks.
+- `Query` alone records. Reading takes `&mut Query`, so a query has one read in flight and its reads have an order. A value read
+  is lent by the database, not by the query, so it is held while the query reads on.
+- A session takes `&mut` of the handle, and a query has the handle shared, so no session can be opened inside a query. That is a
+  proof where today there is a look at the stack.
+- The list of reads grows by linked chunks: it takes memory and has nothing that unwinds.
+
+`prototypes/record/main.rs` (not committed): two reads in flight, a read as the argument of a read, and a session inside a query
+do not compile, and the read of a hit has no panic call. Not closed, as today: a body that clones the handle reads through the
+clone unrecorded. Still to move into the frame: the tracked structs a query makes, what it accumulates and specifies, and a read
+said to be untracked.
+
 ## Asking
 
 The asker sends the key and a way to answer to the owner's inbox. The owner answers at a gate: when it finishes a query, when it
