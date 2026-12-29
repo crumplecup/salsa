@@ -99,6 +99,17 @@ them. jung's synchronous `Interner` cannot return an error and would turn `Faile
 (36,864 worlds, 6,127,296 states). Every key's outcome is the one the queries alone give, whatever the order. A version in which
 cycle members keep their own fates is caught, with 8,736 worlds where the outcome depends on the order.
 
+### Built
+
+On `fetch-returns-result` (`829eceba`). Every tracked function returns `Result<T, E>` with `E: From<salsa::Failed>`, and every fetch
+gives one. A failure is a panic that says something with a string; a typed payload, as salsa's own spill errors and a cancellation
+are, keeps unwinding. A failed query publishes nothing it had accumulated, keeps the structs it made, and is a resident memo.
+
+Costs, measured with callgrind on the eviction benchmark with the accessors inlined on both sides: a hit 4 instructions cheaper
+than without `Result`, a miss 54 dearer. A memo whose value has no niche is 8 bytes larger. The benchmark's `.text` grew by about
+5 KB over three queries, which would matter at jung's 181 and has not been measured there. `prototypes/migrate/` (not committed)
+holds the script that rewrote the signatures and calls, for jung.
+
 ## Asking
 
 The asker sends the key and a way to answer to the owner's inbox. The owner answers at a gate: when it finishes a query, when it
@@ -186,7 +197,7 @@ claimed is settled by stealing, above: only claims move, so no unfinished fixpoi
 
 1. **A handle that drops during a revision** still owns claims and memos that others may ask for. Something that stays must take them
    over, and that hand-over is not designed.
-2. **Failures outside the model.** Catching a panic at the miss, discarding failures between revisions and the two transient cases are not built.
+2. **Failures still to do.** A query with cycle recovery is not caught. A failed memo is not yet dropped between revisions: it counts as having read something untracked, so it is run again.
 3. **A long query body has no gate**, so whoever asks its thread waits until it ends.
 4. **Cost.** A hit looks in the handle's table before the index. Not measured.
 5. **Other shared writes.** Memos are not the only ones: the interned slot's last-interned revision, the tracked struct's read-lock
