@@ -67,17 +67,21 @@ closed `match` for dispatch, generic over the database trait) compiles with `Box
 breaks the cost rule unless the miss saves as much. A verification walk written as a loop with its own stack would need no box;
 running a user function still would.
 
-Measured in a std-only sketch (`prototypes/asynccost/main.rs`, not committed; rustc 1.99, one codegen unit, callgrind), whose hit
-finds a memo, compares its revision and records the read. Instructions a fetch:
+Measured in a std-only sketch (`prototypes/asynccost/`, not committed; rustc 1.99, one codegen unit, callgrind, unwinding on), whose
+hit finds a memo, compares its revision and records the read. Instructions a fetch:
 
-| | plain call | `async fn` | plain function returning ready or a boxed future |
-|---|---|---|---|
-| hit in a tight loop | 28 | 65 | 32 |
-| hits in a query body that fetches 16 values | 33 | 71 | 42 |
-| miss | 252 | 377 | not measured |
+| | plain call | `await` on a miss only | plain function returning ready or a boxed future | `async fn` |
+|---|---|---|---|---|
+| hit that can panic, in a loop | 28 | 30 | 33 | 65 |
+| hit with no panic path, in a loop | 24 | 24 | 25 | 25 |
+| hit with no panic path, in a body that fetches 16 values | 29 | 29 | 32 | 35 |
+| miss with no panic path | 248 | | | 322 |
 
-So the generated fetch should be the third shape, which callers still `.await`. No shape measured is neutral: a hit costs 4 to 9
-instructions more (salsa's own hit is about 123 today) and a miss about 125 more (about 1,390 today).
+The cost of a hit as a future is mostly the paths that unwind: what is live across an `await` has to be kept in the future for them.
+The sketch's hit had three (an index, a `RefCell` borrow and a `push`); removed by types, the plain call drops from 28 to 24 and the
+futures come to within an instruction of it in a loop. salsa's hit records a read through a `RefCell` into a set that can grow, so it
+has such paths today, and the sketch's replacement (a ring of fixed size) is not one salsa can use. A query body that can itself panic
+was not measured. A miss still costs about 74 instructions more, of which the box is an allocation.
 
 ## Not settled
 
