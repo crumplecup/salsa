@@ -99,15 +99,19 @@ that is not published has no fate to share; the model has not been changed to sa
 
 ### Built
 
-On `fetch-returns-result`. A cycle with no recovery is `Failed::Cycle`, returned by the fetch and by `accumulated_in`, whether it
-is met by a run or by the verification of a memo (which takes it as changed, and lets the run meet it). A fixpoint iteration that
+On `fetch-returns-result`. A cycle with no recovery is `Failed::Cycle`, whether it is met by a run or by the verification of a
+memo (which takes it as changed, and lets the run meet it). `accumulated_in` returns it. A fetch gives it as the query's own
+error: the miss makes `E::from(failed)` and lends it until the next revision, in no memo. So a fetch hands back the query's
+`Result` and no other round it, and a hit builds and tests no second tag. A fixpoint iteration that
 is given no value leaves a memo that says it was abandoned, which is not the poison a panic leaves: whoever finds it starts over.
 `accumulated_in` is one function and returns `AccumulatorReadError`; the variant that threw it is gone.
 
 Still unwinding: cancellation, salsa's own spill and restore errors, and the propagation of a panic to the threads that wait.
 
 The signature change costs, measured with callgrind on the eviction benchmark with the accessors inlined on both sides: a hit 4
-instructions cheaper than without `Result`, a miss 54 dearer, and a memo whose value has no niche 8 bytes larger.
+instructions cheaper than without `Result`, a miss 54 dearer, and a memo whose value has no niche 8 bytes larger. Returning the
+cycle costs, over that: a hit 4 more instructions (101), which are reloads of one pointer and no branch, and a miss 31 more.
+With a second `Result` round the fetch a hit was 105; with the miss inlined into the hit's function, 108.
 `prototypes/migrate/` (not committed) holds the script that rewrote the signatures and calls, for jung.
 
 ## Recording a read

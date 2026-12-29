@@ -491,7 +491,7 @@ pub mod plumbing {
     pub use std::option::Option::{self, None, Some};
     pub use std::result::Result;
 
-    pub use crate::failed::{Failed, Fallible};
+    pub use crate::failed::Fallible;
     pub use crate::statistics::note_site;
 
     #[cfg(feature = "accumulator")]

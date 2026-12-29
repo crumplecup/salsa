@@ -49,6 +49,9 @@ pub trait Fallible {
     type Value;
     type Error: Clone + From<Failed>;
 
+    /// The error that says a read got no value.
+    fn from_failure(failed: Failed) -> Self;
+
     /// The value or the error, borrowed.
     fn parts(&self) -> Result<&Self::Value, &Self::Error>;
 }
@@ -56,6 +59,11 @@ pub trait Fallible {
 impl<T, E: From<Failed> + Clone> Fallible for Result<T, E> {
     type Value = T;
     type Error = E;
+
+    #[cold]
+    fn from_failure(failed: Failed) -> Self {
+        Err(E::from(failed))
+    }
 
     #[inline(always)]
     fn parts(&self) -> Result<&T, &E> {

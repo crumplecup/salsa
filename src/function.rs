@@ -11,7 +11,6 @@ use crate::Database;
 use crate::zalsa::ZalsaDatabase;
 use std::any::Any;
 use std::fmt;
-#[cfg(all(feature = "accumulator", feature = "persistence"))]
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
@@ -209,7 +208,7 @@ pub trait Configuration: Any + Sized {
     type Input<'db>: Send + Sync;
 
     /// The value computed by the function.
-    type Output: Send + Sync + 'static;
+    type Output: Send + Sync + 'static + crate::failed::Fallible;
 
     /// The eviction policy for this function's memoized values.
     type Eviction: EvictionPolicy;
@@ -461,7 +460,12 @@ pub struct IngredientImpl<C: Configuration> {
     /// their retained variant is adopted or replaced after the read.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     contribution_reads: ContributionReads<C::DbView>,
+
+    /// What readers were lent this revision where a read got no value, by why.
+    refusals: Refusals<C::Output>,
 }
+
+type Refusals<Output> = OnceLock<Box<boxcar::Vec<(crate::Failed, Output)>>>;
 
 #[cfg(feature = "persistence")]
 impl<C: Configuration> Drop for IngredientImpl<C> {
@@ -522,6 +526,7 @@ where
             staged_slots: Default::default(),
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             contribution_reads: OnceLock::new(),
+            refusals: OnceLock::new(),
             sync_table: SyncTable::new(function_index),
         }
     }
@@ -1632,6 +1637,9 @@ where
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if let Some(reads) = self.contribution_reads.get_mut() {
             reads.clear();
+        }
+        if let Some(refusals) = self.refusals.get_mut() {
+            refusals.clear();
         }
         let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
         let column = &*self.column;

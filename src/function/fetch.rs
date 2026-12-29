@@ -1,4 +1,5 @@
 use crate::cycle::IterationStamp;
+use crate::failed::Fallible;
 use crate::function::claim::{InCycle, Keyed, Tried};
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
@@ -25,7 +26,7 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
-    ) -> Result<&'db C::Output, Failed> {
+    ) -> &'db C::Output {
         self.zalsa().unwind_if_revision_cancelled(zalsa_local);
 
         #[cfg(feature = "detailed-trace")]
@@ -48,7 +49,7 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
-    ) -> Result<&'db C::Output, Failed> {
+    ) -> &'db C::Output {
         self.zalsa().unwind_if_revision_cancelled(zalsa_local);
 
         #[cfg(feature = "detailed-trace")]
@@ -70,26 +71,22 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
         slot: TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> Result<&'db C::Output, Failed> {
+    ) -> &'db C::Output {
         let this = self.ingredient();
         let zalsa = self.zalsa();
 
-        // A hit, which most fetches are, is one call that is the same for every query: the rest of
-        // the fetch is only what depends on the query's type.
+        // A hit, which most fetches are, is one call that is the same for every query. A miss is another function, so none of
+        // what it does is in the hit's way.
         #[cfg(feature = "persistence")]
-        let key = this.database_key_index(id);
-        #[cfg(feature = "persistence")]
-        let memo = {
+        {
+            let key = this.database_key_index(id);
             let page = slot.page_if_made();
-            let hit = page
-                .and_then(|page| page.get())
-                .filter(|memo| {
-                    super::memo::verified_and_read(zalsa, zalsa_local, &memo.header, key)
-                })
-                .filter(|memo| memo.holds_value());
-            match hit {
+            let hit = page.and_then(|page| page.get()).filter(|memo| {
+                super::memo::verified_and_read(zalsa, zalsa_local, &memo.header, key)
+            });
+            match hit.and_then(|memo| Some((memo, memo.value(zalsa)?))) {
                 // The read is recorded.
-                Some(memo) => {
+                Some((memo, memo_value)) => {
                     crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
                     this.eviction.record_use(
                         id.many(),
@@ -99,61 +96,25 @@ where
                             column: &this.column,
                         },
                     );
-                    memo
+                    self.finish_read(zalsa_local, id, memo, memo_value, zalsa.reading(), || None)
                 }
-                // That the memo is not current is known, and so is its slot: go on from there, and
-                // not by looking again.
-                None => {
-                    crate::statistics::note_fetch_cold(this.index.erase());
-                    let memo = self
-                        .refresh_memo_cold::<true>(db, zalsa_local, id)
-                        .map_err(|failed| zalsa_local.stop(failed))?;
-                    this.eviction.record_use(
-                        id.many(),
-                        || Some(page.unwrap_or_else(|| slot.page()).visits()),
-                        || ColumnPages {
-                            table: zalsa.table(),
-                            column: &this.column,
-                        },
-                    );
-                    memo.header.record_read(zalsa_local, key, zalsa.reading());
-                    memo
-                }
+                None => self.read_missed(db, zalsa_local, id),
             }
-        };
+        }
         #[cfg(not(feature = "persistence"))]
-        let page = slot.page_if_made();
-        // A hit is a memo that holds a value and is current: the value is taken from it once, by the check that it holds one, and not
-        // asked for again after the version check.
-        #[cfg(not(feature = "persistence"))]
-        let (memo, memo_value) =
+        {
+            let page = slot.page_if_made();
+            // A hit is a memo that holds a value and is current: the value is taken from it once, by the check that it holds one,
+            // and not asked for again after the version check.
             match this.verify_valued_hit(zalsa, id, page.and_then(|page| page.get())) {
-                Some(hit) => {
+                Some((memo, memo_value)) => {
                     crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
-                    hit
+                    let visits = || Some(page.unwrap_or_else(|| slot.page()).visits());
+                    self.finish_read(zalsa_local, id, memo, memo_value, zalsa.reading(), visits)
                 }
-                None => {
-                    crate::statistics::note_fetch_cold(this.index.erase());
-                    let memo = self
-                        .refresh_memo_cold::<true>(db, zalsa_local, id)
-                        .map_err(|failed| zalsa_local.stop(failed))?;
-                    // The memo that was refreshed holds a value, which it says: one that somehow does not is refreshed again.
-                    let Some(memo_value) = memo.value(zalsa) else {
-                        return self.read_slot_again(db, zalsa_local, id);
-                    };
-                    (memo, memo_value)
-                }
-            };
-        #[cfg(feature = "persistence")]
-        // The memo that was found or refreshed holds a value, which it says: one that somehow does not is refreshed again.
-        let Some(memo_value) = memo.value(zalsa) else {
-            return self.read_slot_again(db, zalsa_local, id);
-        };
-        #[cfg(not(feature = "persistence"))]
-        let visits = || Some(page.unwrap_or_else(|| slot.page()).visits());
-        #[cfg(feature = "persistence")]
-        let visits = || None;
-        Ok(self.finish_read(zalsa_local, id, memo, memo_value, zalsa.reading(), visits))
+                None => self.read_missed(db, zalsa_local, id),
+            }
+        }
     }
 
     /// What a fetch does once it has the memo and its value. `visits` finds what a policy keeps of the slot, if that is wanted.
@@ -196,35 +157,54 @@ where
         memo_value
     }
 
-    /// A refreshed memo has a value; if one were found that has none, the query is fetched from the start.
+    /// A fetch that found no current value: the memo is verified or made, and read.
     #[cold]
     #[inline(never)]
-    fn read_slot_again(
+    fn read_missed(
         self,
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
-    ) -> Result<&'db C::Output, Failed> {
+    ) -> &'db C::Output {
+        let this = self.ingredient();
         let zalsa = self.zalsa();
-        #[cfg(feature = "persistence")]
-        let key = self.ingredient().database_key_index(id);
+        crate::statistics::note_fetch_cold(this.index.erase());
+        let visits = || this.memo_slot_at(zalsa, id).ok().map(|slot| slot.visits());
         loop {
-            let memo = self
-                .refresh_memo_cold::<true>(db, zalsa_local, id)
-                .map_err(|failed| zalsa_local.stop(failed))?;
+            let memo = match self.refresh_memo_cold::<true>(db, zalsa_local, id) {
+                Ok(memo) => memo,
+                Err(failed) => return self.refuse(zalsa_local, failed),
+            };
             #[cfg(feature = "persistence")]
-            memo.header.record_read(zalsa_local, key, zalsa.reading());
+            {
+                this.eviction.record_use(id.many(), visits, || ColumnPages {
+                    table: zalsa.table(),
+                    column: &this.column,
+                });
+                memo.header
+                    .record_read(zalsa_local, this.database_key_index(id), zalsa.reading());
+            }
+            // The memo that was refreshed holds a value, which it says: one that somehow does not is refreshed again.
             if let Some(value) = memo.value(zalsa) {
-                return Ok(
-                    self.finish_read(zalsa_local, id, memo, value, zalsa.reading(), || {
-                        self.ingredient()
-                            .memo_slot_at(zalsa, id)
-                            .ok()
-                            .map(|slot| slot.visits())
-                    }),
-                );
+                return self.finish_read(zalsa_local, id, memo, value, zalsa.reading(), visits);
             }
         }
+    }
+
+    /// What a reader is given where a read gets no value: the query's own error, made of why. It is lent until the next revision
+    /// and is in no memo, and the frame that read is marked, so nothing computed from it is published.
+    #[cold]
+    #[inline(never)]
+    fn refuse(self, zalsa_local: &DbLocal<C::DbView>, failed: Failed) -> &'db C::Output {
+        let failed = zalsa_local.stop(failed);
+        let refusals = self.ingredient().refusals.get_or_init(Default::default);
+        // One is kept for each reason, so asking again for what fails takes no more.
+        if let Some((_, (_, made))) = refusals.iter().find(|(_, (why, _))| *why == failed) {
+            return made;
+        }
+        let made = <C::Output as Fallible>::from_failure(failed.clone());
+        let index = refusals.push((failed, made));
+        &refusals[index].1
     }
 }
 

@@ -1739,6 +1739,22 @@ mod _memory_usage {
 
     struct DummyConfiguration;
 
+    /// An output of one word with a niche, as the size below is said for.
+    struct OneWord(NonZeroUsize);
+
+    impl crate::failed::Fallible for OneWord {
+        type Value = NonZeroUsize;
+        type Error = crate::Failed;
+
+        fn from_failure(_: crate::Failed) -> Self {
+            unimplemented!()
+        }
+
+        fn parts(&self) -> Result<&NonZeroUsize, &crate::Failed> {
+            Ok(&self.0)
+        }
+    }
+
     impl super::Configuration for DummyConfiguration {
         const DEBUG_NAME: &'static str = "";
         const LOCATION: Location = Location { file: "", line: 0 };
@@ -1749,7 +1765,7 @@ mod _memory_usage {
         type SalsaStruct<'db> = DummyStruct;
         type StructShape = crate::table::column::Many;
         type Input<'db> = ();
-        type Output = NonZeroUsize;
+        type Output = OneWord;
         type Eviction = crate::function::eviction::NoopEviction;
 
         fn values_equal(_: &Self::Output, _: &Self::Output) -> bool {

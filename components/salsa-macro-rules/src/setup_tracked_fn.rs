@@ -305,10 +305,7 @@ macro_rules! setup_tracked_fn {
                                 $fn_name::intern_ingredient_::<$DB>,
                                 ($($($key_expr)*),*),
                             );
-                            let result = match session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key) {
-                                ::core::result::Result::Ok(result) => result,
-                                ::core::result::Result::Err(failed) => return ::core::result::Result::Err(::core::convert::From::from(failed)),
-                            };
+                            let result = session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key);
                             $zalsa::fetched_expression!(($return_mode, __), $output_ty, result)
                         }
 
@@ -334,10 +331,7 @@ macro_rules! setup_tracked_fn {
                                 $fn_name::intern_ingredient_::<$DB>,
                                 ($($($key_expr)*),*),
                             );
-                            match query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key) {
-                                ::core::result::Result::Ok(read) => read.outcome(),
-                                ::core::result::Result::Err(failed) => ::core::result::Result::Err(::core::convert::From::from(failed)),
-                            }
+                            query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key).outcome()
                         }
                     }
                 } else {
@@ -357,13 +351,10 @@ macro_rules! setup_tracked_fn {
                             $zalsa::macro_if! { $track_sites =>
                                 $zalsa::note_site(::core::panic::Location::caller());
                             }
-                            let result = match session.fetch::<$FnConfiguration<$DB>>(
+                            let result = session.fetch::<$FnConfiguration<$DB>>(
                                 $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
-                            ) {
-                                ::core::result::Result::Ok(result) => result,
-                                ::core::result::Result::Err(failed) => return ::core::result::Result::Err(::core::convert::From::from(failed)),
-                            };
+                            );
                             $zalsa::fetched_expression!(($return_mode, __), $output_ty, result)
                         }
 
@@ -384,13 +375,10 @@ macro_rules! setup_tracked_fn {
                             $zalsa::macro_if! { $track_sites =>
                                 $zalsa::note_site(::core::panic::Location::caller());
                             }
-                            match query.read::<$FnConfiguration<$DB>, $fn_name>(
+                            query.read::<$FnConfiguration<$DB>, $fn_name>(
                                 $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
-                            ) {
-                                ::core::result::Result::Ok(read) => read.outcome(),
-                                ::core::result::Result::Err(failed) => ::core::result::Result::Err(::core::convert::From::from(failed)),
-                            }
+                            ).outcome()
                         }
                     }
                 }
@@ -437,7 +425,7 @@ macro_rules! setup_tracked_fn {
                                 &self,
                                 session: &$zalsa::Session<'__salsa_s, '__salsa_b, $DB>,
                                 key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
-                            ) -> $zalsa::Result<&'__salsa_s Self::Output, $zalsa::Failed> {
+                            ) -> &'__salsa_s Self::Output {
                                 session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key)
                             }
 
@@ -446,7 +434,7 @@ macro_rules! setup_tracked_fn {
                                 &self,
                                 query: &$zalsa::Query<'__salsa_s, '__salsa_b, $DB, __M>,
                                 key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
-                            ) -> $zalsa::Result<$zalsa::Seared<'__salsa_s, '__salsa_b, Self::Output, $zalsa::By<Self::Marker>>, $zalsa::Failed> {
+                            ) -> $zalsa::Seared<'__salsa_s, '__salsa_b, Self::Output, $zalsa::By<Self::Marker>> {
                                 query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key)
                             }
                         }
