@@ -70,6 +70,6 @@ the claims, all as plain writes.
 
 ## What is there today
 
-- `Held` and `publish` are in `wishing_tree.rs`. `post`, `InFlight`, `land`, `Shared`, `reclaim` and `Quiescent` are compiled only in
-  tests, and nothing in salsa moves anything between threads through them.
+- Of the custody states in `wishing_tree.rs`, only `Held` is compiled outside tests. `post`, `InFlight`, `land`, `publish`,
+  `Shared`, `reclaim` and `Quiescent` are test-only, and nothing in salsa moves anything between threads through them.
 - A blocked thread waits on a condvar under the runtime's dependency graph.
