@@ -1,4 +1,5 @@
 use crate::cycle::IterationStamp;
+use crate::function::claim::Keyed;
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
 use crate::function::memo::{Memo, Previous};
@@ -375,16 +376,16 @@ where
         id: Id<C::StructShape>,
     ) -> &'db Memo<C> {
         // Found again, here: a hit is not given the slot, so it is never kept in memory for a miss that may not come.
-        let slot = &TypedSlot::of_live(self, id);
+        let at = Keyed::live(self, id);
         let this = self.ingredient();
         let zalsa = self.zalsa();
         loop {
-            if let Some(memo) = self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, id, slot) {
+            if let Some(memo) = self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, at) {
                 return memo;
             }
 
             // A different thread may have finished the query while we waited.
-            if let Some(memo) = this.fetch_hot::<NEEDS_VALUE>(zalsa, id, slot) {
+            if let Some(memo) = this.fetch_hot::<NEEDS_VALUE>(zalsa, id, at.slot()) {
                 return memo;
             }
         }
@@ -394,38 +395,32 @@ where
         self,
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
-        id: Id<C::StructShape>,
-        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+        at: Keyed<'db, C>,
     ) -> Option<&'db Memo<C>> {
         let this = self.ingredient();
         let zalsa = self.zalsa();
+        let id = at.tag();
         let function_key = this.function_key(id);
         // Try to claim this query: if someone else has claimed it already, go back and start again.
-        let claim_guard = match this.sync_table.try_claim(
-            zalsa,
-            zalsa_local,
-            id.many(),
-            slot.claim_cell(),
-            Reentrancy::Allow,
-        ) {
-            ClaimResult::Claimed(guard) => guard,
+        let claim = match at.try_claim(self, zalsa_local, Reentrancy::Allow) {
+            ClaimResult::Claimed(claim) => claim,
             ClaimResult::Running(blocked_on) => {
                 let _ = blocked_on.block_on(zalsa);
                 return None;
             }
             ClaimResult::Cycle { .. } => {
-                return Some(self.fetch_cold_cycle(zalsa_local, db, id, function_key, slot));
+                return Some(self.fetch_cold_cycle(zalsa_local, db, id, function_key, at.slot()));
             }
         };
 
         // Now that we've claimed the item, check again to see if there's a "hot" value.
-        let opt_old_memo = Previous::under(&claim_guard, slot);
+        let opt_old_memo = Previous::under(&claim);
 
         if let Some(old_memo) = opt_old_memo.map(Previous::memo)
             && (!NEEDS_VALUE || old_memo.holds_value())
             && old_memo.header.verify_memo(
                 db,
-                &claim_guard,
+                claim.guard(),
                 C::CYCLE_STRATEGY,
                 #[cfg(feature = "detailed-trace")]
                 old_memo.holds_value(),
@@ -436,21 +431,16 @@ where
 
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
         if !NEEDS_VALUE
-            && let Some(memo) = IngredientImpl::matching_variant::<false>(
-                self,
-                db,
-                &claim_guard,
-                opt_old_memo,
-                slot,
-            )
+            && let Some(memo) =
+                IngredientImpl::matching_variant::<false>(self, db, &claim, opt_old_memo)
         {
             return Some(memo);
         }
 
         #[cfg(feature = "persistence")]
-        return self.execute(db, claim_guard, opt_old_memo, slot);
+        return self.execute(db, claim, opt_old_memo);
         #[cfg(not(feature = "persistence"))]
-        self.execute(db, claim_guard, opt_old_memo, slot)
+        self.execute(db, claim, opt_old_memo)
     }
 
     #[cold]

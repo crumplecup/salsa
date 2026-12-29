@@ -4,11 +4,11 @@ use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::active_query::CompletedQuery;
 use crate::cycle::CycleHeads;
 use crate::function::IngredientImpl;
+use crate::function::claim::Keyed;
 use crate::function::memo::{ErasedMemo, Memo, MemoHeader, Previous, Shown};
 use crate::function::sync::{ClaimResult, Reentrancy};
 use crate::ingredient_cache::Bound;
 use crate::runtime::Stamp;
-use crate::table::memo::TypedSlot;
 use crate::tracked_struct::TrackedStructInDb;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{OriginAndExtra, QueryOriginRef, QueryRevisions};
@@ -97,17 +97,11 @@ where
         zalsa.unwind_if_revision_cancelled(zalsa_local);
         // The key is of a struct that the running query made, which `specify_in` takes the proof of: its slot is there to be had.
         let this = self;
-        let slot = TypedSlot::open(this, key).unwrap_or_else(|gone| {
+        let at = Keyed::open(this, key).unwrap_or_else(|gone| {
             panic!("cannot specify a value for a struct that is gone: {gone:?}")
         });
-        let claim_guard = match ingredient.sync_table.try_claim(
-            zalsa,
-            zalsa_local,
-            key.many(),
-            slot.claim_cell(),
-            Reentrancy::Deny,
-        ) {
-            ClaimResult::Claimed(guard) => guard,
+        let claim = match at.try_claim(this, zalsa_local, Reentrancy::Deny) {
+            ClaimResult::Claimed(claim) => claim,
             ClaimResult::Running(_) | ClaimResult::Cycle { .. } => {
                 // The one-shot query is already running and therefore wins this revision.
                 return;
@@ -116,7 +110,7 @@ where
 
         // Re-read the memo after claiming the query so that no concurrent execution or
         // specification can replace it while we decide whether to keep or overwrite it.
-        let previous = Previous::under(&claim_guard, &slot);
+        let previous = Previous::under(&claim);
 
         if let Some(old_memo) = previous.map(Previous::memo)
             && old_memo.header.verified_at.load() == revision
@@ -195,7 +189,8 @@ where
             memo.tracing_debug(),
             key
         );
-        this.insert_memo(key.many(), memo, &slot);
+        // Nothing transfers a claim that admits no reentry, so there is no memo to fetch again.
+        let _ = claim.publish(this, memo);
 
         // Record that the current query *specified* a value for this cell.
         zalsa_local.add_output(database_key_index);

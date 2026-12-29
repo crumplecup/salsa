@@ -101,8 +101,8 @@ pub(crate) mod sealed {
     use crate::Id;
     use crate::active_query::CompletedQuery;
     use crate::cycle::FunctionKey;
+    use crate::function::claim::Claim;
     use crate::function::memo::Previous;
-    use crate::function::sync::ClaimGuard;
     use crate::function::{Configuration, Inputs, Memo};
     use crate::ingredient_cache::Bound;
     use crate::table::memo::TypedSlot;
@@ -116,8 +116,7 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
-            claim_guard: &mut ClaimGuard<'db, C::DbView>,
-            slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+            claim: &mut Claim<'db, C>,
         ) -> (C::Output, CompletedQuery<'db, C::DbView>)
         where
             C: Inputs;
@@ -141,13 +140,12 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
-            claim_guard: &mut ClaimGuard<'db, C::DbView>,
-            slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+            claim: &mut Claim<'db, C>,
         ) -> (C::Output, CompletedQuery<'db, C::DbView>)
         where
             C: Inputs,
         {
-            this.execute_once(db, opt_old_memo, claim_guard, slot)
+            this.execute_once(db, opt_old_memo, claim)
         }
 
         fn read_in_cycle<'db>(
@@ -171,13 +169,12 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
-            claim_guard: &mut ClaimGuard<'db, C::DbView>,
-            slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+            claim: &mut Claim<'db, C>,
         ) -> (C::Output, CompletedQuery<'db, C::DbView>)
         where
             C: Inputs,
         {
-            this.execute_maybe_iterate::<R>(db, opt_old_memo, claim_guard, slot)
+            this.execute_maybe_iterate::<R>(db, opt_old_memo, claim)
         }
 
         fn read_in_cycle<'db>(

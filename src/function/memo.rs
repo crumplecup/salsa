@@ -3,9 +3,9 @@ use crate::Database;
 use std::fmt::{Debug, Formatter};
 
 use crate::cycle::{CycleHeads, empty_cycle_heads};
+use crate::function::claim::Claim;
 #[cfg(feature = "persistence")]
 use crate::function::maybe_changed_after::ShallowUpdate;
-use crate::function::sync::ClaimGuard;
 use crate::function::{Configuration, IngredientImpl};
 use crate::key::DatabaseKeyIndex;
 use crate::revision::AtomicRevision;
@@ -162,8 +162,8 @@ pub(super) enum Eviction {
 
 /// The memo a claimed query held when a run of it, or a value given to it, began: what the new result is compared with.
 ///
-/// Only [`Previous::under`] makes one, and it takes a claim: the memo was read while the claim was held, not before it was taken,
-/// when another thread could still have replaced it. That the slot is the one the claim was made on is the caller's to see to.
+/// Only [`Previous::under`] makes one, and it takes a claim: the memo is of the claimed key and was read while the claim was held,
+/// not before it was taken, when another thread could still have replaced it.
 pub struct Previous<'db, C: Configuration>(&'db Memo<C>);
 
 impl<C: Configuration> Clone for Previous<'_, C> {
@@ -178,11 +178,8 @@ impl<C: Configuration> Copy for Previous<'_, C> {}
 impl<'db, C: Configuration> Previous<'db, C> {
     /// The memo `slot` holds, if it holds one.
     #[inline(always)]
-    pub(super) fn under(
-        _claim: &ClaimGuard<'_, C::DbView>,
-        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> Option<Self> {
-        slot.get().map(Self)
+    pub(super) fn under(claim: &Claim<'db, C>) -> Option<Self> {
+        claim.slot().get().map(Self)
     }
 
     #[inline(always)]

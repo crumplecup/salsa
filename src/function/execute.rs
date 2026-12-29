@@ -3,6 +3,9 @@ use indexmap::map::Entry;
 
 use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, IterationStamp, ProvisionalStatus};
+use crate::function::claim::Claim;
+#[cfg(feature = "persistence")]
+use crate::function::claim::Keyed;
 use crate::function::memo::{Memo, MemoHeader, Previous};
 use crate::function::sync::ReleaseMode;
 use crate::function::{ClaimGuard, ClaimResult, IngredientImpl, Reentrancy, Run};
@@ -485,7 +488,7 @@ where
         db: &'db C::DbView,
         id: Id<crate::table::column::Many>,
     ) {
-        let (this, zalsa) = (bound.ingredient(), bound.zalsa());
+        let this = bound.ingredient();
         if !this
             .layers
             .has_variants
@@ -494,24 +497,20 @@ where
         {
             return;
         }
-        let Ok(slot) = this.memo_slot(zalsa, id.erase()) else {
+        let Ok(at) = Keyed::find(bound, id.erase()) else {
             return;
         };
-        if slot.get().is_some() {
+        if at.slot().get().is_some() {
             return;
         }
         let zalsa_local = crate::plumbing::ZalsaDatabase::zalsa_local(db);
-        let crate::function::sync::ClaimResult::Claimed(claim) = this.sync_table.try_claim(
-            zalsa,
-            zalsa_local,
-            id,
-            slot.claim_cell(),
-            crate::function::sync::Reentrancy::Deny,
-        ) else {
+        let crate::function::sync::ClaimResult::Claimed(claim) =
+            at.try_claim(bound, zalsa_local, crate::function::sync::Reentrancy::Deny)
+        else {
             return;
         };
-        if slot.get().is_none() {
-            Self::matching_variant::<true>(bound, db, &claim, None, &slot);
+        if claim.slot().get().is_none() {
+            Self::matching_variant::<true>(bound, db, &claim, None);
         }
     }
 
@@ -522,9 +521,8 @@ where
     pub(super) fn matching_variant<'db, const NEEDS_VALUE: bool>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        claim: &ClaimGuard<'db, C::DbView>,
+        claim: &Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
-        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         if !bound
             .layers
@@ -533,7 +531,7 @@ where
         {
             return None;
         }
-        Self::find_matching_variant(bound, db, claim, opt_old_memo, NEEDS_VALUE, slot)
+        Self::find_matching_variant(bound, db, claim, opt_old_memo, NEEDS_VALUE)
     }
 
     /// [`Self::matching_variant`] once a result is kept: out of line, so that executing a query
@@ -544,13 +542,12 @@ where
     fn find_matching_variant<'db>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        claim: &ClaimGuard<'db, C::DbView>,
+        claim: &Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
         needs_value: bool,
-        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
-        let id = claim.database_key_index().slot();
+        let id = claim.guard().database_key_index().slot();
         // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
         let Some(mut kept) = VariantSearch::new(&this.variants, id.erase()) else {
             crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
@@ -574,7 +571,7 @@ where
             &Search {
                 zalsa,
                 db,
-                claim,
+                claim: claim.guard(),
                 query_name: C::DEBUG_NAME,
                 id,
                 persist: C::PERSIST,
@@ -648,7 +645,7 @@ where
             memo.header.revisions.changed_at = old.memo().header.revisions.changed_at;
         }
         crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
-        Some(bound.insert_memo(id, memo, slot))
+        Some(claim.publish_and_keep(bound, memo))
     }
 }
 
@@ -674,12 +671,11 @@ where
     pub(super) fn execute(
         self,
         db: &'db C::DbView,
-        mut claim_guard: ClaimGuard<'db, C::DbView>,
+        mut claim: Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
-        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         let this = self.ingredient();
-        let function_key = claim_guard.database_key_index();
+        let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
         let zalsa = self.zalsa();
         #[cfg(feature = "persistence")]
@@ -687,8 +683,7 @@ where
 
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
         #[cfg(feature = "persistence")]
-        if let Some(memo) =
-            IngredientImpl::matching_variant::<true>(self, db, &claim_guard, opt_old_memo, slot)
+        if let Some(memo) = IngredientImpl::matching_variant::<true>(self, db, &claim, opt_old_memo)
         {
             return Some(memo);
         }
@@ -696,7 +691,7 @@ where
         crate::tracing::info!(
             "{:?}: executing query (depth {})",
             database_key_index.named(zalsa),
-            claim_guard.zalsa_local().query_depth()
+            claim.guard().zalsa_local().query_depth()
         );
         if C::PERSIST {
             crate::statistics::note_persisted_execution();
@@ -714,8 +709,7 @@ where
                 self,
                 db,
                 opt_old_memo,
-                &mut claim_guard,
-                slot,
+                &mut claim,
             );
 
         // A struct a flip is why this run did not make is held and not deleted.
@@ -756,18 +750,9 @@ where
             Some(new_value),
             zalsa.current_revision(),
             completed_query.into_revisions(),
-            claim_guard.zalsa_local().publishing(zalsa),
+            claim.guard().zalsa_local().publishing(zalsa),
         );
-        #[cfg(feature = "persistence")]
-        let memo = self.insert_memo_at(function_key, new_memo, slot);
-        #[cfg(not(feature = "persistence"))]
-        let memo = self.insert_memo(function_key.slot(), new_memo, slot);
-
-        if claim_guard.complete() {
-            None
-        } else {
-            Some(memo)
-        }
+        claim.publish(self, new_memo)
     }
 
     /// Runs a query that cannot recover from a cycle: once, on the stack of the queries.
@@ -775,12 +760,11 @@ where
         self,
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
-        claim_guard: &mut ClaimGuard<'db, C::DbView>,
-        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+        claim: &mut Claim<'db, C>,
     ) -> (C::Output, CompletedQuery<'db, C::DbView>) {
-        let function_key = claim_guard.database_key_index();
+        let function_key = claim.guard().database_key_index();
         let zalsa = self.zalsa();
-        let zalsa_local = claim_guard.zalsa_local();
+        let zalsa_local = claim.guard().zalsa_local();
         let active_query = zalsa_local.push_query(function_key);
         #[cfg(feature = "persistence")]
         self.ingredient()
@@ -789,7 +773,7 @@ where
             db,
             zalsa,
             zalsa_local,
-            slot,
+            claim.slot(),
             active_query,
             opt_old_memo.map(|previous| &previous.memo().header),
         );
@@ -806,20 +790,19 @@ where
         self,
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
-        claim_guard: &mut ClaimGuard<'db, C::DbView>,
-        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+        claim: &mut Claim<'db, C>,
     ) -> (C::Output, CompletedQuery<'db, C::DbView>) {
-        let _cancellation_guard = DisableLocalCancellationGuard::new(claim_guard.zalsa_local());
-        claim_guard.set_release_mode(ReleaseMode::Default);
+        let _cancellation_guard = DisableLocalCancellationGuard::new(claim.guard().zalsa_local());
+        claim.guard_mut().set_release_mode(ReleaseMode::Default);
 
         let this = self.ingredient();
-        let function_key = claim_guard.database_key_index();
+        let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
         let zalsa = self.zalsa();
 
         let id = function_key.slot();
         // The struct the query is of is live while it runs: the slot it holds is the proof that makes the key a tag.
-        let tag = id.erase().of_guard(&slot.guard());
+        let tag = claim.tag();
 
         // Our provisional value from the previous iteration, when doing fixpoint iteration.
         // This is different from `opt_old_memo` which might be from a different revision.
@@ -855,10 +838,10 @@ where
             }
         }
 
-        let _poison_guard = PoisonProvisionalIfPanicking::new(self, id, *slot);
+        let _poison_guard = PoisonProvisionalIfPanicking::new(self, id, *claim.slot());
 
         let (new_value, completed_query) = loop {
-            let active_query = claim_guard.zalsa_local().push_query(function_key);
+            let active_query = claim.guard().zalsa_local().push_query(function_key);
 
             // Tracked struct ids that existed in the previous revision
             // but weren't recreated in the last iteration. It's important that we seed the next
@@ -871,8 +854,8 @@ where
             let (mut new_value, active_query) = IngredientImpl::<C>::execute_query(
                 db,
                 zalsa,
-                claim_guard.zalsa_local(),
-                slot,
+                claim.guard().zalsa_local(),
+                claim.slot(),
                 active_query,
                 last_provisional_memo_opt
                     .or(opt_old_memo.map(Previous::memo))
@@ -891,7 +874,7 @@ where
             }
 
             let (mut active_query, cycle_heads, outer_cycle, cycle_iteration) =
-                match try_complete_query(zalsa, active_query, claim_guard, iteration) {
+                match try_complete_query(zalsa, active_query, claim.guard_mut(), iteration) {
                     QueryExecutionOutcome::Completed(completed_query) => {
                         break (new_value, completed_query);
                     }
@@ -910,7 +893,7 @@ where
 
                         let completed_query = complete_cycle_participant(
                             active_query,
-                            claim_guard,
+                            claim.guard_mut(),
                             cycle_heads,
                             outer_cycle,
                             iteration,
@@ -990,7 +973,7 @@ where
 
             let (mut completed_query, again) = try_complete_cycle_head(
                 active_query,
-                claim_guard,
+                claim.guard_mut(),
                 cycle_heads,
                 &last_provisional_memo.header.revisions,
                 outer_cycle,
@@ -1005,15 +988,14 @@ where
             }
 
             last_stale_tracked_ids = std::mem::take(&mut completed_query.stale_tracked_structs);
-            let new_memo = self.insert_memo(
-                id,
+            let new_memo = claim.publish_and_keep(
+                self,
                 Memo::new(
                     Some(new_value),
                     current_revision,
                     completed_query.into_revisions(),
-                    claim_guard.zalsa_local().publishing(zalsa),
+                    claim.guard().zalsa_local().publishing(zalsa),
                 ),
-                slot,
             );
 
             last_provisional_memo_opt = Some(new_memo);

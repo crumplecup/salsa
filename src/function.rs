@@ -36,6 +36,7 @@ mod accumulated;
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod accumulator_graph;
 mod backdate;
+mod claim;
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
 mod cycle_strategy;

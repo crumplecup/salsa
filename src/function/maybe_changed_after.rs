@@ -2,11 +2,11 @@ use crate::Database;
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
-use crate::function::memo::{ErasedMemo, Memo, MemoHeader, Previous, Shown};
+use crate::function::claim::Keyed;
+use crate::function::memo::{ErasedMemo, MemoHeader, Previous, Shown};
 use crate::function::sync::{ClaimGuard, ClaimResult};
-use crate::function::{IngredientImpl, Reentrancy, SyncTable};
+use crate::function::{IngredientImpl, Reentrancy};
 use crate::ingredient_cache::Bound;
-use crate::table::memo::TypedSlot;
 use std::sync::atomic::Ordering;
 
 use crate::key::DatabaseKeyIndex;
@@ -137,11 +137,11 @@ where
         // struct after the query that made it ran again and did not make it again. What is gone has changed.
         //
         // A kind of struct that is never deleted has no stale key: for it, the answer is always the slot.
-        let Ok((tag, memo_slot)) = this.memo_slot_tagged(zalsa, id) else {
+        let Ok(at) = Keyed::find(bound, id) else {
             return VerifyResult::changed();
         };
         // From here the key is the tag, which is the same number told to be a slot of the struct.
-        let id = tag.erase();
+        let id = at.tag().erase();
         loop {
             crate::tracing::debug!(
                 "{database_key_index:?}: maybe_changed_after(revision = {revision:?})",
@@ -149,7 +149,7 @@ where
             );
 
             // Check if we have a verified version: this is the hot path.
-            let Some(memo) = memo_slot.get().map(ErasedMemo::of) else {
+            let Some(memo) = at.slot().get().map(ErasedMemo::of) else {
                 // No memo? Assume has changed.
                 return VerifyResult::changed();
             };
@@ -170,7 +170,7 @@ where
             }
 
             if let Some(result) =
-                Self::maybe_changed_after_cold(bound, zalsa_local, db, tag, revision, &memo_slot)
+                Self::maybe_changed_after_cold(bound, zalsa_local, db, at, revision)
             {
                 return result;
             }
@@ -181,58 +181,27 @@ where
         bound: Bound<'db, Self, C::DbView>,
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
-        tag: Id<C::StructShape>,
+        at: Keyed<'db, C>,
         revision: Revision,
-        memo_slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<VerifyResult> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
-        let database_key_index = this.function_key(tag);
-        enum ColdResult<'db, Db: Database> {
+        let database_key_index = this.function_key(at.tag());
+        enum ColdResult {
             Verified(VerifyResult),
-            Reexecute { claim_guard: ClaimGuard<'db, Db> },
-        }
-
-        /// The claim of the query, which is one copy for every query: the slot is not needed for it, only the cell of its claim.
-        fn claim<'db, Db: Database>(
-            sync_table: &'db SyncTable,
-            zalsa: &'db Zalsa<Db>,
-            zalsa_local: &'db DbLocal<Db>,
-            claim_cell: &'db crate::table::column::ClaimCell,
-            database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
-            cycle_recovery_strategy: CycleRecoveryStrategy,
-        ) -> Result<ClaimGuard<'db, Db>, Option<VerifyResult>> {
-            match sync_table.try_claim(
-                zalsa,
-                zalsa_local,
-                database_key_index.slot(),
-                claim_cell,
-                Reentrancy::Deny,
-            ) {
-                ClaimResult::Claimed(guard) => Ok(guard),
-                ClaimResult::Running(blocked_on) => {
-                    let _ = blocked_on.block_on(zalsa);
-                    Err(None)
-                }
-                ClaimResult::Cycle { .. } => Err(Some(maybe_changed_after_cold_cycle(
-                    zalsa,
-                    zalsa_local,
-                    database_key_index.erase(),
-                    cycle_recovery_strategy,
-                ))),
-            }
+            Reexecute,
         }
 
         /// What is done with the memo that is in the slot once the claim is held, which is one copy for every query: it is given
         /// the memo as the header it is, not as the memo of its query.
         fn verify<'db, Db: Database>(
             db: &'db Db,
-            claim_guard: ClaimGuard<'db, Db>,
+            claim_guard: &ClaimGuard<'db, Db>,
             old_memo: Option<ErasedMemo<'db, Db>>,
             database_key_index: DatabaseKeyIndex,
             zalsa: &'db Zalsa<Db>,
             revision: Revision,
             cycle_recovery_strategy: CycleRecoveryStrategy,
-        ) -> ColdResult<'db, Db> {
+        ) -> ColdResult {
             // The memo is loaded after claiming the query because it may have changed while
             // this query was blocked on another thread.
             let Some(old_memo) = old_memo else {
@@ -249,7 +218,7 @@ where
 
             if old_header.verify_memo(
                 db,
-                &claim_guard,
+                claim_guard,
                 cycle_recovery_strategy,
                 #[cfg(feature = "detailed-trace")]
                 old_memo.has_value(),
@@ -265,36 +234,40 @@ where
             // an old value and re-execute. The result may equal the old value and be backdated, in
             // which case the new memo has not logically changed.
             if !old_header.may_be_provisional() {
-                ColdResult::Reexecute { claim_guard }
+                ColdResult::Reexecute
             } else {
                 ColdResult::Verified(VerifyResult::changed())
             }
         }
 
-        let claim_guard = match claim(
-            &this.sync_table,
-            zalsa,
-            zalsa_local,
-            memo_slot.claim_cell(),
-            database_key_index,
-            C::CYCLE_STRATEGY,
-        ) {
-            Ok(guard) => guard,
-            Err(retry) => return retry,
+        let claim = match at.try_claim(bound, zalsa_local, Reentrancy::Deny) {
+            ClaimResult::Claimed(claim) => claim,
+            ClaimResult::Running(blocked_on) => {
+                let _ = blocked_on.block_on(zalsa);
+                return None;
+            }
+            ClaimResult::Cycle { .. } => {
+                return Some(maybe_changed_after_cold_cycle(
+                    zalsa,
+                    zalsa_local,
+                    database_key_index.erase(),
+                    C::CYCLE_STRATEGY,
+                ));
+            }
         };
         match verify(
             db,
-            claim_guard,
-            memo_slot.get().map(ErasedMemo::of),
+            claim.guard(),
+            at.slot().get().map(ErasedMemo::of),
             database_key_index.erase(),
             zalsa,
             revision,
             C::CYCLE_STRATEGY,
         ) {
             ColdResult::Verified(result) => Some(result),
-            ColdResult::Reexecute { claim_guard } => {
+            ColdResult::Reexecute => {
                 // The claim is held, so the memo that was verified is the one in the slot, and it is the query's own.
-                let Some(previous) = Previous::under(&claim_guard, memo_slot) else {
+                let Some(previous) = Previous::under(&claim) else {
                     return Some(VerifyResult::changed());
                 };
 
@@ -307,13 +280,7 @@ where
                     return Some(VerifyResult::changed());
                 }
 
-                let Ok(slot) = bound
-                    .ingredient()
-                    .memo_slot(bound.zalsa(), database_key_index.key_index())
-                else {
-                    return Some(VerifyResult::changed());
-                };
-                let memo = bound.execute(db, claim_guard, Some(previous), &slot)?;
+                let memo = bound.execute(db, claim, Some(previous))?;
                 let changed_at = memo.header.revisions.changed_at;
 
                 // Always assume that a provisional value has changed.
