@@ -185,7 +185,9 @@ fn computed(cells: usize) -> TestDb {
 
 fn collect(db: &TestDb) -> usize {
     salsa::with_session(black_box(db), |session| {
-        root::accumulated_in::<Diagnostic, _>(session).len()
+        root::accumulated_in::<Diagnostic, _>(session)
+            .unwrap()
+            .len()
     })
     .unwrap()
 }

@@ -176,6 +176,7 @@ fn check_string(
             .attach::<Program<'static>>(parse_statements::in_session(session, source).unwrap())
             .unwrap();
         type_check_program::accumulated_in::<Diagnostic, _>(session, program)
+            .unwrap()
             .into_iter()
             .map(|d| d.render(SourceProgram::text_in(session.slotted(source), session)))
             .collect::<Vec<_>>()
@@ -195,10 +196,9 @@ fn check_string(
             let program = session
                 .attach::<Program<'static>>(parse_statements::in_session(session, source).unwrap())
                 .unwrap();
-            expected_diagnostics
-                .assert_debug_eq(&type_check_program::accumulated_in::<Diagnostic, _>(
-                    session, program,
-                ));
+            expected_diagnostics.assert_debug_eq(
+                &type_check_program::accumulated_in::<Diagnostic, _>(session, program).unwrap(),
+            );
         })
         .unwrap();
     }

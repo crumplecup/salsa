@@ -42,7 +42,7 @@ fn compute<'db, 'b>(
     eprintln!("{:?}(value={value:?}, next={next:?})", slot.id());
     let result = if let Some(next) = next {
         let next_integers =
-            compute::accumulated_in::<Integers, _>(query, query.adopt(next).unwrap());
+            compute::accumulated_in::<Integers, _>(query, query.adopt(next).unwrap()).unwrap();
         eprintln!("{next_integers:?}");
         let v = value + next_integers.iter().map(|a| a.0).sum::<u32>();
         eprintln!("input={value:?} v={v:?}");
@@ -72,6 +72,7 @@ fn test1() {
             let l1 = session.adopt(l1).unwrap();
             compute::in_session(session, l1).unwrap();
             compute::accumulated_in::<Integers, _>(session, l1)
+                .unwrap()
                 .into_iter()
                 .copied()
                 .collect::<Vec<_>>()

@@ -117,16 +117,9 @@ fn panic_during_memo_cleanup_leaves_slot_reusable() {
     assert_eq!(old_payload.strong_count(), 2);
 
     input.set_value(&mut db).to(1);
-    // The panic is the result of the query that was interning when it happened.
-    let failed = salsa::with_session(&db, |session| {
-        intern::in_session(session, session.adopt(input).unwrap()).map(|_| ())
-    })
-    .unwrap();
-    assert_eq!(failed.unwrap_err().message(), "memo cleanup panic");
+    assert!(catch_unwind(AssertUnwindSafe(|| intern_of(&db, input))).is_err());
     assert_eq!(old_payload.strong_count(), 0);
 
-    // It is kept for the revision and no longer: the query runs again, and the slot is there to be had.
-    db.synthetic_write(salsa::Durability::LOW);
     let replacement = intern_of(&db, input);
     assert_eq!(replacement.id(), old_id.next_generation().unwrap());
     let value = salsa::with_session(&db, |session| {

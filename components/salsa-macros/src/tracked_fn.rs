@@ -110,10 +110,7 @@ impl Macro {
         let (cycle_recovery_fn, cycle_recovery_initial, cycle_recovery_strategy) =
             self.cycle_recovery()?;
         let is_specifiable = self.args.specify.is_some();
-        // A query with cycle recovery is not caught: what its members come to would depend on which was asked first.
-        let catches = self.args.cycle_fn.is_none()
-            && self.args.cycle_initial.is_none()
-            && self.args.cycle_result.is_none();
+
         let heap_size_fn = self.args.heap_size_fn.iter();
         let eq = if let Some(token) = &self.args.no_eq {
             if self.args.cycle_fn.is_some() {
@@ -323,7 +320,6 @@ impl Macro {
                 key_exprs: [#({ #key_exprs }),*],
                 interned_input_tys: [#(#interned_input_tys),*],
                 output_ty: #output_ty,
-                catches: #catches,
                 inner_fn: { #inner_fn },
                 cycle_recovery_fn: #cycle_recovery_fn,
                 cycle_recovery_initial: #cycle_recovery_initial,

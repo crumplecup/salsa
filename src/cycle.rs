@@ -582,6 +582,8 @@ pub enum ProvisionalStatus<'db> {
         iteration: IterationStamp,
         verified_at: Revision,
     },
+    /// A memo left by a run that a read gave no value: it holds none, is never final, and is computed afresh by whoever finds it.
+    Abandoned,
     Final {
         iteration: IterationStamp,
         verified_at: Revision,
@@ -592,14 +594,17 @@ impl<'db> ProvisionalStatus<'db> {
     pub(crate) fn cycle_heads(&self) -> &'db CycleHeads {
         match self {
             ProvisionalStatus::Provisional { cycle_heads, .. } => cycle_heads,
-            ProvisionalStatus::Poisoned { .. } | ProvisionalStatus::Final { .. } => {
-                empty_cycle_heads()
-            }
+            ProvisionalStatus::Poisoned { .. }
+            | ProvisionalStatus::Abandoned
+            | ProvisionalStatus::Final { .. } => empty_cycle_heads(),
         }
     }
 
-    pub(crate) const fn is_provisional(&self) -> bool {
-        matches!(self, ProvisionalStatus::Provisional { .. })
+    pub(crate) const fn is_not_final(&self) -> bool {
+        matches!(
+            self,
+            ProvisionalStatus::Provisional { .. } | ProvisionalStatus::Abandoned
+        )
     }
 }
 

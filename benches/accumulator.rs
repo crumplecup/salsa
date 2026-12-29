@@ -117,7 +117,8 @@ fn accumulator(bencher: divan::Bencher) {
             for input in inputs.iter().copied() {
                 salsa::with_session(black_box(&*db), |session| {
                     let input = session.adopt(black_box(input)).unwrap();
-                    let diagnostics = root::accumulated_in::<Diagnostic, _>(session, input);
+                    let diagnostics =
+                        root::accumulated_in::<Diagnostic, _>(session, input).unwrap();
                     assert_eq!(black_box(diagnostics).len(), *expected_diagnostics);
                 })
                 .unwrap();

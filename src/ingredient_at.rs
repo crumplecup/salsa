@@ -1550,7 +1550,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         &self,
         _db: &'z Db,
         _key_index: Id,
-    ) -> Option<&'z crate::zalsa_local::QueryRevisions<Db>> {
+    ) -> Result<Option<&'z crate::zalsa_local::QueryRevisions<Db>>, crate::Failed> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
@@ -1559,7 +1559,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
-                = Option<&'a crate::zalsa_local::QueryRevisions<Db>>
+                = Result<Option<&'a crate::zalsa_local::QueryRevisions<Db>>, crate::Failed>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -1572,7 +1572,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                <Option<&'a crate::zalsa_local::QueryRevisions<Db>> as Absent>::absent()
+                Ok(<Option<&'a crate::zalsa_local::QueryRevisions<Db>> as Absent>::absent())
             }
         }
         match self.slot {
@@ -1585,7 +1585,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<&'z crate::zalsa_local::QueryRevisions<Db>> as Absent>::absent(),
+            None => Ok(None),
         }
     }
 
@@ -2161,10 +2161,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         &self,
         db: &'z Db,
         key_index: Id,
-    ) -> (
-        Option<&'z crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) {
+    ) -> crate::accumulator::accumulated_map::ReadAccumulated<'z, Db> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db,
@@ -2173,10 +2170,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
-                = (
-                Option<&'a crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
-                crate::accumulator::accumulated_map::InputAccumulatedValues,
-            )
+                = crate::accumulator::accumulated_map::ReadAccumulated<'a, Db>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -2189,10 +2183,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                <(
+                Ok(<(
                     Option<&'a crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
                     crate::accumulator::accumulated_map::InputAccumulatedValues,
-                ) as Absent>::absent()
+                ) as Absent>::absent())
             }
         }
         match self.slot {
@@ -2205,10 +2199,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <(
+            None => Ok(<(
                 Option<&'z crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
                 crate::accumulator::accumulated_map::InputAccumulatedValues,
-            ) as Absent>::absent(),
+            ) as Absent>::absent()),
         }
     }
 
@@ -2218,10 +2212,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         &self,
         db: &'z Db,
         key_index: Id,
-    ) -> (
-        Option<&'z crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) {
+    ) -> crate::accumulator::accumulated_map::ReadAccumulated<'z, Db> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db,
@@ -2230,10 +2221,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
-                = (
-                Option<&'a crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
-                crate::accumulator::accumulated_map::InputAccumulatedValues,
-            )
+                = crate::accumulator::accumulated_map::ReadAccumulated<'a, Db>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -2246,10 +2234,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                <(
+                Ok(<(
                     Option<&'a crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
                     crate::accumulator::accumulated_map::InputAccumulatedValues,
-                ) as Absent>::absent()
+                ) as Absent>::absent())
             }
         }
         match self.slot {
@@ -2262,10 +2250,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <(
+            None => Ok(<(
                 Option<&'z crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
                 crate::accumulator::accumulated_map::InputAccumulatedValues,
-            ) as Absent>::absent(),
+            ) as Absent>::absent()),
         }
     }
 

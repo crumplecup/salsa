@@ -47,7 +47,7 @@ fn main() -> Result<()> {
         let (sum, diagnostics) = salsa::with_session(&db, |session| {
             let initial = session.attach::<File>(initial).unwrap();
             let sum = compile::in_session(session, initial).unwrap();
-            let diagnostics = compile::accumulated_in::<Diagnostic, _>(session, initial);
+            let diagnostics = compile::accumulated_in::<Diagnostic, _>(session, initial).unwrap();
             (sum, diagnostics)
         })
         .unwrap();

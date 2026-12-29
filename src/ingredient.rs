@@ -243,8 +243,8 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &'db self,
         _db: &'db Db,
         _key_index: Id<Self::Key>,
-    ) -> Option<&'db crate::zalsa_local::QueryRevisions<Db>> {
-        None
+    ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<Db>>, crate::Failed> {
+        Ok(None)
     }
 
     /// The memo for `input` while `inspection` excludes writes to this ingredient's storage.
@@ -475,10 +475,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &'db self,
         db: &'db Db,
         key_index: Id<Self::Key>,
-    ) -> (
-        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) {
+    ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, Db> {
         self.accumulated(db, key_index)
     }
 
@@ -493,15 +490,12 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &'db self,
         db: &'db Db,
         key_index: Id<Self::Key>,
-    ) -> (
-        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) {
+    ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, Db> {
         let _ = (db, key_index);
-        (
+        Ok((
             None,
             crate::accumulator::accumulated_map::InputAccumulatedValues::Empty,
-        )
+        ))
     }
 
     /// Returns memory usage information about any instances of the ingredient,

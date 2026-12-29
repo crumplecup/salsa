@@ -471,22 +471,14 @@ fn cycles_lru_panics_and_cancellation_leave_only_current_resident_links() {
         (1, 1, 0)
     );
     salsa::activate_owner_roots(&mut db, &[root]);
-    // A panic is the query's result, and a result is a resident memo as any other is.
-    source.set_value(&mut db).to(0);
-    let failed = salsa::with_session(&db, |session| {
-        interruptible::in_session(session, session.adopt_id::<Arguments>(key).unwrap()).map(|_| ())
-    })
-    .unwrap();
-    assert_eq!(failed.unwrap_err().message(), "fixture body panics");
-    assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
-
-    // A cancellation is not one: it unwinds, and publishes nothing over what is there.
-    source.set_value(&mut db).to(1);
-    let cancelled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        seen!(&db, interruptible, key)
-    }));
-    assert!(cancelled.is_err());
-    assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
+    for value in [0, 1] {
+        source.set_value(&mut db).to(value);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            seen!(&db, interruptible, key)
+        }));
+        assert!(result.is_err());
+        assert_eq!(salsa::owner_index_stats(&mut db).memberships, 0);
+    }
     source.set_value(&mut db).to(7);
     seen!(&db, interruptible, key);
     for offset in 0..10 {

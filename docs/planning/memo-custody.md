@@ -83,32 +83,32 @@ claims before it answers is not tested, as the model drops a task in one step.
 
 ## Failures
 
-Decided 2026-12-29: every fetch returns `Result<&V, Failed>`. What decides the recovery is whether the failure is a fact about the key
-or an accident of one attempt.
+Decided 2026-12-29: every fetch returns a `Result`, and what a read cannot give is returned, not thrown.
 
-- **Accident:** cancellation, or a spill or restore read that fails. The claim is dropped, nothing is published, and whoever needs the
-  key claims it again. A transient read also returns a typed error.
-- **Fact:** the query's own error, a panic in its code (caught once, at the miss), or a cycle with no recovery. The failure is
-  published as a value is. Waiters get it without running anything, reading it is a dependency, and it is discarded between
-  revisions, so it is retried at most once a revision.
+- **A query's own error** is its `Err`, published as any result is: a fact about the key.
+- **A read that gives no value** (a cycle with no recovery, a cancellation, a spill or restore read that fails) returns why, as
+  `Failed`. Nothing computed by a query that was given one is published: the read marks the frame that read, so a body that
+  swallows the error publishes nothing either. Whoever asks again is computed for.
+- **A panic** is a bug. salsa does not catch it or turn it into data.
 
-A claim therefore ends in one of two ways, published or dropped. The members of a cycle share one fate, as each depends on all of
-them. jung's synchronous `Interner` cannot return an error and would turn `Failed` into the error type rustc's solver has.
+A first version caught a panic and published it as the query's error. It was taken out: it ran on unwinding, told failures apart
+by looking at the payload and its message, and cleaned up what the unwound body had half done.
 
-`prototypes/steal/outcomes.rs`: two tasks, one of which may leave, over every graph on three keys and every set of failing queries
-(36,864 worlds, 6,127,296 states). Every key's outcome is the one the queries alone give, whatever the order. A version in which
-cycle members keep their own fates is caught, with 8,736 worlds where the outcome depends on the order.
+`prototypes/steal/outcomes.rs` checks an older form, in which a failure was published and cycle members shared its fate. A failure
+that is not published has no fate to share; the model has not been changed to say so.
 
 ### Built
 
-On `fetch-returns-result` (`829eceba`). Every tracked function returns `Result<T, E>` with `E: From<salsa::Failed>`, and every fetch
-gives one. A failure is a panic that says something with a string; a typed payload, as salsa's own spill errors and a cancellation
-are, keeps unwinding. A failed query publishes nothing it had accumulated, keeps the structs it made, and is a resident memo.
+On `fetch-returns-result`. A cycle with no recovery is `Failed::Cycle`, returned by the fetch and by `accumulated_in`, whether it
+is met by a run or by the verification of a memo (which takes it as changed, and lets the run meet it). A fixpoint iteration that
+is given no value leaves a memo that says it was abandoned, which is not the poison a panic leaves: whoever finds it starts over.
+`accumulated_in` is one function and returns `AccumulatorReadError`; the variant that threw it is gone.
 
-Costs, measured with callgrind on the eviction benchmark with the accessors inlined on both sides: a hit 4 instructions cheaper
-than without `Result`, a miss 54 dearer. A memo whose value has no niche is 8 bytes larger. The benchmark's `.text` grew by about
-5 KB over three queries, which would matter at jung's 181 and has not been measured there. `prototypes/migrate/` (not committed)
-holds the script that rewrote the signatures and calls, for jung.
+Still unwinding: cancellation, salsa's own spill and restore errors, and the propagation of a panic to the threads that wait.
+
+The signature change costs, measured with callgrind on the eviction benchmark with the accessors inlined on both sides: a hit 4
+instructions cheaper than without `Result`, a miss 54 dearer, and a memo whose value has no niche 8 bytes larger.
+`prototypes/migrate/` (not committed) holds the script that rewrote the signatures and calls, for jung.
 
 ## Recording a read
 

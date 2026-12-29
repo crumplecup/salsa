@@ -246,14 +246,10 @@ where
                 let _ = blocked_on.block_on(zalsa);
                 return None;
             }
-            Tried::Cycle(_) => {
-                return Some(maybe_changed_after_cold_cycle(
-                    zalsa,
-                    zalsa_local,
-                    database_key_index.erase(),
-                    C::CYCLE_STRATEGY,
-                ));
-            }
+            // A cycle in what was read is not one in what runs: take it as changed, and let the run meet it if it is. A query that
+            // recovers from cycles reads no query of its own cycle once it has finished, so a cycle met here is a new one, and
+            // running it is what makes its initial value.
+            Tried::Cycle(_) => return Some(VerifyResult::changed()),
         };
         match verify(
             db,
@@ -280,7 +276,11 @@ where
                     return Some(VerifyResult::changed());
                 }
 
-                let memo = bound.execute(db, claim, Some(previous))?;
+                let memo = match bound.execute(db, claim, Some(previous)) {
+                    Ok(memo) => memo?,
+                    // What runs it cannot be given a value, so it is taken as changed: whoever asked for it runs, and is told.
+                    Err(_) => return Some(VerifyResult::changed()),
+                };
                 let changed_at = memo.header.revisions.changed_at;
 
                 // Always assume that a provisional value has changed.
@@ -475,6 +475,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
             return false;
         }
 
+        if self.revisions.abandoned(zalsa.reading()) {
+            return false;
+        }
+
         #[cfg(feature = "detailed-trace")]
         crate::tracing::trace!(
             "{database_key_index:?}: validate_may_be_provisional(memo = {memo:#?})",
@@ -644,38 +648,6 @@ impl<Db: crate::Database> MemoHeader<Db> {
     }
 }
 
-fn maybe_changed_after_cold_cycle<Db: Database>(
-    zalsa: &Zalsa<Db>,
-    zalsa_local: &ZalsaLocal,
-    database_key_index: DatabaseKeyIndex,
-    cycle_recovery_strategy: CycleRecoveryStrategy,
-) -> VerifyResult {
-    match cycle_recovery_strategy {
-        CycleRecoveryStrategy::Panic => {
-            let stack = zalsa_local.query_stack_keys();
-            panic!(
-                "{} validating {database_key_index:#?}, \
-                set cycle_fn/cycle_initial to fixpoint iterate.\n\
-                Query stack:\n{stack:#?}",
-                crate::failed::CYCLE_PANIC,
-            );
-        }
-        // We flatten the dependencies of queries with cycle handling that participate in a query.
-        // Verifying those queries should never result in a cycle because all function dependencies were removed.
-        // That means, if we hit this path, then some query introduced a new cycle that didn't exist
-        // in the previous revision. We have to consider this query changed so that we ultimately
-        // insert the fixpoint initial value in `fetch_cold_cycle`.
-        CycleRecoveryStrategy::FallbackImmediate | CycleRecoveryStrategy::Fixpoint => {
-            crate::tracing::debug!(
-                "hit cycle at {database_key_index:?} in `maybe_changed_after`,  returning changed",
-                database_key_index = database_key_index.named(zalsa)
-            );
-
-            VerifyResult::changed()
-        }
-    }
-}
-
 fn deep_verify_edges<Db: Database>(
     db: &Db,
     #[allow(unused)] old_revisions: &QueryRevisions<Db>,
@@ -799,7 +771,9 @@ fn validate_provisional<Db: Database>(
         };
 
         match provisional_status {
-            ProvisionalStatus::Provisional { .. } | ProvisionalStatus::Poisoned { .. } => {
+            ProvisionalStatus::Provisional { .. }
+            | ProvisionalStatus::Poisoned { .. }
+            | ProvisionalStatus::Abandoned => {
                 return false;
             }
             ProvisionalStatus::Final {
@@ -898,6 +872,7 @@ fn validate_same_iteration<Db: Database>(
                 iteration,
                 verified_at,
             } => verified_at == memo_verified_at && iteration == head.iteration.load(),
+            ProvisionalStatus::Abandoned => false,
             ProvisionalStatus::Poisoned {
                 iteration,
                 verified_at,

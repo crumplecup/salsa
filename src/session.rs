@@ -589,15 +589,15 @@ impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
         &self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> Seared<'s, 'b, C::Output, By<F>>
+    ) -> Result<Seared<'s, 'b, C::Output, By<F>>, crate::Failed>
     where
         C: Inputs<DbView = Db>,
     {
-        Seared {
-            value: self.session.fetch::<C>(ingredient, key),
+        Ok(Seared {
+            value: self.session.fetch::<C>(ingredient, key)?,
             _brand: Brand(PhantomData),
             _read: PhantomData,
-        }
+        })
     }
 }
 
@@ -632,14 +632,14 @@ pub trait KeyedFn<Db: Database>: TrackedFn<Db> {
         &self,
         session: &Session<'s, 'b, Db>,
         key: Branded<'s, 'b, Self::Key<'s>>,
-    ) -> &'s Self::Output;
+    ) -> Result<&'s Self::Output, crate::Failed>;
 
     /// The value for `key`, read by the running query, and held: see [`Seared`].
     fn read<'s, 'b, M>(
         &self,
         query: &Query<'s, 'b, Db, M>,
         key: Branded<'s, 'b, Self::Key<'s>>,
-    ) -> Seared<'s, 'b, Self::Output, By<Self::Marker>>;
+    ) -> Result<Seared<'s, 'b, Self::Output, By<Self::Marker>>, crate::Failed>;
 }
 
 /// A link in a value that the running query read, which the kind of struct it names can be opened from (`OpensFrom`): what `Query::open`
@@ -1091,7 +1091,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         &self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> &'s C::Output
+    ) -> Result<&'s C::Output, crate::Failed>
     where
         C: Inputs<DbView = Db>,
     {

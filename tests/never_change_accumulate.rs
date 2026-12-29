@@ -61,6 +61,7 @@ fn retain_dependency_edge_to_never_change_query_with_accumulated_values() {
     let accumulated = |db: &TestDb| {
         salsa::with_session(db, |session| {
             outer::accumulated_in::<Log, _>(session, session.attach::<MyInput>(input).unwrap())
+                .unwrap()
                 .into_iter()
                 .map(|log| log.0)
                 .collect::<Vec<_>>()

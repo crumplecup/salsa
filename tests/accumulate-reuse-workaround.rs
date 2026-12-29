@@ -65,6 +65,7 @@ fn accumulated<'db, 'b>(
         .db()
         .push_log(format!("accumulated({:?})", input.id()));
     Ok(compute::accumulated_in::<Integers, _>(query, input)
+        .unwrap()
         .into_iter()
         .map(|a| a.0)
         .collect())

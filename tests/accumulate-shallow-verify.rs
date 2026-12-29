@@ -67,6 +67,7 @@ fn shallow_verification_preserves_accumulated_values() {
         salsa::with_session(db, |session| {
             let head = session.adopt(head).unwrap();
             compute::accumulated_in::<Values, _>(session, head)
+                .unwrap()
                 .iter()
                 .map(|value| value.0)
                 .collect::<Vec<_>>()

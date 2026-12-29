@@ -14,6 +14,11 @@
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AccumulatorReadError {
+    /// The function whose values were asked for gave none.
+    Failed {
+        failed: crate::Failed,
+        location: &'static std::panic::Location<'static>,
+    },
     /// Saved contributions were found for a type that has no persistence codec.
     MissingCodec {
         accumulator: &'static str,
@@ -29,16 +34,19 @@ pub enum AccumulatorReadError {
 }
 
 impl AccumulatorReadError {
-    /// Preserve the error and its foreign sources through the infallible API.
     #[cold]
     #[track_caller]
-    pub(crate) fn throw(self) -> ! {
-        std::panic::panic_any(self)
+    pub(crate) fn failed(failed: crate::Failed) -> Self {
+        Self::Failed {
+            failed,
+            location: std::panic::Location::caller(),
+        }
     }
 
     /// The call site that requested the failed accumulated read.
     pub fn location(&self) -> &'static std::panic::Location<'static> {
         match self {
+            Self::Failed { location, .. } => location,
             Self::MissingCodec { location, .. } => location,
             #[cfg(feature = "persistence")]
             Self::Decode { location, .. } => location,
@@ -68,6 +76,7 @@ impl AccumulatorReadError {
 impl std::fmt::Display for AccumulatorReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Failed { failed, .. } => write!(f, "{failed}"),
             Self::MissingCodec { accumulator, .. } => {
                 write!(
                     f,
@@ -140,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn foreign_sources_survive_helpers_boxing_unwinding_and_reporting() {
+    fn foreign_sources_survive_helpers_boxing_and_reporting() {
         let line = line!() + 1;
         let error = decode_through_helper();
         let location = error.location();
@@ -154,10 +163,6 @@ mod tests {
             .map_err(|error| Box::new(error) as Box<dyn Error + Send + Sync>)
             .unwrap_err();
         let error = boxed.downcast::<AccumulatorReadError>().unwrap();
-        assert!(std::ptr::eq(error.location(), location));
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (*error).throw()))
-            .unwrap_err();
-        let error = payload.downcast::<AccumulatorReadError>().unwrap();
         assert!(std::ptr::eq(error.location(), location));
         let report = eyre::Report::new(*error).wrap_err("reading diagnostics");
         assert!(
@@ -198,6 +203,7 @@ impl std::error::Error for AccumulatorReadError {
         match self {
             #[cfg(feature = "persistence")]
             Self::Decode { source, .. } => Some(source),
+            Self::Failed { failed, .. } => Some(failed),
             Self::MissingCodec { .. } => None,
         }
     }

@@ -359,7 +359,7 @@ fn parse_string(source_text: &str) -> String {
 
         // Read out any diagnostics
         let accumulated =
-            parse_statements::accumulated_in::<Diagnostic, _>(session, source_program);
+            parse_statements::accumulated_in::<Diagnostic, _>(session, source_program).unwrap();
 
         // Format the result as a string and return it
         let statements = session.slotted(session.attach::<Program<'static>>(statements).unwrap());

@@ -47,7 +47,7 @@ fn compute<'db, 'b>(
     // return value changes
     Ok(if let Some(next) = List::next_in(input, query) {
         let next_integers =
-            compute::accumulated_in::<Integers, _>(query, query.adopt(next).unwrap());
+            compute::accumulated_in::<Integers, _>(query, query.adopt(next).unwrap()).unwrap();
         List::value_in(input, query) + next_integers.iter().map(|i| i.0).sum::<u32>()
     } else {
         List::value_in(input, query)

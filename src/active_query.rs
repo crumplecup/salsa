@@ -55,6 +55,9 @@ pub(crate) struct ActiveQuery {
 
     /// Provisional cycle results that this query depends on.
     cycle_heads: CycleHeads,
+
+    /// Why a read of this query gave no value, if one did: what it computes is then not published.
+    pub(crate) stopped: Option<crate::Failed>,
 }
 
 impl ActiveQuery {
@@ -212,6 +215,7 @@ impl ActiveQuery {
             untracked_read: false,
             tracked_struct_ids: Default::default(),
             cycle_heads: Default::default(),
+            stopped: None,
             #[cfg(feature = "accumulator")]
             accumulated_inputs: Default::default(),
         }
@@ -233,6 +237,8 @@ impl ActiveQuery {
             untracked_read,
             ref mut tracked_struct_ids,
             ref mut cycle_heads,
+            // A frame that was stopped is dropped, not completed.
+            stopped: _,
             #[cfg(feature = "accumulator")]
             accumulated_inputs,
         } = self;
@@ -281,6 +287,7 @@ impl ActiveQuery {
             cycle_heads,
             #[cfg(feature = "accumulator")]
                 accumulated_inputs: _,
+            stopped,
         } = self;
         #[cfg(feature = "persistence")]
         {
@@ -289,6 +296,7 @@ impl ActiveQuery {
         input_outputs.clear();
         tracked_struct_ids.clear();
         *cycle_heads = Default::default();
+        *stopped = None;
     }
 
     fn reset_for(&mut self, new_database_key_index: DatabaseKeyIndex<crate::zalsa::Function>) {
@@ -304,6 +312,7 @@ impl ActiveQuery {
             cycle_heads,
             #[cfg(feature = "accumulator")]
             accumulated_inputs,
+            stopped,
         } = self;
         #[cfg(feature = "persistence")]
         {
@@ -313,6 +322,7 @@ impl ActiveQuery {
         *durability = Durability::MAX;
         *changed_at = Revision::start();
         *untracked_read = false;
+        *stopped = None;
         debug_assert!(
             input_outputs.is_empty(),
             "`ActiveQuery::clear` or `ActiveQuery::into_revisions` should've been called"

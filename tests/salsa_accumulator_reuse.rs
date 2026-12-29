@@ -225,12 +225,15 @@ macro_rules! ask {
 #[cfg(feature = "accumulator")]
 macro_rules! accumulated {
     ($db:expr, $query:ident, $A:ty) => {
-        salsa::with_session($db, |session| $query::accumulated_in::<$A, _>(session)).unwrap()
+        salsa::with_session($db, |session| {
+            $query::accumulated_in::<$A, _>(session).unwrap()
+        })
+        .unwrap()
     };
     ($db:expr, $query:ident, $A:ty, $a:expr) => {{
         let a = $a;
         salsa::with_session($db, |session| {
-            $query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap())
+            $query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap()).unwrap()
         })
         .unwrap()
     }};

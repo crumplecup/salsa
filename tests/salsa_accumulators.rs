@@ -178,21 +178,21 @@ fn collect(diagnostics: Vec<&Diagnostic>) -> Vec<u32> {
 
 fn diagnostics(db: &Db) -> Vec<u32> {
     salsa::with_session(db, |session| {
-        collect(root::accumulated_in::<Diagnostic, _>(session))
+        collect(root::accumulated_in::<Diagnostic, _>(session).unwrap())
     })
     .unwrap()
 }
 
 fn direct_diagnostics(db: &Db) -> Vec<u32> {
     salsa::with_session(db, |session| {
-        collect(direct::accumulated_in::<Diagnostic, _>(session))
+        collect(direct::accumulated_in::<Diagnostic, _>(session).unwrap())
     })
     .unwrap()
 }
 
 fn optional_diagnostics(db: &Db) -> Vec<u32> {
     salsa::with_session(db, |session| {
-        collect(optional::accumulated_in::<Diagnostic, _>(session))
+        collect(optional::accumulated_in::<Diagnostic, _>(session).unwrap())
     })
     .unwrap()
 }

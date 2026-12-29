@@ -59,7 +59,8 @@ fn parse<'db, 'b>(
 /// A file, and what is accumulated by compiling it.
 fn logs(db: &LoggerDatabase, input: File) -> String {
     salsa::with_session(db, |session| {
-        let logs = compile::accumulated_in::<Log, _>(session, session.adopt(input).unwrap());
+        let logs =
+            compile::accumulated_in::<Log, _>(session, session.adopt(input).unwrap()).unwrap();
         format!("{logs:#?}")
     })
     .unwrap()

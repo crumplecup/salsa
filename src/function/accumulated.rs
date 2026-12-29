@@ -1,4 +1,4 @@
-use crate::accumulator::accumulated_map::{AccumulatedMap, InputAccumulatedValues};
+use crate::accumulator::accumulated_map::ReadAccumulated;
 use crate::accumulator::{self};
 use crate::function::IngredientImpl;
 use crate::hash::FxHashSet;
@@ -11,24 +11,10 @@ impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
     C: super::Inputs,
 {
-    /// Helper used by `accumulate` functions. Computes the results accumulated by `database_key_index`
-    /// and its inputs.
+    /// The values of `A` accumulated by the query for `key` and by what it read. A read of that query which gives no value, or a
+    /// saved contribution which cannot be read, is returned: nothing is thrown.
     #[track_caller]
-    pub fn accumulated_by<A>(self, db: &'db C::DbView, key: Id<C::StructShape>) -> Vec<&'db A>
-    where
-        A: accumulator::Accumulator,
-        C::DbView: crate::zalsa::StoresJar<accumulator::JarImpl<A>>,
-    {
-        match self.try_accumulated_by(db, key) {
-            Ok(values) => values,
-            Err(error) => error.throw(),
-        }
-    }
-
-    /// Fallible accumulator traversal. Query execution and cancellation retain
-    /// their usual semantics; only saved accumulator payload errors are returned.
-    #[track_caller]
-    pub fn try_accumulated_by<A>(
+    pub fn accumulated_by<A>(
         self,
         db: &'db C::DbView,
         key: Id<C::StructShape>,
@@ -72,7 +58,10 @@ where
         // Diagnostics remain available even when an unrelated spilled value
         // cannot be read or decoded. Keep the native query edge as well as the
         // untracked read above: enclosing queries inherit this contributor graph.
-        let memo = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key);
+        let memo = match IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key) {
+            Ok(memo) => memo,
+            Err(failed) => return Err(AccumulatorReadError::failed(zalsa_local.stop(failed))),
+        };
         self.record_memo_read(zalsa, zalsa_local, key, memo, zalsa.reading(), || {
             self.memo_slot_at(zalsa, key).ok().map(|slot| slot.visits())
         });
@@ -102,10 +91,15 @@ where
             // With persistence the one refresh returns the revisions, and everything this step reads of the
             // memo is read from them: the memo is not looked up again for the snapshot and the origin.
             #[cfg(feature = "persistence")]
-            let Some(revisions) = zalsa
+            let revisions = match zalsa
                 .ingredient_at(k.ingredient_index())
                 .accumulated_revisions(db, k.key_index())
-            else {
+            {
+                Ok(revisions) => revisions,
+                Err(failed) => return Err(AccumulatorReadError::failed(zalsa_local.stop(failed))),
+            };
+            #[cfg(feature = "persistence")]
+            let Some(revisions) = revisions else {
                 // A key that is not a query's has no memo to accumulate in.
                 debug_assert!(false, "{k:?} is not a query's key");
                 continue;
@@ -116,7 +110,10 @@ where
                 revisions.accumulated_inputs.load(),
             );
             #[cfg(not(feature = "persistence"))]
-            let (accumulated_map, input) = ingredient.accumulated(db, k.key_index());
+            let (accumulated_map, input) = match ingredient.accumulated(db, k.key_index()) {
+                Ok(accumulated) => accumulated,
+                Err(failed) => return Err(AccumulatorReadError::failed(zalsa_local.stop(failed))),
+            };
             #[cfg(feature = "persistence")]
             if let Some(snapshot) = revisions.contribution_snapshot(zalsa.reading()) {
                 snapshot.extend(&mut visited, &mut output)?;
@@ -173,16 +170,13 @@ where
         db: &'db C::DbView,
         key: Id<C::StructShape>,
         reading: crate::reading::Reading<'db, C::DbView>,
-    ) -> (
-        Option<&'db AccumulatedMap<C::DbView>>,
-        InputAccumulatedValues,
-    ) {
+    ) -> ReadAccumulated<'db, C::DbView> {
         let (_, zalsa_local) = db.zalsas();
-        let memo = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key);
-        (
+        let memo = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key)?;
+        Ok((
             memo.header.revisions.accumulated(reading),
             memo.header.revisions.accumulated_inputs.load(),
-        )
+        ))
     }
 
     #[cfg(feature = "persistence")]

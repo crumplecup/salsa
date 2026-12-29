@@ -98,7 +98,8 @@ fn input(db: &LoggerDatabase, a: u32, b: u32) -> MyInput {
 /// What `push_logs` accumulates, as the test prints it.
 fn logs_of(db: &LoggerDatabase, input: MyInput) -> String {
     salsa::with_session(db, |session| {
-        let logs = push_logs::accumulated_in::<Log, _>(session, session.adopt(input).unwrap());
+        let logs =
+            push_logs::accumulated_in::<Log, _>(session, session.adopt(input).unwrap()).unwrap();
         format!("{logs:#?}")
     })
     .unwrap()
@@ -107,7 +108,8 @@ fn logs_of(db: &LoggerDatabase, input: MyInput) -> String {
 /// What `push_a_logs` accumulates.
 fn a_logs(db: &LoggerDatabase, input: MyInput) -> String {
     salsa::with_session(db, |session| {
-        let logs = push_a_logs::accumulated_in::<Log, _>(session, session.adopt(input).unwrap());
+        let logs =
+            push_a_logs::accumulated_in::<Log, _>(session, session.adopt(input).unwrap()).unwrap();
         format!("{logs:#?}")
     })
     .unwrap()
@@ -118,8 +120,8 @@ fn fallible_reads_work_without_persistence_or_serde() {
     let db = LoggerDatabase::default();
     let input = input(&db, 2, 1);
     salsa::with_session(&db, |session| {
-        let logs = push_logs::try_accumulated_in::<Log, _>(session, session.adopt(input).unwrap())
-            .unwrap();
+        let logs =
+            push_logs::accumulated_in::<Log, _>(session, session.adopt(input).unwrap()).unwrap();
         assert_eq!(
             logs.iter().map(|log| log.0.as_str()).collect::<Vec<_>>(),
             ["log_a(0 of 2)", "log_a(1 of 2)", "log_b(0 of 1)"]

@@ -17,7 +17,7 @@ use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{ActiveQueryGuard, DbLocal, QueryEdge, QueryEdgeKind, QueryRevisions};
-use crate::{Cancelled, Cycle, tracing};
+use crate::{Cancelled, Cycle, Failed, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 
 /// A kept result is given back as current: what it read is what its header says it read, and the
@@ -366,7 +366,10 @@ fn search_kept<Db: Database>(
                         // Refresh native output owners before any scalar child
                         // can read-lock their fields. Header variants may supply
                         // contributions without reconstructing return values.
-                        db.zalsa().ingredient_at(key.ingredient_index()).accumulated_in(db, key.key_index());
+                        let owner = db.zalsa().ingredient_at(key.ingredient_index());
+                        if owner.accumulated_in(db, key.key_index()).is_err() {
+                            return false;
+                        }
                     }
                 }
                 if !read.values().iter().all(&value_matches) {
@@ -673,7 +676,7 @@ where
         db: &'db C::DbView,
         mut claim: Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
-    ) -> Option<&'db Memo<C>> {
+    ) -> Result<Option<&'db Memo<C>>, Failed> {
         let this = self.ingredient();
         let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
@@ -685,7 +688,7 @@ where
         #[cfg(feature = "persistence")]
         if let Some(memo) = IngredientImpl::matching_variant::<true>(self, db, &claim, opt_old_memo)
         {
-            return Some(memo);
+            return Ok(Some(memo));
         }
 
         crate::tracing::info!(
@@ -710,7 +713,7 @@ where
                 db,
                 opt_old_memo,
                 &mut claim,
-            );
+            )?;
 
         // A struct a flip is why this run did not make is held and not deleted.
         #[cfg(feature = "persistence")]
@@ -752,7 +755,7 @@ where
             completed_query.into_revisions(),
             claim.guard().zalsa_local().publishing(zalsa),
         );
-        claim.publish(self, new_memo)
+        Ok(claim.publish(self, new_memo))
     }
 
     /// Runs a query that cannot recover from a cycle: once, on the stack of the queries.
@@ -761,7 +764,7 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
         claim: &mut Claim<'db, C>,
-    ) -> (C::Output, CompletedQuery<'db, C::DbView>) {
+    ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), Failed> {
         let function_key = claim.guard().database_key_index();
         let zalsa = self.zalsa();
         let zalsa_local = claim.guard().zalsa_local();
@@ -778,12 +781,17 @@ where
             opt_old_memo.map(|previous| &previous.memo().header),
         );
 
+        // A read gave no value: what was computed without it is nobody's, and the frame is dropped unpublished.
+        if let Some(failed) = zalsa_local.take_stopped() {
+            return Err(failed);
+        }
+
         // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
         // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
-        (
+        Ok((
             new_value,
             active_query.pop(IterationStamp::default(), zalsa.reading().pools()),
-        )
+        ))
     }
 
     pub(super) fn execute_maybe_iterate<R: super::Recovery<C>>(
@@ -791,7 +799,7 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
         claim: &mut Claim<'db, C>,
-    ) -> (C::Output, CompletedQuery<'db, C::DbView>) {
+    ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), Failed> {
         let _cancellation_guard = DisableLocalCancellationGuard::new(claim.guard().zalsa_local());
         claim.guard_mut().set_release_mode(ReleaseMode::Default);
 
@@ -839,10 +847,10 @@ where
         }
 
         // From here a panic poisons the key, under the claim: the guard holds it, so the claim is not released before.
-        let poisoning = PoisonProvisionalIfPanicking::new(self, claim);
+        let mut poisoning = PoisonProvisionalIfPanicking::new(self, claim);
         let claim = &mut *poisoning.claim;
 
-        let (new_value, completed_query) = loop {
+        let outcome = loop {
             let active_query = claim.guard().zalsa_local().push_query(function_key);
 
             // Tracked struct ids that existed in the previous revision
@@ -864,21 +872,26 @@ where
                     .map(|memo| &memo.header),
             );
 
+            // A read of the body gave no value.
+            if let Some(failed) = claim.guard().zalsa_local().take_stopped() {
+                break Err(failed);
+            }
+
             // Even queries that support cycle recovery usually finish their first iteration
             // without any cycle heads. Pop directly in this common case to avoid copying
             // `CompletedQuery` into and out of the enum returned by `try_complete_query`.
             // Later iterations must advance the stamp even if no cycle heads remain.
             if iteration.is_initial_iteration() && !active_query.has_cycle_heads() {
-                break (
+                break Ok((
                     new_value,
                     active_query.pop(IterationStamp::default(), zalsa.reading().pools()),
-                );
+                ));
             }
 
             let (mut active_query, cycle_heads, outer_cycle, cycle_iteration) =
                 match try_complete_query(zalsa, active_query, claim.guard_mut(), iteration) {
                     QueryExecutionOutcome::Completed(completed_query) => {
-                        break (new_value, completed_query);
+                        break Ok((new_value, completed_query));
                     }
                     QueryExecutionOutcome::Participant {
                         active_query,
@@ -891,6 +904,9 @@ where
                         if R::IMMEDIATE {
                             new_value =
                                 R::initial(db, id.erase(), None, C::id_to_input(zalsa, tag));
+                            if let Some(failed) = claim.guard().zalsa_local().take_stopped() {
+                                break Err(failed);
+                            }
                         }
 
                         let completed_query = complete_cycle_participant(
@@ -901,7 +917,7 @@ where
                             iteration,
                         );
 
-                        break (new_value, completed_query);
+                        break Ok((new_value, completed_query));
                     }
                     QueryExecutionOutcome::CycleHead {
                         active_query,
@@ -970,6 +986,11 @@ where
                 C::values_equal(&new_value, last_provisional_value)
             };
 
+            // A read of the callback gave no value.
+            if let Some(failed) = claim.guard().zalsa_local().take_stopped() {
+                break Err(failed);
+            }
+
             let new_cycle_heads = active_query.take_cycle_heads();
             assert_no_new_cycle_heads(&cycle_heads, new_cycle_heads, function_key);
 
@@ -986,7 +1007,7 @@ where
             // It iterates again, from the stamp it says, or it is done.
             match again {
                 Some(new_iteration) => iteration = new_iteration,
-                None => break (new_value, completed_query),
+                None => break Ok((new_value, completed_query)),
             }
 
             last_stale_tracked_ids = std::mem::take(&mut completed_query.stale_tracked_structs);
@@ -1005,13 +1026,21 @@ where
             continue;
         };
 
+        let (new_value, completed_query) = match outcome {
+            Ok(outcome) => outcome,
+            Err(failed) => {
+                poisoning.abandon();
+                return Err(failed);
+            }
+        };
+
         tracing::debug!(
             "{database_key_index:?}: execute_maybe_iterate: result.revisions = {revisions:#?}",
             revisions = &*completed_query.revisions,
             database_key_index = database_key_index.named(zalsa)
         );
 
-        (new_value, completed_query)
+        Ok((new_value, completed_query))
     }
 }
 
@@ -1270,7 +1299,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         // That's why we simply propagate the panic here. It simplifies our lives and it also avoids duplicate panic messages.
         // A memo that is final and holds no value had its value dropped (see `drop_regenerable_values`): it is
         // computed again, as a query with no memo is. Only a provisional one with no value is a poisoned memo.
-        if !has_value && !self.may_be_provisional() {
+        if !has_value && (!self.may_be_provisional() || self.revisions.abandoned(reading)) {
             return None;
         }
         if !has_value {
@@ -1437,6 +1466,40 @@ impl<'c, 'a, C: super::Inputs> PoisonProvisionalIfPanicking<'c, 'a, C> {
     }
 }
 
+impl<C: super::Inputs> PoisonProvisionalIfPanicking<'_, '_, C> {
+    /// A read gave the run no value. A provisional value that the run was iterating from is nobody's: it is replaced by a memo that
+    /// says so. Where there is none, as for a query that was not a cycle head, what is in the slot stays.
+    fn abandon(&mut self) {
+        let zalsa = self.ingredient.zalsa();
+        let provisional = self
+            .ingredient
+            .get_memo_from_table_for(zalsa, self.claim.tag())
+            .is_some_and(|memo| {
+                memo.header.may_be_provisional()
+                    && memo.header.verified_at.load() == zalsa.current_revision()
+            });
+        if provisional {
+            let revisions = self.valueless_revisions().into_abandoned();
+            self.leave_valueless(revisions);
+        }
+    }
+
+    fn valueless_revisions(&self) -> crate::zalsa_local::Building<C::DbView> {
+        crate::zalsa_local::Building::empty().into_fixpoint_initial(
+            self.ingredient.function_key(self.claim.tag()),
+            IterationStamp::initial(self.ingredient.zalsa().runtime().cancellation_count()),
+        )
+    }
+
+    fn leave_valueless(&mut self, revisions: crate::zalsa_local::Building<C::DbView>) {
+        let zalsa = self.ingredient.zalsa();
+        let memo = zalsa.store.pools.publishing_once(|publishing| {
+            Memo::new(None, zalsa.current_revision(), revisions, publishing)
+        });
+        self.claim.publish_and_keep(self.ingredient, memo);
+    }
+}
+
 impl<C: super::Inputs> Drop for PoisonProvisionalIfPanicking<'_, '_, C> {
     fn drop(&mut self) {
         if thread::panicking() {
@@ -1446,16 +1509,8 @@ impl<C: super::Inputs> Drop for PoisonProvisionalIfPanicking<'_, '_, C> {
                 thread = ?thread::current().name(),
                 "a query is unwound by a panic or a cancellation, and its memo is poisoned for the revision"
             );
-            let revisions = crate::zalsa_local::Building::empty().into_fixpoint_initial(
-                self.ingredient.function_key(self.claim.tag()),
-                IterationStamp::initial(self.ingredient.zalsa().runtime().cancellation_count()),
-            );
-
-            let zalsa = self.ingredient.zalsa();
-            let memo = zalsa.store.pools.publishing_once(|publishing| {
-                Memo::new(None, zalsa.current_revision(), revisions, publishing)
-            });
-            self.claim.publish_and_keep(self.ingredient, memo);
+            let revisions = self.valueless_revisions();
+            self.leave_valueless(revisions);
         }
     }
 }
@@ -1559,7 +1614,7 @@ fn collect_all_cycle_heads<Db: Database>(
         // A query should only ever depend on other heads that are provisional.
         // If this invariant is violated, it means that this query participates in a cycle,
         // but it wasn't executed in the last iteration of said cycle.
-        assert!(provisional_status.is_provisional());
+        assert!(provisional_status.is_not_final());
 
         for (head, known_head) in provisional_status.cycle_heads().left_join(query_heads) {
             let iteration = head.iteration.load();

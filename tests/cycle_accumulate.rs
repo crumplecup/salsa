@@ -95,7 +95,8 @@ fn file(db: &LoggerDatabase, name: &str, dependencies: Vec<File>, issues: Vec<u3
 fn diagnostics_of(db: &LoggerDatabase, file: File) -> String {
     salsa::with_session(db, |session| {
         let diagnostics =
-            check_file::accumulated_in::<Diagnostic, _>(session, session.adopt(file).unwrap());
+            check_file::accumulated_in::<Diagnostic, _>(session, session.adopt(file).unwrap())
+                .unwrap();
         format!("{diagnostics:#?}")
     })
     .unwrap()

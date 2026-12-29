@@ -33,8 +33,9 @@ pub use error::AccumulatorReadError;
 /// With the `persistence` feature, `#[salsa::accumulator(persist)]` saves values
 /// using serde. Custom codecs can be supplied with
 /// `persist(serialize = path, deserialize = path)`. Values are decoded on the
-/// first accumulated read, like persisted query return values. Use the generated
-/// `query::try_accumulated` method to handle accumulator decoding errors.
+/// first accumulated read, like persisted query return values. The generated
+/// `query::accumulated_in` returns accumulator decoding errors, and a read of the
+/// function that gave no value, as an [`AccumulatorReadError`](crate::AccumulatorReadError).
 ///
 /// Accumulators without `persist` need no serde implementations: their producers
 /// reexecute after restore. Queries whose contributor links would be lost

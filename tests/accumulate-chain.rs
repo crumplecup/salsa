@@ -71,7 +71,7 @@ fn push_d_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa:
 fn accumulate_chain() {
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
-        let logs = push_logs::accumulated_in::<Log, _>(session);
+        let logs = push_logs::accumulated_in::<Log, _>(session).unwrap();
         // Check that we get all the logs.
         expect![[r#"
             [

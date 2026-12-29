@@ -79,7 +79,7 @@ fn accumulate_a_called_twice() {
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
         let input = MyInput::new_in(session, 2, 3).key();
-        let logs = push_logs::accumulated_in::<Log, _>(session, input);
+        let logs = push_logs::accumulated_in::<Log, _>(session, input).unwrap();
         // Check that we don't see logs from `a` appearing twice in the input.
         expect![[r#"
             [

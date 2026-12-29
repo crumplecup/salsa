@@ -94,30 +94,6 @@ pub struct Run<'db, C: Configuration> {
     input_of: InputOf<'db, C>,
 }
 
-impl<'db, C: Configuration> Run<'db, C> {
-    /// Runs the body of a query: a panic in it is what the query comes to, published as any result is, and not an
-    /// unwind through whoever asked. The query then counts as having read something untracked, so that it runs again in the next
-    /// revision: what it had read when it panicked need not be all that the panic came of.
-    pub fn fallible(self, body: impl FnOnce(Self) -> C::Output) -> C::Output
-    where
-        C::Output: crate::Fallible,
-    {
-        let (zalsa, zalsa_local) = (self.zalsa, self.zalsa_local);
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(self))) {
-            Ok(value) => value,
-            Err(payload) => {
-                let failed = crate::failed::caught(payload)
-                    .unwrap_or_else(|raised| std::panic::resume_unwind(raised));
-                // What it pushed before it panicked is part of a result it did not come to.
-                #[cfg(feature = "accumulator")]
-                zalsa_local.discard_accumulated();
-                zalsa_local.report_untracked_read(zalsa.current_revision());
-                <C::Output as crate::Fallible>::from_failure(failed)
-            }
-        }
-    }
-}
-
 impl<'db, C: Inputs> Run<'db, C> {
     #[inline(always)]
     pub(crate) fn new(
@@ -1023,14 +999,14 @@ where
         &'db self,
         db: &'db C::DbView,
         key_index: Id<Self::Key>,
-    ) -> Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>> {
+    ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>>, crate::Failed> {
         let view = db;
         let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
-        Some(
-            &Self::refresh_accumulated_memo(Bound::of_own(db, self), view, zalsa_local, key_index)
+        Ok(Some(
+            &Self::refresh_accumulated_memo(Bound::of_own(db, self), view, zalsa_local, key_index)?
                 .header
                 .revisions,
-        )
+        ))
     }
 
     fn mark_validated_output(
@@ -1246,6 +1222,9 @@ where
         let memo = self.get_memo_from_table_for(zalsa, input)?;
 
         if !memo.holds_value() && memo.header.may_be_provisional() {
+            if memo.header.revisions.abandoned(zalsa.reading()) {
+                return Some(ProvisionalStatus::Abandoned);
+            }
             return Some(ProvisionalStatus::Poisoned {
                 iteration: memo.header.revisions.iteration(zalsa.reading()),
                 verified_at: memo.header.verified_at.load(),
@@ -1289,10 +1268,7 @@ where
         &'db self,
         db: &'db C::DbView,
         key_index: Id<Self::Key>,
-    ) -> (
-        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<C::DbView>>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) {
+    ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, C::DbView> {
         let view = db;
         Bound::of_own(db, self).accumulated_map(view, key_index, db.zalsa().reading())
     }
@@ -1302,10 +1278,7 @@ where
         &'db self,
         db: &'db C::DbView,
         key_index: Id<Self::Key>,
-    ) -> (
-        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap<C::DbView>>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) {
+    ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, C::DbView> {
         let bound = Bound::of_own(db, self);
         bound.accumulated_map(db, key_index, bound.zalsa().reading())
     }

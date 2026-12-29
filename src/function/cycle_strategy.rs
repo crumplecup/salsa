@@ -114,7 +114,7 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> (C::Output, CompletedQuery<'db, C::DbView>)
+        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Failed>
         where
             C: Inputs;
 
@@ -124,7 +124,7 @@ pub(crate) mod sealed {
             zalsa_local: &'db DbLocal<C::DbView>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
-        ) -> &'db Memo<C>
+        ) -> Result<&'db Memo<C>, crate::Failed>
         where
             C: Inputs;
     }
@@ -136,7 +136,7 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> (C::Output, CompletedQuery<'db, C::DbView>)
+        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Failed>
         where
             C: Inputs,
         {
@@ -148,12 +148,12 @@ pub(crate) mod sealed {
             zalsa_local: &'db DbLocal<C::DbView>,
             _db: &'db C::DbView,
             cycle: InCycle<'db, C>,
-        ) -> &'db Memo<C>
+        ) -> Result<&'db Memo<C>, crate::Failed>
         where
             C: Inputs,
         {
             let key = this.ingredient().function_key(cycle.tag());
-            this.panic_on_cycle(zalsa_local, key)
+            Err(this.cycle_found(zalsa_local, key))
         }
     }
 
@@ -164,7 +164,7 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> (C::Output, CompletedQuery<'db, C::DbView>)
+        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Failed>
         where
             C: Inputs,
         {
@@ -176,7 +176,7 @@ pub(crate) mod sealed {
             zalsa_local: &'db DbLocal<C::DbView>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
-        ) -> &'db Memo<C>
+        ) -> Result<&'db Memo<C>, crate::Failed>
         where
             C: Inputs,
         {

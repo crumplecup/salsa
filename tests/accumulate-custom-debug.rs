@@ -49,7 +49,7 @@ fn accumulate_custom_debug() {
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
         let input = MyInput::new_in(session, 2).key();
-        let logs = push_logs::accumulated_in::<Log, _>(session, input);
+        let logs = push_logs::accumulated_in::<Log, _>(session, input).unwrap();
         expect![[r##"
             [
                 CustomLog(

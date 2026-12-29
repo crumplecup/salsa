@@ -43,6 +43,7 @@ fn accumulated<'s, 'b>(
     input: salsa::Branded<'s, 'b, MyInput>,
 ) -> Vec<u32> {
     notes::accumulated_in::<Note, _>(session, input)
+        .unwrap()
         .into_iter()
         .map(|note| note.0)
         .collect()

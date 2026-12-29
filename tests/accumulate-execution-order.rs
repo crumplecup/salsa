@@ -72,7 +72,7 @@ fn push_d_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa:
 fn accumulate_execution_order() {
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
-        let logs = push_logs::accumulated_in::<Log, _>(session);
+        let logs = push_logs::accumulated_in::<Log, _>(session).unwrap();
         // Check that we get logs in execution order
         expect![[r#"
             [

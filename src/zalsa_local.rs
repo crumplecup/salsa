@@ -352,6 +352,21 @@ impl ZalsaLocal {
             .unwrap_or(false)
     }
 
+    /// Marks the running query, if there is one, as given no value by a read of it, and gives back why. It is for a read: a walk
+    /// that only verifies, and meets the same, has given no query anything.
+    #[cold]
+    pub(crate) fn stop(&self, failed: crate::Failed) -> crate::Failed {
+        self.with_active_query_mut(|query| query.stopped = Some(failed.clone()));
+        failed
+    }
+
+    /// What stopped the running query, if anything did.
+    #[inline]
+    pub(crate) fn take_stopped(&self) -> Option<crate::Failed> {
+        self.with_active_query_mut(|query| query.stopped.take())
+            .flatten()
+    }
+
     /// Runs `f` on the active query, if there is one.
     ///
     /// # Panics
@@ -605,13 +620,6 @@ impl<Db: Database> DbLocal<Db> {
             Some((at, _)) if *at == depth => staged.pop().map(|(_, map)| map).unwrap_or_default(),
             _ => AccumulatedMap::default(),
         }
-    }
-
-    /// Drops what the running query has accumulated.
-    #[cfg(feature = "accumulator")]
-    pub(crate) fn discard_accumulated(&self) {
-        let depth = self.core.with_query_stack(|stack| stack.len());
-        drop(self.take_staged(depth));
     }
 
     /// Add a value to what the running query has accumulated.
@@ -985,7 +993,7 @@ impl<Db: Database> QueryRevisionsExtra<Db> {
                 cycle_heads: std::mem::take(cycle_heads),
                 tracked_struct_ids,
                 iteration: iteration.into(),
-                cycle_converged: false,
+                iterated: Iterated::Open,
             })
         };
 
@@ -1007,6 +1015,17 @@ fn memo_accumulated<Db: Database>(map: AccumulatedMap<Db>) -> MemoAccumulatedMap
     return std::sync::Arc::new(map);
     #[cfg(not(feature = "persistence"))]
     map
+}
+
+/// Where the iteration of a cycle head stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Iterated {
+    #[default]
+    Open,
+    /// It converged in the last iteration, which is said for a head nested in another.
+    Converged,
+    /// A read gave the run no value: the memo holds none, and whoever finds it computes afresh.
+    Abandoned,
 }
 
 #[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
@@ -1053,10 +1072,9 @@ pub(crate) struct QueryRevisionsExtraInner<Db: crate::storage_layout::HasJars> {
     #[cfg_attr(feature = "persistence", serde(skip))]
     iteration: AtomicIterationStamp,
 
-    /// Stores for nested cycle heads whether they've converged in the last iteration.
-    /// This value is always `false` for other queries.
+    /// Where the iteration of a cycle head stands. It is `Open` for other queries.
     #[cfg_attr(feature = "persistence", serde(skip))]
-    cycle_converged: bool,
+    iterated: Iterated,
 
     // Append optional persistence fields so older sequence encodings still deserialize.
     #[cfg(feature = "accumulator")]
@@ -1092,7 +1110,7 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
             tracked_struct_ids: ThinVec::default(),
             cycle_heads: empty_cycle_heads().clone(),
             iteration: IterationStamp::default().into(),
-            cycle_converged: false,
+            iterated: Iterated::Open,
         }
     }
 
@@ -1112,7 +1130,7 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
             tracked_struct_ids: self.tracked_struct_ids.clone(),
             cycle_heads: self.cycle_heads.clone(),
             iteration: self.iteration.load().into(),
-            cycle_converged: self.cycle_converged,
+            iterated: self.iterated,
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             contributors: self.contributors.clone(),
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -1131,7 +1149,7 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
             tracked_struct_ids,
             cycle_heads,
             iteration: _,
-            cycle_converged: _,
+            iterated: _,
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             contributors,
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -1178,7 +1196,7 @@ impl<Db: Database> fmt::Debug for QueryRevisionsExtraInner<Db> {
 
         f.field("cycle_heads", &self.cycle_heads)
             .field("iteration", &self.iteration)
-            .field("cycle_converged", &self.cycle_converged);
+            .field("iterated", &self.iterated);
 
         #[cfg(feature = "accumulator")]
         {
@@ -1212,7 +1230,7 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
 
     const fn cycle_converged_of(extra: Option<&Self>) -> bool {
         match extra {
-            Some(extra) => extra.cycle_converged,
+            Some(extra) => matches!(extra.iterated, Iterated::Converged),
             None => false,
         }
     }
@@ -1319,6 +1337,11 @@ impl<Db: Database> QueryRevisions<Db> {
         reading: crate::reading::Reading<'a, Db>,
     ) -> &'a CycleHeads {
         QueryRevisionsExtraInner::cycle_heads_of(self.extra(reading))
+    }
+
+    pub(crate) fn abandoned(&self, reading: crate::reading::Reading<'_, Db>) -> bool {
+        self.extra(reading)
+            .is_some_and(|extra| extra.iterated == Iterated::Abandoned)
     }
 
     pub(crate) fn cycle_converged(&self, reading: crate::reading::Reading<'_, Db>) -> bool {
@@ -1476,7 +1499,10 @@ impl<Db: Database> Building<Db> {
     #[inline(always)]
     pub(crate) const fn set_cycle_converged(&mut self, cycle_converged: bool) {
         if let Some(extra) = self.extra.0.as_mut() {
-            extra.cycle_converged = cycle_converged;
+            extra.iterated = match cycle_converged {
+                true => Iterated::Converged,
+                false => Iterated::Open,
+            };
         }
     }
 
@@ -1498,9 +1524,15 @@ impl<Db: Database> Building<Db> {
         let extra = self.extra_mut();
         extra.cycle_heads.insert(query, iteration);
         extra.iteration = iteration.into();
-        extra.cycle_converged = false;
+        extra.iterated = Iterated::Open;
         self.revisions
             .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
+        self
+    }
+
+    /// Says that the run these revisions stand for was given no value by a read, and that the memo made of them is nobody's.
+    pub(crate) fn into_abandoned(mut self) -> Self {
+        self.extra_mut().iterated = Iterated::Abandoned;
         self
     }
 
@@ -4448,7 +4480,7 @@ mod tests {
         let converged = revisions
             .origin_and_extra
             .extra(pools.reading())
-            .is_some_and(|extra| extra.cycle_converged);
+            .is_some_and(|extra| extra.iterated == super::Iterated::Converged);
         (
             edges,
             converged,
@@ -4538,7 +4570,7 @@ mod tests {
                 attached
                     .origin_and_extra
                     .extra(alone.reading())
-                    .is_some_and(|extra| extra.cycle_converged),
+                    .is_some_and(|extra| extra.iterated == super::Iterated::Converged),
                 with_extra
             );
             attached.give_back(&alone);
@@ -4548,7 +4580,7 @@ mod tests {
     /// The extra data of revisions that have `converged` set, as a value.
     fn converged_extra() -> QueryRevisionsExtraInner<TestDb> {
         let mut extra = QueryRevisionsExtraInner::empty();
-        extra.cycle_converged = true;
+        extra.iterated = super::Iterated::Converged;
         extra
     }
 
@@ -4569,7 +4601,10 @@ mod tests {
         // The edges and the extra data are both in the pools: nothing of the origin is an allocation.
         assert!(origin.tag.in_pool());
         assert!(origin.tag.slot_extra());
-        assert!(origin.extra(pools.reading()).unwrap().cycle_converged);
+        assert_eq!(
+            origin.extra(pools.reading()).unwrap().iterated,
+            super::Iterated::Converged
+        );
         let QueryOriginRef::Derived(edges) = origin.origin(pools.reading()) else {
             panic!("expected derived origin");
         };
@@ -4591,7 +4626,10 @@ mod tests {
         );
         assert!(!origin.tag.in_pool());
         assert!(origin.tag.slot_extra());
-        assert!(origin.extra(pools.reading()).unwrap().cycle_converged);
+        assert_eq!(
+            origin.extra(pools.reading()).unwrap().iterated,
+            super::Iterated::Converged
+        );
         assert_eq!(origin.origin(pools.reading()).edges().iter().count(), 0);
         origin.give_back(&pools);
     }
@@ -4807,7 +4845,10 @@ mod tests {
             2 * size_of::<super::edge_cells::PackedCell>()
                 + size_of::<QueryRevisionsExtraInner<TestDb>>()
         );
-        assert!(origin.extra(pools.reading()).unwrap().cycle_converged);
+        assert_eq!(
+            origin.extra(pools.reading()).unwrap().iterated,
+            super::Iterated::Converged
+        );
         assert_eq!(
             origin
                 .origin(pools.reading())
@@ -4858,7 +4899,10 @@ mod tests {
             origin.allocation_size(pools.reading()),
             size_of::<crate::reading::AssignedExtra<TestDb>>()
         );
-        assert!(origin.extra(pools.reading()).unwrap().cycle_converged);
+        assert_eq!(
+            origin.extra(pools.reading()).unwrap().iterated,
+            super::Iterated::Converged
+        );
         let QueryOriginRef::Assigned(stored_key) = origin.origin(pools.reading()) else {
             panic!("expected assigned origin");
         };
@@ -4868,7 +4912,10 @@ mod tests {
         origin.give_back(&pools);
         let mut again = OriginAndExtra::<TestDb>::assigned(key);
         pools.publishing_once(|publishing| again.put_extra(converged_extra(), publishing));
-        assert!(again.extra(pools.reading()).unwrap().cycle_converged);
+        assert_eq!(
+            again.extra(pools.reading()).unwrap().iterated,
+            super::Iterated::Converged
+        );
         again.give_back(&pools);
     }
 

@@ -180,12 +180,15 @@ macro_rules! ask {
 /// What a query accumulated, read in a session of the database.
 macro_rules! accumulated {
     ($db:expr, $query:ident, $A:ty) => {
-        salsa::with_session($db, |session| $query::accumulated_in::<$A, _>(session)).unwrap()
+        salsa::with_session($db, |session| {
+            $query::accumulated_in::<$A, _>(session).unwrap()
+        })
+        .unwrap()
     };
     ($db:expr, $query:ident, $A:ty, $a:expr) => {{
         let a = $a;
         salsa::with_session($db, |session| {
-            $query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap())
+            $query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -194,12 +197,12 @@ macro_rules! accumulated {
 /// What a query accumulated, or the error that reading a payload gave.
 macro_rules! try_accumulated {
     ($db:expr, $query:ident, $A:ty) => {
-        salsa::with_session($db, |session| $query::try_accumulated_in::<$A, _>(session)).unwrap()
+        salsa::with_session($db, |session| $query::accumulated_in::<$A, _>(session)).unwrap()
     };
     ($db:expr, $query:ident, $A:ty, $a:expr) => {{
         let a = $a;
         salsa::with_session($db, |session| {
-            $query::try_accumulated_in::<$A, _>(session, session.adopt(a).unwrap())
+            $query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap())
         })
         .unwrap()
     }};
@@ -301,9 +304,7 @@ fn inspect_diagnostics<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
 ) -> Result<usize, salsa::Failed> {
     query.db().record("inspect_diagnostics");
-    Ok(root::try_accumulated_in::<Diagnostic, _>(query)
-        .unwrap()
-        .len())
+    Ok(root::accumulated_in::<Diagnostic, _>(query).unwrap().len())
 }
 
 #[salsa::tracked(returns(copy))]
@@ -872,9 +873,7 @@ fn custom_payloads_decode_once_on_first_accumulated_read() {
 fn codec_errors_report_the_read_call_site_through_tracked_helpers() {
     #[track_caller]
     fn inner(session: &salsa::Session<'_, '_, Db>) -> salsa::AccumulatorReadError {
-        root::try_accumulated_in::<Opaque, _>(session)
-            .err()
-            .unwrap()
+        root::accumulated_in::<Opaque, _>(session).err().unwrap()
     }
 
     #[track_caller]
@@ -900,9 +899,7 @@ fn codec_errors_report_the_read_call_site_through_tracked_helpers() {
             REJECT_DECODE.set(Some(1));
             let errors = salsa::with_session(&db, |session| {
                 let direct_line = line!() + 1;
-                let direct = root::try_accumulated_in::<Opaque, _>(session)
-                    .err()
-                    .unwrap();
+                let direct = root::accumulated_in::<Opaque, _>(session).err().unwrap();
                 let forwarded_line = line!() + 1;
                 let forwarded = outer(session);
                 let (bounded, bounded_line) = untracked(session);
@@ -929,7 +926,7 @@ fn codec_errors_report_the_read_call_site_through_tracked_helpers() {
 }
 
 #[test]
-fn infallible_reads_preserve_typed_codec_errors_and_tracked_call_sites() {
+fn accumulator_reads_return_codec_errors_with_tracked_call_sites() {
     use std::error::Error;
 
     #[track_caller]
@@ -937,7 +934,7 @@ fn infallible_reads_preserve_typed_codec_errors_and_tracked_call_sites() {
         session: &salsa::Session<'db, '_, Db>,
         key: Key<'db>,
         keyed: bool,
-    ) -> Vec<&'db Opaque> {
+    ) -> Result<Vec<&'db Opaque>, salsa::AccumulatorReadError> {
         if keyed {
             leaf::accumulated_in::<Opaque, _>(session, session.adopt(key).unwrap())
         } else {
@@ -950,7 +947,7 @@ fn infallible_reads_preserve_typed_codec_errors_and_tracked_call_sites() {
         session: &salsa::Session<'db, '_, Db>,
         key: Key<'db>,
         keyed: bool,
-    ) -> Vec<&'db Opaque> {
+    ) -> Result<Vec<&'db Opaque>, salsa::AccumulatorReadError> {
         inner(session, key, keyed)
     }
 
@@ -959,13 +956,13 @@ fn infallible_reads_preserve_typed_codec_errors_and_tracked_call_sites() {
         key: Key<'db>,
         keyed: bool,
         line: &Cell<u32>,
-    ) -> Vec<&'db Opaque> {
+    ) -> Result<Vec<&'db Opaque>, salsa::AccumulatorReadError> {
         line.set(line!() + 1);
         outer(session, key, keyed)
     }
 
     process::across_restart(
-        "infallible_reads_preserve_typed_codec_errors_and_tracked_call_sites",
+        "accumulator_reads_return_codec_errors_with_tracked_call_sites",
         || {
             let db = new_db(3);
             ask!(&db, root);
@@ -979,37 +976,30 @@ fn infallible_reads_preserve_typed_codec_errors_and_tracked_call_sites() {
             for keyed in [false, true] {
                 for mode in 0..3 {
                     let line = Cell::new(0);
-                    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        salsa::with_session(&db, |session| match mode {
-                            0 if keyed => {
-                                line.set(line!() + 1);
-                                leaf::accumulated_in::<Opaque, _>(
-                                    session,
-                                    session.adopt(key).unwrap(),
-                                )
-                            }
-                            0 => {
-                                line.set(line!() + 1);
-                                root::accumulated_in::<Opaque, _>(session)
-                            }
-                            1 => {
-                                line.set(line!() + 1);
-                                outer(session, key, keyed)
-                            }
-                            _ => untracked(session, key, keyed, &line),
-                        })
-                    }))
+                    let failure = salsa::with_session(&db, |session| match mode {
+                        0 if keyed => {
+                            line.set(line!() + 1);
+                            leaf::accumulated_in::<Opaque, _>(session, session.adopt(key).unwrap())
+                        }
+                        0 => {
+                            line.set(line!() + 1);
+                            root::accumulated_in::<Opaque, _>(session)
+                        }
+                        1 => {
+                            line.set(line!() + 1);
+                            outer(session, key, keyed)
+                        }
+                        _ => untracked(session, key, keyed, &line),
+                    })
+                    .unwrap()
                     .err()
-                    .expect("the infallible wrapper must propagate the failed read");
+                    .expect("the codec rejects the saved contributions");
                     failures.push((failure, line.get()));
                 }
             }
             REJECT_DECODE.set(None);
 
-            for (failure, line) in failures {
-                let error = failure
-                    .downcast::<salsa::AccumulatorReadError>()
-                    .expect("the codec error must remain typed rather than becoming a string");
+            for (error, line) in failures {
                 assert!(error.source().unwrap().is::<rmp_serde::decode::Error>());
                 assert_eq!(error.location().file(), file!());
                 assert_eq!(error.location().line(), line);
@@ -1367,18 +1357,9 @@ fn failed_executions_do_not_publish_partial_contributions_or_poison_restored_mem
                         singleton!(&db, State).set_bits(&mut db).to(failure);
                     }
                     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        accumulated!(&db, interruptible, Diagnostic)
-                            .iter()
-                            .map(|d| d.0)
-                            .collect::<Vec<_>>()
+                        accumulated!(&db, interruptible, Diagnostic);
                     }));
-                    if failure == u32::MAX {
-                        // A panic is the query's result, with nothing of what it pushed before it: what is there is what the
-                        // query it read pushed.
-                        assert_eq!(failed.ok(), Some(vec![0, 10]));
-                    } else {
-                        assert!(failed.is_err());
-                    }
+                    assert!(failed.is_err());
 
                     // Saving must not publish the failed execution's partial map. Do
                     // not verify here: verification would retry the failing query.
@@ -4897,11 +4878,11 @@ fn historical_snapshot_decoding_preserves_typed_errors_and_call_sites() {
     #[track_caller]
     fn read(session: &salsa::Session<'_, '_, Db>, adopted: bool) -> salsa::AccumulatorReadError {
         if adopted {
-            diagnostic_history_root::try_accumulated_in::<Opaque, _>(session)
+            diagnostic_history_root::accumulated_in::<Opaque, _>(session)
                 .err()
                 .unwrap()
         } else {
-            diagnostic_history_creator::try_accumulated_in::<Opaque, _>(session)
+            diagnostic_history_creator::accumulated_in::<Opaque, _>(session)
                 .err()
                 .unwrap()
         }

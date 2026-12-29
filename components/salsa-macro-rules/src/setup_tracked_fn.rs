@@ -36,8 +36,6 @@ macro_rules! setup_tracked_fn {
         // Return type of the function (may reference `$generics`).
         output_ty: $output_ty:ty,
 
-        // Whether a panic in the body is the function's result: it is, unless the function recovers from cycles.
-        catches: $catches:tt,
 
         // Function body, may reference identifiers defined in `$input_pats` and the generics from `$generics`
         inner_fn: {$($inner_fn:tt)*},
@@ -307,7 +305,10 @@ macro_rules! setup_tracked_fn {
                                 $fn_name::intern_ingredient_::<$DB>,
                                 ($($($key_expr)*),*),
                             );
-                            let result = session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key);
+                            let result = match session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key) {
+                                ::core::result::Result::Ok(result) => result,
+                                ::core::result::Result::Err(failed) => return ::core::result::Result::Err(::core::convert::From::from(failed)),
+                            };
                             $zalsa::fetched_expression!(($return_mode, __), $output_ty, result)
                         }
 
@@ -333,7 +334,10 @@ macro_rules! setup_tracked_fn {
                                 $fn_name::intern_ingredient_::<$DB>,
                                 ($($($key_expr)*),*),
                             );
-                            query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key).outcome()
+                            match query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key) {
+                                ::core::result::Result::Ok(read) => read.outcome(),
+                                ::core::result::Result::Err(failed) => ::core::result::Result::Err(::core::convert::From::from(failed)),
+                            }
                         }
                     }
                 } else {
@@ -353,10 +357,13 @@ macro_rules! setup_tracked_fn {
                             $zalsa::macro_if! { $track_sites =>
                                 $zalsa::note_site(::core::panic::Location::caller());
                             }
-                            let result = session.fetch::<$FnConfiguration<$DB>>(
+                            let result = match session.fetch::<$FnConfiguration<$DB>>(
                                 $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
-                            );
+                            ) {
+                                ::core::result::Result::Ok(result) => result,
+                                ::core::result::Result::Err(failed) => return ::core::result::Result::Err(::core::convert::From::from(failed)),
+                            };
                             $zalsa::fetched_expression!(($return_mode, __), $output_ty, result)
                         }
 
@@ -377,10 +384,13 @@ macro_rules! setup_tracked_fn {
                             $zalsa::macro_if! { $track_sites =>
                                 $zalsa::note_site(::core::panic::Location::caller());
                             }
-                            query.read::<$FnConfiguration<$DB>, $fn_name>(
+                            match query.read::<$FnConfiguration<$DB>, $fn_name>(
                                 $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
-                            ).outcome()
+                            ) {
+                                ::core::result::Result::Ok(read) => read.outcome(),
+                                ::core::result::Result::Err(failed) => ::core::result::Result::Err(::core::convert::From::from(failed)),
+                            }
                         }
                     }
                 }
@@ -427,7 +437,7 @@ macro_rules! setup_tracked_fn {
                                 &self,
                                 session: &$zalsa::Session<'__salsa_s, '__salsa_b, $DB>,
                                 key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
-                            ) -> &'__salsa_s Self::Output {
+                            ) -> $zalsa::Result<&'__salsa_s Self::Output, $zalsa::Failed> {
                                 session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key)
                             }
 
@@ -436,7 +446,7 @@ macro_rules! setup_tracked_fn {
                                 &self,
                                 query: &$zalsa::Query<'__salsa_s, '__salsa_b, $DB, __M>,
                                 key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
-                            ) -> $zalsa::Seared<'__salsa_s, '__salsa_b, Self::Output, $zalsa::By<Self::Marker>> {
+                            ) -> $zalsa::Result<$zalsa::Seared<'__salsa_s, '__salsa_b, Self::Output, $zalsa::By<Self::Marker>>, $zalsa::Failed> {
                                 query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key)
                             }
                         }
@@ -495,8 +505,7 @@ macro_rules! setup_tracked_fn {
                 fn execute<$db_lt>(run: $zalsa::function::Run<$db_lt, Self>) -> Self::Output {
                     $($inner_fn)*
 
-                    let body = |run: $zalsa::function::Run<$db_lt, Self>| {
-                        $zalsa::macro_if! {
+                    $zalsa::macro_if! {
                         if $query_form {
                             $zalsa::macro_if! {
                                 if $needs_interner {
@@ -510,14 +519,6 @@ macro_rules! setup_tracked_fn {
                             let $db = run.db();
                             let ($($input_id),*): ($($interned_input_ty),*) = run.input();
                             $inner($db, $($input_id),*)
-                        }
-                        }
-                    };
-                    $zalsa::macro_if! {
-                        if $catches {
-                            run.fallible(body)
-                        } else {
-                            body(run)
                         }
                     }
                 }
@@ -617,38 +618,11 @@ macro_rules! setup_tracked_fn {
 
             impl $fn_name {
                 $zalsa::gate_accumulated! {
-                    /// Reads accumulated values in a session, panicking with a typed `AccumulatorReadError` if saved payloads cannot be read. The arguments are the ones `in_session` takes, and the key they make
+                    /// Reads accumulated values in a session, or says why they cannot be read. The arguments are the ones `in_session` takes, and the key they make
                     /// is of the session's own storage.
                     #[track_caller]
                     #[allow(clippy::needless_lifetimes)]
                     pub fn accumulated_in<$db_lt, '__salsa_b, A: ::salsa::Accumulator, $DB>(
-                        session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
-                        $($input_id: $zalsa::macro_if! {
-                            if $needs_interner { $($in_ty)* } else { $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty> }
-                        },)*
-                    ) -> Vec<&$db_lt A>
-                    where
-                        $DB: $($Db)+ + $zalsa::StoresJar<$fn_name> + $zalsa::StoresJar<$zalsa::accumulator::JarImpl<A>>,
-                    {
-                        let key = $zalsa::macro_if! {
-                            if $needs_interner {
-                                session.intern::<$Configuration, _>(
-                                    $fn_name::intern_ingredient_::<$DB>,
-                                    ($($($key_expr)*),*),
-                                ).tag()
-                            } else {
-                                ($($input_id.tag()),*)
-                            }
-                        };
-                        let db = session.db();
-                        $fn_name::fn_ingredient_(db, db.zalsa()).accumulated_by::<A>(db, key)
-                    }
-
-                    /// Reads accumulated values in a session, returning errors from persisted accumulator codecs. The arguments are the ones `in_session` takes, and the key they make
-                    /// is of the session's own storage.
-                    #[track_caller]
-                    #[allow(clippy::needless_lifetimes)]
-                    pub fn try_accumulated_in<$db_lt, '__salsa_b, A: ::salsa::Accumulator, $DB>(
                         session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
                         $($input_id: $zalsa::macro_if! {
                             if $needs_interner { $($in_ty)* } else { $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty> }
@@ -668,7 +642,7 @@ macro_rules! setup_tracked_fn {
                             }
                         };
                         let db = session.db();
-                        $fn_name::fn_ingredient_(db, db.zalsa()).try_accumulated_by::<A>(db, key)
+                        $fn_name::fn_ingredient_(db, db.zalsa()).accumulated_by::<A>(db, key)
                     }
 
                 }

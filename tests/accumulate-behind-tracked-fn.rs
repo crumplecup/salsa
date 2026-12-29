@@ -82,6 +82,7 @@ fn accumulated_values_not_lost_after_partial_reuse() {
             let l1 = session.adopt(l1).unwrap();
             compute::in_session(session, l1).unwrap();
             compute::accumulated_in::<Integers, _>(session, l1)
+                .unwrap()
                 .into_iter()
                 .copied()
                 .collect::<Vec<_>>()

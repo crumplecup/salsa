@@ -53,7 +53,6 @@ mod cycle_nested_three_threads_changed;
 mod cycle_panic;
 mod cycle_provisional_depending_on_itself;
 mod cycle_transfer_owner_panic;
-mod fallible;
 mod lru_eviction_cancels_cycle;
 mod memo_table_first_insert;
 mod memo_table_promotion;

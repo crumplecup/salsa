@@ -117,7 +117,7 @@ fn push_e_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa:
 fn accumulate_no_duplicates() {
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
-        let logs = push_logs::accumulated_in::<Log, _>(session);
+        let logs = push_logs::accumulated_in::<Log, _>(session).unwrap();
         // Test that there aren't duplicate B logs.
         // Note that log A appears twice, because they both come
         // from different inputs.
