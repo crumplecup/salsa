@@ -23,3 +23,5 @@ fast_path	no_eviction	shallow verification stamps through a token only the durab
 fill_and_evict	no_eviction	shallow verification stamps through a token only the durability check makes	444168
 fast_path	no_eviction	backdating takes the old memo as read under the claim	126046
 fill_and_evict	no_eviction	backdating takes the old memo as read under the claim	443981
+fast_path	no_eviction	a memo is stamped verified only with a proof from a check	126046
+fill_and_evict	no_eviction	a memo is stamped verified only with a proof from a check (+159 all in glibc malloc)	444140

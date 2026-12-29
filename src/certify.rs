@@ -23,11 +23,27 @@
 
 use crate::Database;
 use crate::Revision;
+use crate::function::{CertifyView, MemoHeader, Shown};
 use crate::hash::FxHashMap;
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::{MemoInspection, Zalsa};
 use crate::zalsa_local::{QueryEdge, QueryEdgeKind};
 use std::time::Instant;
+
+/// The proof that everything a memo read was shown unchanged since it was verified, which only the walk here makes.
+pub(crate) struct Certified<'v, 'db, Db: Database>(&'v CertifyView<'db, Db>);
+
+impl<'v, 'db, Db: Database> Certified<'v, 'db, Db> {
+    pub(crate) fn view(&self) -> &'v CertifyView<'db, Db> {
+        self.0
+    }
+}
+
+impl<'db, Db: Database> Shown<'db, Db> for Certified<'_, 'db, Db> {
+    fn header(self) -> &'db MemoHeader<Db> {
+        self.0.memo_header()
+    }
+}
 
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
@@ -303,7 +319,8 @@ impl<Db: Database> Pass<'_, Db> {
         if let Some(blocker) = blocked {
             return self.leave(key, Some(blocker));
         }
-        view.mark(
+        CertifyView::mark(
+            Certified(&view),
             self.zalsa,
             key,
             #[cfg(feature = "accumulator")]

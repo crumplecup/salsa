@@ -637,7 +637,7 @@ where
         }
         let current = zalsa.current_revision();
         memo.header.revisions.changed_at = current;
-        memo.header.verified_at.store(current);
+        memo.header.stamp_owned(current);
         // Dated as the value before it when it is that value, as a computed result is.
         if let Some(old) = opt_old_memo
             // Decoded to be compared, as a run's value is compared with them: a restored memo nothing has read is still bytes.

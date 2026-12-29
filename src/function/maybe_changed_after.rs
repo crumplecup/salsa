@@ -2,7 +2,7 @@ use crate::Database;
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
-use crate::function::memo::{ErasedMemo, Memo, MemoHeader, Previous};
+use crate::function::memo::{ErasedMemo, Memo, MemoHeader, Previous, Shown};
 use crate::function::sync::{ClaimGuard, ClaimResult};
 use crate::function::{IngredientImpl, Reentrancy, SyncTable};
 use crate::ingredient_cache::Bound;
@@ -637,7 +637,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
                     result.is_unchanged(),
                 );
                 if result.is_unchanged() {
-                    self.mark_as_verified(zalsa, database_key_index);
+                    MemoHeader::stamp(Walked(self), zalsa, database_key_index);
                 }
 
                 result
@@ -972,7 +972,24 @@ pub(super) struct Unchanged<'h, Db: crate::Database>(&'h MemoHeader<Db>);
 impl<Db: crate::Database> Unchanged<'_, Db> {
     /// Says that the memo is valid in this revision, and what it output with it.
     pub(super) fn stamp(self, zalsa: &Zalsa<Db>, database_key_index: DatabaseKeyIndex) {
-        self.0.mark_as_verified(zalsa, database_key_index);
-        self.0.mark_outputs_as_verified(zalsa, database_key_index);
+        MemoHeader::stamp(self, zalsa, database_key_index)
+            .mark_outputs_as_verified(zalsa, database_key_index);
+    }
+}
+
+impl<'h, Db: crate::Database> Shown<'h, Db> for Unchanged<'h, Db> {
+    #[inline(always)]
+    fn header(self) -> &'h MemoHeader<Db> {
+        self.0
+    }
+}
+
+/// The proof that everything a memo read was walked and none of it had changed: only the walk makes one.
+struct Walked<'h, Db: crate::Database>(&'h MemoHeader<Db>);
+
+impl<'h, Db: crate::Database> Shown<'h, Db> for Walked<'h, Db> {
+    #[inline(always)]
+    fn header(self) -> &'h MemoHeader<Db> {
+        self.0
     }
 }

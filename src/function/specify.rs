@@ -4,7 +4,7 @@ use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::active_query::CompletedQuery;
 use crate::cycle::CycleHeads;
 use crate::function::IngredientImpl;
-use crate::function::memo::{ErasedMemo, Memo, Previous};
+use crate::function::memo::{ErasedMemo, Memo, MemoHeader, Previous, Shown};
 use crate::function::sync::{ClaimResult, Reentrancy};
 use crate::ingredient_cache::Bound;
 use crate::runtime::Stamp;
@@ -202,6 +202,16 @@ where
     }
 }
 
+/// The proof that the value of a memo was assigned by the query that vouches for it, which its origin said.
+struct Vouched<'h, Db: Database>(&'h MemoHeader<Db>);
+
+impl<'h, Db: Database> Shown<'h, Db> for Vouched<'h, Db> {
+    #[inline(always)]
+    fn header(self) -> &'h MemoHeader<Db> {
+        self.0
+    }
+}
+
 /// Marks the value at `database_key_index` as valid after its assigning `executor` is found green.
 /// Re-executing a green executor would specify the same value again.
 pub(super) fn validate_specified_value<Db: Database>(
@@ -222,7 +232,7 @@ pub(super) fn validate_specified_value<Db: Database>(
         return;
     }
 
-    header.mark_as_verified(zalsa, database_key_index);
+    MemoHeader::stamp(Vouched(header), zalsa, database_key_index);
     #[cfg(feature = "accumulator")]
     header
         .revisions

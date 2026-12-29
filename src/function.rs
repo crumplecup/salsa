@@ -2,6 +2,8 @@ pub(crate) use maybe_changed_after::VerifyResult;
 pub(crate) use memo::ErasedMemo;
 #[cfg(feature = "persistence")]
 pub(crate) use memo::MemoHeader;
+#[cfg(feature = "persistence")]
+pub(crate) use memo::Shown;
 pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner, SyncTable};
 
 use crate::Database;
@@ -325,23 +327,27 @@ impl<'db, Db: crate::Database> CertifyView<'db, Db> {
         }
     }
 
+    /// The memo this is the view of.
+    pub(crate) fn memo_header(&self) -> &'db MemoHeader<Db> {
+        self.memo.header()
+    }
+
     /// Say that the memo is valid in the current revision, as a shallow verification does: verified now, and what it output validated.
     pub(crate) fn mark(
-        &self,
+        certified: crate::certify::Certified<'_, 'db, Db>,
         zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
         #[cfg(feature = "accumulator")]
         inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        let header = self.memo.header();
+        let header = certified.view().memo_header();
         // Publish the accumulator summary before marking the memo verified, just
         // as ordinary deep verification does.
         #[cfg(feature = "accumulator")]
         header
             .revisions
             .update_accumulated_inputs(zalsa, key, inputs);
-        header.mark_as_verified(zalsa, key);
-        header.mark_outputs_as_verified(zalsa, key);
+        MemoHeader::stamp(certified, zalsa, key).mark_outputs_as_verified(zalsa, key);
     }
 }
 
@@ -2065,7 +2071,7 @@ where
 mod save;
 #[cfg(feature = "persistence")]
 mod persistence {
-    use super::{Configuration, IngredientImpl, Memo};
+    use super::{Configuration, IngredientImpl, Memo, MemoHeader, Shown};
     use crate::Database;
     use crate::flatten::{EdgeFlattener, LeafSet, Runs};
     use crate::hash::FxHashMap;
@@ -2748,6 +2754,16 @@ mod persistence {
         (sets, edges, closure)
     }
 
+    /// The proof that nothing a memo read changed after it was verified, as its sets and its own edges show: only the walk of the
+    /// sets below makes one.
+    struct Closed<'h, Db: Database>(&'h MemoHeader<Db>);
+
+    impl<'h, Db: Database> Shown<'h, Db> for Closed<'h, Db> {
+        fn header(self) -> &'h MemoHeader<Db> {
+            self.0
+        }
+    }
+
     /// Verify the persisted memos of `ingredient` that what flattening them sees is enough to
     /// verify: none of the inputs in their sets, and none of the queries between, changed after
     /// they were verified, and what they read could all be seen. It is the walk the save does to
@@ -2814,7 +2830,7 @@ mod persistence {
             });
             checking += lap.elapsed();
             if sets_unchanged {
-                memo.header.mark_verified_now(zalsa);
+                MemoHeader::stamp_silently(Closed(&memo.header), zalsa);
                 by_closure += 1;
             }
         }

@@ -451,10 +451,38 @@ impl<'memo, Db: crate::Database> ErasedMemo<'memo, Db> {
 pub struct MemoHeader<Db: crate::Database> {
     /// Last revision when this memo was verified; this begins
     /// as the current revision.
-    pub(super) verified_at: AtomicRevision,
+    pub(super) verified_at: VerifiedAt,
 
     /// Revision information
     pub(super) revisions: QueryRevisions<Db>,
+}
+
+/// The revision a memo was last found current at. Anything reads it and only this module writes it: a memo that exists is stamped
+/// by [`MemoHeader::stamp`] and the other stamps, each of which says what it takes.
+#[derive(Debug)]
+pub struct VerifiedAt(AtomicRevision);
+
+impl VerifiedAt {
+    #[inline(always)]
+    fn new(revision: Revision) -> Self {
+        Self(AtomicRevision::from(revision))
+    }
+
+    #[inline(always)]
+    pub(super) fn load(&self) -> Revision {
+        self.0.load()
+    }
+
+    #[inline(always)]
+    pub(super) fn is(&self, revision: Revision) -> bool {
+        self.0.is(revision)
+    }
+}
+
+/// What a check that found a memo current gives: the header the check was made of, which is the only one it can stamp. An
+/// implementor is declared where its check is, with a field that only that module can fill.
+pub(crate) trait Shown<'h, Db: crate::Database> {
+    fn header(self) -> &'h MemoHeader<Db>;
 }
 
 impl<Db: crate::Database> MemoHeader<Db> {
@@ -469,7 +497,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
             "Memo must be finalized if it has no cycle heads"
         );
         Self {
-            verified_at: AtomicRevision::from(revision_now),
+            verified_at: VerifiedAt::new(revision_now),
             revisions: revisions.publish(publishing),
         }
     }
@@ -530,15 +558,23 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// identities and contributions until its replacement is published. Resetting the stamp
     /// also prevents persisted metadata from presenting this as previously verified.
     pub(super) fn invalidate(&self) {
-        self.verified_at.store(Revision::start());
+        self.verified_at.0.store(Revision::start());
         self.revisions.set_out_of_date(true, Ordering::Release);
     }
 
-    /// Say the memo is valid at the current revision, which something other than walking what it
-    /// reads has shown (see [`crate::flatten::Closure`]).
+    /// [`Self::stamp`] with no event said of it: certification by the sets a save has, of which there are a great many.
     #[cfg(feature = "persistence")]
-    pub(crate) fn mark_verified_now(&self, zalsa: &Zalsa<Db>) {
-        self.verified_at.store(zalsa.current_revision());
+    pub(super) fn stamp_silently<'h>(shown: impl Shown<'h, Db>, zalsa: &Zalsa<Db>)
+    where
+        Db: 'h,
+    {
+        shown.header().verified_at.0.store(zalsa.current_revision());
+    }
+
+    /// Stamps a memo that nothing else can reach, which `&mut` says: one that was taken out of what kept it, to be put back.
+    #[cfg(feature = "persistence")]
+    pub(super) fn stamp_owned(&mut self, current: Revision) {
+        self.verified_at.0.store(current);
     }
 
     pub(super) fn can_evict_value(&self, reading: crate::reading::Reading<'_, Db>) -> bool {
@@ -577,19 +613,27 @@ impl<Db: crate::Database> MemoHeader<Db> {
         !self.revisions.cycle_heads(reading).is_empty()
     }
 
-    /// Mark memo as having been verified in the `revision_now`, which should
-    /// be the current revision.
+    /// Marks the memo that was shown current as verified in this revision, and gives it.
     /// The caller is responsible to update the memo's `accumulated` state if their accumulated
     /// values have changed since.
     #[inline]
-    pub(super) fn mark_as_verified(&self, zalsa: &Zalsa<Db>, database_key_index: DatabaseKeyIndex) {
+    pub(crate) fn stamp<'h>(
+        shown: impl Shown<'h, Db>,
+        zalsa: &Zalsa<Db>,
+        database_key_index: DatabaseKeyIndex,
+    ) -> &'h Self
+    where
+        Db: 'h,
+    {
+        let header = shown.header();
         zalsa.event(|| {
             Event::new(EventKind::DidValidateMemoizedValue {
                 database_key: database_key_index,
             })
         });
 
-        self.verified_at.store(zalsa.current_revision());
+        header.verified_at.0.store(zalsa.current_revision());
+        header
     }
 
     pub(super) fn mark_outputs_as_verified(
@@ -710,7 +754,7 @@ impl<C: Configuration> DetachedMemo<C> {
     ) -> crate::table::memo::Slotted<'p, Memo<C>> {
         let memo = Box::new(Memo {
             header: MemoHeader {
-                verified_at: AtomicRevision::from(self.verified_at),
+                verified_at: VerifiedAt::new(self.verified_at),
                 revisions: self.revisions.attach(pools),
             },
             value: self.value,
@@ -1113,7 +1157,7 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
     fn vacant() -> Box<Self> {
         Box::new(Self {
             header: MemoHeader {
-                verified_at: AtomicRevision::from(Revision::start()),
+                verified_at: VerifiedAt::new(Revision::start()),
                 revisions: QueryRevisions::empty(),
             },
             value: None,
@@ -1746,7 +1790,7 @@ mod validity_tests {
         header.invalidate();
         assert!(!header.is_verified_at(revision));
         // Bulk marking or a stale saved stamp is not permission to clear explicit invalidation.
-        header.verified_at.store(revision);
+        header.verified_at.0.store(revision);
         assert!(!header.is_verified_at(revision));
         let pools = crate::reading::Pools::default();
         assert!(
