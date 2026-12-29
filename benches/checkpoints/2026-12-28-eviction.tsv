@@ -37,3 +37,5 @@ fast_path	no_eviction	a refused read lends the query error; the miss is its own 
 fill_and_evict	no_eviction	a refused read lends the query error; the miss is its own function	472957
 fast_path	no_eviction	a read gives its value or a zero-sized Stopped	96353
 fill_and_evict	no_eviction	a read gives its value or a zero-sized Stopped	455017
+fast_path	no_eviction	queries claim by age	94305
+fill_and_evict	no_eviction	queries claim by age	489476
