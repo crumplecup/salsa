@@ -136,13 +136,14 @@
 //! [SIEVE project website]: https://cachemon.github.io/SIEVE-website/
 
 use std::collections::VecDeque;
-use std::sync::OnceLock;
+use std::ptr;
 
 use crate::Id;
 use crate::sync::Mutex;
-use crate::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use crate::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use super::{EvictionPolicy, HasCapacity};
+use boxcar::buckets::{Buckets, Index, MaybeZeroable, buckets_for_index_bits};
 use crossbeam_utils::CachePadded;
 
 /// SIEVE eviction policy.
@@ -205,9 +206,7 @@ impl EvictionPolicy for Sieve {
         // Pop from the end so the remaining pages keep their indexes if
         // dropping a memo panics. Unfinished evictions on this page are lost.
         while let Some(pending_page) = state.pending_pages.pop() {
-            let Some(page) = self.state_pages.get(pending_page.page_number) else {
-                continue;
-            };
+            let page = &self.state_pages[pending_page.page_number];
             page.clear_pending_page_index(state.pending_pages.len());
 
             pending_page.for_each_evicted_offset(page, |offset| {
@@ -242,9 +241,7 @@ impl HasCapacity for Sieve {
 impl Sieve {
     fn record_admission(&self, id: Id<crate::table::column::Many>, page: Option<&StatePage>) {
         let (number, offset) = state_page_number_and_offset(id.index());
-        let Some(page) = page.or_else(|| self.state_pages.get_or_alloc(number)) else {
-            return;
-        };
+        let page = page.unwrap_or_else(|| self.state_pages.get_or_alloc(number));
         let mut state = self.state.lock();
 
         // Another thread may have admitted the slot before we acquired the mutex.
@@ -316,10 +313,7 @@ impl State {
                 .pop_front()
                 .expect("non-empty resident queue");
             let (number, offset) = state_page_number_and_offset(slot);
-            // A slot that has no page was never admitted: it has nothing to evict.
-            let Some(page) = state_pages.get(number) else {
-                continue;
-            };
+            let page = &state_pages[number];
 
             let keep = if budget == 0 {
                 std::hint::cold_path();
@@ -420,95 +414,126 @@ const STATE_PAGE_LEN_BITS: usize = 10;
 /// Number of table slots represented by one independently allocated state page.
 const STATE_PAGE_LEN: usize = 1 << STATE_PAGE_LEN_BITS;
 
-/// The number of a state page: the high bits of the index of a slot, so fewer than 2^22.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct StatePageNumber(u32);
-
-/// The first bucket holds this many pages, and each holds twice as many as the one before.
-const FIRST_BUCKET_BITS: u32 = 5;
-
-/// Buckets of the directory of state pages: a power of two, so that a bucket is found by a mask that cannot be out of range.
-const STATE_PAGE_BUCKETS: usize = 32;
-
-impl StatePageNumber {
-    /// The number of the page of a slot.
-    #[inline]
-    const fn of_slot(slot: u32) -> Self {
-        Self(slot >> STATE_PAGE_LEN_BITS)
-    }
-
-    #[inline]
-    const fn get(self) -> usize {
-        self.0 as usize
-    }
-
-    /// Where the page is in the directory: its bucket and its entry in it. The numbers are shifted past the pages that the smallest
-    /// bucket would hold, so that bucket `b` holds `2^(b + 5)` of them: the bucket is the position of the highest bit of the shifted
-    /// number, and the entry is what is left of it. A number is fewer than 2^22, so the shifted one has no more than 23 bits.
-    #[inline(always)]
-    const fn place(self) -> (usize, usize) {
-        let shifted = self.0 + (1 << FIRST_BUCKET_BITS);
-        let high = shifted.ilog2();
-        (
-            (high - FIRST_BUCKET_BITS) as usize & (STATE_PAGE_BUCKETS - 1),
-            (shifted ^ (1 << high)) as usize,
-        )
-    }
-}
-
-/// A bucket of the directory: the cells of as many pages as its number says.
-type Bucket = Box<[StatePageCell]>;
-
-/// Maps state-page numbers to [`StatePageCell`] entries in buckets that are allocated as they are needed.
+/// Number of Boxcar buckets needed to address every state page.
 ///
-/// Once allocated, pages remain at fixed addresses so concurrent readers can safely access them without taking a mutex.
-struct StatePages([OnceLock<Bucket>; STATE_PAGE_BUCKETS]);
+/// State-page numbers use 22 bits. Because Boxcar skips its smallest
+/// buckets, `buckets_for_index_bits(22)` leaves 32 page numbers uncovered.
+/// One additional bucket is needed to support the full range.
+const STATE_PAGE_BUCKETS: usize =
+    buckets_for_index_bits(u32::BITS - STATE_PAGE_LEN_BITS as u32) + 1;
+
+/// State-page number formed from the high bits of [`Id::index`].
+type StatePageNumber = Index<STATE_PAGE_BUCKETS>;
+
+/// Maps state-page numbers to [`StatePageCell`] entries using Boxcar buckets.
+///
+/// Buckets and state pages are allocated as needed. Once allocated, pages
+/// remain at fixed addresses so concurrent readers can safely access them
+/// without taking a mutex.
+struct StatePages(Buckets<StatePageCell, STATE_PAGE_BUCKETS>);
 
 impl StatePages {
     fn new() -> Self {
-        Self(std::array::from_fn(|_| OnceLock::new()))
-    }
-
-    /// The cell of a page, in the bucket that is allocated if it is not. Every number is in a bucket by its own construction, so the cell
-    /// is there; if it were not the page would go untracked, and its slots would stay in memory.
-    #[inline]
-    fn cell(&self, number: StatePageNumber) -> Option<&StatePageCell> {
-        let (bucket, entry) = number.place();
-        let bucket_cells = self.0[bucket].get_or_init(|| {
-            (0..1_usize << (bucket + FIRST_BUCKET_BITS as usize))
-                .map(|_| StatePageCell::default())
-                .collect()
-        });
-        bucket_cells.get(entry)
+        Self(Buckets::new())
     }
 
     /// Returns the state page, allocating it if needed.
     ///
-    /// Concurrent callers may race to allocate the same page; all receive the single allocation published by its [`StatePageCell`].
-    fn get_or_alloc(&self, number: StatePageNumber) -> Option<&StatePage> {
-        self.cell(number).map(StatePageCell::get_or_alloc)
+    /// Concurrent callers may race to allocate the same page; all receive the
+    /// single allocation published by its [`StatePageCell`].
+    ///
+    /// # Panics
+    ///
+    /// May panic if allocating the directory bucket or state page fails.
+    fn get_or_alloc(&self, number: StatePageNumber) -> &StatePage {
+        self.0.get_or_alloc(number).get_or_alloc()
     }
 
     #[inline]
-    fn get(&self, number: StatePageNumber) -> Option<&StatePage> {
-        let (bucket, entry) = number.place();
-        self.0[bucket].get()?.get(entry)?.get()
+    fn get(&self, page_number: StatePageNumber) -> Option<&StatePage> {
+        self.0.get(page_number).and_then(StatePageCell::get)
     }
 }
 
-/// A cell of a bucket: empty until an id first needs the page, and then the one allocation that every thread shares. If multiple
-/// threads allocate the same page concurrently, only one allocation is kept.
+impl std::ops::Index<StatePageNumber> for StatePages {
+    type Output = StatePage;
+
+    fn index(&self, page_number: StatePageNumber) -> &Self::Output {
+        self.get(page_number)
+            .expect("SIEVE state page should be allocated")
+    }
+}
+
+/// A slot in a Boxcar bucket that holds a pointer to one [`StatePage`].
+///
+/// The pointer is initially null. A page is allocated when an ID first
+/// needs it. Other slots in the bucket remain empty until used.
+/// If multiple threads allocate the same page concurrently, only one
+/// allocation is kept and shared by all threads.
 #[derive(Default)]
-struct StatePageCell(OnceLock<Box<StatePage>>);
+struct StatePageCell {
+    /// Null before initialization; otherwise owns the published allocation.
+    ptr: AtomicPtr<StatePage>,
+}
+
+// SAFETY: Outside Shuttle, `StatePageCell` contains an atomic pointer whose
+// all-zero representation is a valid null pointer. Shuttle atomics require
+// construction.
+unsafe impl MaybeZeroable for StatePageCell {
+    fn zeroable() -> bool {
+        cfg!(not(shuttle))
+    }
+}
 
 impl StatePageCell {
     #[inline]
     fn get(&self) -> Option<&StatePage> {
-        self.0.get().map(|page| &**page)
+        let ptr = self.ptr.load(Ordering::Acquire);
+        ptr::NonNull::new(ptr).map(|ptr| {
+            // SAFETY: `Self::get_or_alloc` initializes the pointer with a valid
+            // allocation. The cell owns that allocation until it is dropped,
+            // and the returned reference cannot outlive the cell.
+            unsafe { ptr.as_ref() }
+        })
     }
 
     fn get_or_alloc(&self) -> &StatePage {
-        self.0.get_or_init(Box::default)
+        if let Some(page) = self.get() {
+            return page;
+        }
+
+        let new_page = Box::into_raw(Box::new(StatePage::default()));
+        match self.ptr.compare_exchange(
+            ptr::null_mut(),
+            new_page,
+            Ordering::Release,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => {
+                // SAFETY: We just installed this allocation.
+                unsafe { &*new_page }
+            }
+            Err(existing) => {
+                // SAFETY: This allocation was not published, so this thread
+                // still owns it.
+                unsafe { drop(Box::from_raw(new_page)) };
+
+                // SAFETY: `existing` was installed by another thread and
+                // remains owned by this slot.
+                unsafe { &*existing }
+            }
+        }
+    }
+}
+
+impl Drop for StatePageCell {
+    fn drop(&mut self) {
+        let ptr = *self.ptr.get_mut();
+        if !ptr.is_null() {
+            // SAFETY: Dropping the slot requires exclusive access, so no reader
+            // can still access the allocation.
+            unsafe { drop(Box::from_raw(ptr)) };
+        }
     }
 }
 
@@ -699,8 +724,12 @@ impl StatePageOffset {
 /// the id is intentionally not part of this mapping.
 #[inline]
 const fn state_page_number_and_offset(slot: u32) -> (StatePageNumber, StatePageOffset) {
-    let offset = StatePageOffset::new(slot as usize & (STATE_PAGE_LEN - 1));
-    (StatePageNumber::of_slot(slot), offset)
+    let index = slot as usize;
+    let page_number = index >> STATE_PAGE_LEN_BITS;
+    let offset = StatePageOffset::new(index & (STATE_PAGE_LEN - 1));
+    let page_number = StatePageNumber::new(page_number)
+        .expect("state-page directory should cover every page in a u32 id");
+    (page_number, offset)
 }
 
 /// Reconstructs the physical table-slot id used by memo eviction.
