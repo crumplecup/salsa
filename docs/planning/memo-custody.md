@@ -93,7 +93,20 @@ A std-only sketch of the handoff (`prototypes/boundary/`, not committed): number
 out with edges that name earlier slots only, in an array whose capacity is a type. The walk inside has no panic call in its assembly,
 and for 4096 nodes runs 1,071,192 instructions against 1,299,099 for the same graph with checked indexes and edges in their own
 vectors (the two differ in layout and in checks, and the sketch does not separate them). An answer without the walk's proof, a key of
-another storage, and admitting while inside are compile errors. It has no cycles, no replacement and no growth past its capacity.
+another storage, and admitting while inside are compile errors.
+
+### Replacement: rank
+
+`prototypes/boundary/replace.rs`. Edges that name earlier slots do not survive a memo being computed again, which can read something
+admitted after it. A memo carries a rank instead, one more than the highest rank it read, set when it is computed. The walk steps only
+to a strictly lower rank, so it ends however memos were replaced, with no cycle detection inside. An edge that does not go down goes to
+the door, which may pay: it keeps what it is inside of, so it finds a cycle, and it works out the ranks, which are written at the next
+`&mut`. In the sketch, a memo that came to read something deeper sends its reader to the door once and inside afterwards, and a stored
+cycle is caught at the door. The walk has no panic call. The comparison costs about 4.4 instructions an edge (1,355,881 against
+1,213,408 for 4096 nodes); salsa's deep verification today takes a claim for each memo it walks, which the sketch does not compare.
+
+Rank is used rather than the order of verification because the durability shortcut marks a memo verified without walking what it read.
+Not done: a fixpoint cycle (a candidate is to publish its members as one node with one rank), and growth past the capacity.
 
 ## Not settled
 
