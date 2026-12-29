@@ -83,6 +83,18 @@ futures come to within an instruction of it in a loop. salsa's hit records a rea
 has such paths today, and the sketch's replacement (a ring of fixed size) is not one salsa can use. A query body that can itself panic
 was not measured. A miss still costs about 74 instructions more, of which the box is an allocation.
 
+## Cost rule
+
+Set 2026-12-29. Cost may be spent at a boundary when it buys a proof that the inside uses. The boundary is where something is
+admitted from outside, a miss, the `&mut` point between revisions, and restore. The inside is a hit and the dependency walk: no check,
+no panic path, no lock, and neutral or better in instructions. Where a miss belongs is this note's reading, not a measurement.
+
+A std-only sketch of the handoff (`prototypes/boundary/`, not committed): numbers are checked once at the door, and nodes are laid
+out with edges that name earlier slots only, in an array whose capacity is a type. The walk inside has no panic call in its assembly,
+and for 4096 nodes runs 1,071,192 instructions against 1,299,099 for the same graph with checked indexes and edges in their own
+vectors (the two differ in layout and in checks, and the sketch does not separate them). An answer without the walk's proof, a key of
+another storage, and admitting while inside are compile errors. It has no cycles, no replacement and no growth past its capacity.
+
 ## Not settled
 
 1. **A handle that drops during a revision** still owns claims and memos that others may ask for. Something that stays must take them
