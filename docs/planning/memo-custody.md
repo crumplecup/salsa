@@ -81,6 +81,24 @@ leaving at any point: two tasks over every graph on three keys (846,492 states),
 worlds (16,405,597 states), nothing stuck, round or lost. Disabling either drop is caught. The order of fields that frees a task's
 claims before it answers is not tested, as the model drops a task in one step.
 
+## Failures
+
+Decided 2026-12-29: every fetch returns `Result<&V, Failed>`. What decides the recovery is whether the failure is a fact about the key
+or an accident of one attempt.
+
+- **Accident:** cancellation, or a spill or restore read that fails. The claim is dropped, nothing is published, and whoever needs the
+  key claims it again. A transient read also returns a typed error.
+- **Fact:** the query's own error, a panic in its code (caught once, at the miss), or a cycle with no recovery. The failure is
+  published as a value is. Waiters get it without running anything, reading it is a dependency, and it is discarded between
+  revisions, so it is retried at most once a revision.
+
+A claim therefore ends in one of two ways, published or dropped. The members of a cycle share one fate, as each depends on all of
+them. jung's synchronous `Interner` cannot return an error and would turn `Failed` into the error type rustc's solver has.
+
+`prototypes/steal/outcomes.rs`: two tasks, one of which may leave, over every graph on three keys and every set of failing queries
+(36,864 worlds, 6,127,296 states). Every key's outcome is the one the queries alone give, whatever the order. A version in which
+cycle members keep their own fates is caught, with 8,736 worlds where the outcome depends on the order.
+
 ## Asking
 
 The asker sends the key and a way to answer to the owner's inbox. The owner answers at a gate: when it finishes a query, when it
@@ -168,7 +186,7 @@ claimed is settled by stealing, above: only claims move, so no unfinished fixpoi
 
 1. **A handle that drops during a revision** still owns claims and memos that others may ask for. Something that stays must take them
    over, and that hand-over is not designed.
-2. **A panic.** Below, a task waiting on one that panicked runs the query again. salsa today passes the panic on to it.
+2. **Failures outside the model.** Catching a panic at the miss, discarding failures between revisions and the two transient cases are not built.
 3. **A long query body has no gate**, so whoever asks its thread waits until it ends.
 4. **Cost.** A hit looks in the handle's table before the index. Not measured.
 5. **Other shared writes.** Memos are not the only ones: the interned slot's last-interned revision, the tracked struct's read-lock
