@@ -53,7 +53,10 @@ cycle's members end up with one task, which finds them as a single task does. Th
 
 `prototypes/steal/tokens.rs` (not committed): the right is a `Claim`, a computation owns its claim, and the only thing that can give
 is a `Yielding`, made once from a task seen to be waiting and an asker compared as elder. Forging a claim or a `Yielding`, giving
-twice, and touching the world while a yield is pending do not compile. A checker ran every interleaving of two and of three tasks
+twice, stepping a blocked task or the same one twice, and touching the world while a yield is pending do not compile. Ages and
+keys are enums and not numbers, and the module that holds the tokens is under clippy lints that refuse indexing, `unwrap`,
+`expect`, `panic!` and `unreachable!`, so a place that could panic is a build error. Its `fork`, which copies a whole world for the
+checker, makes claims and would not exist in salsa. A checker ran every interleaving of two and of three tasks
 over every graph on three keys (146,448 and 1,555,002 states) using only those operations: nothing was stuck, nothing went round, no
 claim was lost, doubled or left over. Without the rule the same model deadlocks. The model hands over at once: messages in flight,
 and how much work a loser does again, are not modelled.
