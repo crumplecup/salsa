@@ -6,7 +6,6 @@
 //! A slot takes a memo only with a [`MayPublish`], which is made here alone: by a [`Claim`], and by an [`InCycle`], which is what
 //! trying to claim a key that is already claimed further down gives.
 
-use crate::Id;
 use crate::function::custody::Stop;
 use crate::function::memo::Memo;
 use crate::function::sync::{ClaimGuard, ClaimResult, Reentrancy};
@@ -14,6 +13,7 @@ use crate::function::{Configuration, IngredientImpl, Inputs};
 use crate::ingredient_cache::Bound;
 use crate::table::memo::TypedSlot;
 use crate::zalsa_local::DbLocal;
+use crate::{Id, Stopped};
 
 /// The right to publish a memo to a slot. Only this module makes one.
 pub(crate) struct MayPublish(());
@@ -24,6 +24,28 @@ impl MayPublish {
     /// For a test of the table, which has no query to claim.
     pub(crate) fn for_test() -> Self {
         Self(())
+    }
+}
+
+/// The proof that the holder of a claim still has it: what publishing takes.
+///
+/// A claim is lost only where its holder waits, and the read it waited in gives [`Stopped`] up to the frame that claimed. So a run
+/// that handed in a value, with no read refused, has lost nothing, and that is one way to have this. The other is to look
+/// ([`Claim::unlost`]), for the holder that waited with no run to speak for it: after verifying a memo.
+pub struct Unlost(());
+
+impl Unlost {
+    /// Of a run of a query: what it handed in, if it did and no read of it was refused, which a body may have gone on from.
+    #[inline(always)]
+    pub(super) fn after_run<T, Db: crate::Database>(
+        handed_in: Result<T, Stopped>,
+        zalsa_local: &DbLocal<Db>,
+    ) -> Result<(T, Unlost), Stopped> {
+        let refused = zalsa_local.take_stopped();
+        match handed_in {
+            Ok(value) if !refused => Ok((value, Unlost(()))),
+            _ => Err(Stopped::new()),
+        }
     }
 }
 
@@ -194,17 +216,24 @@ impl<'db, C: Configuration> Claim<'db, C> {
 }
 
 impl<'db, C: Inputs> Claim<'db, C> {
+    /// Looks whether the claim is still held: see [`Unlost`].
+    #[inline]
+    pub(super) fn unlost(&self) -> Option<Unlost> {
+        self.guard.holds().then_some(Unlost(()))
+    }
+
     /// Publishes the result of the query and is done with the claim: given up, which wakes whoever waits on it after the memo
     /// is there, or left for the head of its cycle.
-    ///
-    /// None if the claim was lost to an elder task, which computes the query itself: nothing is published.
     #[inline(always)]
     pub(super) fn publish(
         self,
+        _unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> Option<&'db Memo<C>> {
-        self.guard.holds().then(|| self.insert(ingredient, memo))
+    ) -> &'db Memo<C> {
+        let published = self.insert(ingredient, memo);
+        self.guard.done();
+        published
     }
 
     /// Publishes a memo and keeps the claim: an iteration of a cycle, which the next replaces, or a kept result, whose claim
@@ -212,6 +241,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
     #[inline(always)]
     pub(super) fn publish_and_keep(
         &self,
+        _unlost: &Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
     ) -> &'db Memo<C> {

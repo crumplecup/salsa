@@ -6,7 +6,7 @@ use crate::function::claim::{Keyed, Tried};
 use crate::function::custody::Stop;
 use crate::function::memo::{ErasedMemo, MemoHeader, Previous, Shown};
 use crate::function::sync::ClaimGuard;
-use crate::function::{IngredientImpl, Outermost, Reentrancy};
+use crate::function::{IngredientImpl, Reentrancy, start_again};
 use crate::ingredient_cache::Bound;
 use std::sync::atomic::Ordering;
 
@@ -245,7 +245,6 @@ where
         }
 
         let depth = zalsa_local.claims().depth();
-        let _outermost = Outermost::of(zalsa, zalsa_local, depth);
         let claim = match at.claim(bound, zalsa_local, Reentrancy::Deny) {
             Ok(Tried::Claimed(claim)) => claim,
             // A cycle in what was read is not one in what runs: take it as changed, and let the run meet it if it is. A query that
@@ -255,10 +254,13 @@ where
             // Claims taken for this walk were lost: it is made again if none below it was, and otherwise what asked is told it
             // changed, and finds its own claim gone when it comes to run.
             Err(Stop::Lost) => {
-                return match zalsa_local.claims().lost_above(depth) {
-                    true => None,
-                    false => Some(VerifyResult::changed()),
-                };
+                if !zalsa_local.claims().lost_above(depth) {
+                    return Some(VerifyResult::changed());
+                }
+                if depth == 0 {
+                    start_again(zalsa, zalsa_local);
+                }
+                return None;
             }
             Err(Stop::OwnerPanicked) => Cancelled::propagate_panic(),
         };
@@ -287,8 +289,13 @@ where
                     return Some(VerifyResult::changed());
                 }
 
+                // Verifying may have waited, and an elder may have taken this claim meanwhile.
+                if claim.unlost().is_none() {
+                    return Some(VerifyResult::changed());
+                }
+
                 let memo = match bound.execute(db, claim, Some(previous)) {
-                    Ok(memo) => memo?,
+                    Ok(memo) => memo,
                     // What runs it cannot be given a value, so it is taken as changed: whoever asked for it runs, and is told.
                     Err(_) => return Some(VerifyResult::changed()),
                 };

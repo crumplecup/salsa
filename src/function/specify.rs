@@ -188,8 +188,10 @@ where
             memo.tracing_debug(),
             key
         );
-        // Nothing transfers a claim that admits no reentry, so there is no memo to fetch again.
-        let _ = claim.publish(this, memo);
+        // Nothing was waited for since the claim was made, so it is still held.
+        if let Some(unlost) = claim.unlost() {
+            claim.publish(unlost, this, memo);
+        }
 
         // Record that the current query *specified* a value for this cell.
         zalsa_local.add_output(database_key_index);

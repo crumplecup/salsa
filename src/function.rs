@@ -4,7 +4,7 @@ pub(crate) use memo::ErasedMemo;
 pub(crate) use memo::MemoHeader;
 #[cfg(feature = "persistence")]
 pub(crate) use memo::Shown;
-pub(crate) use sync::{ClaimGuard, Custody, HandleClaims, Outermost, Reentrancy, SyncTable};
+pub(crate) use sync::{ClaimGuard, Custody, HandleClaims, Reentrancy, SyncTable, start_again};
 
 use crate::Database;
 #[cfg(feature = "persistence")]

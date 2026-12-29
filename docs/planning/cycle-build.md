@@ -34,6 +34,11 @@ Four mistakes that tests found, each with what guards it now:
 - A run that lost its claim must not abandon what is in the slot: it is the work of the task that took the claim.
 - The record that claims were lost stands until the read that acts on it: the frames that unwind to it give up what they hold.
 
+What a miss pays was cut by moving checks into types. Publishing takes an `Unlost`, which has no size: a run that handed in a
+value with no read refused has lost nothing, and only a wait with no run to speak for it, after verifying a memo, has to look.
+Leftover claims are released where a loss is acted on, not guarded against on every miss. What is left over the lock's cost is
+the handle's list behind a `RefCell`: exclusive access to it needs reads that take `&mut Query`.
+
 The integration tests do not run under shuttle on this branch: each schedule makes a storage, and a process has one
 (`83e15bda`).
 

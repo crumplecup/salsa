@@ -3,7 +3,7 @@ use indexmap::map::Entry;
 
 use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, IterationStamp, ProvisionalStatus};
-use crate::function::claim::Claim;
+use crate::function::claim::{Claim, Unlost};
 #[cfg(feature = "persistence")]
 use crate::function::claim::{Keyed, Tried};
 use crate::function::memo::{Memo, MemoHeader, Previous};
@@ -647,7 +647,8 @@ where
             memo.header.revisions.changed_at = old.memo().header.revisions.changed_at;
         }
         crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
-        Some(claim.publish_and_keep(bound, memo))
+        let unlost = claim.unlost()?;
+        Some(claim.publish_and_keep(&unlost, bound, memo))
     }
 }
 
@@ -675,11 +676,7 @@ where
         db: &'db C::DbView,
         mut claim: Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
-    ) -> Result<Option<&'db Memo<C>>, Stopped> {
-        // A claim that was taken while this task waited, verifying what the query read, is another's to compute.
-        if !claim.guard().holds() {
-            return Err(Stopped::new());
-        }
+    ) -> Result<&'db Memo<C>, Stopped> {
         let this = self.ingredient();
         let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
@@ -697,9 +694,16 @@ where
 
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
         #[cfg(feature = "persistence")]
-        if let Some(memo) = IngredientImpl::matching_variant::<true>(self, db, &claim, opt_old_memo)
         {
-            return Ok(Some(memo));
+            if let Some(memo) =
+                IngredientImpl::matching_variant::<true>(self, db, &claim, opt_old_memo)
+            {
+                return Ok(memo);
+            }
+            // Looking for one verifies what it read, which may have waited: the run below speaks only for itself.
+            if claim.unlost().is_none() {
+                return Err(Stopped::new());
+            }
         }
 
         crate::tracing::info!(
@@ -718,7 +722,7 @@ where
             })
         });
 
-        let (new_value, mut completed_query) =
+        let (new_value, mut completed_query, unlost) =
             <C::Cycle as super::cycle_strategy::sealed::Dispatch<C>>::run(
                 self,
                 db,
@@ -766,7 +770,7 @@ where
             completed_query.into_revisions(),
             claim.guard().zalsa_local().publishing(zalsa),
         );
-        Ok(claim.publish(self, new_memo))
+        Ok(claim.publish(unlost, self, new_memo))
     }
 
     /// Runs a query that cannot recover from a cycle: once, on the stack of the queries.
@@ -775,7 +779,7 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
         claim: &mut Claim<'db, C>,
-    ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), Stopped> {
+    ) -> RunResult<'db, C> {
         let function_key = claim.guard().database_key_index();
         let zalsa = self.zalsa();
         let zalsa_local = claim.guard().zalsa_local();
@@ -794,16 +798,14 @@ where
 
         // A read gave no value: what was computed without it is nobody's, and the frame is dropped unpublished. The mark is for a
         // body that went on all the same.
-        let stopped = zalsa_local.take_stopped();
-        let (Ok(new_value), false) = (new_value, stopped) else {
-            return Err(Stopped::new());
-        };
+        let (new_value, unlost) = Unlost::after_run(new_value, zalsa_local)?;
 
         // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
         // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
         Ok((
             new_value,
             active_query.pop(IterationStamp::default(), zalsa.reading().pools()),
+            unlost,
         ))
     }
 
@@ -812,7 +814,7 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
         claim: &mut Claim<'db, C>,
-    ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), Stopped> {
+    ) -> RunResult<'db, C> {
         let _cancellation_guard = DisableLocalCancellationGuard::new(claim.guard().zalsa_local());
         claim.guard_mut().give_up_when_done();
 
@@ -885,11 +887,12 @@ where
                     .map(|memo| &memo.header),
             );
 
-            // A read of the body gave no value, or the claim of this query was taken while one waited.
-            let stopped = claim.guard().zalsa_local().take_stopped() || !claim.guard().holds();
-            let (Ok(mut new_value), false) = (new_value, stopped) else {
-                break Err(Stopped::new());
-            };
+            // A read of the body gave no value.
+            let (mut new_value, unlost) =
+                match Unlost::after_run(new_value, claim.guard().zalsa_local()) {
+                    Ok(handed_in) => handed_in,
+                    Err(stopped) => break Err(stopped),
+                };
 
             // Even queries that support cycle recovery usually finish their first iteration
             // without any cycle heads. Pop directly in this common case to avoid copying
@@ -899,13 +902,14 @@ where
                 break Ok((
                     new_value,
                     active_query.pop(IterationStamp::default(), zalsa.reading().pools()),
+                    unlost,
                 ));
             }
 
             let (mut active_query, cycle_heads, outer_cycle, cycle_iteration) =
                 match try_complete_query(zalsa, active_query, claim.guard_mut(), iteration) {
                     QueryExecutionOutcome::Completed(completed_query) => {
-                        break Ok((new_value, completed_query));
+                        break Ok((new_value, completed_query, unlost));
                     }
                     QueryExecutionOutcome::Participant {
                         active_query,
@@ -929,7 +933,7 @@ where
                             iteration,
                         );
 
-                        break Ok((new_value, completed_query));
+                        break Ok((new_value, completed_query, unlost));
                     }
                     QueryExecutionOutcome::CycleHead {
                         active_query,
@@ -1019,11 +1023,12 @@ where
             // It iterates again, from the stamp it says, or it is done.
             match again {
                 Some(new_iteration) => iteration = new_iteration,
-                None => break Ok((new_value, completed_query)),
+                None => break Ok((new_value, completed_query, unlost)),
             }
 
             last_stale_tracked_ids = std::mem::take(&mut completed_query.stale_tracked_structs);
             let new_memo = claim.publish_and_keep(
+                &unlost,
                 self,
                 Memo::new(
                     Some(new_value),
@@ -1038,7 +1043,7 @@ where
             continue;
         };
 
-        let (new_value, completed_query) = match outcome {
+        let (new_value, completed_query, unlost) = match outcome {
             Ok(outcome) => outcome,
             Err(stopped) => {
                 poisoning.abandon();
@@ -1052,7 +1057,7 @@ where
             database_key_index = database_key_index.named(zalsa)
         );
 
-        Ok((new_value, completed_query))
+        Ok((new_value, completed_query, unlost))
     }
 }
 
@@ -1268,6 +1273,16 @@ fn thread_cpu_nanos() -> u64 {
 fn thread_cpu_nanos() -> u64 {
     0
 }
+
+/// What a run of a query comes to: its value and what it read, with the proof that publishing takes; or nothing to publish.
+pub(crate) type RunResult<'db, C> = Result<
+    (
+        <C as crate::function::Configuration>::Output,
+        CompletedQuery<'db, <C as crate::function::Configuration>::DbView>,
+        Unlost,
+    ),
+    Stopped,
+>;
 
 struct PreviousIteration {
     iteration: IterationStamp,
@@ -1497,14 +1512,14 @@ impl<C: super::Inputs> PoisonProvisionalIfPanicking<'_, '_, C> {
 
     fn leave_valueless(&mut self, revisions: crate::zalsa_local::Building<C::DbView>) {
         // What is in the slot of a claim that was taken is the work of the task that took it.
-        if !self.claim.guard().holds() {
+        let Some(unlost) = self.claim.unlost() else {
             return;
-        }
+        };
         let zalsa = self.ingredient.zalsa();
         let memo = zalsa.store.pools.publishing_once(|publishing| {
             Memo::new(None, zalsa.current_revision(), revisions, publishing)
         });
-        self.claim.publish_and_keep(self.ingredient, memo);
+        self.claim.publish_and_keep(&unlost, self.ingredient, memo);
     }
 }
 

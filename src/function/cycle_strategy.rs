@@ -98,7 +98,6 @@ impl<C: Configuration, R: Recovery<C>> CycleStrategy<C> for Recovers<R> {
 
 pub(crate) mod sealed {
     use super::{NoRecovery, Recovers, Recovery};
-    use crate::active_query::CompletedQuery;
     use crate::function::claim::{Claim, InCycle};
     use crate::function::memo::Previous;
     use crate::function::{Configuration, Inputs, Memo};
@@ -114,7 +113,7 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Stopped>
+        ) -> crate::function::execute::RunResult<'db, C>
         where
             C: Inputs;
 
@@ -136,7 +135,7 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Stopped>
+        ) -> crate::function::execute::RunResult<'db, C>
         where
             C: Inputs,
         {
@@ -164,7 +163,7 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> Result<(C::Output, CompletedQuery<'db, C::DbView>), crate::Stopped>
+        ) -> crate::function::execute::RunResult<'db, C>
         where
             C: Inputs,
         {

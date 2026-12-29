@@ -304,6 +304,17 @@ impl<K: Copy + PartialEq> Custody<K> {
             let (again, woken) = self.park(claims, task, parked, want, holder);
             parked = again;
             if let Some(woken) = woken {
+                // The handle unwinds now, and what it was only given nothing below will give up.
+                if let Err(Stop::OwnerPanicked) = woken {
+                    claims.held.retain(|held| {
+                        let given = held.kept == Kept::Inherited;
+                        if given && let Some(word) = word_of(held.key) {
+                            word.swap(0, Ordering::Release);
+                        }
+                        !given
+                    });
+                    self.changed.notify_all();
+                }
                 return woken;
             }
         }
@@ -409,11 +420,18 @@ impl<K: Copy + PartialEq> Custody<K> {
             if lost {
                 return (parked, Some(Err(Stop::Lost)));
             }
-            // Handed here, it is in the list with what came after it. Otherwise it is free, or another's, and is looked at again.
+            // Handed here, it is in the list with what came after it, which is given up with it. Otherwise it is free, or another's,
+            // and is looked at again.
             let given = (owner(word) == Some(task))
                 .then(|| claims.take_up(key, false))
                 .flatten()
-                .map(Ok);
+                .map(|claimed| match claimed {
+                    Claimed::Taken(mark) | Claimed::Again(mark) => Ok(Claimed::Taken(Mark {
+                        alone: false,
+                        ..mark
+                    })),
+                    Claimed::OnPath => Ok(Claimed::OnPath),
+                });
             return (parked, given);
         }
     }
@@ -421,8 +439,35 @@ impl<K: Copy + PartialEq> Custody<K> {
     /// Gives up the claim of `mark`, whose word is `word`, and unless it stands alone every claim taken after it, which are those
     /// of the keys it was computed with and not yet given up: the members of a cycle it heads. Nothing is given up, and this says
     /// so, if the claim was lost. `panicked` tells those who wait that no result is coming.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn release<'w>(
+        &self,
+        claims: &mut Claims<K>,
+        mark: Mark,
+        word: &AtomicU64,
+        panicked: bool,
+        word_of: impl Fn(K) -> Option<&'w AtomicU64>,
+    ) -> bool {
+        // What a handle has most often: the claim it is giving up is the last it took, and nothing is to be said of a panic.
+        if !panicked
+            && claims
+                .held
+                .last()
+                .is_some_and(|last| last.taking == mark.taking)
+        {
+            claims.held.pop();
+            if word.swap(0, Ordering::Release) & WAITED != 0 {
+                self.wake();
+            }
+            return true;
+        }
+        self.release_under(claims, mark, word, panicked, word_of)
+    }
+
+    /// [`Self::release`] where more goes than the last claim, or nothing does.
+    #[cold]
+    #[inline(never)]
+    fn release_under<'w>(
         &self,
         claims: &mut Claims<K>,
         mark: Mark,
@@ -433,14 +478,6 @@ impl<K: Copy + PartialEq> Custody<K> {
         let Some(at) = claims.at(&mark) else {
             return false;
         };
-        // What this handle has most often: the claim it is giving up is the last it took.
-        if !panicked && at + 1 == claims.held.len() {
-            claims.held.pop();
-            if word.swap(0, Ordering::Release) & WAITED != 0 {
-                self.wake();
-            }
-            return true;
-        }
         let own = claims.held[at].key;
         let mut waited = false;
         let mut released = Vec::new();

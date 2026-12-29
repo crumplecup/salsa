@@ -195,6 +195,14 @@ impl<'me, Db: Database> ClaimGuard<'me, Db> {
         self.keep = false;
     }
 
+    /// Is done with the claim on the way that goes right: nothing is left for the drop, which is for the other ways, to ask.
+    #[inline(always)]
+    pub(crate) fn done(mut self) {
+        self.end(false);
+        std::mem::forget(self);
+    }
+
+    #[inline(always)]
     fn end(&mut self, panicked: bool) {
         let Some(mark) = self.mark.take() else {
             return;
@@ -237,37 +245,12 @@ impl std::fmt::Debug for SyncTable {
     }
 }
 
-/// Gives up what the outermost read of a handle leaves behind: claims taken or given with others, which nothing below it gives
-/// up. It does so as well when the read unwinds.
-pub(crate) struct Outermost<'me, Db: Database> {
-    zalsa: &'me Zalsa<Db>,
-    zalsa_local: &'me DbLocal<Db>,
-}
-
-impl<'me, Db: Database> Outermost<'me, Db> {
-    /// `Some` for a read that no other is below, which is one that began with no claim: `depth` is how many it began with.
-    #[inline]
-    pub(crate) fn of(
-        zalsa: &'me Zalsa<Db>,
-        zalsa_local: &'me DbLocal<Db>,
-        depth: usize,
-    ) -> Option<Self> {
-        // Not `then_some`: what it is given is made, and dropped, whether the condition holds or not, and dropping one gives up
-        // every claim.
-        (depth == 0).then(|| Self { zalsa, zalsa_local })
-    }
-}
-
-impl<Db: Database> Drop for Outermost<'_, Db> {
-    #[inline]
-    fn drop(&mut self) {
-        let mut claims = self.zalsa_local.claims();
-        if claims.depth() > 0 {
-            let zalsa = self.zalsa;
-            zalsa
-                .runtime()
-                .custody()
-                .release_all(&mut claims, thread::panicking(), |key| word_of(zalsa, key));
-        }
-    }
+/// Gives up what a handle that has gone back to the start still holds. Only a loss leaves anything behind: claims given with
+/// others after the ones below them were taken, which nothing below is left to give up.
+#[cold]
+pub(crate) fn start_again<Db: Database>(zalsa: &Zalsa<Db>, zalsa_local: &DbLocal<Db>) {
+    zalsa
+        .runtime()
+        .custody()
+        .release_all(&mut zalsa_local.claims(), false, |key| word_of(zalsa, key));
 }

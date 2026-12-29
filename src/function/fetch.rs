@@ -4,7 +4,7 @@ use crate::function::custody::Stop;
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
 use crate::function::memo::{Memo, Previous};
-use crate::function::{ColumnPages, IngredientImpl, Outermost, Reentrancy};
+use crate::function::{ColumnPages, IngredientImpl, Reentrancy, start_again};
 use crate::ingredient_cache::Bound;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
@@ -284,6 +284,7 @@ where
         this.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa_local, id)
     }
 
+    #[cfg(feature = "accumulator")]
     #[cfg(feature = "persistence")]
     #[inline(always)]
     fn fetch_hot<'db, const NEEDS_VALUE: bool>(
@@ -302,6 +303,7 @@ where
         Some(memo)
     }
 
+    #[cfg(feature = "accumulator")]
     #[cfg(not(feature = "persistence"))]
     #[inline(always)]
     fn fetch_hot<'db, const NEEDS_VALUE: bool>(
@@ -334,6 +336,7 @@ where
         .then_some((memo, value))
     }
 
+    #[cfg(feature = "accumulator")]
     /// `memo`, the one a slot holds, if it is a current answer.
     #[cfg(not(feature = "persistence"))]
     #[inline(always)]
@@ -373,22 +376,19 @@ where
     ) -> Result<&'db Memo<C>, Stopped> {
         // Found again, here: a hit is not given the slot, so it is never kept in memory for a miss that may not come.
         let at = Keyed::live(self, id);
-        let this = self.ingredient();
         let zalsa = self.zalsa();
         let depth = zalsa_local.claims().depth();
-        let _outermost = Outermost::of(zalsa, zalsa_local, depth);
         loop {
             match self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, at) {
-                Ok(Some(memo)) => return Ok(memo),
-                Ok(None) => {}
+                Ok(memo) => return Ok(memo),
                 // Claims taken for this read were lost, and none below it: it is asked again, of whoever has them now.
-                Err(_) if zalsa_local.claims().lost_above(depth) => continue,
+                Err(_) if zalsa_local.claims().lost_above(depth) => {
+                    if depth == 0 {
+                        start_again(zalsa, zalsa_local);
+                    }
+                    continue;
+                }
                 Err(stopped) => return Err(stopped),
-            }
-
-            // The query may have been finished by another task.
-            if let Some(memo) = this.fetch_hot::<NEEDS_VALUE>(zalsa, id, at.slot()) {
-                return Ok(memo);
             }
         }
     }
@@ -398,12 +398,12 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
         at: Keyed<'db, C>,
-    ) -> Result<Option<&'db Memo<C>>, Stopped> {
+    ) -> Result<&'db Memo<C>, Stopped> {
         // Claim this query, waiting while another task has it.
         let claim = match at.claim(self, zalsa_local, Reentrancy::Allow) {
             Ok(Tried::Claimed(claim)) => claim,
             Ok(Tried::Cycle(cycle)) => {
-                return self.fetch_cold_cycle(zalsa_local, db, cycle).map(Some);
+                return self.fetch_cold_cycle(zalsa_local, db, cycle);
             }
             // Claims of this handle were taken while it waited.
             Err(Stop::Lost) => return Err(Stopped::new()),
@@ -415,15 +415,20 @@ where
 
         if let Some(old_memo) = opt_old_memo.map(Previous::memo)
             && (!NEEDS_VALUE || old_memo.holds_value())
-            && old_memo.header.verify_memo(
+        {
+            if old_memo.header.verify_memo(
                 db,
                 claim.guard(),
                 C::CYCLE_STRATEGY,
                 #[cfg(feature = "detailed-trace")]
                 old_memo.holds_value(),
-            )
-        {
-            return Ok(Some(old_memo));
+            ) {
+                return Ok(old_memo);
+            }
+            // Verifying may have waited, and an elder may have taken this claim meanwhile: the query is then its to compute.
+            if claim.unlost().is_none() {
+                return Err(Stopped::new());
+            }
         }
 
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -431,7 +436,7 @@ where
             && let Some(memo) =
                 IngredientImpl::matching_variant::<false>(self, db, &claim, opt_old_memo)
         {
-            return Ok(Some(memo));
+            return Ok(memo);
         }
 
         #[cfg(feature = "persistence")]
