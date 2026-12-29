@@ -23,7 +23,7 @@ threads share and rewrite.
 | Memos of earlier revisions, and the index of them by key | storage | read by all, written by none |
 | A memo made in this revision | the handle that made it | written while unshared, then immutable |
 | "This memo is current" | the handle that showed it | a token in that handle, not a mark on the memo |
-| The right to compute or deep-verify a key | the handle that claimed it | the claim is taken once and not released |
+| The right to compute or deep-verify a key | the handle that claimed it | the claim is taken once, and moves only to an elder task |
 | An answer to a request | nobody, in flight | |
 
 ## A read
@@ -36,9 +36,27 @@ threads share and rewrite.
 
 ## The claim
 
-One word per key, empty at the start of a revision. A handle exchanges empty for its own name: winning gives it the token that says
-the key is its own, losing tells it whom to ask. The word is never written again until the storage has `&mut`. This is the one place
-two threads meet over a key. Today it is a word behind a shard mutex that is released when the memo is published.
+One word per key, empty at the start of a revision. A task exchanges empty for its own name: winning gives it the `Claim`, losing
+tells it whom to ask. The claim is not `Clone`, and publishing a value gives it up. This is the one place two threads meet over a
+key. Today it is a word behind a shard mutex that is released when the memo is published.
+
+## Stealing
+
+We say when work moves, so there is no deadlock to detect. Each task has an age, fixed for the revision.
+
+- What moves is the right to compute a key, with the rights taken above it. Never a running future or a provisional value.
+- It moves only from a task that is waiting, and only to a task elder than it.
+- The loser's computations that owned those claims are dropped to get them. It asks the new owner for what it lost.
+
+So an elder never waits on a task that is waiting, and no circle of waiting can form, whether or not the queries have a cycle; a
+cycle's members end up with one task, which finds them as a single task does. The word moves only towards elder tasks.
+
+`prototypes/steal/tokens.rs` (not committed): the right is a `Claim`, a computation owns its claim, and the only thing that can give
+is a `Yielding`, made once from a task seen to be waiting and an asker compared as elder. Forging a claim or a `Yielding`, giving
+twice, and touching the world while a yield is pending do not compile. A checker ran every interleaving of two and of three tasks
+over every graph on three keys (146,448 and 1,555,002 states) using only those operations: nothing was stuck, nothing went round, no
+claim was lost, doubled or left over. Without the rule the same model deadlocks. The model hands over at once: messages in flight,
+and how much work a loser does again, are not modelled.
 
 ## Asking
 
@@ -120,14 +138,14 @@ there are. salsa already does this for the head of a cycle, whose reads it rewri
 a changed input puts every member and their reader out of date; the same result backdates them and the reader stands; a member
 that has left a cycle does not pass for current. An unfinished fixpoint cannot be published.
 
-Not done: finding the members (the sketch is told them), a user's recovery function, and a cycle whose members two tasks have
-claimed, which needs the `Iterating` to be handed from one to the other through a gate.
+Not done: finding the members (the sketch is told them) and a user's recovery function. A cycle whose members two tasks have
+claimed is settled by stealing, above: only claims move, so no unfinished fixpoint has to cross threads.
 
 ## Not settled
 
 1. **A handle that drops during a revision** still owns claims and memos that others may ask for. Something that stays must take them
    over, and that hand-over is not designed.
-2. **Cycles across tasks.** A chain of requests has to replace the dependency graph, and an unfinished fixpoint has to cross threads.
+2. **Stealing with messages.** The rule is checked with an instant hand-over. A request and its answer in flight are not.
 3. **A long query body has no gate**, so whoever asks its thread waits until it ends.
 4. **Cost.** A hit looks in the handle's table before the index. Not measured.
 5. **Other shared writes.** Memos are not the only ones: the interned slot's last-interned revision, the tracked struct's read-lock
