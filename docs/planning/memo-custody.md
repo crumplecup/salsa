@@ -64,8 +64,20 @@ Decided 2026-12-29: tracked functions are async. An asker awaits its answer. Whe
 A query that reaches itself through other queries needs one indirection in the future. A std-only sketch of the shape (two queries, a
 closed `match` for dispatch, generic over the database trait) compiles with `Box::pin` on the miss path and nothing else: no `dyn`, no
 `unsafe`, no box on a hit, and user functions write no box of their own. So a miss costs one allocation more than it does today, which
-breaks the cost rule unless the miss saves as much. Neither that nor what a hit costs as a future has been measured. A verification
-walk written as a loop with its own stack would need no box; running a user function still would.
+breaks the cost rule unless the miss saves as much. A verification walk written as a loop with its own stack would need no box;
+running a user function still would.
+
+Measured in a std-only sketch (`prototypes/asynccost/main.rs`, not committed; rustc 1.99, one codegen unit, callgrind), whose hit
+finds a memo, compares its revision and records the read. Instructions a fetch:
+
+| | plain call | `async fn` | plain function returning ready or a boxed future |
+|---|---|---|---|
+| hit in a tight loop | 28 | 65 | 32 |
+| hits in a query body that fetches 16 values | 33 | 71 | 42 |
+| miss | 252 | 377 | not measured |
+
+So the generated fetch should be the third shape, which callers still `.await`. No shape measured is neutral: a hit costs 4 to 9
+instructions more (salsa's own hit is about 123 today) and a miss about 125 more (about 1,390 today).
 
 ## Not settled
 
