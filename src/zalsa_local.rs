@@ -2465,7 +2465,7 @@ impl<Db: Database> OriginAndExtra<Db> {
             }
         };
         // What the origin held is held by the new one: the list is named by it, and an origin of no edges holds nothing.
-        std::mem::forget(std::mem::replace(self, held));
+        *self = held;
     }
 
     /// Takes the extra data out of an origin that is to be made again: it is copied (the memo is read through a shared reference to the
@@ -2560,8 +2560,8 @@ impl<Db: Database> OriginAndExtra<Db> {
             Some(extra) => Self::empty_with_extra(kind, extra),
             None => Self::without_edges(kind),
         };
-        // The word is the pools' to take, which the caller does: there is nothing for this origin's drop to count as lost.
-        std::mem::forget(std::mem::replace(self, held));
+        // The word is the pools' to take, which the caller does.
+        *self = held;
     }
 
     /// An origin that holds extra data in the pool of extras holds it no more: it keeps its edges.
@@ -2579,7 +2579,7 @@ impl<Db: Database> OriginAndExtra<Db> {
             _ => return,
         };
         // The word is the pool's to take, which the caller does.
-        std::mem::forget(std::mem::replace(self, held));
+        *self = held;
     }
 
     /// An assigned origin whose key and extra data are a slot of the pool of assigned extras holds it no more. The key was in the slot, so
@@ -2590,10 +2590,7 @@ impl<Db: Database> OriginAndExtra<Db> {
             return;
         }
         // The word is the pool's to take, which the caller does.
-        std::mem::forget(std::mem::replace(
-            self,
-            Self::without_edges(DerivedOriginKind::Derived),
-        ));
+        *self = Self::without_edges(DerivedOriginKind::Derived);
     }
 
     const fn kind_of(untracked: bool) -> DerivedOriginKind {
@@ -2697,20 +2694,6 @@ impl<Db: Database> OriginAndExtra<Db> {
         }
 
         memory
-    }
-}
-
-impl<Db: Database> Drop for OriginAndExtra<Db> {
-    fn drop(&mut self) {
-        // A list or an extra in the pools is the pools': its slot is given back where the origin is retired or replaced
-        // ([`Self::give_back`]), and an origin that is dropped holding one has lost it: the slot is not dealt again for as long as the pools
-        // live. (Counted in builds with debug assertions, which is where the tests that say a workload loses none run.)
-        #[cfg(debug_assertions)]
-        if (self.tag.in_pool() || self.tag.slot_extra())
-            && crate::reading::TEARING_DOWN.load(std::sync::atomic::Ordering::Relaxed) == 0
-        {
-            crate::reading::LOST_SLOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
     }
 }
 
@@ -4399,27 +4382,11 @@ mod tests {
         origin
     }
 
-    /// The slots lost since the test began. Each test is a process of its own under nextest, so nothing else counts.
-    fn lost() -> usize {
-        crate::lost_slots()
-    }
-
     #[test]
-    fn a_pooled_origin_that_is_dropped_is_a_lost_slot() {
+    fn a_pooled_origin_that_is_given_back_is_given_once() {
         let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
-        let before = lost();
-        drop(pooled_in(&pools, &mut lanes, &[input]));
-        assert_eq!(lost() - before, 1);
-    }
-
-    #[test]
-    fn a_pooled_origin_that_is_given_back_is_not_lost_and_is_given_once() {
-        let pools = crate::reading::Pools::<TestDb>::default();
-        let mut lanes = crate::reading::Lanes::default();
-        let input = QueryEdge::input(key(231, 10_842_122, 41));
-        let before = lost();
         let mut origin = pooled_in(&pools, &mut lanes, &[input, input]);
         origin.give_back(&pools);
         origin.give_back(&pools);
@@ -4428,8 +4395,6 @@ mod tests {
             panic!("expected derived origin");
         };
         assert_eq!(edges.len(), 0);
-        drop(origin);
-        assert_eq!(lost() - before, 0);
     }
 
     #[test]
@@ -4444,7 +4409,6 @@ mod tests {
         lanes.release(&pools);
         let second = pooled_in(&pools, &mut lanes, &[input]);
         assert_eq!(second.metadata & 0x0FFF_FFFF, slot & 0x0FFF_FFFF);
-        std::mem::forget(second);
     }
 
     /// Revisions of `origin`, with an extra whose `cycle_converged` is set if `extra` is.
@@ -4492,7 +4456,6 @@ mod tests {
     fn revisions_that_are_detached_and_attached_again_read_as_they_did() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let output = QueryEdge::output(key(232, 10_842_123, 42));
-        let before = lost();
         for (edges, with_extra) in [
             (vec![], false),
             (vec![], true),
@@ -4534,10 +4497,8 @@ mod tests {
             assert!(attached.accumulated_inputs.load().is_any());
             assert_eq!(attached.flags.load(std::sync::atomic::Ordering::Relaxed), 1);
             attached.give_back(&alone);
-            drop(attached);
             lanes.release(&pools);
         }
-        assert_eq!(lost() - before, 0);
     }
 
     /// An assigned origin keeps its key through the exchange, with or without extra data.
@@ -4590,7 +4551,6 @@ mod tests {
         let mut lanes = crate::reading::Lanes::default();
         let extra_lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
         let input = QueryEdge::input(key(231, 10_842_122, 41));
-        let before = lost();
         let mut origin = pooled_in(&pools, &mut lanes, &[input, input]);
         origin.put_extra(
             converged_extra(),
@@ -4608,15 +4568,12 @@ mod tests {
         };
         assert_eq!(edges.iter().collect::<Vec<_>>(), vec![input, input]);
         origin.give_back(&pools);
-        drop(origin);
-        assert_eq!(lost() - before, 0);
     }
 
     #[test]
     fn an_extra_put_on_an_origin_of_no_edges_is_a_slot_of_the_pool_of_extras() {
         let pools = crate::reading::Pools::<TestDb>::default();
         let lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
-        let before = lost();
         let mut origin = made(&pools, std::iter::empty(), false);
         origin.put_extra(
             converged_extra(),
@@ -4630,25 +4587,6 @@ mod tests {
         assert!(origin.extra(pools.reading()).unwrap().cycle_converged);
         assert_eq!(origin.origin(pools.reading()).edges().iter().count(), 0);
         origin.give_back(&pools);
-        drop(origin);
-        assert_eq!(lost() - before, 0);
-    }
-
-    #[test]
-    fn an_extra_that_is_lost_with_its_origin_is_counted() {
-        let pools = crate::reading::Pools::<TestDb>::default();
-        let lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
-        let before = lost();
-        let mut origin = made(&pools, std::iter::empty(), false);
-        origin.put_extra(
-            converged_extra(),
-            crate::reading::Publishing {
-                pools: &pools,
-                lanes: &lanes,
-            },
-        );
-        drop(origin);
-        assert_eq!(lost() - before, 1);
     }
 
     #[test]
@@ -4741,7 +4679,6 @@ mod tests {
         };
         assert!(read.is_packed());
         assert_eq!(read.iter().collect::<Vec<_>>(), edges);
-        std::mem::forget(origin);
     }
 
     #[test]
@@ -4765,7 +4702,6 @@ mod tests {
             origin.origin(pools.reading()).outputs().collect::<Vec<_>>(),
             vec![output.key()]
         );
-        std::mem::forget(origin);
     }
 
     /// A long list is a value that is dropped: it is buried when its origin gives it back, is not lost, and is dropped by the sweep, after
@@ -4776,19 +4712,15 @@ mod tests {
         let mut lanes = crate::reading::Lanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let edges = vec![input; 20];
-        let before = lost();
         let mut origin = pooled_in(&pools, &mut lanes, &edges);
         let slot = origin.metadata;
         origin.give_back(&pools);
         assert!(!origin.tag.in_pool());
-        drop(origin);
-        assert_eq!(lost() - before, 0);
         pools.sweep();
         lanes.release(&pools);
         let again = pooled_in(&pools, &mut lanes, &edges);
         let dealt = again.metadata;
         assert_eq!(dealt, slot);
-        std::mem::forget(again);
     }
 
     #[test]
@@ -4911,7 +4843,6 @@ mod tests {
     fn assigned_origin_with_extra_keeps_the_key() {
         let key = key(231, 10_842_122, 41);
         let pools = crate::reading::Pools::<TestDb>::default();
-        let before = lost();
         let mut origin = OriginAndExtra::<TestDb>::assigned(key);
         pools.publishing_once(|publishing| origin.put_extra(converged_extra(), publishing));
 
@@ -4928,8 +4859,6 @@ mod tests {
 
         // Given back, the slot is dealt again to the next one, and none is lost.
         origin.give_back(&pools);
-        drop(origin);
-        assert_eq!(lost() - before, 0);
         let mut again = OriginAndExtra::<TestDb>::assigned(key);
         pools.publishing_once(|publishing| again.put_extra(converged_extra(), publishing));
         assert!(again.extra(pools.reading()).unwrap().cycle_converged);

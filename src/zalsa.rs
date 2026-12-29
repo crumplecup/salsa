@@ -310,16 +310,11 @@ impl IngredientIndex {
 /// What a restore replaces is here too, which the table's contents are the data of: whose they are, what is
 /// known of them, and which values were spilled from them.
 pub(crate) struct Store<Db: crate::storage_layout::HasJars> {
-    /// Drops first: the memos of the ingredients and of the table are dropped between this and `_teardown_end` (held for their drops, not read).
-    _teardown_begin: crate::reading::TeardownBegin,
-
     ingredients_vec: <Db as crate::storage_layout::HasJars>::Jars,
 
     /// The runtime for this particular salsa database handle.
     /// Each handle gets its own runtime, but the runtimes have shared state between them.
     runtime: Runtime,
-
-    _teardown_end: crate::reading::TeardownEnd,
 
     /// What the memos hold their lists in (see `wishing_tree`), for as long as the storage is: the borrow of this is what a
     /// [`Reading`](crate::reading::Reading) is, so that it can be taken beside a mutable borrow of the table, which is another field.
@@ -605,10 +600,8 @@ impl<Db: Database> Zalsa<Db> {
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             has_accumulators,
             store: Store {
-                _teardown_begin: crate::reading::TeardownBegin::new(),
                 ingredients_vec: jars,
                 runtime: Runtime::default(),
-                _teardown_end: crate::reading::TeardownEnd,
                 pools: crate::reading::Pools::default(),
                 #[cfg(feature = "persistence")]
                 nonce: NONCE.nonce(),

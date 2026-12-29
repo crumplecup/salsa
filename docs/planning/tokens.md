@@ -392,11 +392,13 @@ the packed pool, or of the wide pool if one edge does not pack. Every other orig
 cells whether it is in a pool or in an allocation (`SliceWithHeader` holds the same cells, and drops its `Copy` bound for a compile-time
 `needs_drop` assertion), so the iterator has the variants it had before pooling and a read costs what it did.
 
-Where a slot goes back (and so what the count of lost slots, `salsa::lost_slots()` in builds with debug assertions, has to say):
+Where a slot goes back:
 `Memo::retire` (the memo is replaced or evicted), `OriginAndExtra::replace` (the edges are replaced: an extra header put on, edges cleared,
-reads set), `discard_memo` and `take_memo_outputs` (a memo taken out of a column), and `detach` (a memo goes into a memo layer, which can
+reads set), a memo taken out of a column (`Column::take` and `replace` give a `Slotted`, whose drop gives its slots back, so nothing that
+can unwind holds them bare), and `detach` (a memo goes into a memo layer, which can
 outlive the storage, so the layer holds an allocation and no slot). What is dropped at the drop of a storage is not lost: the pools go with it.
-`tests/pooled_slots.rs` says a workload loses none, and each fix has a test that fails without it.
+There is no count of lost slots: the exchanges that take a memo out hand over a type that gives its slots back, and a debug counter that
+said so after the fact (with its `TEARING_DOWN` brackets and `tests/pooled_slots.rs`) was removed when that held.
 
 Not done, and why: the extra header (`QueryRevisionsExtraInner`) and the lists of more than eight edges are still `SliceWithHeader`, which is
 where the `unsafe` of `OriginAndExtra` is. The extra is mutated after it is published through `reopen` -> `Building` -> `publish`, which is by

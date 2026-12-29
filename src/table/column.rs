@@ -281,8 +281,6 @@ impl<M> ColumnPage<M> {
 impl<M> Drop for ColumnPage<M> {
     fn drop(&mut self) {
         // A page goes with its column, which is the storage's, or a layer's that outlives it: the pools its memos hold slots of go too.
-        #[cfg(debug_assertions)]
-        let _tearing_down = crate::reading::TearingDown::begin();
         for entry in &mut self.entries {
             let memo = std::mem::replace(entry.get_mut(), std::ptr::null_mut());
             if !memo.is_null() {
