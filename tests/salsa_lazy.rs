@@ -66,14 +66,14 @@ impl<'de> serde::Deserialize<'de> for Counted {
 fn described<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Counted {
+) -> Result<Counted, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     let value = Source::value_in(Source::get_in(query).unwrap(), query);
-    Counted(format!(
+    Ok(Counted(format!(
         "{}:{}",
         Key::n_in(query.slotted(key), query),
         value
-    ))
+    )))
 }
 
 /// A new source, as the database holds it.
@@ -91,6 +91,7 @@ fn read(db: &Db, count: usize) -> Vec<String> {
         .map(|n| {
             salsa::with_session(db, |session| {
                 described::in_session(session, Key::new_in(session, n).key())
+                    .unwrap()
                     .0
                     .clone()
             })

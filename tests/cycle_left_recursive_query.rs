@@ -34,34 +34,35 @@ fn interned<'db, 'b>(
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
 fn query_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
-    let kept = *query_b::in_query(query);
+) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Failed> {
+    let kept = *query_b::in_query(query)?;
     let value = Interned::value_in(
         query.slotted(query.attach::<Interned<'static>>(kept).unwrap()),
         query,
     );
-    if value < 10 {
+    Ok(if value < 10 {
         interned(query, value + 1)
     } else {
         kept
-    }
+    })
 }
 
 #[salsa::tracked(returns(copy))]
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
-    let kept = *query_a::in_query(query);
-    query_x::in_query(query, query.attach::<Interned<'static>>(kept).unwrap());
-    kept
+) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Failed> {
+    let kept = *query_a::in_query(query)?;
+    query_x::in_query(query, query.attach::<Interned<'static>>(kept).unwrap())?;
+    Ok(kept)
 }
 
 #[salsa::tracked(returns(copy))]
 fn query_x<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     _i: salsa::Branded<'db, 'b, Interned<'db>>,
-) {
+) -> Result<(), salsa::Failed> {
     stable(query);
+    Ok(())
 }
 
 /// Reads the singleton, which is what keeps cycle-created values reusable.
@@ -73,16 +74,16 @@ fn cycle_initial<D: Needs>(
     db: &D,
     _id: Id,
     _last_provisional_value: Option<
-        &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
+        &Result<salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>, salsa::Failed>,
     >,
-) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
+) -> Result<salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>, salsa::Failed> {
     // A low-durability input keeps cycle-created values reusable without forcing
     // reexecution, so the test still covers validation ordering in the next revision.
-    salsa::with_query(db, |query| {
+    Ok(salsa::with_query(db, |query| {
         stable(query);
         query.detach(Interned::new_in(query, 0).key())
     })
-    .unwrap()
+    .unwrap())
 }
 
 #[salsa::interned]
@@ -99,7 +100,7 @@ struct StableInput {
 
 fn run(db: &ExecuteValidateLoggerDatabase) -> u32 {
     salsa::with_session(db, |session| {
-        let result = query_a::in_session(session);
+        let result = query_a::in_session(session).unwrap();
         Interned::value_in(
             session.slotted(session.attach::<Interned<'static>>(result).unwrap()),
             session,

@@ -25,35 +25,35 @@ struct Input {
 fn entry<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    *query::in_query(query, input)
+) -> Result<u32, salsa::Failed> {
+    Ok(*query::in_query(query, input)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=cycle_initial)]
 fn query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    let val = *self::query::in_query(query, input);
-    if val < 5 { val + 1 } else { val }
+) -> Result<u32, salsa::Failed> {
+    let val = *self::query::in_query(query, input)?;
+    Ok(if val < 5 { val + 1 } else { val })
 }
 
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&u32>,
+    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
     _input: Input,
-) -> u32 {
-    0
+) -> Result<u32, salsa::Failed> {
+    Ok(0)
 }
 
 fn cycle_fn(
     db: &impl Needs,
     _cycle: &salsa::Cycle,
-    _last_provisional_value: &u32,
-    value: u32,
+    _last_provisional_value: &Result<u32, salsa::Failed>,
+    value: Result<u32, salsa::Failed>,
     input: Input,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     salsa::with_query(db, |query| {
         Input::value_in(query.slotted(query.adopt(input).unwrap()), query)
     })
@@ -71,7 +71,7 @@ fn the_test() {
     .unwrap();
     let run = |db: &EventLoggerDatabase| {
         salsa::with_session(db, |session| {
-            entry::in_session(session, session.adopt(input).unwrap())
+            entry::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

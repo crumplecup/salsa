@@ -27,17 +27,17 @@ pub trait Needs:
 #[deprecated(note = "old query")]
 #[salsa::tracked(returns(copy))]
 #[allow(unused_variables)]
-pub fn before<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+pub fn before<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     let unused = 0;
-    1
+    Ok(1)
 }
 
 /// Attributes after the tracked macro stay on the public query.
 #[salsa::tracked(returns(copy))]
 #[must_use = "use the query result"]
 #[deprecated(note = "old query")]
-pub fn after<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-    2
+pub fn after<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+    Ok(2)
 }
 
 #[salsa::tracked]
@@ -46,16 +46,16 @@ impl Input {
     #[must_use = "use the method result"]
     #[deprecated(note = "old method")]
     #[salsa::tracked(returns(copy))]
-    pub fn before<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-        3
+    pub fn before<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+        Ok(3)
     }
 
     /// Attributes after the tracked macro stay on the public method.
     #[salsa::tracked(returns(copy))]
     #[must_use = "use the method result"]
     #[deprecated(note = "old method")]
-    pub fn after<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-        4
+    pub fn after<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+        Ok(4)
     }
 }
 
@@ -74,10 +74,10 @@ impl Needs for Db {}
 fn main() {
     let db = Db::default();
     salsa::with_session(&db, |session| {
-        assert_eq!(before::in_session(session), 1);
-        assert_eq!(after::in_session(session), 2);
-        assert_eq!(Input_before::in_session(session), 3);
-        assert_eq!(Input_after::in_session(session), 4);
+        assert_eq!(before::in_session(session).unwrap(), 1);
+        assert_eq!(after::in_session(session).unwrap(), 2);
+        assert_eq!(Input_before::in_session(session).unwrap(), 3);
+        assert_eq!(Input_after::in_session(session).unwrap(), 4);
     })
     .unwrap();
 }

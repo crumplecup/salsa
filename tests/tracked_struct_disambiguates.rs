@@ -86,13 +86,16 @@ fn alternate<'db, 'b>(
 fn batch<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MyInputs>,
-) -> Vec<
-    Either<
-        salsa::Detached<TrackedStruct<'static>, TestDb>,
-        salsa::Detached<TrackedStruct2<'static>, TestDb>,
+) -> Result<
+    Vec<
+        Either<
+            salsa::Detached<TrackedStruct<'static>, TestDb>,
+            salsa::Detached<TrackedStruct2<'static>, TestDb>,
+        >,
     >,
+    salsa::Failed,
 > {
-    MyInputs::field_in(query.slotted(inputs), query)
+    Ok(MyInputs::field_in(query.slotted(inputs), query)
         .iter()
         .map(|input| {
             let input = query.slotted(query.adopt(*input).unwrap());
@@ -101,7 +104,7 @@ fn batch<'db, 'b>(
                 Either::Right(made) => Either::Right(query.detach(made.slotted().key())),
             }
         })
-        .collect()
+        .collect())
 }
 
 #[test]
@@ -118,7 +121,7 @@ fn execute() {
     .unwrap();
     let run = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            batch::in_session(session, session.adopt(inputs).unwrap())
+            batch::in_session(session, session.adopt(inputs).unwrap()).unwrap()
         })
         .unwrap()
     };

@@ -62,8 +62,8 @@ impl Db for TestDb {}
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Db>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    *Input::x_in(query.slotted(input), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(*Input::x_in(query.slotted(input), query) * 2)
 }
 
 #[salsa::tracked]
@@ -71,13 +71,15 @@ fn sum<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Db>,
     a: salsa::Branded<'db, 'b, Input>,
     b: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    *Input::x_in(query.slotted(a), query) + *Input::x_in(query.slotted(b), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(*Input::x_in(query.slotted(a), query) + *Input::x_in(query.slotted(b), query))
 }
 
 #[salsa::tracked]
-fn answer<'db, 'b>(_query: &salsa::Query<'db, 'b, impl salsa::Has<Input>>) -> u32 {
-    42
+fn answer<'db, 'b>(
+    _query: &salsa::Query<'db, 'b, impl salsa::Has<Input>>,
+) -> Result<u32, salsa::Failed> {
+    Ok(42)
 }
 
 #[test]
@@ -93,9 +95,9 @@ fn queries_recompute_after_writes() {
         salsa::with_session(db, |session| {
             let (a, b) = (session.adopt(a).unwrap(), session.adopt(b).unwrap());
             (
-                *double::in_session(session, a),
-                *sum::in_session(session, a, b),
-                *answer::in_session(session),
+                *double::in_session(session, a).unwrap(),
+                *sum::in_session(session, a, b).unwrap(),
+                *answer::in_session(session).unwrap(),
             )
         })
         .unwrap()
@@ -116,9 +118,9 @@ struct Out<'db> {
 fn make_out<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Db>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Out<'static>, TestDb> {
-    let doubled = *double::in_query(query, input);
-    query.detach(Out::new_in(query, doubled + 1).slotted().key())
+) -> Result<salsa::Detached<Out<'static>, TestDb>, salsa::Failed> {
+    let doubled = *double::in_query(query, input)?;
+    Ok(query.detach(Out::new_in(query, doubled + 1).slotted().key()))
 }
 
 #[test]
@@ -130,7 +132,7 @@ fn tracked_structs_are_made_in_queries() {
     .unwrap();
     let run = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            let out = *make_out::in_session(session, session.adopt(a).unwrap());
+            let out = *make_out::in_session(session, session.adopt(a).unwrap()).unwrap();
             let out = session.slotted(session.attach::<Out<'static>>(out).unwrap());
             *Out::v_in(out, session)
         })

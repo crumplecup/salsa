@@ -17,11 +17,11 @@ struct NonPersistedInput {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn query(db: &impl Needs) -> usize {
-    salsa::with_query(db, |query| {
+fn query(db: &impl Needs) -> Result<usize, salsa::Failed> {
+    Ok(salsa::with_query(db, |query| {
         NonPersistedInput::value_in(NonPersistedInput::get_in(query).unwrap(), query)
     })
-    .unwrap()
+    .unwrap())
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn never_change_dependency_must_be_persistable() {
         NonPersistedInput::builder(0)
             .durability(Durability::NEVER_CHANGE)
             .new_in(session);
-        query::in_session(session);
+        query::in_session(session).unwrap();
     })
     .unwrap();
 

@@ -49,49 +49,49 @@ impl PartialEq for Value {
 fn owner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Value {
-    Value {
+) -> Result<Value, salsa::Failed> {
+    Ok(Value {
         epoch: Input::epoch_in(query.slotted(input), query),
-        value: *participant::in_query(query, input),
-    }
+        value: *participant::in_query(query, input)?,
+    })
 }
 
 fn initial_owner(
     db: &impl Needs,
     _: salsa::Id,
-    _last_provisional_value: Option<&Value>,
+    _last_provisional_value: Option<&Result<Value, salsa::Failed>>,
     input: Input,
-) -> Value {
+) -> Result<Value, salsa::Failed> {
     let epoch = salsa::with_query(db, |query| {
         Input::epoch_in(query.slotted(query.adopt(input).unwrap()), query)
     })
     .unwrap();
-    Value { epoch, value: 0 }
+    Ok(Value { epoch, value: 0 })
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(0))]
 fn participant<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let slot = query.slotted(input);
     if Input::epoch_in(slot, query) == 1 {
         query.db().signal(1);
         query.db().wait_for(2);
     }
-    let mut value = owner::in_query(query, input).value;
+    let mut value = owner::in_query(query, input)?.value;
     if Input::nested_in(slot, query) {
-        value = value.max(*inner::in_query(query, input));
+        value = value.max(*inner::in_query(query, input)?);
     }
-    (value + 1).min(3)
+    Ok((value + 1).min(3))
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(0))]
 fn inner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    *participant::in_query(query, input)
+) -> Result<u32, salsa::Failed> {
+    Ok(*participant::in_query(query, input)?)
 }
 
 // Regression test for panic propagation when two threads evaluate mutually

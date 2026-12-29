@@ -72,49 +72,49 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 fn from_left<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    format!(
+    Ok(format!(
         "{}:{}",
         Key::n_in(query.slotted(key), query),
         Left::value_in(Left::get_in(query).unwrap(), query)
-    )
+    ))
 }
 
 #[salsa::tracked(returns(ref), persist)]
 fn from_right<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    format!(
+    Ok(format!(
         "{}:{}",
         Key::n_in(query.slotted(key), query),
         Right::value_in(Right::get_in(query).unwrap(), query)
-    )
+    ))
 }
 
 /// Not saved: makes the parts, reading only the left input.
 #[salsa::tracked(returns(ref))]
 fn parts<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Part<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Part<'static>, Db>>, salsa::Failed> {
     let left = Left::value_in(Left::get_in(query).unwrap(), query);
-    (0..4)
+    Ok((0..4)
         .map(|n| query.detach(Part::new_in(query, n, left + n).slotted().key()))
-        .collect()
+        .collect())
 }
 
 /// Saved: reads a part's field, so it depends on the left input through a tracked struct.
 #[salsa::tracked(persist, returns(copy))]
-fn sized<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    parts::in_query(query)
+fn sized<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
+    Ok(parts::in_query(query)?
         .iter()
         .map(|&part| {
             let part = query.attach::<Part<'static>>(part).unwrap();
             Part::size_in(query.slotted(part), query)
         })
-        .sum()
+        .sum())
 }
 
 const KEYS: usize = 10;
@@ -125,16 +125,16 @@ const KEYS: usize = 10;
 #[salsa::tracked(returns(ref))]
 fn keys<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Key<'static>, Db>> {
-    (0..KEYS)
+) -> Result<Vec<salsa::Detached<Key<'static>, Db>>, salsa::Failed> {
+    Ok((0..KEYS)
         .map(|n| query.detach(Key::new_in(query, n).key()))
-        .collect()
+        .collect())
 }
 
 /// What a query that takes no key gives, asked of a database.
 macro_rules! ask {
     ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session)).unwrap()
+        salsa::with_session($db, |session| $query::in_session(session).unwrap()).unwrap()
     };
 }
 
@@ -153,9 +153,9 @@ macro_rules! from_key {
     ($db:expr, $query:ident, $at:expr) => {
         salsa::with_session($db, |session| {
             let key = session
-                .attach::<Key<'static>>(keys::in_session(session)[$at])
+                .attach::<Key<'static>>(keys::in_session(session).unwrap()[$at])
                 .unwrap();
-            $query::in_session(session, key).clone()
+            $query::in_session(session, key).unwrap().clone()
         })
         .unwrap()
     };
@@ -163,12 +163,12 @@ macro_rules! from_key {
 
 fn populate(db: &Db) {
     salsa::with_session(db, |session| {
-        for &key in keys::in_session(session) {
+        for &key in keys::in_session(session).unwrap() {
             let key = session.attach::<Key<'static>>(key).unwrap();
-            from_left::in_session(session, key);
-            from_right::in_session(session, key);
+            from_left::in_session(session, key).unwrap();
+            from_right::in_session(session, key).unwrap();
         }
-        sized::in_session(session);
+        sized::in_session(session).unwrap();
     })
     .unwrap();
 }

@@ -41,20 +41,20 @@ fn cell(db: &TestDb, value: u32) -> Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    *Cell::value_in(query.slotted(cell), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
 #[salsa::tracked(returns(copy))]
 fn quad<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     // The first read runs `double` and is not a hit, and the rest are.
-    double::in_session(query, cell)
-        + double::in_session(query, cell)
-        + double::in_session(query, cell)
-        + double::in_session(query, cell)
+    Ok(double::in_session(query, cell).unwrap()
+        + double::in_session(query, cell).unwrap()
+        + double::in_session(query, cell).unwrap()
+        + double::in_session(query, cell).unwrap())
 }
 
 /// What a query that is keyed on a cell gives for it, asked of the database.
@@ -62,7 +62,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $cell:expr) => {{
         let cell = $cell;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(cell).unwrap())
+            $query::in_session(session, session.adopt(cell).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -99,8 +99,8 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
     // A session reads the same memo, and its hits are hits.
     salsa::with_session(&db, |session| {
         let key = session.adopt(cell).unwrap();
-        assert_eq!(double::in_session(session, key), 6);
-        assert_eq!(double::in_session(session, key), 6);
+        assert_eq!(double::in_session(session, key).unwrap(), 6);
+        assert_eq!(double::in_session(session, key).unwrap(), 6);
     })
     .unwrap();
     assert_eq!(counts().hits, 5);

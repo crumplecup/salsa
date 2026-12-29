@@ -21,8 +21,8 @@ struct Cell {
 fn double<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    *Cell::value_in(query.slotted(cell), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
 /// A function that asks for what the query it is in read.
@@ -35,7 +35,7 @@ fn uses<'s, 'b, Db: Database, R>(
 
 fn mixed(db: &impl Needs, cell: Cell) {
     salsa::with_query(db, |first| {
-        let read = double::in_query(first, first.adopt(cell).unwrap());
+        let read = double::in_query(first, first.adopt(cell).unwrap()).unwrap();
         salsa::with_query(db, |second| {
             // It was read by the first query, which is not this one.
             uses(second, read);

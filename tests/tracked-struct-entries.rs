@@ -38,9 +38,9 @@ mod deleted {
     fn maybe_entity<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> Option<salsa::Detached<Entity<'static>, TestDb>> {
-        Input::enabled_in(query.slotted(input), query)
-            .then(|| query.detach(Entity::new_in(query, 22).slotted().key()))
+    ) -> Result<Option<salsa::Detached<Entity<'static>, TestDb>>, salsa::Failed> {
+        Ok(Input::enabled_in(query.slotted(input), query)
+            .then(|| query.detach(Entity::new_in(query, 22).slotted().key())))
     }
 
     #[test]
@@ -54,7 +54,7 @@ mod deleted {
         .unwrap();
         let maybe_entity_of = |db: &TestDb| {
             salsa::with_session(db, |session| {
-                maybe_entity::in_session(session, session.adopt(input).unwrap())
+                maybe_entity::in_session(session, session.adopt(input).unwrap()).unwrap()
             })
             .unwrap()
         };
@@ -111,9 +111,9 @@ mod stale {
     fn make_entity<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> salsa::Detached<Entity<'static>, TestDb> {
+    ) -> Result<salsa::Detached<Entity<'static>, TestDb>, salsa::Failed> {
         let value = Input::value_in(query.slotted(input), query);
-        query.detach(Entity::new_in(query, value).slotted().key())
+        Ok(query.detach(Entity::new_in(query, value).slotted().key()))
     }
 
     #[test]
@@ -125,7 +125,8 @@ mod stale {
         .unwrap();
         let made = |db: &TestDb| {
             salsa::with_session(db, |session| {
-                let entity = make_entity::in_session(session, session.adopt(input).unwrap());
+                let entity =
+                    make_entity::in_session(session, session.adopt(input).unwrap()).unwrap();
                 let entity = session.slotted(session.attach::<Entity<'static>>(entity).unwrap());
                 Entity::value_in(entity, session)
             })

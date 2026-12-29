@@ -42,12 +42,12 @@ impl Needs for TestDb {}
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make>>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Option<salsa::Detached<Child<'static>, TestDb, salsa::By<make>>> {
+) -> Result<Option<salsa::Detached<Child<'static>, TestDb, salsa::By<make>>>, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
     if value == 0 {
-        return None;
+        return Ok(None);
     }
-    Some(query.detach_made(Child::new_in(query, value)))
+    Ok(Some(query.detach_made(Child::new_in(query, value))))
 }
 
 /// Opens the link in what it read from `make`, with no check, whenever there is one.
@@ -55,10 +55,12 @@ fn make<'db, 'b>(
 fn use_it<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Option<u32> {
-    let link = make::in_query(query, input).some()?;
+) -> Result<Option<u32>, salsa::Failed> {
+    let Some(link) = make::in_query(query, input)?.some() else {
+        return Ok(None);
+    };
     let child = query.open::<Child<'static>>(link);
-    Some(*Child::value_in(query.slotted(child), query))
+    Ok(Some(*Child::value_in(query.slotted(child), query)))
 }
 
 #[salsa::tracked]
@@ -68,9 +70,12 @@ impl Input {
     fn made_by_a_method<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs, salsa::By<Input_made_by_a_method>>,
         this: salsa::Branded<'db, 'b, Input>,
-    ) -> Option<salsa::Detached<Child<'static>, TestDb, salsa::By<Input_made_by_a_method>>> {
+    ) -> Result<
+        Option<salsa::Detached<Child<'static>, TestDb, salsa::By<Input_made_by_a_method>>>,
+        salsa::Failed,
+    > {
         let value = Input::value_in(query.slotted(this), query);
-        (value != 0).then(|| query.detach_made(Child::new_in(query, value)))
+        Ok((value != 0).then(|| query.detach_made(Child::new_in(query, value))))
     }
 }
 
@@ -79,10 +84,12 @@ impl Input {
 fn use_the_method<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Option<u32> {
-    let link = Input_made_by_a_method::in_query(query, input).some()?;
+) -> Result<Option<u32>, salsa::Failed> {
+    let Some(link) = Input_made_by_a_method::in_query(query, input)?.some() else {
+        return Ok(None);
+    };
     let child = query.open::<Child<'static>>(link);
-    Some(*Child::value_in(query.slotted(child), query))
+    Ok(Some(*Child::value_in(query.slotted(child), query)))
 }
 
 #[test]
@@ -94,7 +101,7 @@ fn a_link_made_by_a_tracked_method_is_opened_from_a_read_of_the_method() {
     .unwrap();
     let ask = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            use_the_method::in_session(session, session.adopt(input).unwrap())
+            use_the_method::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };
@@ -114,7 +121,7 @@ fn a_link_opened_from_a_read_of_its_maker_follows_the_maker() {
     .unwrap();
     let ask = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            use_it::in_session(session, session.adopt(input).unwrap())
+            use_it::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

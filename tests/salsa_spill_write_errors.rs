@@ -83,16 +83,16 @@ fn compute<'db, 'b>(
 fn memo<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Payload {
-    compute(query, input)
+) -> Result<Payload, salsa::Failed> {
+    Ok(compute(query, input))
 }
 
 #[salsa::tracked(returns(ref))]
 fn transient<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Payload {
-    compute(query, input)
+) -> Result<Payload, salsa::Failed> {
+    Ok(compute(query, input))
 }
 
 #[salsa::interned(persist)]
@@ -110,15 +110,15 @@ enum Either<'db> {
 fn either_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Either<'db>>,
-) -> Payload {
+) -> Result<Payload, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    Payload {
+    Ok(Payload {
         value: match Either::split(key, query) {
             EitherSplit::Input(input) => Input::value_in(query.slotted(input), query),
             EitherSplit::Alternate(key) => *Alternate::value_in(query.slotted(key), query),
         },
         alive: Arc::new(()),
-    }
+    })
 }
 
 #[salsa::tracked(persist, returns(ref))]
@@ -126,13 +126,13 @@ fn paired_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     first: salsa::Branded<'db, 'b, Input>,
     second: salsa::Branded<'db, 'b, Input>,
-) -> Payload {
+) -> Result<Payload, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    Payload {
+    Ok(Payload {
         value: Input::value_in(query.slotted(first), query)
             + Input::value_in(query.slotted(second), query),
         alive: Arc::new(()),
-    }
+    })
 }
 
 // Keep all keys in one shard so that reuse is deterministic in a small fixture.
@@ -154,21 +154,21 @@ struct Reusable<'db> {
 fn reusable<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Reusable<'static>, Db> {
+) -> Result<salsa::Detached<Reusable<'static>, Db>, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
-    query.detach(Reusable::new_in(query, ReusableNumber(value)).key())
+    Ok(query.detach(Reusable::new_in(query, ReusableNumber(value)).key()))
 }
 
 #[salsa::tracked(persist, returns(ref))]
 fn reusable_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Reusable<'db>>,
-) -> Payload {
+) -> Result<Payload, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    Payload {
+    Ok(Payload {
         value: Reusable::number_in(query.slotted(key), query).0,
         alive: Arc::new(()),
-    }
+    })
 }
 
 #[salsa::tracked(persist)]
@@ -181,21 +181,21 @@ struct Produced<'db> {
 fn produced<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Produced<'static>, Db> {
+) -> Result<salsa::Detached<Produced<'static>, Db>, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
-    query.detach(Produced::new_in(query, value).slotted().key())
+    Ok(query.detach(Produced::new_in(query, value).slotted().key()))
 }
 
 #[salsa::tracked(persist, returns(ref))]
 fn produced_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Produced<'db>>,
-) -> Payload {
+) -> Result<Payload, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    Payload {
+    Ok(Payload {
         value: *Produced::value_in(query.slotted(key), query),
         alive: Arc::new(()),
-    }
+    })
 }
 
 /// A new input, as the database holds it.
@@ -230,7 +230,7 @@ macro_rules! seen {
         let db: &Db = &*$db;
         let input = $input;
         salsa::with_session(db, |session| {
-            Seen::of($query::in_session(session, session.adopt(input).unwrap()))
+            Seen::of($query::in_session(session, session.adopt(input).unwrap()).unwrap())
         })
         .unwrap()
     }};
@@ -238,20 +238,19 @@ macro_rules! seen {
 
 fn either_of_input(db: &Db, input: Input) -> Seen {
     salsa::with_session(db, |session| {
-        Seen::of(either_payload::in_session(
-            session,
-            session.adopt(Either::Input(input)).unwrap(),
-        ))
+        Seen::of(
+            either_payload::in_session(session, session.adopt(Either::Input(input)).unwrap())
+                .unwrap(),
+        )
     })
     .unwrap()
 }
 
 fn either_of_alternate(db: &Db, id: Id) -> Seen {
     salsa::with_session(db, |session| {
-        Seen::of(either_payload::in_session(
-            session,
-            session.adopt_id::<Either>(id).unwrap(),
-        ))
+        Seen::of(
+            either_payload::in_session(session, session.adopt_id::<Either>(id).unwrap()).unwrap(),
+        )
     })
     .unwrap()
 }
@@ -262,11 +261,14 @@ fn alternate_key(db: &Db, value: u32) -> Id {
 
 fn paired_of(db: &Db, first: Input, second: Input) -> Seen {
     salsa::with_session(db, |session| {
-        Seen::of(paired_payload::in_session(
-            session,
-            session.adopt(first).unwrap(),
-            session.adopt(second).unwrap(),
-        ))
+        Seen::of(
+            paired_payload::in_session(
+                session,
+                session.adopt(first).unwrap(),
+                session.adopt(second).unwrap(),
+            )
+            .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -274,17 +276,20 @@ fn paired_of(db: &Db, first: Input, second: Input) -> Seen {
 /// The key `reusable` gives for the input.
 fn reusable_of(db: &Db, input: Input) -> salsa::Detached<Reusable<'static>, Db> {
     salsa::with_session(db, |session| {
-        reusable::in_session(session, session.adopt(input).unwrap())
+        reusable::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }
 
 fn reusable_seen(db: &Db, key: salsa::Detached<Reusable<'static>, Db>) -> Seen {
     salsa::with_session(db, |session| {
-        Seen::of(reusable_payload::in_session(
-            session,
-            session.attach::<Reusable<'static>>(key).unwrap(),
-        ))
+        Seen::of(
+            reusable_payload::in_session(
+                session,
+                session.attach::<Reusable<'static>>(key).unwrap(),
+            )
+            .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -292,17 +297,20 @@ fn reusable_seen(db: &Db, key: salsa::Detached<Reusable<'static>, Db>) -> Seen {
 /// The key `produced` gives for the input.
 fn produced_of(db: &Db, input: Input) -> salsa::Detached<Produced<'static>, Db> {
     salsa::with_session(db, |session| {
-        produced::in_session(session, session.adopt(input).unwrap())
+        produced::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }
 
 fn produced_seen(db: &Db, key: salsa::Detached<Produced<'static>, Db>) -> Seen {
     salsa::with_session(db, |session| {
-        Seen::of(produced_payload::in_session(
-            session,
-            session.attach::<Produced<'static>>(key).unwrap(),
-        ))
+        Seen::of(
+            produced_payload::in_session(
+                session,
+                session.attach::<Produced<'static>>(key).unwrap(),
+            )
+            .unwrap(),
+        )
     })
     .unwrap()
 }

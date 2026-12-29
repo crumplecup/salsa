@@ -37,7 +37,10 @@ struct List {
 struct Integers(u32);
 
 #[salsa::tracked(returns(copy))]
-fn compute<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, List>) -> u32 {
+fn compute<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, List>,
+) -> Result<u32, salsa::Failed> {
     let input = query.slotted(input);
     query.db().push_log(format!("compute({:?})", input.id()));
 
@@ -45,26 +48,26 @@ fn compute<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, 
     Integers(0).accumulate_in(query);
 
     // return value changes
-    if let Some(next) = List::next_in(input, query) {
-        let next_integers = accumulated::in_query(query, query.adopt(next).unwrap());
+    Ok(if let Some(next) = List::next_in(input, query) {
+        let next_integers = accumulated::in_query(query, query.adopt(next).unwrap())?;
         List::value_in(input, query) + next_integers.iter().sum::<u32>()
     } else {
         List::value_in(input, query)
-    }
+    })
 }
 
 #[salsa::tracked(returns(ref))]
 fn accumulated<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, List>,
-) -> Vec<u32> {
+) -> Result<Vec<u32>, salsa::Failed> {
     query
         .db()
         .push_log(format!("accumulated({:?})", input.id()));
-    compute::accumulated_in::<Integers, _>(query, input)
+    Ok(compute::accumulated_in::<Integers, _>(query, input)
         .into_iter()
         .map(|a| a.0)
-        .collect()
+        .collect())
 }
 
 #[test]
@@ -81,7 +84,7 @@ fn test1() {
     .unwrap();
     let run = |db: &LoggerDatabase| {
         salsa::with_session(db, |session| {
-            compute::in_session(session, session.adopt(l2).unwrap())
+            compute::in_session(session, session.adopt(l2).unwrap()).unwrap()
         })
         .unwrap()
     };

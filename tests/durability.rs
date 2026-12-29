@@ -27,8 +27,8 @@ fn add3<'db, 'b>(
     a: salsa::Branded<'db, 'b, N>,
     b: salsa::Branded<'db, 'b, N>,
     c: salsa::Branded<'db, 'b, N>,
-) -> u32 {
-    *add::in_query(query, a, b) + N::value_in(query.slotted(c), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(*add::in_query(query, a, b)? + N::value_in(query.slotted(c), query))
 }
 
 #[salsa::tracked(returns(copy))]
@@ -36,15 +36,15 @@ fn add<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     a: salsa::Branded<'db, 'b, N>,
     b: salsa::Branded<'db, 'b, N>,
-) -> u32 {
-    N::value_in(query.slotted(a), query) + N::value_in(query.slotted(b), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(N::value_in(query.slotted(a), query) + N::value_in(query.slotted(b), query))
 }
 
 /// The entry from outside a query: the arguments are found live in the session, and it interns them.
 fn run(db: &TestDb, a: N, b: N, c: N) -> u32 {
     salsa::with_session(db, |session| {
         let [a, b, c] = [a, b, c].map(|key| session.adopt(key).unwrap());
-        add3::in_session(session, a, b, c)
+        add3::in_session(session, a, b, c).unwrap()
     })
     .unwrap()
 }

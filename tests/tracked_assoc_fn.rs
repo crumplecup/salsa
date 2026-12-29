@@ -66,16 +66,16 @@ impl MyInput {
     fn tracked_fn<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         input: salsa::Branded<'db, 'b, MyInput>,
-    ) -> u32 {
-        2 * MyInput::field_in(query.slotted(input), query)
+    ) -> Result<u32, salsa::Failed> {
+        Ok(2 * MyInput::field_in(query.slotted(input), query))
     }
 
     #[salsa::tracked(returns(ref))]
     fn tracked_fn_ref<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         input: salsa::Branded<'db, 'b, MyInput>,
-    ) -> u32 {
-        3 * MyInput::field_in(query.slotted(input), query)
+    ) -> Result<u32, salsa::Failed> {
+        Ok(3 * MyInput::field_in(query.slotted(input), query))
     }
 }
 
@@ -87,9 +87,9 @@ impl<'db> TrackedTrait<'db> for MyOutput<'db> {
     fn tracked_trait_fn<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         input: salsa::Branded<'db, 'b, MyInput>,
-    ) -> u32 {
+    ) -> Result<u32, salsa::Failed> {
         let made = MyOutput::new_in(query, 4 * MyInput::field_in(query.slotted(input), query));
-        MyOutput::field_in(made.slotted(), query)
+        Ok(MyOutput::field_in(made.slotted(), query))
     }
 }
 
@@ -104,8 +104,10 @@ impl<'db> TrackedTrait<'db> for UntrackedHelper {
     fn tracked_trait_fn<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         input: salsa::Branded<'db, 'b, MyInput>,
-    ) -> u32 {
-        *MyOutput_TrackedTrait_tracked_trait_fn::in_query(query, input)
+    ) -> Result<u32, salsa::Failed> {
+        Ok(*MyOutput_TrackedTrait_tracked_trait_fn::in_query(
+            query, input,
+        )?)
     }
 }
 
@@ -128,14 +130,17 @@ fn execute() {
 
     salsa::with_session(&db, |session| {
         let input = session.adopt(input).unwrap();
-        assert_eq!(MyInput_tracked_fn::in_session(session, input), 44);
-        assert_eq!(*MyInput_tracked_fn_ref::in_session(session, input), 66);
+        assert_eq!(MyInput_tracked_fn::in_session(session, input).unwrap(), 44);
         assert_eq!(
-            MyOutput_TrackedTrait_tracked_trait_fn::in_session(session, input),
+            *MyInput_tracked_fn_ref::in_session(session, input).unwrap(),
+            66
+        );
+        assert_eq!(
+            MyOutput_TrackedTrait_tracked_trait_fn::in_session(session, input).unwrap(),
             88
         );
         assert_eq!(
-            UntrackedHelper_TrackedTrait_tracked_trait_fn::in_session(session, input),
+            UntrackedHelper_TrackedTrait_tracked_trait_fn::in_session(session, input).unwrap(),
             88
         );
     })
@@ -149,6 +154,7 @@ fn debug_name() {
 
     let output = salsa::with_session(&db, |session| {
         MyOutput_TrackedTrait_tracked_trait_fn::in_session(session, session.adopt(input).unwrap())
+            .unwrap()
     })
     .unwrap();
     assert_eq!(output, 88);

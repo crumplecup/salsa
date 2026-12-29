@@ -40,26 +40,26 @@ struct Node<'db> {
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<Node<'static>, LoggerDatabase> {
+) -> Result<salsa::Detached<Node<'static>, LoggerDatabase>, salsa::Failed> {
     let field = MyInput::field_in(query.slotted(input), query);
-    query.detach(Node::new_in(query, field).slotted().key())
+    Ok(query.detach(Node::new_in(query, field).slotted().key()))
 }
 
 #[salsa::tracked(returns(copy), lru = 2)]
 fn eval<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node<'db>>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let value = Node::value_in(query.slotted(node), query);
     query.db().push_log(format!("eval({value})"));
-    value
+    Ok(value)
 }
 
 /// What `eval` gives for the node that `make` gives for the input.
 fn run(db: &LoggerDatabase, input: MyInput) -> u32 {
     salsa::with_session(db, |session| {
-        let node = make::in_session(session, session.adopt(input).unwrap());
-        eval::in_session(session, session.attach::<Node<'static>>(node).unwrap())
+        let node = make::in_session(session, session.adopt(input).unwrap()).unwrap();
+        eval::in_session(session, session.attach::<Node<'static>>(node).unwrap()).unwrap()
     })
     .unwrap()
 }

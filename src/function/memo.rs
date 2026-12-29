@@ -1599,8 +1599,8 @@ mod publication_tests {
     fn payload<'db, 'b>(
         _query: &crate::Query<'db, 'b, impl Needs>,
         _key: crate::Branded<'db, 'b, Key>,
-    ) -> String {
-        "original".to_owned()
+    ) -> Result<String, salsa::Failed> {
+        Ok("original".to_owned())
     }
 
     trait Needs: Database + crate::Has<Key> + crate::Has<payload> {}
@@ -1623,14 +1623,14 @@ mod publication_tests {
         })
         .unwrap();
         let original = crate::with_session(&db, |session| {
-            payload::in_session(session, session.adopt(key).unwrap())
+            payload::in_session(session, session.adopt(key).unwrap()).unwrap()
         })
         .unwrap();
         let zalsa = db.zalsa();
         let ingredient = payload::fn_ingredient_(&db, zalsa);
         let memo = Box::new(zalsa.store.pools.publishing_once(|publishing| {
             Memo::new(
-                Some("replacement".to_owned()),
+                Some(Ok("replacement".to_owned())),
                 zalsa.current_revision(),
                 crate::zalsa_local::Building::empty(),
                 publishing,
@@ -1645,10 +1645,13 @@ mod publication_tests {
         }));
         assert!(failure.is_err());
         assert_eq!(original, "original");
-        assert_eq!(replacement.value(zalsa).unwrap(), "replacement");
+        assert_eq!(
+            replacement.value(zalsa).unwrap(),
+            &Ok("replacement".to_owned())
+        );
         let memo = Box::new(zalsa.store.pools.publishing_once(|publishing| {
             Memo::new(
-                Some("latest".to_owned()),
+                Some(Ok("latest".to_owned())),
                 zalsa.current_revision(),
                 crate::zalsa_local::Building::empty(),
                 publishing,
@@ -1658,8 +1661,11 @@ mod publication_tests {
             ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot, MayPublish::for_test());
         drop(retired);
         assert_eq!(original, "original");
-        assert_eq!(replacement.value(zalsa).unwrap(), "replacement");
-        assert_eq!(latest.value(zalsa).unwrap(), "latest");
+        assert_eq!(
+            replacement.value(zalsa).unwrap(),
+            &Ok("replacement".to_owned())
+        );
+        assert_eq!(latest.value(zalsa).unwrap(), &Ok("latest".to_owned()));
     }
 }
 

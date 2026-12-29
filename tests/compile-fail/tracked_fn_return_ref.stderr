@@ -1,17 +1,17 @@
 error[E0261]: use of undeclared lifetime name `'db`
-  --> tests/compile-fail/tracked_fn_return_ref.rs:19:7
+  --> tests/compile-fail/tracked_fn_return_ref.rs:19:14
    |
 15 | #[salsa::tracked]
    | ----------------- lifetime `'db` is missing in item created through this procedural macro
 ...
-19 | ) -> &'db str {
-   |       ^^^ undeclared lifetime
+19 | ) -> Result<&'db str, salsa::Failed> {
+   |              ^^^ undeclared lifetime
 
 error[E0261]: use of undeclared lifetime name `'db`
-  --> tests/compile-fail/tracked_fn_return_ref.rs:27:18
+  --> tests/compile-fail/tracked_fn_return_ref.rs:27:25
    |
 23 | #[salsa::tracked]
    | ----------------- lifetime `'db` is missing in item created through this procedural macro
 ...
-27 | ) -> ContainsRef<'db> {
-   |                  ^^^ undeclared lifetime
+27 | ) -> Result<ContainsRef<'db>, salsa::Failed> {
+   |                         ^^^ undeclared lifetime

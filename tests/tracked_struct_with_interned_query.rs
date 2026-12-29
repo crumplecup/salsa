@@ -37,9 +37,9 @@ struct Tracked<'db> {
 fn query_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<Tracked<'static>, TestDb> {
+) -> Result<salsa::Detached<Tracked<'static>, TestDb>, salsa::Failed> {
     let value = MyInput::value_in(query.slotted(input), query);
-    query.detach(Tracked::new_in(query, format!("{value}")).slotted().key())
+    Ok(query.detach(Tracked::new_in(query, format!("{value}")).slotted().key()))
 }
 
 /// A query with a tracked struct among several arguments takes the struct as the handle that was kept: a tracked struct can be gone
@@ -49,13 +49,13 @@ fn join<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Detached<Tracked<'static>, TestDb>,
     with: String,
-) -> String {
+) -> Result<String, salsa::Failed> {
     let tracked = query.attach::<Tracked<'static>>(tracked).unwrap();
-    format!(
+    Ok(format!(
         "{}{}",
         Tracked::value_in(query.slotted(tracked), query),
         with
-    )
+    ))
 }
 
 #[test]
@@ -68,8 +68,9 @@ fn execute() {
     .unwrap();
     let joined = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            let tracked = query_tracked::in_session(session, session.adopt(input).unwrap());
-            join::in_session(session, tracked, "world".to_string())
+            let tracked =
+                query_tracked::in_session(session, session.adopt(input).unwrap()).unwrap();
+            join::in_session(session, tracked, "world".to_string()).unwrap()
         })
         .unwrap()
     };

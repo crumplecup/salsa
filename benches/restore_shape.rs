@@ -172,13 +172,15 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 fn total<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     RAN.fetch_add(1, Ordering::Relaxed);
     let node = query.slotted(node);
     Node::children_in(node, query)
         .iter()
-        .map(|&child| *total::in_query(query, query.adopt(child).unwrap()))
-        .fold(Node::value_in(node, query), usize::wrapping_add)
+        .try_fold(Node::value_in(node, query), |all, &child| {
+            total::in_query(query, query.adopt(child).unwrap())
+                .map(|value| all.wrapping_add(*value))
+        })
 }
 
 /// Nodes in a tree of this shape.
@@ -229,7 +231,7 @@ fn read_trees(db: &TestDb, count: usize, spread: bool) -> usize {
         (0..count)
             .map(|tree| {
                 let root = session.adopt(black_box(roots[tree * stride])).unwrap();
-                total::in_session(session, root)
+                total::in_session(session, root).unwrap()
             })
             .fold(0, usize::wrapping_add)
     })

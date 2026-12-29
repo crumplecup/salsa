@@ -186,8 +186,8 @@ fn shaped_of(value: u32) -> Shaped {
 fn shape<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> Shaped {
-    shaped_of(Node::value_in(query.slotted(node), query))
+) -> Result<Shaped, salsa::Failed> {
+    Ok(shaped_of(Node::value_in(query.slotted(node), query)))
 }
 
 #[salsa::db(jars(Node, All, shape))]
@@ -221,7 +221,7 @@ fn answers(db: &Db) -> Vec<Shaped> {
     salsa::with_session(db, |session| {
         All::nodes_in(All::get_in(session).unwrap(), session)
             .iter()
-            .map(|&node| shape::in_session(session, session.adopt(node).unwrap()))
+            .map(|&node| shape::in_session(session, session.adopt(node).unwrap()).unwrap())
             .collect()
     })
     .unwrap()

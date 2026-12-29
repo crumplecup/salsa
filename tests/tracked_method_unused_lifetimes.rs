@@ -29,16 +29,16 @@ impl Call {
     fn big<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Call>,
-    ) -> Vec<u32> {
-        vec![*Call::id_in(query.slotted(this), query)]
+    ) -> Result<Vec<u32>, salsa::Failed> {
+        Ok(vec![*Call::id_in(query.slotted(this), query)])
     }
 
     #[salsa::tracked(persist)]
     fn small<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Call>,
-    ) -> u32 {
-        *Call::id_in(query.slotted(this), query)
+    ) -> Result<u32, salsa::Failed> {
+        Ok(*Call::id_in(query.slotted(this), query))
     }
 }
 
@@ -47,8 +47,8 @@ fn a_persisted_tracked_method_with_no_lifetime_of_its_own_compiles_under_deny() 
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
         let call = Call::new_in(session, 1).key();
-        assert_eq!(Call_big::in_session(session, call).len(), 1);
-        assert_eq!(*Call_small::in_session(session, call), 1);
+        assert_eq!(Call_big::in_session(session, call).unwrap().len(), 1);
+        assert_eq!(*Call_small::in_session(session, call).unwrap(), 1);
     })
     .unwrap();
 }

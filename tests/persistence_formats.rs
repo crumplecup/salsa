@@ -50,22 +50,24 @@ fn shout<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
     key: salsa::Detached<Key<'static>, Db>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     let key = query.attach::<Key<'static>>(key).unwrap();
 
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    format!(
+    Ok(format!(
         "{}{}",
         Source::text_in(query.slotted(source), query).to_uppercase(),
         Key::n_in(query.slotted(key), query)
-    )
+    ))
 }
 
 /// What `shout` gives for the source and the key of the number, which is interned if it is not.
 fn shouted(db: &Db, source: Source, n: usize) -> String {
     salsa::with_session(db, |session| {
         let key = session.detach(Key::new_in(session, n).key());
-        shout::in_session(session, session.adopt(source).unwrap(), key).clone()
+        shout::in_session(session, session.adopt(source).unwrap(), key)
+            .unwrap()
+            .clone()
     })
     .unwrap()
 }

@@ -77,8 +77,8 @@ struct MyInput {
 fn immutable_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
-    MyInput::value_in(query.slotted(input), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(MyInput::value_in(query.slotted(input), query))
 }
 
 #[salsa::tracked(returns(copy))]
@@ -86,9 +86,9 @@ fn mixed_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     immutable_input: salsa::Branded<'db, 'b, MyInput>,
     mutable_input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
-    *immutable_value::in_query(query, immutable_input)
-        + MyInput::value_in(query.slotted(mutable_input), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(*immutable_value::in_query(query, immutable_input)?
+        + MyInput::value_in(query.slotted(mutable_input), query))
 }
 
 #[salsa::tracked(returns(copy))]
@@ -96,9 +96,9 @@ fn mixed_input_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     immutable_input: salsa::Branded<'db, 'b, MyInput>,
     mutable_input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
-    MyInput::value_in(query.slotted(immutable_input), query)
-        + MyInput::value_in(query.slotted(mutable_input), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(MyInput::value_in(query.slotted(immutable_input), query)
+        + MyInput::value_in(query.slotted(mutable_input), query))
 }
 
 #[salsa::tracked(returns(copy), lru = 1)]
@@ -106,12 +106,12 @@ fn mixed_input_value<'db, 'b>(
 fn immutable_value_with_lru<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let value = MyInput::value_in(query.slotted(input), query);
     query
         .db()
         .push_log(format!("immutable_value_with_lru({value})"));
-    value
+    Ok(value)
 }
 
 #[salsa::tracked(returns(copy))]
@@ -119,10 +119,10 @@ fn immutable_value_with_lru<'db, 'b>(
 fn value_from_lru<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let value = MyInput::value_in(query.slotted(input), query);
     query.db().push_log(format!("value_from_lru({value})"));
-    *immutable_value_with_lru::in_query(query, input)
+    Ok(*immutable_value_with_lru::in_query(query, input)?)
 }
 
 #[salsa::tracked]
@@ -135,30 +135,30 @@ struct Output<'db> {
 fn output<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl OutputNeeds>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<Output<'static>, DiscardLoggerDatabase> {
+) -> Result<salsa::Detached<Output<'static>, DiscardLoggerDatabase>, salsa::Failed> {
     let value = MyInput::value_in(query.slotted(input), query);
     let output = Output::new_in(query, value);
-    specified::specify_in(query, output, value + 1);
-    query.detach(output.slotted().key())
+    specified::specify_in(query, output, Ok(value + 1));
+    Ok(query.detach(output.slotted().key()))
 }
 
 #[salsa::tracked(returns(copy), lru = 1)]
 fn output_with_lru<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl OutputNeeds>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<Output<'static>, DiscardLoggerDatabase> {
+) -> Result<salsa::Detached<Output<'static>, DiscardLoggerDatabase>, salsa::Failed> {
     let value = MyInput::value_in(query.slotted(input), query);
     let output = Output::new_in(query, value);
-    specified::specify_in(query, output, value + 1);
-    query.detach(output.slotted().key())
+    specified::specify_in(query, output, Ok(value + 1));
+    Ok(query.detach(output.slotted().key()))
 }
 
 #[salsa::tracked(returns(copy), specify)]
 fn specified<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl OutputNeeds>,
     _output: salsa::Branded<'db, 'b, Output<'db>>,
-) -> u32 {
-    0
+) -> Result<u32, salsa::Failed> {
+    Ok(0)
 }
 
 fn new_input<Db>(db: &Db, value: u32) -> MyInput
@@ -195,6 +195,7 @@ fn mixed<Db: Needs + salsa::Identity<Is = Db>>(db: &Db, a: MyInput, b: MyInput) 
             session.adopt(a).unwrap(),
             session.adopt(b).unwrap(),
         )
+        .unwrap()
     })
     .unwrap()
 }
@@ -208,6 +209,7 @@ fn mixed_input<Db: Needs + salsa::Identity<Is = Db>>(db: &Db, a: MyInput, b: MyI
             session.adopt(a).unwrap(),
             session.adopt(b).unwrap(),
         )
+        .unwrap()
     })
     .unwrap()
 }
@@ -223,7 +225,7 @@ fn read_output(
         let output = session.attach::<Output<'static>>(run(session)).unwrap();
         (
             Output::value_in(session.slotted(output), session),
-            specified::in_session(session, output),
+            specified::in_session(session, output).unwrap(),
         )
     })
     .unwrap()
@@ -286,13 +288,13 @@ fn callers_can_omit_edges_to_never_change_lru_queries() {
     let input2 = never_change_input(&db, 20);
     let from_lru = |db: &LoggerDatabase, input: MyInput| {
         salsa::with_session(db, |session| {
-            value_from_lru::in_session(session, session.adopt(input).unwrap())
+            value_from_lru::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };
     let with_lru = |db: &LoggerDatabase, input: MyInput| {
         salsa::with_session(db, |session| {
-            immutable_value_with_lru::in_session(session, session.adopt(input).unwrap())
+            immutable_value_with_lru::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };
@@ -320,7 +322,7 @@ fn never_change_lru_query_recreates_outputs_after_eviction() {
     let input2 = never_change_input(&db, 20);
     let make = |input: MyInput| {
         move |session: &salsa::Session<'_, '_, DiscardLoggerDatabase>| {
-            output_with_lru::in_session(session, session.adopt(input).unwrap())
+            output_with_lru::in_session(session, session.adopt(input).unwrap()).unwrap()
         }
     };
 
@@ -338,7 +340,7 @@ fn becoming_never_change_preserves_recreated_outputs() {
     let input = new_input(&db, 10);
     let make = || {
         move |session: &salsa::Session<'_, '_, DiscardLoggerDatabase>| {
-            output::in_session(session, session.adopt(input).unwrap())
+            output::in_session(session, session.adopt(input).unwrap()).unwrap()
         }
     };
 

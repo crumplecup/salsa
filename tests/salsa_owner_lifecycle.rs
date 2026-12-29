@@ -58,7 +58,8 @@ macro_rules! seen {
     ($db:expr, $query:ident, $key:expr) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            let payload = $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap());
+            let payload =
+                $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap()).unwrap();
             Seen {
                 alive: Arc::downgrade(&payload.alive),
                 bytes: payload.bytes.clone(),
@@ -73,7 +74,7 @@ macro_rules! value {
     ($db:expr, $query:ident, $key:expr) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap())
+            $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -155,25 +156,25 @@ fn payload<'db, 'b>(
 fn transient<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Payload {
-    payload(query, arguments)
+) -> Result<Payload, salsa::Failed> {
+    Ok(payload(query, arguments))
 }
 
 #[salsa::tracked(persist, returns(ref))]
 fn persisted<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Payload {
-    payload(query, arguments)
+) -> Result<Payload, salsa::Failed> {
+    Ok(payload(query, arguments))
 }
 
 #[salsa::tracked(returns(ref))]
 fn volatile<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Payload {
+) -> Result<Payload, salsa::Failed> {
     query.db().report_untracked_read();
-    payload(query, arguments)
+    Ok(payload(query, arguments))
 }
 
 /// What owns the source of the arguments that have the id.
@@ -209,7 +210,7 @@ fn arguments_id(db: &Db, source: Source, offset: u8) -> Id {
 fn persisted_id(db: &Db, source: Source, offset: u8) -> Id {
     salsa::with_session(db, |session| {
         let key = Arguments::new_in(session, source, offset).key();
-        persisted::in_session(session, key);
+        persisted::in_session(session, key).unwrap();
         key.id()
     })
     .unwrap()
@@ -419,37 +420,40 @@ fn non_recomputable_origins_remain_indexed_and_explicit_drop_detaches_eligible_m
 fn cycle<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> u8 {
-    cycle::in_query(query, arguments).max(Source::value_in(source_of(query, arguments), query))
+) -> Result<u8, salsa::Failed> {
+    Ok(
+        cycle::in_query(query, arguments)?
+            .max(Source::value_in(source_of(query, arguments), query)),
+    )
 }
 
 fn cycle_initial(
     _db: &impl Needs,
     _id: Id,
-    _last_provisional_value: Option<&u8>,
+    _last_provisional_value: Option<&Result<u8, salsa::Failed>>,
     _arguments: Arguments<'_>,
-) -> u8 {
-    0
+) -> Result<u8, salsa::Failed> {
+    Ok(0)
 }
 
 #[salsa::tracked(returns(ref), lru = 1)]
 fn limited<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Payload {
-    payload(query, arguments)
+) -> Result<Payload, salsa::Failed> {
+    Ok(payload(query, arguments))
 }
 
 #[salsa::tracked(returns(ref))]
 fn interruptible<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Payload {
-    match Source::value_in(source_of(query, arguments), query) {
+) -> Result<Payload, salsa::Failed> {
+    Ok(match Source::value_in(source_of(query, arguments), query) {
         0 => panic!("fixture body panics"),
         1 => std::panic::resume_unwind(Box::new(salsa::Cancelled::Local)),
         _ => payload(query, arguments),
-    }
+    })
 }
 
 #[test]
@@ -467,19 +471,27 @@ fn cycles_lru_panics_and_cancellation_leave_only_current_resident_links() {
         (1, 1, 0)
     );
     salsa::activate_owner_roots(&mut db, &[root]);
-    for value in [0, 1] {
-        source.set_value(&mut db).to(value);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            seen!(&db, interruptible, key)
-        }));
-        assert!(result.is_err());
-        assert_eq!(salsa::owner_index_stats(&mut db).memberships, 0);
-    }
+    // A panic is the query's result, and a result is a resident memo as any other is.
+    source.set_value(&mut db).to(0);
+    let failed = salsa::with_session(&db, |session| {
+        interruptible::in_session(session, session.adopt_id::<Arguments>(key).unwrap()).map(|_| ())
+    })
+    .unwrap();
+    assert_eq!(failed.unwrap_err().message(), "fixture body panics");
+    assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
+
+    // A cancellation is not one: it unwinds, and publishes nothing over what is there.
+    source.set_value(&mut db).to(1);
+    let cancelled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        seen!(&db, interruptible, key)
+    }));
+    assert!(cancelled.is_err());
+    assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
     source.set_value(&mut db).to(7);
     seen!(&db, interruptible, key);
     for offset in 0..10 {
         salsa::with_session(&db, |session| {
-            limited::in_session(session, Arguments::new_in(session, source, offset).key());
+            limited::in_session(session, Arguments::new_in(session, source, offset).key()).unwrap();
         })
         .unwrap();
     }
@@ -507,7 +519,8 @@ fn parallel_publication_has_one_link_per_exact_memo() {
                         transient::in_session(
                             session,
                             Arguments::new_in(session, source, offset).key(),
-                        );
+                        )
+                        .unwrap();
                     })
                     .unwrap();
                 }
@@ -557,23 +570,23 @@ struct Reusable<'db> {
 fn keys<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
-) -> Vec<salsa::Detached<Reusable<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Reusable<'static>, Db>>, salsa::Failed> {
     let revision = u32::from(Source::value_in(query.slotted(source), query));
     let plain: Source = query.detach(source).to_db(query.db());
-    (0..1024)
+    Ok((0..1024)
         .map(|number| query.detach(Reusable::new_in(query, plain, revision * 1024 + number).key()))
-        .collect()
+        .collect())
 }
 
 #[salsa::tracked(returns(ref))]
 fn reused_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Reusable<'db>>,
-) -> Payload {
-    Payload {
+) -> Result<Payload, salsa::Failed> {
+    Ok(Payload {
         bytes: vec![*Reusable::number_in(query.slotted(key), query) as u8; 128],
         alive: Arc::new(()),
-    }
+    })
 }
 
 fn reused_owners(db: &Db, id: Id) -> QueryOwnership {
@@ -601,11 +614,11 @@ fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
         db.memo_keys(&["reused_payload"]);
         salsa::with_session(&db, |session| {
             let source = session.adopt(source).unwrap();
-            for key in keys::in_session(session, source) {
+            for key in keys::in_session(session, source).unwrap() {
                 reused |= key.id().generation() > 0;
                 let key = session.attach::<Reusable<'static>>(*key).unwrap();
                 markers.push(Arc::downgrade(
-                    &reused_payload::in_session(session, key).alive,
+                    &reused_payload::in_session(session, key).unwrap().alive,
                 ));
             }
         })
@@ -632,7 +645,7 @@ struct Assigned<'db> {
 fn assigned<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
     _key: salsa::Branded<'db, 'b, Assigned<'db>>,
-) -> Payload {
+) -> Result<Payload, salsa::Failed> {
     unreachable!("fixture always specifies its value")
 }
 
@@ -640,18 +653,18 @@ fn assigned<'db, 'b>(
 fn assign<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
-) -> salsa::Detached<Assigned<'static>, Db> {
+) -> Result<salsa::Detached<Assigned<'static>, Db>, salsa::Failed> {
     let plain: Source = query.detach(source).to_db(query.db());
     let key = Assigned::new_in(query, plain);
     assigned::specify_in(
         query,
         key,
-        Payload {
+        Ok(Payload {
             bytes: vec![Source::value_in(query.slotted(source), query); 128],
             alive: Arc::new(()),
-        },
+        }),
     );
-    query.detach(key.slotted().key())
+    Ok(query.detach(key.slotted().key()))
 }
 
 fn assigned_owners(db: &Db, id: Id) -> QueryOwnership {
@@ -672,9 +685,9 @@ fn assigned_values_refuse_retirement_without_changing_revision() {
     let (mut db, root, source, _) = fixture();
     salsa::register_query_ownership::<assigned, Db>(&mut db, assigned_owners).unwrap();
     let alive = salsa::with_session(&db, |session| {
-        let key = assign::in_session(session, session.adopt(source).unwrap());
+        let key = assign::in_session(session, session.adopt(source).unwrap()).unwrap();
         let key = session.attach::<Assigned<'static>>(key).unwrap();
-        Arc::downgrade(&assigned::in_session(session, key).alive)
+        Arc::downgrade(&assigned::in_session(session, key).unwrap().alive)
     })
     .unwrap();
     let revision = db.zalsa().current_revision();
@@ -717,7 +730,7 @@ static STARTED: Mutex<Option<std::sync::mpsc::SyncSender<()>>> = Mutex::new(None
 fn cancellable<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Payload {
+) -> Result<Payload, salsa::Failed> {
     let started = STARTED.lock().unwrap().take();
     if let Some(started) = started {
         started.send(()).unwrap();
@@ -726,7 +739,7 @@ fn cancellable<'db, 'b>(
             std::thread::yield_now();
         }
     }
-    payload(query, arguments)
+    Ok(payload(query, arguments))
 }
 
 #[test]
@@ -739,7 +752,7 @@ fn retirement_cancels_an_inflight_query_before_mutating_storage() {
     let other = db.clone();
     let worker = std::thread::spawn(move || {
         salsa::with_session(&other, |session| {
-            cancellable::in_session(session, session.adopt_id::<Arguments>(key).unwrap());
+            cancellable::in_session(session, session.adopt_id::<Arguments>(key).unwrap()).unwrap();
         })
     });
     wait.recv_timeout(std::time::Duration::from_secs(10))
@@ -760,12 +773,12 @@ fn retirement_cancels_an_inflight_query_before_mutating_storage() {
 fn immediate_fallback<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> u8 {
-    *immediate_fallback::in_query(query, arguments) + 1
+) -> Result<u8, salsa::Failed> {
+    Ok(*immediate_fallback::in_query(query, arguments)? + 1)
 }
 
-fn fallback(_db: &impl Needs, _id: Id, _arguments: Arguments<'_>) -> u8 {
-    0
+fn fallback(_db: &impl Needs, _id: Id, _arguments: Arguments<'_>) -> Result<u8, salsa::Failed> {
+    Ok(0)
 }
 
 #[test]

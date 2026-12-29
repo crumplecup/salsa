@@ -42,26 +42,26 @@ struct MyInput {
 fn final_result_depends_on_x<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     query
         .db()
         .push_log(format!("final_result_depends_on_x({:?})", input.id()));
-    let tracked = *intermediate_result::in_query(query, input);
+    let tracked = *intermediate_result::in_query(query, input)?;
     let tracked = query.slotted(query.attach::<MyTracked<'static>>(tracked).unwrap());
-    MyTracked::x_in(tracked, query) * 2
+    Ok(MyTracked::x_in(tracked, query) * 2)
 }
 
 #[salsa::tracked(returns(copy))]
 fn final_result_depends_on_y<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     query
         .db()
         .push_log(format!("final_result_depends_on_y({:?})", input.id()));
-    let tracked = *intermediate_result::in_query(query, input);
+    let tracked = *intermediate_result::in_query(query, input)?;
     let tracked = query.slotted(query.attach::<MyTracked<'static>>(tracked).unwrap());
-    MyTracked::y_in(tracked, query) * 2
+    Ok(MyTracked::y_in(tracked, query) * 2)
 }
 
 #[salsa::tracked]
@@ -78,13 +78,13 @@ struct MyTracked<'db> {
 fn intermediate_result<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<MyTracked<'static>, LoggerDatabase> {
+) -> Result<salsa::Detached<MyTracked<'static>, LoggerDatabase>, salsa::Failed> {
     let field = MyInput::field_in(query.slotted(input), query);
-    query.detach(
+    Ok(query.detach(
         MyTracked::new_in(query, field.div_ceil(2), field / 2)
             .slotted()
             .key(),
-    )
+    ))
 }
 
 #[test]
@@ -107,13 +107,13 @@ fn execute() {
     .unwrap();
     let x = |db: &LoggerDatabase| {
         salsa::with_session(db, |session| {
-            final_result_depends_on_x::in_session(session, session.adopt(input).unwrap())
+            final_result_depends_on_x::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };
     let y = |db: &LoggerDatabase| {
         salsa::with_session(db, |session| {
-            final_result_depends_on_y::in_session(session, session.adopt(input).unwrap())
+            final_result_depends_on_y::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

@@ -28,35 +28,35 @@ struct Item<'db> {
 fn specified<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item<'db>>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     Item::value_in(query.slotted(item), query);
-    0
+    Ok(0)
 }
 
 #[salsa::tracked(returns(copy))]
 fn read_specified<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item<'db>>,
-) -> u32 {
-    *specified::in_query(query, item)
+) -> Result<u32, salsa::Failed> {
+    Ok(*specified::in_query(query, item)?)
 }
 
 /// Makes an item and specifies it each iteration, and returns what reading it gave: the item is of the iteration that made it, so it
 /// is not what the cycle converges on.
 #[salsa::tracked(returns(copy), cycle_initial = initial)]
-fn cycle<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Option<u32> {
-    let _ = cycle::in_query(query);
+fn cycle<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<Option<u32>, salsa::Failed> {
+    let _ = cycle::in_query(query)?;
     let item = Item::new_in(query, ());
-    specified::specify_in(query, item, 42);
-    Some(*read_specified::in_query(query, item.key()))
+    specified::specify_in(query, item, Ok(42));
+    Ok(Some(*read_specified::in_query(query, item.key())?))
 }
 
 fn initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Option<u32>>,
-) -> Option<u32> {
-    None
+    _last_provisional_value: Option<&Result<Option<u32>, salsa::Failed>>,
+) -> Result<Option<u32>, salsa::Failed> {
+    Ok(None)
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn specified_value_inherits_cycle_heads() {
     let db = ExecuteValidateLoggerDatabase::default();
 
     assert!(
-        salsa::with_session(&db, |session| cycle::in_session(session))
+        salsa::with_session(&db, |session| cycle::in_session(session).unwrap())
             .unwrap()
             .is_some()
     );

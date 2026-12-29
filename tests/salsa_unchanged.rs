@@ -53,46 +53,46 @@ impl Database for Db {}
 fn derived<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     let source = Source::get_in(query).unwrap();
-    format!(
+    Ok(format!(
         "{}:{}",
         Key::n_in(query.slotted(key), query),
         Source::value_in(source, query)
-    )
+    ))
 }
 
 #[salsa::tracked(returns(ref), persist)]
 fn independent<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     let other = Other::get_in(query).unwrap();
-    format!(
+    Ok(format!(
         "{}:{}",
         Key::n_in(query.slotted(key), query),
         Other::value_in(other, query)
-    )
+    ))
 }
 
 #[salsa::tracked(returns(ref))]
 fn keys<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Key<'static>, Db>> {
-    (0..5)
+) -> Result<Vec<salsa::Detached<Key<'static>, Db>>, salsa::Failed> {
+    Ok((0..5)
         .map(|n| Key::new_in(query, n))
         .collect::<Vec<_>>()
         .into_iter()
         .map(|made| query.detach(made.key()))
-        .collect()
+        .collect())
 }
 
 fn populate(db: &Db) {
     salsa::with_session(db, |session| {
-        for key in keys::in_session(session) {
+        for key in keys::in_session(session).unwrap() {
             let key = session.attach::<Key<'static>>(*key).unwrap();
-            derived::in_session(session, key);
-            independent::in_session(session, key);
+            derived::in_session(session, key).unwrap();
+            independent::in_session(session, key).unwrap();
         }
     })
     .unwrap();

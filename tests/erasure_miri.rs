@@ -57,7 +57,9 @@ macro_rules! ask {
     ($db:expr, $query:ident, $input:expr) => {{
         let input = $input;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(input).unwrap()).clone()
+            $query::in_session(session, session.adopt(input).unwrap())
+                .unwrap()
+                .clone()
         })
         .unwrap()
     }};
@@ -81,50 +83,50 @@ macro_rules! make_input {
 fn names<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Vec<salsa::Detached<Name<'static>, TestDb>> {
+) -> Result<Vec<salsa::Detached<Name<'static>, TestDb>>, salsa::Failed> {
     let input = query.slotted(input);
-    (0..*Input::n_in(input, query))
+    Ok((0..*Input::n_in(input, query))
         .map(|i| {
             let text = format!("{}{i}", Input::text_in(input, query));
             query.detach(Name::new_in(query, text, vec![i.to_string(); i]).key())
         })
-        .collect()
+        .collect())
 }
 
 #[salsa::tracked]
 fn node<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Node<'static>, TestDb> {
+) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Failed> {
     let slotted = query.slotted(input);
-    let name = names::in_query(query, input).first().copied();
+    let name = names::in_query(query, input)?.first().copied();
     let name =
         name.unwrap_or_else(|| query.detach(Name::new_in(query, String::new(), Vec::new()).key()));
     let items = (0..*Input::n_in(slotted, query))
         .map(|i| format!("item {i}"))
         .collect();
     let label = Input::text_in(slotted, query).clone();
-    query.detach(Node::new_in(query, name, items, label).slotted().key())
+    Ok(query.detach(Node::new_in(query, name, items, label).slotted().key()))
 }
 
 #[salsa::tracked(returns(ref))]
 fn summary<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     let node = query
-        .attach::<Node<'static>>(*node::in_query(query, input))
+        .attach::<Node<'static>>(*node::in_query(query, input)?)
         .unwrap();
     let node = query.slotted(node);
     let name = query
         .attach::<Name<'static>>(*Node::name_in(node, query))
         .unwrap();
-    format!(
+    Ok(format!(
         "{} {} {}",
         Name::text_in(query.slotted(name), query),
         Node::items_in(node, query).join(","),
         Node::label_in(node, query)
-    )
+    ))
 }
 
 #[test]
@@ -165,25 +167,28 @@ struct Made<'db> {
 fn maker<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Made<'static>, TestDb> {
+) -> Result<salsa::Detached<Made<'static>, TestDb>, salsa::Failed> {
     let slotted = query.slotted(input);
     let made = Made::new_in(query, Input::text_in(slotted, query).clone());
     if *Input::n_in(slotted, query) != 0 {
         specified::specify_in(
             query,
             made,
-            format!("specified {}", Input::text_in(slotted, query)),
+            Ok(format!("specified {}", Input::text_in(slotted, query))),
         );
     }
-    query.detach(made.slotted().key())
+    Ok(query.detach(made.slotted().key()))
 }
 
 #[salsa::tracked(specify, returns(ref))]
 fn specified<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     made: salsa::Branded<'db, 'b, Made<'db>>,
-) -> String {
-    format!("computed {}", Made::value_in(query.slotted(made), query))
+) -> Result<String, salsa::Failed> {
+    Ok(format!(
+        "computed {}",
+        Made::value_in(query.slotted(made), query)
+    ))
 }
 
 /// What `specified` gives for the struct that `maker` made for an input.
@@ -191,9 +196,9 @@ macro_rules! specified_of_made {
     ($db:expr, $input:expr) => {{
         let input = $input;
         salsa::with_session($db, |session| {
-            let made = maker::in_session(session, session.adopt(input).unwrap());
+            let made = maker::in_session(session, session.adopt(input).unwrap()).unwrap();
             let made = session.attach::<Made<'static>>(made).unwrap();
-            specified::in_session(session, made).clone()
+            specified::in_session(session, made).unwrap().clone()
         })
         .unwrap()
     }};

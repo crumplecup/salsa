@@ -265,18 +265,21 @@ static RENDERED: AtomicUsize = AtomicUsize::new(0);
 fn render<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     RENDERED.fetch_add(1, Ordering::Relaxed);
     let width = Style::width_in(Style::get_in(query).unwrap(), query);
-    format!("{:>width$}", Cell::value_in(query.slotted(cell), query))
+    Ok(format!(
+        "{:>width$}",
+        Cell::value_in(query.slotted(cell), query)
+    ))
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn summary<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn summary<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)
         .iter()
-        .map(|&cell| render::in_query(query, query.adopt(cell).unwrap()).len())
-        .sum()
+        .map(|&cell| render::in_query(query, query.adopt(cell).unwrap()).map(|line| line.len()))
+        .sum::<Result<_, salsa::Failed>>()
 }
 
 fn computed(cells: usize) -> TestDb {
@@ -293,7 +296,8 @@ fn computed(cells: usize) -> TestDb {
         Sheet::new_in(session, cells);
     })
     .unwrap();
-    let summary = salsa::with_session(&db, |session| summary::in_session(session)).unwrap();
+    let summary =
+        salsa::with_session(&db, |session| summary::in_session(session).unwrap()).unwrap();
     assert_eq!(summary, read_all(&db));
     db
 }
@@ -302,7 +306,11 @@ fn read_all(db: &TestDb) -> usize {
     salsa::with_session(db, |session| {
         Sheet::cells_in(Sheet::get_in(session).unwrap(), session)
             .iter()
-            .map(|&cell| render::in_session(session, session.adopt(black_box(cell)).unwrap()).len())
+            .map(|&cell| {
+                render::in_session(session, session.adopt(black_box(cell)).unwrap())
+                    .unwrap()
+                    .len()
+            })
             .sum()
     })
     .unwrap()

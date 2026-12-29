@@ -66,11 +66,11 @@ type NameKey = salsa::Detached<Name<'static>, TestDb>;
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     seed: salsa::Branded<'db, 'b, Seed>,
-) -> Vec<salsa::Detached<Made<'static>, TestDb>> {
+) -> Result<Vec<salsa::Detached<Made<'static>, TestDb>>, salsa::Failed> {
     let value = Seed::value_in(query.slotted(seed), query);
-    (0..COUNT)
+    Ok((0..COUNT)
         .map(|i| query.detach(Made::new_in(query, value + i).key()))
-        .collect()
+        .collect())
 }
 
 /// As many structs as the seed says: when it says fewer, the rest are deleted with the memos that are in their slots.
@@ -79,10 +79,10 @@ fn make<'db, 'b>(
 fn make_some<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     seed: salsa::Branded<'db, 'b, Seed>,
-) -> Vec<salsa::Detached<Made<'static>, TestDb>> {
-    (0..Seed::value_in(query.slotted(seed), query))
+) -> Result<Vec<salsa::Detached<Made<'static>, TestDb>>, salsa::Failed> {
+    Ok((0..Seed::value_in(query.slotted(seed), query))
         .map(|i| query.detach(Made::new_in(query, i).key()))
-        .collect()
+        .collect())
 }
 
 /// Interns the same values from a query: each is a value that can be reused, which is in the LRU list.
@@ -91,11 +91,11 @@ fn make_some<'db, 'b>(
 fn make_names<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make_names>>,
     seed: salsa::Branded<'db, 'b, Seed>,
-) -> Vec<salsa::Detached<Name<'static>, TestDb, salsa::By<make_names>>> {
+) -> Result<Vec<salsa::Detached<Name<'static>, TestDb, salsa::By<make_names>>>, salsa::Failed> {
     let _ = Seed::value_in(query.slotted(seed), query);
-    (0..COUNT)
+    Ok((0..COUNT)
         .map(|i| query.detach_made(Name::new_made(query, i)))
-        .collect()
+        .collect())
 }
 
 #[salsa::tracked(returns(copy))]
@@ -103,8 +103,8 @@ fn make_names<'db, 'b>(
 fn read_made<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     made: salsa::Branded<'db, 'b, Made<'db>>,
-) -> usize {
-    Made::value_in(query.slotted(made), query) + 1
+) -> Result<usize, salsa::Failed> {
+    Ok(Made::value_in(query.slotted(made), query) + 1)
 }
 
 #[salsa::tracked(returns(copy))]
@@ -112,8 +112,8 @@ fn read_made<'db, 'b>(
 fn read_name<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, Name<'db>>,
-) -> usize {
-    Name::value_in(query.slotted(name), query) + 1
+) -> Result<usize, salsa::Failed> {
+    Ok(Name::value_in(query.slotted(name), query) + 1)
 }
 
 /// What a query does with the links that another gave it: opens each by the proof of having read them (`held`), or attaches each, which
@@ -126,9 +126,9 @@ fn read_links<'db, 'b>(
     trigger: salsa::Branded<'db, 'b, Seed>,
     seed: salsa::Branded<'db, 'b, Seed>,
     held: bool,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let _ = Seed::value_in(query.slotted(trigger), query);
-    let links = make_names::in_query(query, seed);
+    let links = make_names::in_query(query, seed)?;
     let mut sum = 0;
     for i in 0..links.len() {
         let link = links.project(|links| &links[i]);
@@ -139,7 +139,7 @@ fn read_links<'db, 'b>(
         };
         sum += Name::value_in(query.slotted(name), query);
     }
-    sum
+    Ok(sum)
 }
 
 /// The seed as the plain handle that the modes keep.
@@ -158,7 +158,7 @@ fn fetch_tracked(db: &TestDb, made: &[MadeKey], rounds: usize) -> usize {
             let mut sum = 0;
             for &m in made {
                 let m = session.attach::<Made<'static>>(black_box(m)).unwrap();
-                sum += read_made::in_session(session, m);
+                sum += read_made::in_session(session, m).unwrap();
             }
             sum
         })
@@ -192,7 +192,7 @@ fn fetch_interned(db: &TestDb, names: &[NameKey], rounds: usize) -> usize {
             let mut sum = 0;
             for &n in names {
                 let n = session.attach::<Name<'static>>(black_box(n)).unwrap();
-                sum += read_name::in_session(session, n);
+                sum += read_name::in_session(session, n).unwrap();
             }
             sum
         })
@@ -269,7 +269,7 @@ fn lru_bump(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
         seed.set_value(db).to(round + 1);
         sum += salsa::with_session(&*db, |session| {
             let mut sum = 0;
-            for name in make_names::in_session(session, session.adopt(seed).unwrap()) {
+            for name in make_names::in_session(session, session.adopt(seed).unwrap()).unwrap() {
                 let name = session.attach::<Name<'static>>(name).unwrap();
                 sum += Name::value_in(session.slotted(name), session) + 1;
             }
@@ -294,6 +294,7 @@ fn held_rounds(db: &mut TestDb, trigger: Seed, seed: Seed, held: bool, rounds: u
                 session.adopt(seed).unwrap(),
                 held,
             )
+            .unwrap()
         })
         .unwrap();
     }
@@ -308,15 +309,18 @@ fn discard(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     for _ in 0..rounds {
         seed.set_value(db).to(0);
         sum += salsa::with_session(&*db, |session| {
-            make_some::in_session(session, session.adopt(seed).unwrap()).len()
+            make_some::in_session(session, session.adopt(seed).unwrap())
+                .unwrap()
+                .len()
         })
         .unwrap();
         seed.set_value(db).to(COUNT);
         sum += salsa::with_session(&*db, |session| {
             let mut sum = 0;
-            for made in make_some::in_session(session, session.adopt(seed).unwrap()) {
+            for made in make_some::in_session(session, session.adopt(seed).unwrap()).unwrap() {
                 sum +=
-                    read_made::in_session(session, session.attach::<Made<'static>>(made).unwrap());
+                    read_made::in_session(session, session.attach::<Made<'static>>(made).unwrap())
+                        .unwrap();
             }
             sum
         })
@@ -334,9 +338,10 @@ fn rerun(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
         seed.set_value(db).to(round + 1);
         sum += salsa::with_session(&*db, |session| {
             let mut sum = 0;
-            for made in make::in_session(session, session.adopt(seed).unwrap()) {
+            for made in make::in_session(session, session.adopt(seed).unwrap()).unwrap() {
                 sum +=
-                    read_made::in_session(session, session.attach::<Made<'static>>(made).unwrap());
+                    read_made::in_session(session, session.attach::<Made<'static>>(made).unwrap())
+                        .unwrap();
             }
             sum
         })
@@ -375,18 +380,18 @@ fn main() {
     let seed = plain_seed(&db, 0);
     let (made, names, warm, warm_names): (Vec<MadeKey>, Vec<NameKey>, usize, usize) =
         salsa::with_session(&db, |session| {
-            let made = make::in_session(session, session.adopt(seed).unwrap());
+            let made = make::in_session(session, session.adopt(seed).unwrap()).unwrap();
             let names: Vec<NameKey> = (0..COUNT)
                 .map(|i| session.detach(Name::new_in(session, i).key()))
                 .collect();
             // The memos are made once, so that every fetch that is counted is of a memo.
             let warm: usize = made
                 .iter()
-                .map(|&m| read_made::in_session(session, session.attach(m).unwrap()))
+                .map(|&m| read_made::in_session(session, session.attach(m).unwrap()).unwrap())
                 .sum();
             let warm_names: usize = names
                 .iter()
-                .map(|&n| read_name::in_session(session, session.attach(n).unwrap()))
+                .map(|&n| read_name::in_session(session, session.attach(n).unwrap()).unwrap())
                 .sum();
             (made, names, warm, warm_names)
         })
@@ -411,8 +416,9 @@ fn main() {
             // The memos are made once, so that every round displaces some.
             let _ = salsa::with_session(&db, |session| {
                 make::in_session(session, session.adopt(seed).unwrap())
+                    .unwrap()
                     .iter()
-                    .map(|&m| read_made::in_session(session, session.attach(m).unwrap()))
+                    .map(|&m| read_made::in_session(session, session.attach(m).unwrap()).unwrap())
                     .sum::<usize>()
             })
             .unwrap();
@@ -432,7 +438,9 @@ fn main() {
             let trigger = plain_seed(&db, 0);
             // The links are made once, so that what a round runs again is the query that opens them.
             salsa::with_session(&db, |session| {
-                make_names::in_session(session, session.adopt(seed).unwrap()).len()
+                make_names::in_session(session, session.adopt(seed).unwrap())
+                    .unwrap()
+                    .len()
             })
             .unwrap();
             expected_sum = Some(rounds * (0..COUNT).sum::<usize>());

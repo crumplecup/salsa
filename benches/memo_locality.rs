@@ -119,20 +119,20 @@ struct Unrelated {
 fn render<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    Cell::value_in(query.slotted(cell), query) * 3
+) -> Result<usize, salsa::Failed> {
+    Ok(Cell::value_in(query.slotted(cell), query) * 3)
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn row_sum<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     row: salsa::Branded<'db, 'b, Row>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let first = Row::first_in(query.slotted(row), query);
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)[first..first + WIDTH]
         .iter()
-        .map(|&cell| *render::in_query(query, query.adopt(cell).unwrap()))
-        .sum()
+        .map(|&cell| render::in_query(query, query.adopt(cell).unwrap()).map(|value| *value))
+        .sum::<Result<_, salsa::Failed>>()
 }
 
 fn computed(rows: usize, shuffled: bool) -> TestDb {
@@ -170,7 +170,7 @@ fn computed(rows: usize, shuffled: bool) -> TestDb {
             let sheet = Sheet::get_in(session).unwrap();
             for row in order {
                 let row = Sheet::rows_in(sheet, session)[row];
-                black_box(row_sum::in_session(session, session.adopt(row).unwrap()));
+                black_box(row_sum::in_session(session, session.adopt(row).unwrap()).unwrap());
             }
         })
         .unwrap();
@@ -186,7 +186,7 @@ fn read_rows(db: &TestDb, rows: usize) -> usize {
         (0..rows)
             .map(|row| {
                 let row = Sheet::rows_in(sheet, session)[row];
-                row_sum::in_session(session, session.adopt(black_box(row)).unwrap())
+                row_sum::in_session(session, session.adopt(black_box(row)).unwrap()).unwrap()
             })
             .sum()
     })

@@ -47,11 +47,11 @@ enum MyList {
 fn create_tracked_list<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<MyTracked<'static>, TestDb> {
+) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Failed> {
     let input = query.detach(input).to_db(query.db());
     let t0 = MyTracked::new_in(query, input, MyList::None);
     let t1 = MyTracked::new_in(query, input, MyList::Next(query.detach(t0.slotted().key())));
-    query.detach(t1.slotted().key())
+    Ok(query.detach(t1.slotted().key()))
 }
 
 #[test]
@@ -59,8 +59,8 @@ fn execute() {
     let db = TestDb::default();
     let (t0, t1) = salsa::with_session(&db, |session| {
         let input = MyInput::new_in(session, "foo".to_string()).key();
-        let t0 = create_tracked_list::in_session(session, input);
-        let t1 = create_tracked_list::in_session(session, input);
+        let t0 = create_tracked_list::in_session(session, input).unwrap();
+        let t1 = create_tracked_list::in_session(session, input).unwrap();
         (t0.to_db(&db), t1.to_db(&db))
     })
     .unwrap();

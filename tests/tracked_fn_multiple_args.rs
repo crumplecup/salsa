@@ -36,9 +36,9 @@ fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
     interned: salsa::Branded<'db, 'b, MyInterned<'db>>,
-) -> u32 {
-    MyInput::field_in(query.slotted(input), query)
-        + MyInterned::field_in(query.slotted(interned), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(MyInput::field_in(query.slotted(input), query)
+        + MyInterned::field_in(query.slotted(interned), query))
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn execute() {
     let total = salsa::with_session(&db, |session| {
         let input = MyInput::new_in(session, 22);
         let interned = MyInterned::new_in(session, 33);
-        tracked_fn::in_session(session, input.key(), interned.key())
+        tracked_fn::in_session(session, input.key(), interned.key()).unwrap()
     })
     .unwrap();
     assert_eq!(total, 55);

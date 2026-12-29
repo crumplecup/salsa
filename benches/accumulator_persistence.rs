@@ -149,21 +149,21 @@ static CHECKED: AtomicUsize = AtomicUsize::new(0);
 fn check<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     CHECKED.fetch_add(1, Ordering::Relaxed);
     let value = Cell::value_in(query.slotted(cell), query);
     if value.is_multiple_of(4) {
         Diagnostic(format!("cell {value} is a multiple of four")).accumulate_in(query);
     }
-    value
+    Ok(value)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)
         .iter()
-        .map(|&cell| *check::in_query(query, query.adopt(cell).unwrap()))
-        .sum()
+        .map(|&cell| check::in_query(query, query.adopt(cell).unwrap()).map(|value| *value))
+        .sum::<Result<_, salsa::Failed>>()
 }
 
 fn computed(cells: usize) -> TestDb {
@@ -177,7 +177,7 @@ fn computed(cells: usize) -> TestDb {
             })
             .collect();
         Sheet::new_in(session, cells);
-        root::in_session(session);
+        root::in_session(session).unwrap();
     })
     .unwrap();
     db

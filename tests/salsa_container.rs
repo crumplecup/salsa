@@ -38,9 +38,9 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     RAN.fetch_add(1, Ordering::Relaxed);
-    Node::value_in(query.slotted(node), query) * 2
+    Ok(Node::value_in(query.slotted(node), query) * 2)
 }
 
 #[salsa::db(jars(Node, All, double))]
@@ -84,7 +84,7 @@ fn answers(db: &Db) -> Vec<usize> {
     salsa::with_session(db, |session| {
         All::nodes_in(All::get_in(session).unwrap(), session)
             .iter()
-            .map(|&node| double::in_session(session, session.adopt(node).unwrap()))
+            .map(|&node| double::in_session(session, session.adopt(node).unwrap()).unwrap())
             .collect()
     })
     .unwrap()

@@ -36,12 +36,12 @@ struct Name<'db> {
 fn intern_names<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     seed: salsa::Branded<'db, 'b, Seed>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let count = Seed::count_in(query.slotted(seed), query);
     for value in 0..count {
         black_box(Name::new_in(query, value));
     }
-    count
+    Ok(count)
 }
 
 #[salsa::db(jars(Seed, Name<'static>, intern_names))]
@@ -62,10 +62,7 @@ fn made(count: usize) -> Db {
     })
     .unwrap();
     salsa::with_session(&db, |session| {
-        black_box(intern_names::in_session(
-            session,
-            session.adopt(seed).unwrap(),
-        ));
+        black_box(intern_names::in_session(session, session.adopt(seed).unwrap()).unwrap());
     })
     .unwrap();
     db

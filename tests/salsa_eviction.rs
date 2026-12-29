@@ -70,14 +70,14 @@ impl<'de> serde::Deserialize<'de> for Counted {
 fn described<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Counted {
+) -> Result<Counted, salsa::Failed> {
     DESCRIBED.fetch_add(1, Ordering::SeqCst);
     let value = Source::value_in(Source::get_in(query).unwrap(), query);
-    Counted(format!(
+    Ok(Counted(format!(
         "{}:{}",
         Key::n_in(query.slotted(key), query),
         value
-    ))
+    )))
 }
 
 /// A query that is not persisted.
@@ -85,9 +85,10 @@ fn described<'db, 'b>(
 fn plain<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     PLAIN.fetch_add(1, Ordering::SeqCst);
-    *Key::n_in(query.slotted(key), query) + Source::value_in(Source::get_in(query).unwrap(), query)
+    Ok(*Key::n_in(query.slotted(key), query)
+        + Source::value_in(Source::get_in(query).unwrap(), query))
 }
 
 /// A new source, as the database holds it.
@@ -101,7 +102,7 @@ fn new_source(db: &Db, value: usize) {
 /// What `described` gives for the key of the number, which is interned if it is not.
 fn described_of(db: &Db, n: usize) {
     salsa::with_session(db, |session| {
-        let _ = described::in_session(session, Key::new_in(session, n).key());
+        let _ = described::in_session(session, Key::new_in(session, n).key()).unwrap();
     })
     .unwrap();
 }
@@ -109,7 +110,7 @@ fn described_of(db: &Db, n: usize) {
 /// What `plain` gives for the key of the number, which is interned if it is not.
 fn plain_of(db: &Db, n: usize) {
     salsa::with_session(db, |session| {
-        let _ = plain::in_session(session, Key::new_in(session, n).key());
+        let _ = plain::in_session(session, Key::new_in(session, n).key()).unwrap();
     })
     .unwrap();
 }

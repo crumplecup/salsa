@@ -84,7 +84,7 @@ macro_rules! make {
 /// The type of a use, asked of the database.
 fn use_type(db: &TestDb, u: Use) -> Type {
     salsa::with_session(db, |session| {
-        infer_use::in_session(session, session.adopt(u).unwrap())
+        infer_use::in_session(session, session.adopt(u).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -93,75 +93,76 @@ fn use_type(db: &TestDb, u: Use) -> Type {
 fn infer_use<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     u: salsa::Branded<'db, 'b, Use>,
-) -> Type {
+) -> Result<Type, salsa::Failed> {
     let defs = Use::reaching_definitions_in(query.slotted(u), query);
-    let infer =
-        |def: Definition| (*infer_definition::in_query(query, query.adopt(def).unwrap())).clone();
-    match defs[..] {
+    let infer = |def: Definition| {
+        (*infer_definition::in_query(query, query.adopt(def).unwrap()).unwrap()).clone()
+    };
+    Ok(match defs[..] {
         [] => Type::Bottom,
         [def] => infer(def),
         _ => Type::join(defs.iter().map(|&def| infer(def))),
-    }
+    })
 }
 
 #[salsa::tracked(returns(clone), cycle_fn=def_cycle_recover, cycle_initial=def_cycle_initial)]
 fn infer_definition<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     def: salsa::Branded<'db, 'b, Definition>,
-) -> Type {
+) -> Result<Type, salsa::Failed> {
     let def = query.slotted(def);
     let increment_ty = Type::Values(Box::from([Definition::increment_in(def, query)]));
-    if let Some(base) = Definition::base_in(def, query) {
-        let base_ty = (*infer_use::in_query(query, query.adopt(base).unwrap())).clone();
+    Ok(if let Some(base) = Definition::base_in(def, query) {
+        let base_ty = (*infer_use::in_query(query, query.adopt(base).unwrap())?).clone();
         add(&base_ty, &increment_ty)
     } else {
         increment_ty
-    }
+    })
 }
 
 fn def_cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Type>,
+    _last_provisional_value: Option<&Result<Type, salsa::Failed>>,
     _def: Definition,
-) -> Type {
-    Type::Bottom
+) -> Result<Type, salsa::Failed> {
+    Ok(Type::Bottom)
 }
 
 fn def_cycle_recover(
     _db: &impl Needs,
     cycle: &salsa::Cycle,
-    last_provisional_value: &Type,
-    value: Type,
+    last_provisional_value: &Result<Type, salsa::Failed>,
+    value: Result<Type, salsa::Failed>,
     _def: Definition,
-) -> Type {
+) -> Result<Type, salsa::Failed> {
     if &value == last_provisional_value {
         value
     } else {
-        cycle_recover(value, cycle.iteration())
+        Ok(cycle_recover(value?, cycle.iteration()))
     }
 }
 
 fn use_cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Type>,
+    _last_provisional_value: Option<&Result<Type, salsa::Failed>>,
     _use: Use,
-) -> Type {
-    Type::Bottom
+) -> Result<Type, salsa::Failed> {
+    Ok(Type::Bottom)
 }
 
 fn use_cycle_recover(
     _db: &impl Needs,
     cycle: &salsa::Cycle,
-    last_provisional_value: &Type,
-    value: Type,
+    last_provisional_value: &Result<Type, salsa::Failed>,
+    value: Result<Type, salsa::Failed>,
     _use: Use,
-) -> Type {
+) -> Result<Type, salsa::Failed> {
     if &value == last_provisional_value {
         value
     } else {
-        cycle_recover(value, cycle.iteration())
+        Ok(cycle_recover(value?, cycle.iteration()))
     }
 }
 

@@ -36,51 +36,52 @@ struct Input {
 fn cycle_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    let value = *cycle_b::in_query(query, input);
+) -> Result<u32, salsa::Failed> {
+    let value = *cycle_b::in_query(query, input)?;
 
     query.db().signal(1);
     query.db().wait_for(2);
-    cancellation_point::in_query(query, input);
+    cancellation_point::in_query(query, input)?;
 
-    value
+    Ok(value)
 }
 
 #[salsa::tracked(returns(copy), cycle_fn = cycle_fn, cycle_initial = cycle_initial)]
 fn cycle_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    let value = *cycle_a::in_query(query, input);
-    value
+) -> Result<u32, salsa::Failed> {
+    let value = *cycle_a::in_query(query, input)?;
+    Ok(value
         .saturating_add(1)
-        .min(Input::value_in(query.slotted(input), query))
+        .min(Input::value_in(query.slotted(input), query)))
 }
 
 #[salsa::tracked]
 fn cancellation_point<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) {
+) -> Result<(), salsa::Failed> {
     Input::value_in(query.slotted(input), query);
+    Ok(())
 }
 
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&u32>,
+    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
     _input: Input,
-) -> u32 {
-    0
+) -> Result<u32, salsa::Failed> {
+    Ok(0)
 }
 
 fn cycle_fn(
     _db: &impl Needs,
     _cycle: &salsa::Cycle,
-    _last_provisional_value: &u32,
-    value: u32,
+    _last_provisional_value: &Result<u32, salsa::Failed>,
+    value: Result<u32, salsa::Failed>,
     _input: Input,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     value
 }
 

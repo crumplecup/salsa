@@ -30,13 +30,13 @@ impl Drop for Value {
 }
 
 #[salsa::tracked(returns(ref))]
-fn first(_db: &impl Needs, _key: Key) -> Value {
-    Value
+fn first(_db: &impl Needs, _key: Key) -> Result<Value, salsa::Failed> {
+    Ok(Value)
 }
 
 #[salsa::tracked(returns(ref))]
-fn second(_db: &impl Needs, _key: Key) -> Value {
-    Value
+fn second(_db: &impl Needs, _key: Key) -> Result<Value, salsa::Failed> {
+    Ok(Value)
 }
 
 #[test]
@@ -44,8 +44,8 @@ fn database_drop_cleans_up_memos_on_unwind() {
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
         let key = Key::new_in(session).key();
-        first::in_session(session, key);
-        second::in_session(session, key);
+        first::in_session(session, key).unwrap();
+        second::in_session(session, key).unwrap();
     })
     .unwrap();
 

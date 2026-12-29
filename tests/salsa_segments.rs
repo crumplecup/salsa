@@ -48,32 +48,32 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 fn derived<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     let source = Source::get_in(query).unwrap();
-    format!(
+    Ok(format!(
         "{}:{}",
         Key::n_in(query.slotted(key), query),
         Source::value_in(source, query)
-    )
+    ))
 }
 
 #[salsa::tracked(returns(ref))]
 fn keys<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Key<'static>, Db>> {
-    (0..5)
+) -> Result<Vec<salsa::Detached<Key<'static>, Db>>, salsa::Failed> {
+    Ok((0..5)
         .map(|n| Key::new_in(query, n))
         .collect::<Vec<_>>()
         .into_iter()
         .map(|made| query.detach(made.key()))
-        .collect()
+        .collect())
 }
 
 fn populate(db: &Db) {
     salsa::with_session(db, |session| {
-        for key in keys::in_session(session) {
-            derived::in_session(session, session.attach::<Key<'static>>(*key).unwrap());
+        for key in keys::in_session(session).unwrap() {
+            derived::in_session(session, session.attach::<Key<'static>>(*key).unwrap()).unwrap();
         }
     })
     .unwrap();
@@ -82,8 +82,10 @@ fn populate(db: &Db) {
 /// What `derived` gives for the key that `keys` has at the position.
 fn derived_of(db: &Db, position: usize) -> String {
     salsa::with_session(db, |session| {
-        let key = keys::in_session(session)[position];
-        derived::in_session(session, session.attach::<Key<'static>>(key).unwrap()).clone()
+        let key = keys::in_session(session).unwrap()[position];
+        derived::in_session(session, session.attach::<Key<'static>>(key).unwrap())
+            .unwrap()
+            .clone()
     })
     .unwrap()
 }

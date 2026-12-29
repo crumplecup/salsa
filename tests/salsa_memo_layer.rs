@@ -31,7 +31,7 @@ impl Needs for Db {}
 macro_rules! ask {
     ($db:expr, $query:ident) => {{
         let db: &Db = &*$db;
-        salsa::with_session(db, |session| $query::in_session(session)).unwrap()
+        salsa::with_session(db, |session| $query::in_session(session).unwrap()).unwrap()
     }};
 }
 
@@ -68,8 +68,8 @@ struct Key<'db> {
 fn payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> usize {
-    setting_value(query) + Key::n_in(query.slotted(key), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(setting_value(query) + Key::n_in(query.slotted(key), query))
 }
 
 /// The setting, read by a query.
@@ -88,11 +88,11 @@ impl salsa::Database for Db {}
 /// A query that interns a key and asks for the payload of it: the key has the durability of what the query read, which is the lowest, and a key of that durability is the one a
 /// later revision may reuse.
 #[salsa::tracked(returns(copy))]
-fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
     // What was read before the key is interned is what its durability is: the lowest, as a key made after reading any input is.
     let _read = setting_value(query);
     let key = Key::new_in(query, 5);
-    *payload::in_query(query, key.key())
+    Ok(*payload::in_query(query, key.key())?)
 }
 
 /// What the query says after a layer that was kept across revisions in which nothing asked for the key was put back: what it said before the flip, and what it said in it.
@@ -137,21 +137,23 @@ struct Cell<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn made<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> salsa::Detached<Cell<'static>, Db> {
-    query.detach(
+fn made<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<salsa::Detached<Cell<'static>, Db>, salsa::Failed> {
+    Ok(query.detach(
         Cell::new_in(query, 0, setting_value(query) / 10)
             .slotted()
             .key(),
-    )
+    ))
 }
 
 #[salsa::tracked(returns(copy))]
-fn tens<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    let made = *made::in_query(query);
-    *Cell::tens_in(
+fn tens<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
+    let made = *made::in_query(query)?;
+    Ok(*Cell::tens_in(
         query.slotted(query.attach::<Cell<'static>>(made).unwrap()),
         query,
-    )
+    ))
 }
 
 /// How many struct makers a flip that sets the setting to `flipped` leaves to be run again, for a layer that is ended after the flip is written back.

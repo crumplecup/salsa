@@ -129,21 +129,23 @@ struct MyTracked<'db> {
 
 /// What the queries give is the id of the struct, which the two databases that use them share: a handle is of the one storage.
 #[salsa::tracked(returns(copy), persist)]
-fn unit_to_interned<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> salsa::Id {
-    query
+fn unit_to_interned<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<salsa::Id, salsa::Failed> {
+    Ok(query
         .detach(MyInterned::new_in(query, "a".repeat(50)).key())
-        .id()
+        .id())
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn input_to_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Id {
+) -> Result<salsa::Id, salsa::Failed> {
     let field = MyInput::field_in(query.slotted(input), query);
-    query
+    Ok(query
         .detach(MyTracked::new_in(query, "a".repeat(field)).slotted().key())
-        .id()
+        .id())
 }
 
 #[salsa::tracked(returns(clone), persist)]
@@ -151,11 +153,11 @@ fn input_pair_to_string<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input1: salsa::Branded<'db, 'b, MyInput>,
     input2: salsa::Branded<'db, 'b, MyInput>,
-) -> String {
-    "a".repeat(
+) -> Result<String, salsa::Failed> {
+    Ok("a".repeat(
         MyInput::field_in(query.slotted(input1), query)
             + MyInput::field_in(query.slotted(input2), query),
-    )
+    ))
 }
 
 /// A new struct, as the database holds it.
@@ -173,7 +175,7 @@ macro_rules! make {
 macro_rules! ask {
     ($db:expr, $query:ident $(, $key:expr)*) => {
         salsa::with_session($db, |session| {
-            $query::in_session(session $(, same_id(session, $key))*)
+            $query::in_session(session $(, same_id(session, $key))*).unwrap()
         })
         .unwrap()
     };
@@ -262,231 +264,243 @@ fn everything() {
                     .unwrap();
 
             let expected = expect![[r#"
-        {
-          "format": 4,
-          "runtime": {
-            "revisions": [
-              1,
-              1,
-              1
-            ]
-          },
-          "pages": [
-            2,
-            4,
-            9,
-            6,
-            7,
-            12
-          ],
-          "ingredients": {
-            "2": {
-              "1": {
-                "durabilities": [
-                  0
-                ],
-                "revisions": [
-                  1
-                ],
-                "fields": [
-                  1
-                ]
-              },
-              "2": {
-                "durabilities": [
-                  0
-                ],
-                "revisions": [
-                  1
-                ],
-                "fields": [
-                  2
-                ]
-              },
-              "3": {
-                "durabilities": [
-                  0
-                ],
-                "revisions": [
-                  1
-                ],
-                "fields": [
-                  1
-                ]
-              },
-              "4": {
-                "durabilities": [
-                  0
-                ],
-                "revisions": [
-                  1
-                ],
-                "fields": [
-                  2
-                ]
-              }
-            },
-            "4": {
-              "129": {
-                "durabilities": [
-                  0
-                ],
-                "revisions": [
-                  1
-                ],
-                "fields": [
-                  1
-                ]
-              }
-            },
-            "6": {
-              "385": {
-                "durability": 3,
-                "last_interned_at": 1,
-                "fields": [
-                  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                ]
-              }
-            },
-            "7": {
-              "513": {
-                "identity": {
-                  "ingredient_index": 7,
-                  "hash": 6073466998405137972,
-                  "disambiguator": 0
-                },
-                "durability": 0,
-                "updated_at": 1,
-                "revisions": [],
-                "fields": [
-                  "a"
-                ],
-                "dormant": false
-              }
-            },
-            "9": {
-              "257": {
-                "durability": 3,
-                "last_interned_at": 18446744073709551615,
-                "fields": null
-              }
-            },
-            "12": {
-              "641": {
-                "durability": 3,
-                "last_interned_at": 18446744073709551615,
-                "fields": [
-                  3,
-                  4
-                ]
-              }
-            },
-            "8": {
-              "universe": [],
-              "sets": [],
-              "9:257": {
-                "value": [
-                  205,
-                  1,
-                  129
-                ],
-                "verified_at": 0,
-                "revisions": {
-                  "changed_at": 1,
-                  "durability": 3,
-                  "origin": {
-                    "SharedDerived": [
-                      [],
-                      []
+                {
+                  "format": 4,
+                  "runtime": {
+                    "revisions": [
+                      1,
+                      1,
+                      1
                     ]
                   },
-                  "verified_final": true,
-                  "extra": null,
-                  "accumulated_inputs": false
-                }
-              }
-            },
-            "10": {
-              "universe": [],
-              "sets": [],
-              "2:3": {
-                "value": [
-                  205,
-                  2,
-                  1
-                ],
-                "verified_at": 0,
-                "revisions": {
-                  "changed_at": 1,
-                  "durability": 0,
-                  "origin": {
-                    "SharedDerived": [
-                      [],
-                      [
-                        [
-                          3,
-                          3
+                  "pages": [
+                    2,
+                    4,
+                    9,
+                    6,
+                    7,
+                    12
+                  ],
+                  "ingredients": {
+                    "2": {
+                      "1": {
+                        "durabilities": [
+                          0
+                        ],
+                        "revisions": [
+                          1
+                        ],
+                        "fields": [
+                          1
                         ]
-                      ]
-                    ]
-                  },
-                  "verified_final": true,
-                  "extra": {
-                    "ownership": null,
-                    "tracked_struct_ids": [
-                      [
-                        {
+                      },
+                      "2": {
+                        "durabilities": [
+                          0
+                        ],
+                        "revisions": [
+                          1
+                        ],
+                        "fields": [
+                          2
+                        ]
+                      },
+                      "3": {
+                        "durabilities": [
+                          0
+                        ],
+                        "revisions": [
+                          1
+                        ],
+                        "fields": [
+                          1
+                        ]
+                      },
+                      "4": {
+                        "durabilities": [
+                          0
+                        ],
+                        "revisions": [
+                          1
+                        ],
+                        "fields": [
+                          2
+                        ]
+                      }
+                    },
+                    "4": {
+                      "129": {
+                        "durabilities": [
+                          0
+                        ],
+                        "revisions": [
+                          1
+                        ],
+                        "fields": [
+                          1
+                        ]
+                      }
+                    },
+                    "6": {
+                      "385": {
+                        "durability": 3,
+                        "last_interned_at": 1,
+                        "fields": [
+                          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        ]
+                      }
+                    },
+                    "7": {
+                      "513": {
+                        "identity": {
                           "ingredient_index": 7,
                           "hash": 6073466998405137972,
                           "disambiguator": 0
                         },
-                        513
-                      ]
-                    ],
-                    "cycle_heads": []
-                  },
-                  "accumulated_inputs": false
-                }
-              }
-            },
-            "11": {
-              "universe": [],
-              "sets": [],
-              "12:641": {
-                "value": [
-                  163,
-                  97,
-                  97,
-                  97
-                ],
-                "verified_at": 0,
-                "revisions": {
-                  "changed_at": 1,
-                  "durability": 0,
-                  "origin": {
-                    "SharedDerived": [
-                      [],
-                      [
-                        [
-                          3,
-                          3
+                        "durability": 0,
+                        "updated_at": 1,
+                        "revisions": [],
+                        "fields": [
+                          "a"
                         ],
-                        [
-                          4,
-                          3
+                        "dormant": false
+                      }
+                    },
+                    "9": {
+                      "257": {
+                        "durability": 3,
+                        "last_interned_at": 18446744073709551615,
+                        "fields": null
+                      }
+                    },
+                    "12": {
+                      "641": {
+                        "durability": 3,
+                        "last_interned_at": 18446744073709551615,
+                        "fields": [
+                          3,
+                          4
                         ]
-                      ]
-                    ]
-                  },
-                  "verified_final": true,
-                  "extra": null,
-                  "accumulated_inputs": false
-                }
-              }
-            },
-            "1": {}
-          }
-        }"#]];
+                      }
+                    },
+                    "8": {
+                      "universe": [],
+                      "sets": [],
+                      "9:257": {
+                        "value": [
+                          129,
+                          162,
+                          79,
+                          107,
+                          205,
+                          1,
+                          129
+                        ],
+                        "verified_at": 0,
+                        "revisions": {
+                          "changed_at": 1,
+                          "durability": 3,
+                          "origin": {
+                            "SharedDerived": [
+                              [],
+                              []
+                            ]
+                          },
+                          "verified_final": true,
+                          "extra": null,
+                          "accumulated_inputs": false
+                        }
+                      }
+                    },
+                    "10": {
+                      "universe": [],
+                      "sets": [],
+                      "2:3": {
+                        "value": [
+                          129,
+                          162,
+                          79,
+                          107,
+                          205,
+                          2,
+                          1
+                        ],
+                        "verified_at": 0,
+                        "revisions": {
+                          "changed_at": 1,
+                          "durability": 0,
+                          "origin": {
+                            "SharedDerived": [
+                              [],
+                              [
+                                [
+                                  3,
+                                  3
+                                ]
+                              ]
+                            ]
+                          },
+                          "verified_final": true,
+                          "extra": {
+                            "ownership": null,
+                            "tracked_struct_ids": [
+                              [
+                                {
+                                  "ingredient_index": 7,
+                                  "hash": 6073466998405137972,
+                                  "disambiguator": 0
+                                },
+                                513
+                              ]
+                            ],
+                            "cycle_heads": []
+                          },
+                          "accumulated_inputs": false
+                        }
+                      }
+                    },
+                    "11": {
+                      "universe": [],
+                      "sets": [],
+                      "12:641": {
+                        "value": [
+                          129,
+                          162,
+                          79,
+                          107,
+                          163,
+                          97,
+                          97,
+                          97
+                        ],
+                        "verified_at": 0,
+                        "revisions": {
+                          "changed_at": 1,
+                          "durability": 0,
+                          "origin": {
+                            "SharedDerived": [
+                              [],
+                              [
+                                [
+                                  3,
+                                  3
+                                ],
+                                [
+                                  4,
+                                  3
+                                ]
+                              ]
+                            ]
+                          },
+                          "verified_final": true,
+                          "extra": null,
+                          "accumulated_inputs": false
+                        }
+                      }
+                    },
+                    "1": {}
+                  }
+                }"#]];
 
             assert_serialized(expected, &serialized);
 
@@ -555,16 +569,16 @@ fn partial_query() {
     fn query<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
-    ) -> usize {
-        *inner_query::in_query(query, input) + 1
+    ) -> Result<usize, salsa::Failed> {
+        Ok(*inner_query::in_query(query, input)? + 1)
     }
 
     #[salsa::tracked(returns(copy))]
     fn inner_query<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
-    ) -> usize {
-        MyInput::field_in(query.slotted(input), query)
+    ) -> Result<usize, salsa::Failed> {
+        Ok(MyInput::field_in(query.slotted(input), query))
     }
 
     process::across_restart(
@@ -583,72 +597,76 @@ fn partial_query() {
                 serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
                     .unwrap();
             let expected = expect![[r#"
-        {
-          "format": 4,
-          "runtime": {
-            "revisions": [
-              1,
-              1,
-              1
-            ]
-          },
-          "pages": [
-            2
-          ],
-          "ingredients": {
-            "2": {
-              "1": {
-                "durabilities": [
-                  0
-                ],
-                "revisions": [
-                  1
-                ],
-                "fields": [
-                  0
-                ]
-              }
-            },
-            "13": {
-              "universe": [
-                [
-                  1,
-                  3
-                ]
-              ],
-              "sets": [
-                [
-                  [
-                    0,
-                    1
-                  ]
-                ]
-              ],
-              "2:1": {
-                "value": [
-                  1
-                ],
-                "verified_at": 0,
-                "revisions": {
-                  "changed_at": 1,
-                  "durability": 0,
-                  "origin": {
-                    "SharedDerived": [
-                      [
-                        0
-                      ],
-                      []
+                {
+                  "format": 4,
+                  "runtime": {
+                    "revisions": [
+                      1,
+                      1,
+                      1
                     ]
                   },
-                  "verified_final": true,
-                  "extra": null,
-                  "accumulated_inputs": false
-                }
-              }
-            },
-            "1": {}
-          }
-        }"#]];
+                  "pages": [
+                    2
+                  ],
+                  "ingredients": {
+                    "2": {
+                      "1": {
+                        "durabilities": [
+                          0
+                        ],
+                        "revisions": [
+                          1
+                        ],
+                        "fields": [
+                          0
+                        ]
+                      }
+                    },
+                    "13": {
+                      "universe": [
+                        [
+                          1,
+                          3
+                        ]
+                      ],
+                      "sets": [
+                        [
+                          [
+                            0,
+                            1
+                          ]
+                        ]
+                      ],
+                      "2:1": {
+                        "value": [
+                          129,
+                          162,
+                          79,
+                          107,
+                          1
+                        ],
+                        "verified_at": 0,
+                        "revisions": {
+                          "changed_at": 1,
+                          "durability": 0,
+                          "origin": {
+                            "SharedDerived": [
+                              [
+                                0
+                              ],
+                              []
+                            ]
+                          },
+                          "verified_final": true,
+                          "extra": null,
+                          "accumulated_inputs": false
+                        }
+                      }
+                    },
+                    "1": {}
+                  }
+                }"#]];
             assert_serialized(expected, &serialized);
 
             serialized
@@ -723,8 +741,8 @@ fn partial_query_interned() {
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
         value: usize,
-    ) -> salsa::Id {
-        *do_intern::in_query(query, input, value)
+    ) -> Result<salsa::Id, salsa::Failed> {
+        Ok(*do_intern::in_query(query, input, value)?)
     }
 
     #[salsa::tracked(returns(copy))]
@@ -732,18 +750,18 @@ fn partial_query_interned() {
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
         value: usize,
-    ) -> salsa::Id {
+    ) -> Result<salsa::Id, salsa::Failed> {
         let _i = MyInput::field_in(query.slotted(input), query); // Only low durability interned values are garbage collected.
-        query
+        Ok(query
             .detach(MyInterned::new_in(query, value.to_string()).key())
-            .id()
+            .id())
     }
 
     macro_rules! ask_intern {
         ($db:expr, $input:expr, $value:expr) => {{
             let input = $input;
             salsa::with_session($db, |session| {
-                intern::in_session(session, same_id(session, input), $value)
+                intern::in_session(session, same_id(session, input), $value).unwrap()
             })
             .unwrap()
         }};
@@ -775,100 +793,104 @@ fn partial_query_interned() {
                 serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
                     .unwrap();
             let expected = expect![[r#"
-        {
-          "format": 4,
-          "runtime": {
-            "revisions": [
-              1,
-              1,
-              1
-            ]
-          },
-          "pages": [
-            2,
-            14,
-            16,
-            6
-          ],
-          "ingredients": {
-            "2": {
-              "1": {
-                "durabilities": [
-                  0
-                ],
-                "revisions": [
-                  1
-                ],
-                "fields": [
-                  0
-                ]
-              }
-            },
-            "6": {
-              "385": {
-                "durability": 0,
-                "last_interned_at": 1,
-                "fields": [
-                  "0"
-                ]
-              }
-            },
-            "14": {
-              "129": {
-                "durability": 3,
-                "last_interned_at": 18446744073709551615,
-                "fields": [
-                  1,
-                  0
-                ]
-              }
-            },
-            "13": {
-              "universe": [
-                [
-                  1,
-                  3
-                ],
-                [
-                  385,
-                  6
-                ]
-              ],
-              "sets": [
-                [
-                  [
-                    0,
-                    2
-                  ]
-                ]
-              ],
-              "14:129": {
-                "value": [
-                  205,
-                  1,
-                  129
-                ],
-                "verified_at": 0,
-                "revisions": {
-                  "changed_at": 1,
-                  "durability": 0,
-                  "origin": {
-                    "SharedDerived": [
-                      [
-                        0
-                      ],
-                      []
+                {
+                  "format": 4,
+                  "runtime": {
+                    "revisions": [
+                      1,
+                      1,
+                      1
                     ]
                   },
-                  "verified_final": true,
-                  "extra": null,
-                  "accumulated_inputs": false
-                }
-              }
-            },
-            "1": {}
-          }
-        }"#]];
+                  "pages": [
+                    2,
+                    14,
+                    16,
+                    6
+                  ],
+                  "ingredients": {
+                    "2": {
+                      "1": {
+                        "durabilities": [
+                          0
+                        ],
+                        "revisions": [
+                          1
+                        ],
+                        "fields": [
+                          0
+                        ]
+                      }
+                    },
+                    "6": {
+                      "385": {
+                        "durability": 0,
+                        "last_interned_at": 1,
+                        "fields": [
+                          "0"
+                        ]
+                      }
+                    },
+                    "14": {
+                      "129": {
+                        "durability": 3,
+                        "last_interned_at": 18446744073709551615,
+                        "fields": [
+                          1,
+                          0
+                        ]
+                      }
+                    },
+                    "13": {
+                      "universe": [
+                        [
+                          1,
+                          3
+                        ],
+                        [
+                          385,
+                          6
+                        ]
+                      ],
+                      "sets": [
+                        [
+                          [
+                            0,
+                            2
+                          ]
+                        ]
+                      ],
+                      "14:129": {
+                        "value": [
+                          129,
+                          162,
+                          79,
+                          107,
+                          205,
+                          1,
+                          129
+                        ],
+                        "verified_at": 0,
+                        "revisions": {
+                          "changed_at": 1,
+                          "durability": 0,
+                          "origin": {
+                            "SharedDerived": [
+                              [
+                                0
+                              ],
+                              []
+                            ]
+                          },
+                          "verified_final": true,
+                          "extra": null,
+                          "accumulated_inputs": false
+                        }
+                      }
+                    },
+                    "1": {}
+                  }
+                }"#]];
             assert_serialized(expected, &serialized);
 
             serialized
@@ -961,17 +983,20 @@ fn invalid_specified_dependency() {
     impl LocalNeeds for LoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn specify<'db, 'b>(query: &salsa::Query<'db, 'b, impl LocalNeeds>) {
+    fn specify<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+    ) -> Result<(), salsa::Failed> {
         let tracked = MyTracked::new_in(query, "a".to_string());
-        specified_query::specify_in(query, tracked, 2222);
+        specified_query::specify_in(query, tracked, Ok(2222));
+        Ok(())
     }
 
     #[salsa::tracked(returns(copy), specify, persist)]
     fn specified_query<'db, 'b>(
         _query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         _tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
-    ) -> u32 {
-        0
+    ) -> Result<u32, salsa::Failed> {
+        Ok(0)
     }
 
     let mut db = LoggerDatabase::default();

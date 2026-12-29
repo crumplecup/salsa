@@ -78,66 +78,66 @@ struct Inference<'db> {
 fn index<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> salsa::Detached<Index<'static>, Database> {
+) -> Result<salsa::Detached<Index<'static>, Database>, salsa::Failed> {
     let _ = File::field_in(query.slotted(file), query);
     let plain = query.detach(file).to_db(query.db());
     let definition = query.detach(Definition::new_in(query, plain).slotted().key());
     let definitions = query.detach(Definitions::new_in(query, definition).slotted().key());
-    query.detach(Index::new_in(query, definitions).slotted().key())
+    Ok(query.detach(Index::new_in(query, definitions).slotted().key()))
 }
 
 #[salsa::tracked(returns(copy))]
 fn definitions<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> salsa::Detached<Definitions<'static>, Database> {
-    let index = *index::in_query(query, file);
-    Index::definitions_in(
+) -> Result<salsa::Detached<Definitions<'static>, Database>, salsa::Failed> {
+    let index = *index::in_query(query, file)?;
+    Ok(Index::definitions_in(
         query.slotted(query.attach::<Index<'static>>(index).unwrap()),
         query,
-    )
+    ))
 }
 
 #[salsa::tracked(returns(copy))]
 fn infer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     definition: salsa::Branded<'db, 'b, Definition<'db>>,
-) -> salsa::Detached<Inference<'static>, Database> {
+) -> Result<salsa::Detached<Inference<'static>, Database>, salsa::Failed> {
     let file = Definition::file_in(query.slotted(definition), query);
     let file = query.adopt(file).unwrap();
-    if File::field_in(query.slotted(file), query) < 1 {
+    Ok(if File::field_in(query.slotted(file), query) < 1 {
         let dependent_file = query.adopt(query.db().file(1)).unwrap();
-        let defs = *definitions::in_query(query, dependent_file);
+        let defs = *definitions::in_query(query, dependent_file)?;
         let next = Definitions::definition_in(
             query.slotted(query.attach::<Definitions<'static>>(defs).unwrap()),
             query,
         );
-        *infer::in_query(query, query.attach::<Definition<'static>>(next).unwrap())
+        *infer::in_query(query, query.attach::<Definition<'static>>(next).unwrap())?
     } else {
         File::field_in(
             query.slotted(query.adopt(query.db().file(0)).unwrap()),
             query,
         );
-        index::in_query(query, file);
+        index::in_query(query, file)?;
         let kept = query.detach(definition);
         query.detach(Inference::new_in(query, kept).slotted().key())
-    }
+    })
 }
 
 #[salsa::tracked(returns(copy))]
 fn check<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> salsa::Detached<Inference<'static>, Database> {
-    let defs = *definitions::in_query(query, file);
+) -> Result<salsa::Detached<Inference<'static>, Database>, salsa::Failed> {
+    let defs = *definitions::in_query(query, file)?;
     let definition = Definitions::definition_in(
         query.slotted(query.attach::<Definitions<'static>>(defs).unwrap()),
         query,
     );
-    *infer::in_query(
+    Ok(*infer::in_query(
         query,
         query.attach::<Definition<'static>>(definition).unwrap(),
-    )
+    )?)
 }
 
 #[salsa::db(jars(File, Definition<'static>, Index<'static>, Definitions<'static>, Inference<'static>, index, definitions, infer, check))]
@@ -160,7 +160,7 @@ impl Db for Database {
 /// What checking the file gives: the field of the file of the definition that it was inferred of.
 fn checked(db: &Database, file: File) -> usize {
     salsa::with_session(db, |session| {
-        let inference = check::in_session(session, session.adopt(file).unwrap());
+        let inference = check::in_session(session, session.adopt(file).unwrap()).unwrap();
         let inference = session.slotted(session.attach::<Inference<'static>>(inference).unwrap());
         let definition = Inference::definition_in(inference, session);
         let definition =

@@ -40,8 +40,8 @@ fn cell(db: &TestDb, value: u32) -> Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    *Cell::value_in(query.slotted(cell), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
 /// Reads it again every time.
@@ -49,8 +49,10 @@ fn double<'db, 'b>(
 fn read_each_time<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    (0..100).map(|_| double::in_session(query, cell)).sum()
+) -> Result<u32, salsa::Failed> {
+    Ok((0..100)
+        .map(|_| double::in_session(query, cell).unwrap())
+        .sum())
 }
 
 /// Reads it once.
@@ -58,9 +60,9 @@ fn read_each_time<'db, 'b>(
 fn read_once<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    let doubled = double::in_query(query, cell);
-    (0..100).map(|_| *doubled).sum()
+) -> Result<u32, salsa::Failed> {
+    let doubled = double::in_query(query, cell)?;
+    Ok((0..100).map(|_| *doubled).sum())
 }
 
 fn reads_of_double() -> (u64, u64) {
@@ -76,7 +78,7 @@ fn reading_each_time_repeats_the_read_and_holding_does_not() {
     let cell = cell(&db, 1);
 
     let read = salsa::with_session(&db, |session| {
-        read_each_time::in_session(session, session.adopt(cell).unwrap())
+        read_each_time::in_session(session, session.adopt(cell).unwrap()).unwrap()
     })
     .unwrap();
     assert_eq!(read, 200);
@@ -89,7 +91,7 @@ fn holding_the_value_is_one_read() {
     let cell = cell(&db, 1);
 
     let read = salsa::with_session(&db, |session| {
-        read_once::in_session(session, session.adopt(cell).unwrap())
+        read_once::in_session(session, session.adopt(cell).unwrap()).unwrap()
     })
     .unwrap();
     assert_eq!(read, 200);
@@ -102,8 +104,8 @@ impl Cell {
     fn tripled<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
-    ) -> u32 {
-        *Cell::value_in(query.slotted(this), query) * 3
+    ) -> Result<u32, salsa::Failed> {
+        Ok(*Cell::value_in(query.slotted(this), query) * 3)
     }
 }
 
@@ -128,11 +130,11 @@ fn hits_are_counted_for_the_line_that_made_them() {
     salsa::with_session(&db, |session| {
         let key = session.adopt(cell).unwrap();
         // The first call runs the query, and the rest are hits: three from one line and one from the other.
-        double::in_session(session, key);
+        double::in_session(session, key).unwrap();
         for _ in 0..3 {
-            double::in_session(session, key);
+            double::in_session(session, key).unwrap();
         }
-        double::in_session(session, key);
+        double::in_session(session, key).unwrap();
     })
     .unwrap();
 
@@ -146,12 +148,12 @@ fn hits_of_a_method_are_counted_for_the_line_that_called_the_method() {
 
     salsa::with_session(&db, |session| {
         let key = session.adopt(cell).unwrap();
-        Cell_tripled::in_session(session, key);
+        Cell_tripled::in_session(session, key).unwrap();
         for _ in 0..5 {
-            Cell_tripled::in_session(session, key);
+            Cell_tripled::in_session(session, key).unwrap();
         }
-        Cell_tripled::in_session(session, key);
-        Cell_tripled::in_session(session, key);
+        Cell_tripled::in_session(session, key).unwrap();
+        Cell_tripled::in_session(session, key).unwrap();
     })
     .unwrap();
 

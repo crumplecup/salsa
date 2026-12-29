@@ -62,14 +62,14 @@ fn reach<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let nodes = Nodes::all_in(query.slotted(nodes), query);
     let read = |at: usize| Node::value_in(query.slotted(query.adopt(nodes[at]).unwrap()), query);
     // The scatter of the inputs all the memos share, and one that is its own: a write to that changes one memo.
-    read(NODES + own)
+    Ok(read(NODES + own)
         + (0..SCATTER)
             .map(|k| read((own * 7919 + k * k * 31 + k * 977) % NODES))
-            .sum::<usize>()
+            .sum::<usize>())
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -77,8 +77,8 @@ fn member<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
-) -> usize {
-    *reach::in_query(query, nodes, own) + 1
+) -> Result<usize, salsa::Failed> {
+    Ok(*reach::in_query(query, nodes, own)? + 1)
 }
 
 /// What `wide` reads through: every input of the group.
@@ -86,18 +86,18 @@ fn member<'db, 'b>(
 fn group_sum<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     // Read in an order that is not the order the inputs were made in, so the numbers a save gives edges as it reaches them are not in the
     // order of their keys, as in a workspace.
     let all = Nodes::all_in(query.slotted(nodes), query);
-    (0..GROUP)
+    Ok((0..GROUP)
         .map(|at| {
             Node::value_in(
                 query.slotted(query.adopt(all[(at * 2_731) % GROUP]).unwrap()),
                 query,
             )
         })
-        .sum()
+        .sum())
 }
 
 #[salsa::tracked(returns(copy))]
@@ -105,10 +105,10 @@ fn wide_reach<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let own_node = Nodes::all_in(query.slotted(nodes), query)[GROUP + own];
-    *group_sum::in_query(query, nodes)
-        + Node::value_in(query.slotted(query.adopt(own_node).unwrap()), query)
+    Ok(*group_sum::in_query(query, nodes)?
+        + Node::value_in(query.slotted(query.adopt(own_node).unwrap()), query))
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -116,8 +116,8 @@ fn wide<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
-) -> usize {
-    *wide_reach::in_query(query, nodes, own) + 1
+) -> Result<usize, salsa::Failed> {
+    Ok(*wide_reach::in_query(query, nodes, own)? + 1)
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -125,9 +125,9 @@ fn plain<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let at = Nodes::all_in(query.slotted(nodes), query)[own % NODES];
-    Node::value_in(query.slotted(query.adopt(at).unwrap()), query) + own
+    Ok(Node::value_in(query.slotted(query.adopt(at).unwrap()), query) + own)
 }
 
 /// The set of `count` inputs, as the plain handle that the cases keep.
@@ -170,7 +170,7 @@ fn built() -> (Db, Nodes) {
     let db = Db::default();
     let nodes = new_nodes(&db, NODES + MEMOS);
     each(&db, nodes, MEMOS, |session, nodes, own| {
-        member::in_session(session, nodes, own);
+        member::in_session(session, nodes, own).unwrap();
     });
     (db, nodes)
 }
@@ -242,7 +242,7 @@ fn main() {
             let db = Db::default();
             let nodes = new_nodes(&db, NODES);
             each(&db, nodes, CURRENT, |session, nodes, own| {
-                plain::in_session(session, nodes, own);
+                plain::in_session(session, nodes, own).unwrap();
             });
             let mut db = db;
             assert!(timed_certify(&mut db) as usize >= CURRENT);
@@ -273,7 +273,7 @@ fn main() {
             let nodes = nodes_of(&db);
             node_at(&db, 1).set_value(&mut db).to(1);
             each(&db, nodes, WIDE, |session, nodes, own| {
-                wide::in_session(session, nodes, own);
+                wide::in_session(session, nodes, own).unwrap();
             });
             black_box(timed_save(&mut db, &saved, &path));
         }
@@ -288,7 +288,7 @@ fn wide_built() -> (Db, Nodes) {
     let db = Db::default();
     let nodes = new_nodes(&db, GROUP + WIDE);
     each(&db, nodes, WIDE, |session, nodes, own| {
-        wide::in_session(session, nodes, own);
+        wide::in_session(session, nodes, own).unwrap();
     });
     (db, nodes)
 }
@@ -316,7 +316,7 @@ fn resave(file: &Path, edit: bool) {
         node_at(&db, NODES + 17).set_value(&mut db).to(5);
     }
     each(&db, nodes, MEMOS, |session, nodes, own| {
-        member::in_session(session, nodes, own);
+        member::in_session(session, nodes, own).unwrap();
     });
     let stats = timed_save(&mut db, &saved, &path);
     let it = stats

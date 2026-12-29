@@ -33,58 +33,66 @@ const MIN: CycleValue = CycleValue(0);
 const MAX: CycleValue = CycleValue(3);
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
-    let b = *query_b::in_query(query);
-    let c = *query_d::in_query(query);
+fn query_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
+    let b = *query_b::in_query(query)?;
+    let c = *query_d::in_query(query)?;
 
-    (b + c).min(MAX)
+    Ok((b + c).min(MAX))
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
-    let c_value = *query_c::in_query(query);
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
+    let c_value = *query_c::in_query(query)?;
 
-    if c_value == CycleValue(0) {
-        *query_a::in_query(query) + CycleValue(1)
+    Ok(if c_value == CycleValue(0) {
+        *query_a::in_query(query)? + CycleValue(1)
     } else {
         c_value
-    }
+    })
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
-    let b_value = *query_b::in_query(query);
+fn query_c<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
+    let b_value = *query_b::in_query(query)?;
 
-    if b_value == CycleValue(0) {
-        *query_d::in_query(query)
+    Ok(if b_value == CycleValue(0) {
+        *query_d::in_query(query)?
     } else {
         b_value
-    }
+    })
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_d<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
-    let a_value = *query_a::in_query(query);
+fn query_d<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
+    let a_value = *query_a::in_query(query)?;
 
-    if a_value == CycleValue(0) {
-        *query_c::in_query(query)
+    Ok(if a_value == CycleValue(0) {
+        *query_c::in_query(query)?
     } else {
         a_value
-    }
+    })
 }
 
 fn initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&CycleValue>,
-) -> CycleValue {
-    MIN
+    _last_provisional_value: Option<&Result<CycleValue, salsa::Failed>>,
+) -> Result<CycleValue, salsa::Failed> {
+    Ok(MIN)
 }
 
 #[test]
 fn the_test() {
     let db = ExecuteValidateLoggerDatabase::default();
-    let result = salsa::with_session(&db, |session| query_a::in_session(session)).unwrap();
+    let result = salsa::with_session(&db, |session| query_a::in_session(session).unwrap()).unwrap();
 
     assert_eq!(result, MAX);
 

@@ -33,7 +33,10 @@ struct List {
 struct Integers(u32);
 
 #[salsa::tracked(returns(copy))]
-fn compute<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, List>) {
+fn compute<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, List>,
+) -> Result<(), salsa::Failed> {
     let slot = query.slotted(input);
     let (value, next) = (List::value_in(slot, query), List::next_in(slot, query));
     eprintln!("{:?}(value={value:?}, next={next:?})", slot.id());
@@ -49,6 +52,7 @@ fn compute<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, 
     };
     Integers(result).accumulate_in(query);
     eprintln!("pushed result {result:?}");
+    Ok(())
 }
 
 #[test]
@@ -66,7 +70,7 @@ fn test1() {
     let accumulated = |db: &TestDb| {
         salsa::with_session(db, |session| {
             let l1 = session.adopt(l1).unwrap();
-            compute::in_session(session, l1);
+            compute::in_session(session, l1).unwrap();
             compute::accumulated_in::<Integers, _>(session, l1)
                 .into_iter()
                 .copied()

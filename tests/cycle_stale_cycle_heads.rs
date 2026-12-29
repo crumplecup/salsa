@@ -51,84 +51,84 @@ struct Input {
 fn query_e<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     // First call C to establish the nested cycles
-    let c_val = *query_c::in_query(query, input);
+    let c_val = *query_c::in_query(query, input)?;
 
     // Then later call X which will read A with stale cycle heads
     // By this point, A has already completed and memoized with cycle_heads=[B]
     // But E is still on the stack
-    let x_val = *query_x::in_query(query, input);
+    let x_val = *query_x::in_query(query, input)?;
 
-    c_val.min(x_val)
+    Ok(c_val.min(x_val))
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
 fn query_c<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    *query_d::in_query(query, input)
+) -> Result<u32, salsa::Failed> {
+    Ok(*query_d::in_query(query, input)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
 fn query_d<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    let b_val = *query_b::in_query(query, input);
+) -> Result<u32, salsa::Failed> {
+    let b_val = *query_b::in_query(query, input)?;
 
     // Create cycle back to E
-    let e_val = *query_e::in_query(query, input);
+    let e_val = *query_e::in_query(query, input)?;
 
-    b_val.min(e_val)
+    Ok(b_val.min(e_val))
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     // First call A - this will detect A<->B cycle and A will complete
-    let a_val = *query_a::in_query(query, input);
+    let a_val = *query_a::in_query(query, input)?;
 
-    let c_val = *query_c::in_query(query, input);
-    let d_val = *query_d::in_query(query, input);
+    let c_val = *query_c::in_query(query, input)?;
+    let d_val = *query_d::in_query(query, input)?;
 
     // Then read C - this reveals B is part of C's cycle
-    (a_val + d_val + c_val).min(50)
+    Ok((a_val + d_val + c_val).min(50))
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
 fn query_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     // Read B to create A<->B cycle
-    let b_val = *query_b::in_query(query, input);
+    let b_val = *query_b::in_query(query, input)?;
 
     // Also read input
     let val = Input::value_in(query.slotted(input), query);
 
-    b_val.max(val)
+    Ok(b_val.max(val))
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
 fn query_x<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     // This reads A's memoized result which has stale cycle_heads
-    *query_a::in_query(query, input)
+    Ok(*query_a::in_query(query, input)?)
 }
 
 fn initial_zero(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&u32>,
+    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
     _input: Input,
-) -> u32 {
-    0
+) -> Result<u32, salsa::Failed> {
+    Ok(0)
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn run() {
     let db = TestDb::default();
     let result = salsa::with_session(&db, |session| {
         let input = Input::new_in(session, 50).key();
-        query_e::in_session(session, input)
+        query_e::in_session(session, input).unwrap()
     })
     .unwrap();
     assert_eq!(result, 0);

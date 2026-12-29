@@ -75,16 +75,17 @@ fn inspect_symbols(db: &TestDb, project: Project, modules: &[String], names: &[S
         let project = session.adopt(project).unwrap();
         for module in modules {
             let module = session.detach(ModuleName::new_in(session, module.as_str()).key());
-            let file = resolve_module::in_session(session, project, module);
-            let scope = module_scope::in_session(session, session.attach::<File>(file).unwrap());
+            let file = resolve_module::in_session(session, project, module).unwrap();
+            let scope =
+                module_scope::in_session(session, session.attach::<File>(file).unwrap()).unwrap();
 
             for name in names {
                 let name = session.detach(Name::new_in(session, name.as_str()).key());
                 let symbol = Symbol::new_in(session, scope, name).key();
-                let definition = resolve_symbol::in_session(session, symbol);
+                let definition = resolve_symbol::in_session(session, symbol).unwrap();
                 let definition =
                     session.slotted(session.attach::<Definition<'static>>(definition).unwrap());
-                let ty = inferred_type::in_session(session, definition.key());
+                let ty = inferred_type::in_session(session, definition.key()).unwrap();
                 let scope_file = Scope::file_in(
                     session.slotted(session.attach::<Scope<'static>>(scope).unwrap()),
                     session,
@@ -133,15 +134,15 @@ fn resolve_module<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     project: salsa::Branded<'db, 'b, Project>,
     module: salsa::Detached<ModuleName<'static>, TestDb>,
-) -> salsa::Detached<File, TestDb> {
+) -> Result<salsa::Detached<File, TestDb>, salsa::Failed> {
     let name = ModuleName::text_in(query.slotted(query.attach(module).unwrap()), query).as_str();
-    *Project::files_in(query.slotted(project), query)
+    Ok(*Project::files_in(query.slotted(project), query)
         .iter()
         .find(|&&file| {
             File::path_in(query.slotted(query.attach(file).unwrap()), query).strip_suffix(".py")
                 == Some(name)
         })
-        .unwrap()
+        .unwrap())
 }
 
 #[salsa::tracked]
@@ -169,7 +170,7 @@ struct Definition<'db> {
 fn module_scope<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> salsa::Detached<Scope<'static>, TestDb> {
+) -> Result<salsa::Detached<Scope<'static>, TestDb>, salsa::Failed> {
     let definitions = File::source_in(query.slotted(file), query)
         .lines()
         .enumerate()
@@ -179,7 +180,7 @@ fn module_scope<'db, 'b>(
             query.detach(Definition::new_in(query, name, line + 1, literal.to_owned()).key())
         })
         .collect();
-    query.detach(Scope::new_in(query, query.detach(file), definitions).key())
+    Ok(query.detach(Scope::new_in(query, query.detach(file), definitions).key()))
 }
 
 #[salsa::interned]
@@ -194,25 +195,25 @@ struct Symbol<'db> {
 fn resolve_symbol<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     symbol: salsa::Branded<'db, 'b, Symbol<'db>>,
-) -> salsa::Detached<Definition<'static>, TestDb> {
+) -> Result<salsa::Detached<Definition<'static>, TestDb>, salsa::Failed> {
     let symbol = query.slotted(symbol);
     let name = Symbol::name_in(symbol, query);
     let scope = query.slotted(query.attach(Symbol::scope_in(symbol, query)).unwrap());
-    *Scope::definitions_in(scope, query)
+    Ok(*Scope::definitions_in(scope, query)
         .iter()
         .find(|&&def| Definition::name_in(query.slotted(query.attach(def).unwrap()), query) == name)
-        .unwrap()
+        .unwrap())
 }
 
 #[salsa::tracked(returns(copy))]
 fn inferred_type<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     definition: salsa::Branded<'db, 'b, Definition<'db>>,
-) -> salsa::Detached<Name<'static>, TestDb> {
+) -> Result<salsa::Detached<Name<'static>, TestDb>, salsa::Failed> {
     let ty = if Definition::literal_in(query.slotted(definition), query).starts_with('"') {
         "str"
     } else {
         "int"
     };
-    query.detach(Name::new_in(query, ty).key())
+    Ok(query.detach(Name::new_in(query, ty).key()))
 }

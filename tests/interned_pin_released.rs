@@ -48,19 +48,22 @@ impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
 /// A parent that pins a child, and links to both.
+/// A link to the child and to the parent that pins it.
+type ChildAndParent = (
+    salsa::Detached<Child<'static>, TestDb>,
+    salsa::Detached<Parent<'static>, TestDb>,
+);
+
 #[salsa::tracked(returns(copy))]
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> (
-    salsa::Detached<Child<'static>, TestDb>,
-    salsa::Detached<Parent<'static>, TestDb>,
-) {
+) -> Result<ChildAndParent, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
     let child = Child::new_in(query, SameShard(value));
     let link = query.detach(child.key());
     let parent = Parent::new_in(query, SameShard(value), query.pinning(child));
-    (link, query.detach(parent.key()))
+    Ok((link, query.detach(parent.key())))
 }
 
 /// Makes parents and children that nothing reads, so that slots are reused.
@@ -68,11 +71,11 @@ fn make<'db, 'b>(
 fn churn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
     let child = Child::new_in(query, SameShard(1_000 + value));
     Parent::new_in(query, SameShard(1_000 + value), query.pinning(child));
-    value
+    Ok(value)
 }
 
 #[test]
@@ -86,7 +89,7 @@ fn a_pin_is_given_back_when_its_parent_is_reused() {
     })
     .unwrap();
     let (child, _parent) = salsa::with_session(&db, |session| {
-        make::in_session(session, session.adopt(input).unwrap())
+        make::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap();
 
@@ -94,7 +97,7 @@ fn a_pin_is_given_back_when_its_parent_is_reused() {
     for step in 1..60u32 {
         other.set_value(&mut db).to(step);
         salsa::with_session(&db, |session| {
-            churn::in_session(session, session.adopt(other).unwrap());
+            churn::in_session(session, session.adopt(other).unwrap()).unwrap();
         })
         .unwrap();
         let attached = salsa::with_session(&db, |session| {

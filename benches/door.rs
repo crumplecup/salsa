@@ -41,9 +41,9 @@ struct Node<'db> {
 fn node_of<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> salsa::Detached<Node<'static>, TestDb> {
+) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Failed> {
     let value = Cell::value_in(query.slotted(cell), query);
-    query.detach(Node::new_in(query, value).key())
+    Ok(query.detach(Node::new_in(query, value).key()))
 }
 
 #[inline(never)]
@@ -80,7 +80,11 @@ fn main() {
     let nodes: Vec<Node<'_>> = salsa::with_session(&db, |session| {
         cells
             .iter()
-            .map(|&cell| node_of::in_session(session, session.adopt(cell).unwrap()).to_db(&db))
+            .map(|&cell| {
+                node_of::in_session(session, session.adopt(cell).unwrap())
+                    .unwrap()
+                    .to_db(&db)
+            })
             .collect()
     })
     .unwrap();

@@ -8,8 +8,6 @@
 //!
 //! A new error type of this crate goes in the list with its ceiling; the ceiling is the size it has when it is added.
 
-#![cfg(feature = "persistence")]
-
 use crate::layout::{size_at_most, size_is};
 use std::mem::size_of;
 
@@ -32,6 +30,9 @@ macro_rules! held_to {
     )*};
 }
 
+returned_by_pointer!(crate::Failed);
+
+#[cfg(feature = "persistence")]
 returned_by_pointer!(
     crate::SpillError,
     crate::SpillWriteError,

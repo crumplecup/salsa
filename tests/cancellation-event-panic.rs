@@ -48,8 +48,8 @@ struct Input {
 fn read<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    Input::value_in(query.slotted(input), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(Input::value_in(query.slotted(input), query))
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn event_panic_does_not_leave_database_cancelled() {
     assert!(result.is_err());
 
     let read = salsa::with_session(&db, |session| {
-        read::in_session(session, session.adopt(input).unwrap())
+        read::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap();
     assert_eq!(read, 1);

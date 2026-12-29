@@ -37,21 +37,21 @@ struct MyTracked<'db> {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<MyTracked<'static>, TestDb> {
+) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Failed> {
     let field = MyInput::field_in(query.slotted(input), query);
     let t = MyTracked::new_in(query, field * 2);
     if field != 0 {
-        tracked_fn_extra::specify_in(query, t, 2222);
+        tracked_fn_extra::specify_in(query, t, Ok(2222));
     }
-    query.detach(t.slotted().key())
+    Ok(query.detach(t.slotted().key()))
 }
 
 #[salsa::tracked(returns(copy), specify)]
 fn tracked_fn_extra<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
     _input: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> u32 {
-    0
+) -> Result<u32, salsa::Failed> {
+    Ok(0)
 }
 
 /// What the function made for an input with the field, and what is specified of it.
@@ -60,11 +60,11 @@ fn run(field: u32) -> (u32, u32) {
     salsa::with_session(&db, |session| {
         let input = MyInput::new_in(session, field).key();
         let tracked = session
-            .attach::<MyTracked<'static>>(tracked_fn::in_session(session, input))
+            .attach::<MyTracked<'static>>(tracked_fn::in_session(session, input).unwrap())
             .unwrap();
         (
             MyTracked::field_in(session.slotted(tracked), session),
-            tracked_fn_extra::in_session(session, tracked),
+            tracked_fn_extra::in_session(session, tracked).unwrap(),
         )
     })
     .unwrap()

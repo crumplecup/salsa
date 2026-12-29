@@ -42,21 +42,26 @@ static RUNS: AtomicUsize = AtomicUsize::new(0);
 fn make_link<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Value<'static>, GcDb> {
+) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
-    query.detach(Value::new_in(query, SameShard(value)).key())
+    Ok(query.detach(Value::new_in(query, SameShard(value)).key()))
 }
 
 #[salsa::tracked(returns(copy))]
 fn read_link<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Option<u32> {
+) -> Result<Option<u32>, salsa::Failed> {
     let _ = Input::value_in(query.slotted(input), query);
     RUNS.fetch_add(1, Ordering::SeqCst);
-    let link = (*LINK.lock().unwrap())?;
-    let slot = query.slotted(query.attach::<Value<'_>>(link).ok()?);
-    Some(Value::value_in(slot, query).0)
+    let Some(link) = *LINK.lock().unwrap() else {
+        return Ok(None);
+    };
+    let Ok(link) = query.attach::<Value<'_>>(link) else {
+        return Ok(None);
+    };
+    let slot = query.slotted(link);
+    Ok(Some(Value::value_in(slot, query).0))
 }
 
 #[salsa::db(jars(Input, Value<'static>, make_link, read_link))]
@@ -78,13 +83,13 @@ fn a_result_made_from_an_attached_link_is_made_again_when_its_slot_is_reused() {
     })
     .unwrap();
     let link = salsa::with_session(&db, |session| {
-        make_link::in_session(session, session.adopt(made).unwrap())
+        make_link::in_session(session, session.adopt(made).unwrap()).unwrap()
     })
     .unwrap();
     *LINK.lock().unwrap() = Some(link);
     let read = |db: &GcDb| {
         salsa::with_session(db, |session| {
-            read_link::in_session(session, session.adopt(other).unwrap())
+            read_link::in_session(session, session.adopt(other).unwrap()).unwrap()
         })
         .unwrap()
     };
@@ -97,7 +102,7 @@ fn a_result_made_from_an_attached_link_is_made_again_when_its_slot_is_reused() {
     assert_eq!(read(&db), Some(7));
     assert_eq!(RUNS.load(Ordering::SeqCst), runs, "nothing it read changed");
     salsa::with_session(&db, |session| {
-        make_link::in_session(session, session.adopt(made).unwrap());
+        make_link::in_session(session, session.adopt(made).unwrap()).unwrap();
     })
     .unwrap();
 
@@ -106,7 +111,7 @@ fn a_result_made_from_an_attached_link_is_made_again_when_its_slot_is_reused() {
     for value in 9..30 {
         made.set_value(&mut db).to(value);
         salsa::with_session(&db, |session| {
-            make_link::in_session(session, session.adopt(made).unwrap());
+            make_link::in_session(session, session.adopt(made).unwrap()).unwrap();
         })
         .unwrap();
     }

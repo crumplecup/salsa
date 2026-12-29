@@ -32,9 +32,9 @@ static RUNS: AtomicUsize = AtomicUsize::new(0);
 fn kept<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Detached<Number, Db> {
+) -> Result<Detached<Number, Db>, salsa::Failed> {
     RUNS.fetch_add(1, Ordering::Relaxed);
-    query.detach(number)
+    Ok(query.detach(number))
 }
 
 /// A new number, as the database holds it.
@@ -67,7 +67,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
             let mut db = Db::default();
             let number = number(&db, 7);
             let before = salsa::with_session(&db, |session| {
-                *kept::in_session(session, session.adopt(number).unwrap())
+                *kept::in_session(session, session.adopt(number).unwrap()).unwrap()
             })
             .unwrap();
             assert_eq!(RUNS.load(Ordering::Relaxed), 1);
@@ -91,7 +91,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
             .unwrap();
             // The memo was restored, so the query does not run again, and what it gave is the handle it was.
             let after = salsa::with_session(&restored, |session| {
-                *kept::in_session(session, session.adopt(number).unwrap())
+                *kept::in_session(session, session.adopt(number).unwrap()).unwrap()
             })
             .unwrap();
             assert_eq!(RUNS.load(Ordering::Relaxed), 0, "the memo was restored");
@@ -111,9 +111,9 @@ static SEGMENT_RUNS: AtomicUsize = AtomicUsize::new(0);
 fn kept_in_segments<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Detached<Number, Db> {
+) -> Result<Detached<Number, Db>, salsa::Failed> {
     SEGMENT_RUNS.fetch_add(1, Ordering::Relaxed);
-    query.detach(number)
+    Ok(query.detach(number))
 }
 
 /// The same when the state is restored one ingredient at a time.
@@ -125,7 +125,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
             let mut db = Db::default();
             let number = number(&db, 9);
             let before = salsa::with_session(&db, |session| {
-                *kept_in_segments::in_session(session, session.adopt(number).unwrap())
+                *kept_in_segments::in_session(session, session.adopt(number).unwrap()).unwrap()
             })
             .unwrap();
             let mut header = Vec::new();
@@ -161,7 +161,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
             })
             .unwrap();
             let after = salsa::with_session(&restored, |session| {
-                *kept_in_segments::in_session(session, session.adopt(number).unwrap())
+                *kept_in_segments::in_session(session, session.adopt(number).unwrap()).unwrap()
             })
             .unwrap();
             assert_eq!(

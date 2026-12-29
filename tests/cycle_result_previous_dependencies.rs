@@ -22,28 +22,28 @@ struct Input {
     payload: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| Input::initial_in(query.slotted(query.adopt(input).unwrap()), query)).unwrap())]
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| Ok(salsa::with_query(db, |query| Input::initial_in(query.slotted(query.adopt(input).unwrap()), query)).unwrap()))]
 fn choose<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    if *choose::in_query(query, input) == 0 {
-        value::in_query(query, input);
+) -> Result<u32, salsa::Failed> {
+    if *choose::in_query(query, input)? == 0 {
+        value::in_query(query, input)?;
     }
-    1
+    Ok(1)
 }
 
-#[salsa::tracked(returns(copy), cycle_result = |_, _, _: Input| 0)]
+#[salsa::tracked(returns(copy), cycle_result = |_, _, _: Input| Ok(0))]
 fn value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     query.db().push_log("value".to_owned());
-    if *choose::in_query(query, input) == 0 {
+    Ok(if *choose::in_query(query, input)? == 0 {
         Input::payload_in(query.slotted(input), query)
     } else {
-        *value::in_query(query, input)
-    }
+        *value::in_query(query, input)?
+    })
 }
 
 #[test]
@@ -59,8 +59,8 @@ fn fallback_discards_previous_result_dependencies() {
         salsa::with_session(db, |session| {
             let input = session.adopt(input).unwrap();
             (
-                choose::in_session(session, input),
-                value::in_session(session, input),
+                choose::in_session(session, input).unwrap(),
+                value::in_session(session, input).unwrap(),
             )
         })
         .unwrap()

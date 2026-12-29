@@ -42,61 +42,61 @@ struct StableInput {
 fn read_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     output: salsa::Branded<'db, 'b, Output<'db>>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     StableInput::value_in(StableInput::get_in(query).unwrap(), query);
-    Output::value_in(query.slotted(output), query)
+    Ok(Output::value_in(query.slotted(output), query))
 }
 
 #[salsa::tracked(returns(copy))]
 fn query_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InputValue>,
-) -> u32 {
-    let val = *query_b::in_query(query, input);
+) -> Result<u32, salsa::Failed> {
+    let val = *query_b::in_query(query, input)?;
     let output = Output::new_in(query, val);
-    let read = *read_value::in_query(query, output.key());
+    let read = *read_value::in_query(query, output.key())?;
     assert_eq!(read, val);
-    query_d::in_query(query);
-    if val > 2 {
+    query_d::in_query(query)?;
+    Ok(if val > 2 {
         val
     } else {
         val + InputValue::value_in(query.slotted(input), query)
-    }
+    })
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
 fn query_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InputValue>,
-) -> u32 {
-    *query_a::in_query(query, input)
+) -> Result<u32, salsa::Failed> {
+    Ok(*query_a::in_query(query, input)?)
 }
 
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&u32>,
+    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
     _input: InputValue,
-) -> u32 {
-    0
+) -> Result<u32, salsa::Failed> {
+    Ok(0)
 }
 
 #[salsa::tracked(returns(copy))]
 fn query_c<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InputValue>,
-) -> u32 {
-    InputValue::value_in(query.slotted(input), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(InputValue::value_in(query.slotted(input), query))
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_d<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+fn query_d<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     StableInput::value_in(StableInput::get_in(query).unwrap(), query);
-    query
+    Ok(query
         .db()
         .get_input()
         .map(|input| InputValue::value_in(query.slotted(query.adopt(input).unwrap()), query))
-        .unwrap_or(0)
+        .unwrap_or(0))
 }
 
 trait HasOptionInput {
@@ -180,14 +180,14 @@ fn new_input(db: &Database, value: u32) -> InputValue {
 
 fn run_b(db: &Database, input: InputValue) -> u32 {
     salsa::with_session(db, |session| {
-        query_b::in_session(session, session.adopt(input).unwrap())
+        query_b::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }
 
 fn run_c(db: &Database, input: InputValue) -> u32 {
     salsa::with_session(db, |session| {
-        query_c::in_session(session, session.adopt(input).unwrap())
+        query_c::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }

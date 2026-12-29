@@ -63,10 +63,11 @@ struct MyTracked<'db> {
 fn the_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) {
+) -> Result<(), salsa::Failed> {
     let field = MyInput::field_in(query.slotted(input), query);
     let tracked0 = MyTracked::new_in(query, BadHash::from(field));
     assert_eq!(MyTracked::field_in(tracked0.slotted(), query).field, field);
+    Ok(())
 }
 
 #[test]
@@ -93,7 +94,7 @@ fn new_input(db: &TestDb, field: u64) -> MyInput {
 
 fn run(db: &TestDb, input: MyInput) {
     salsa::with_session(db, |session| {
-        the_fn::in_session(session, session.adopt(input).unwrap());
+        the_fn::in_session(session, session.adopt(input).unwrap()).unwrap();
     })
     .unwrap()
 }
@@ -102,21 +103,21 @@ fn run(db: &TestDb, input: MyInput) {
 fn create_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<MyTracked<'static>, TestDb> {
+) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Failed> {
     let field = MyInput::field_in(query.slotted(input), query);
-    query.detach(
+    Ok(query.detach(
         MyTracked::new_in(query, BadHash::from(field))
             .slotted()
             .key(),
-    )
+    ))
 }
 
 #[salsa::tracked(returns(copy))]
 fn with_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> u64 {
-    MyTracked::field_in(query.slotted(tracked), query).field
+) -> Result<u64, salsa::Failed> {
+    Ok(MyTracked::field_in(query.slotted(tracked), query).field)
 }
 
 #[test]
@@ -125,11 +126,13 @@ fn dependent_query() {
     let input = new_input(&db, 1);
     let with = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            let tracked = create_tracked::in_session(session, session.adopt(input).unwrap());
+            let tracked =
+                create_tracked::in_session(session, session.adopt(input).unwrap()).unwrap();
             with_tracked::in_session(
                 session,
                 session.attach::<MyTracked<'static>>(tracked).unwrap(),
             )
+            .unwrap()
         })
         .unwrap()
     };

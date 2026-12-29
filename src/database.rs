@@ -1891,7 +1891,7 @@ type Borrow<'db, Db> = std::marker::PhantomData<(&'db mut (), fn() -> Db)>;
 /// ```
 /// use salsa::Database;
 ///
-/// let mut db = salsa::DatabaseImpl::new();
+/// let mut db = salsa::DatabaseImpl::<salsa::storage_layout::Empty>::new();
 /// let proof = db.exclusive();
 /// drop(proof);
 /// // The database is usable again once the proof is gone.
@@ -1901,7 +1901,7 @@ type Borrow<'db, Db> = std::marker::PhantomData<(&'db mut (), fn() -> Db)>;
 /// ```compile_fail
 /// use salsa::Database;
 ///
-/// let mut db = salsa::DatabaseImpl::new();
+/// let mut db = salsa::DatabaseImpl::<salsa::storage_layout::Empty>::new();
 /// let proof = db.exclusive();
 /// // The database is borrowed by the proof, so it cannot be used meanwhile.
 /// db.synthetic_write(salsa::Durability::LOW);

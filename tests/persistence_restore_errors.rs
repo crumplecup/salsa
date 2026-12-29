@@ -66,22 +66,22 @@ struct Setting {
 }
 
 #[salsa::tracked]
-fn intermediate<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+fn intermediate<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     calls_of(query.db())
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Setting::value_in(Setting::get_in(query).unwrap(), query)
+    Ok(Setting::value_in(Setting::get_in(query).unwrap(), query))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-    *intermediate::in_query(query) + 1
+fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+    Ok(*intermediate::in_query(query)? + 1)
 }
 
 /// What `read` gives, asked of a database.
 macro_rules! read {
     ($db:expr) => {
-        salsa::with_session($db, |session| read::in_session(session)).unwrap()
+        salsa::with_session($db, |session| read::in_session(session).unwrap()).unwrap()
     };
 }
 
@@ -113,7 +113,7 @@ macro_rules! node_value {
     ($db:expr, $entry:expr) => {{
         let entry = $entry;
         salsa::with_session($db, |session| {
-            let id = node::in_session(session, same_id(session, entry));
+            let id = node::in_session(session, same_id(session, entry)).unwrap();
             Node::value_in(
                 session.slotted(session.adopt_id::<Node>(id).unwrap()),
                 session,
@@ -1127,11 +1127,11 @@ struct Node<'db> {
 fn node<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     entry: salsa::Branded<'db, 'b, Entry>,
-) -> salsa::Id {
+) -> Result<salsa::Id, salsa::Failed> {
     let value = Entry::value_in(query.slotted(entry), query);
-    query
+    Ok(query
         .detach(Node::new_in(query, value).slotted().key())
-        .id()
+        .id())
 }
 #[derive(Default)]
 struct LruCalls(std::sync::atomic::AtomicUsize);
@@ -1139,11 +1139,11 @@ struct LruCalls(std::sync::atomic::AtomicUsize);
 fn lru_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     entry: salsa::Branded<'db, 'b, Entry>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     lru_calls_of(query.db())
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Entry::value_in(query.slotted(entry), query).to_string()
+    Ok(Entry::value_in(query.slotted(entry), query).to_string())
 }
 
 /// What `lru_value` gives for an entry, asked of a database.
@@ -1151,7 +1151,7 @@ macro_rules! lru_of {
     ($db:expr, $entry:expr) => {{
         let entry = $entry;
         salsa::with_session($db, |session| {
-            lru_value::in_session(session, same_id(session, entry))
+            lru_value::in_session(session, same_id(session, entry)).unwrap()
         })
         .unwrap()
     }};

@@ -83,20 +83,25 @@ impl Type {
 fn infer_class<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, ClassNode>,
-) -> Type {
+) -> Result<Type, salsa::Failed> {
     let node = query.slotted(node);
     let name = ClassNode::name_in(node, query).clone();
-    let type_params = ClassNode::type_params_in(node, query)
-        .map(|tp| *infer_type_param::in_query(query, query.adopt(tp).unwrap()));
+    let type_params = match ClassNode::type_params_in(node, query) {
+        Some(tp) => Some(*infer_type_param::in_query(
+            query,
+            query.adopt(tp).unwrap(),
+        )?),
+        None => None,
+    };
     let class = Class::new_in(query, name, type_params);
-    Type::Class(query.detach(class.key()))
+    Ok(Type::Class(query.detach(class.key())))
 }
 
 #[salsa::tracked(returns(copy))]
 fn infer_type_param<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, TypeParamNode>,
-) -> salsa::Detached<TypeParam<'static>, EventLoggerDatabase> {
+) -> Result<salsa::Detached<TypeParam<'static>, EventLoggerDatabase>, salsa::Failed> {
     fn unknown<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         node: salsa::Slotted<'db, 'b, TypeParamNode>,
@@ -106,36 +111,38 @@ fn infer_type_param<'db, 'b>(
     }
 
     let node = query.slotted(node);
-    if let Some(constraint) = TypeParamNode::constraint_in(node, query) {
-        // Reuse the type param from the class if any.
-        // The example is a bit silly, because it's a reduction of what we have in Astral's type checker
-        // but including all the details doesn't make sense. What's important for the test is
-        // that this query doesn't re-create the `TypeParam` tracked struct in the second iteration
-        // and instead returns the one from the first iteration which
-        // then is returned in the overall result (Class).
-        match *infer_class::in_query(query, query.adopt(constraint).unwrap()) {
-            Type::Class(class) => {
-                let class = query.slotted(query.attach::<Class<'static>>(class).unwrap());
-                match Class::type_params_in(class, query) {
-                    Some(kept) => kept,
-                    None => unknown(query, node),
+    Ok(
+        if let Some(constraint) = TypeParamNode::constraint_in(node, query) {
+            // Reuse the type param from the class if any.
+            // The example is a bit silly, because it's a reduction of what we have in Astral's type checker
+            // but including all the details doesn't make sense. What's important for the test is
+            // that this query doesn't re-create the `TypeParam` tracked struct in the second iteration
+            // and instead returns the one from the first iteration which
+            // then is returned in the overall result (Class).
+            match *infer_class::in_query(query, query.adopt(constraint).unwrap())? {
+                Type::Class(class) => {
+                    let class = query.slotted(query.attach::<Class<'static>>(class).unwrap());
+                    match Class::type_params_in(class, query) {
+                        Some(kept) => kept,
+                        None => unknown(query, node),
+                    }
                 }
+                Type::Unknown => unknown(query, node),
             }
-            Type::Unknown => unknown(query, node),
-        }
-    } else {
-        let name = TypeParamNode::name_in(node, query).clone();
-        query.detach(TypeParam::new_in(query, name, None).key())
-    }
+        } else {
+            let name = TypeParamNode::name_in(node, query).clone();
+            query.detach(TypeParam::new_in(query, name, None).key())
+        },
+    )
 }
 
 fn infer_class_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Type>,
+    _last_provisional_value: Option<&Result<Type, salsa::Failed>>,
     _node: ClassNode,
-) -> Type {
-    Type::Unknown
+) -> Result<Type, salsa::Failed> {
+    Ok(Type::Unknown)
 }
 
 #[test]
@@ -159,7 +166,7 @@ fn main() {
         .to(Some(type_param_node));
 
     let ty = salsa::with_session(&db, |session| {
-        infer_class::in_session(session, session.adopt(class_node).unwrap())
+        infer_class::in_session(session, session.adopt(class_node).unwrap()).unwrap()
     })
     .unwrap();
     db.assert_logs(expect![[r#"

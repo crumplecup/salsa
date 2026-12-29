@@ -13,16 +13,17 @@ use crate::ir::{
 pub fn type_check_program<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl crate::Db>,
     program: salsa::Branded<'db, 'b, Program<'db>>,
-) {
+) -> Result<(), salsa::Failed> {
     let kept = query.detach(query.slotted(program).key());
     for statement in Program::statements_in(query.slotted(program), query) {
         match &statement.data {
             StatementData::Function(f) => {
-                type_check_function::in_query(query, *f, kept);
+                type_check_function::in_query(query, *f, kept)?;
             }
             StatementData::Print(e) => CheckExpression::new(query, kept, &[]).check(e),
         }
     }
+    Ok(())
 }
 
 #[salsa::tracked(returns(copy))]
@@ -30,10 +31,11 @@ pub fn type_check_function<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl crate::Db>,
     function: Kept<Function<'static>>,
     program: Kept<Program<'static>>,
-) {
+) -> Result<(), salsa::Failed> {
     let function = query.slotted(query.attach(function).unwrap());
     CheckExpression::new(query, program, Function::args_in(function, query))
-        .check(Function::body_in(function, query))
+        .check(Function::body_in(function, query));
+    Ok(())
 }
 
 #[salsa::tracked(returns(copy))]
@@ -41,9 +43,9 @@ pub fn find_function<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl crate::Db>,
     program: Kept<Program<'static>>,
     name: Kept<FunctionId<'static>>,
-) -> Option<Kept<Function<'static>>> {
+) -> Result<Option<Kept<Function<'static>>>, salsa::Failed> {
     let program = query.slotted(query.attach(program).unwrap());
-    Program::statements_in(program, query)
+    Ok(Program::statements_in(program, query)
         .iter()
         .flat_map(|s| match &s.data {
             StatementData::Function(f)
@@ -53,7 +55,7 @@ pub fn find_function<'db, 'b>(
             }
             _ => None,
         })
-        .next()
+        .next())
 }
 
 struct CheckExpression<'input, 'q, 'db, 'b, Db: crate::Db> {
@@ -127,7 +129,7 @@ impl<Db: crate::Db> CheckExpression<'_, '_, '_, '_, Db> {
     }
 
     fn find_function(&self, f: Kept<FunctionId<'static>>) -> Option<Kept<Function<'static>>> {
-        *find_function::in_query(self.query, self.program, f)
+        *find_function::in_query(self.query, self.program, f).unwrap()
     }
 
     fn report_error(&self, span: Kept<Span<'static>>, message: String) {
@@ -171,7 +173,7 @@ fn check_string(
     let rendered_diagnostics: String = salsa::with_session(&db, |session| {
         let source = session.adopt(source_program).unwrap();
         let program = session
-            .attach::<Program<'static>>(parse_statements::in_session(session, source))
+            .attach::<Program<'static>>(parse_statements::in_session(session, source).unwrap())
             .unwrap();
         type_check_program::accumulated_in::<Diagnostic, _>(session, program)
             .into_iter()
@@ -191,7 +193,7 @@ fn check_string(
         salsa::with_session(&db, |session| {
             let source = session.adopt(source_program).unwrap();
             let program = session
-                .attach::<Program<'static>>(parse_statements::in_session(session, source))
+                .attach::<Program<'static>>(parse_statements::in_session(session, source).unwrap())
                 .unwrap();
             expected_diagnostics
                 .assert_debug_eq(&type_check_program::accumulated_in::<Diagnostic, _>(

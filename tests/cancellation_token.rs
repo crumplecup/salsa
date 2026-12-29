@@ -60,7 +60,7 @@ struct MyInput {
 macro_rules! ask_cancellable {
     ($db:expr, $query:ident $(, $key:expr)*) => {
         salsa::with_session($db, |session| {
-            $query::in_session(session $(, session.adopt($key).unwrap())*)
+            $query::in_session(session $(, session.adopt($key).unwrap())*).unwrap()
         })
     };
 }
@@ -79,43 +79,58 @@ macro_rules! ask {
 fn a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     BARRIER.wait();
     BARRIER2.wait();
-    *b::in_query(query, input)
+    Ok(*b::in_query(query, input)?)
 }
 #[salsa::tracked(returns(copy))]
 fn b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
-    MyInput::field_in(query.slotted(input), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(MyInput::field_in(query.slotted(input), query))
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
-fn panicking_cycle_query<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _| Ok(0))]
+fn panicking_cycle_query<'db, 'b>(
+    _query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Failed> {
     panic!("boom")
 }
 
 #[salsa::tracked(returns(copy))]
-fn uncancelled_query<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-    1
+fn uncancelled_query<'db, 'b>(
+    _query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Failed> {
+    Ok(1)
 }
 
 #[salsa::tracked(returns(copy))]
-fn cancel_after_cycle_panic<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-    assert!(catch_unwind(AssertUnwindSafe(|| *panicking_cycle_query::in_query(query))).is_err());
+fn cancel_after_cycle_panic<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Failed> {
+    assert!(
+        catch_unwind(AssertUnwindSafe(
+            || *panicking_cycle_query::in_query(query).unwrap()
+        ))
+        .is_err()
+    );
     query.db().cancellation_token().cancel();
-    *uncancelled_query::in_query(query)
+    Ok(*uncancelled_query::in_query(query)?)
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
-fn cancel_before_nested_cycle_panic<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _| Ok(0))]
+fn cancel_before_nested_cycle_panic<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Failed> {
     query.db().cancellation_token().cancel();
-    let panic =
-        catch_unwind(AssertUnwindSafe(|| *panicking_cycle_query::in_query(query))).unwrap_err();
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        *panicking_cycle_query::in_query(query).unwrap()
+    }))
+    .unwrap_err();
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"boom"));
-    *uncancelled_query::in_query(query)
+    Ok(*uncancelled_query::in_query(query)?)
 }
 
 static BARRIER: Barrier = Barrier::new(2);

@@ -165,7 +165,7 @@ fn tracked_reuse_few() {
 fn warm_db(db: &TestDb) {
     let value = salsa::with_session(black_box(db), |session| {
         let input = WarmupInput::new_in(session, black_box(13)).key();
-        warmup_query::in_session(session, input)
+        warmup_query::in_session(session, input).unwrap()
     })
     .unwrap();
     assert_eq!(black_box(value), 13);
@@ -193,28 +193,28 @@ fn new_tracked_input(db: &TestDb) -> TrackedInput {
 
 fn run_create_tracked(db: &TestDb, input: TrackedInput) -> usize {
     salsa::with_session(db, |session| {
-        create_tracked::in_session(session, session.adopt(input).unwrap())
+        create_tracked::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }
 
 fn run_create_repeated(db: &TestDb, input: TrackedInput) -> usize {
     salsa::with_session(db, |session| {
-        create_repeated::in_session(session, session.adopt(input).unwrap())
+        create_repeated::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }
 
 fn run_intern_distinct_values(db: &TestDb, input: InternInput) -> usize {
     salsa::with_session(db, |session| {
-        intern_distinct_values::in_session(session, session.adopt(input).unwrap())
+        intern_distinct_values::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }
 
 fn run_intern_same_value(db: &TestDb, input: InternInput) -> usize {
     salsa::with_session(db, |session| {
-        intern_same_value::in_session(session, session.adopt(input).unwrap())
+        intern_same_value::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -230,8 +230,8 @@ struct WarmupInput {
 fn warmup_query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, WarmupInput>,
-) -> usize {
-    WarmupInput::value_in(query.slotted(input), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(WarmupInput::value_in(query.slotted(input), query))
 }
 
 #[salsa::input]
@@ -276,8 +276,8 @@ struct TrackedValue<'db> {
 fn create_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, TrackedInput>,
-) -> usize {
-    create_tracked_with(query, input, |index| index)
+) -> Result<usize, salsa::Failed> {
+    Ok(create_tracked_with(query, input, |index| index))
 }
 
 #[salsa::tracked(returns(copy))]
@@ -285,8 +285,8 @@ fn create_tracked<'db, 'b>(
 fn create_repeated<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, TrackedInput>,
-) -> usize {
-    create_tracked_with(query, input, |_| 0)
+) -> Result<usize, salsa::Failed> {
+    Ok(create_tracked_with(query, input, |_| 0))
 }
 
 fn create_tracked_with<'db, 'b>(
@@ -313,7 +313,7 @@ fn create_tracked_with<'db, 'b>(
 fn intern_distinct_values<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InternInput>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let input = query.slotted(input);
     let count = InternInput::count_in(input, query);
     let value = InternInput::value_in(input, query);
@@ -325,7 +325,7 @@ fn intern_distinct_values<'db, 'b>(
         sum += value;
     }
 
-    sum
+    Ok(sum)
 }
 
 #[salsa::tracked(returns(copy))]
@@ -333,7 +333,7 @@ fn intern_distinct_values<'db, 'b>(
 fn intern_same_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InternInput>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let input = query.slotted(input);
     let count = InternInput::count_in(input, query);
     let value = InternInput::value_in(input, query);
@@ -345,7 +345,7 @@ fn intern_same_value<'db, 'b>(
         sum += value;
     }
 
-    sum
+    Ok(sum)
 }
 
 /// What is counted of a case: its setup is not.

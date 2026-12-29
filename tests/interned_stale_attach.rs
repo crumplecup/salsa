@@ -35,9 +35,9 @@ fn reclaimed_interned_handle_is_rejected() {
     fn intern_value<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> salsa::Detached<Value<'static>, GcDb> {
+    ) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Failed> {
         let value = Input::value_in(query.slotted(input), query);
-        query.detach(Value::new_in(query, SameShard(value)).key())
+        Ok(query.detach(Value::new_in(query, SameShard(value)).key()))
     }
 
     #[salsa::db(jars(Input, Value<'static>, intern_value))]
@@ -54,14 +54,14 @@ fn reclaimed_interned_handle_is_rejected() {
     })
     .unwrap();
     let first = salsa::with_session(&db, |session| {
-        intern_value::in_session(session, session.adopt(input).unwrap())
+        intern_value::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap();
     let mut reused = false;
     for value in 1..10 {
         input.set_value(&mut db).to(value);
         salsa::with_session(&db, |session| {
-            let current = intern_value::in_session(session, session.adopt(input).unwrap());
+            let current = intern_value::in_session(session, session.adopt(input).unwrap()).unwrap();
             reused |= first.id().index() == current.id().index();
             let slot = session.slotted(session.attach(current).unwrap());
             assert_eq!(Value::value_in(slot, session).0, value);

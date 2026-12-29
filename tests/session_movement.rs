@@ -43,8 +43,8 @@ fn cell(db: &TestDb, value: u32) -> Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    Cell::value_in(query.slotted(cell), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(Cell::value_in(query.slotted(cell), query) * 2)
 }
 
 #[salsa::tracked]
@@ -56,17 +56,17 @@ struct Node<'db> {
 fn node_of<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> salsa::Detached<Node<'static>, TestDb> {
+) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Failed> {
     let value = Cell::value_in(query.slotted(cell), query);
-    query.detach(Node::new_in(query, value + 100).key())
+    Ok(query.detach(Node::new_in(query, value + 100).key()))
 }
 
 #[salsa::tracked(returns(copy))]
 fn weight_of<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node<'db>>,
-) -> u32 {
-    *Node::weight_in(query.slotted(node), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(*Node::weight_in(query.slotted(node), query) * 2)
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
                     let handle = db.clone();
                     scope.spawn(move || {
                         movement
-                            .player(&handle, |session| double::in_session(session, key))
+                            .player(&handle, |session| double::in_session(session, key).unwrap())
                             .unwrap()
                     })
                 })
@@ -111,7 +111,7 @@ fn a_key_goes_from_one_player_of_the_movement_to_the_next() {
             .player(&db, |session| session.adopt(cell).unwrap())
             .unwrap();
         movement
-            .player(&db, |session| double::in_session(session, key))
+            .player(&db, |session| double::in_session(session, key).unwrap())
             .unwrap()
     });
     assert_eq!(got.unwrap(), 42);
@@ -122,7 +122,9 @@ fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
     let db = TestDb::default();
     let cell = cell(&db, 5);
     let node = salsa::with_session(&db, |session| {
-        node_of::in_session(session, session.adopt(cell).unwrap()).to_db(&db)
+        node_of::in_session(session, session.adopt(cell).unwrap())
+            .unwrap()
+            .to_db(&db)
     })
     .unwrap();
     let got = salsa::with_movement(&db, |movement| {
@@ -136,7 +138,7 @@ fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
                             let slot = session.slotted(key);
                             (
                                 *Node::weight_in(slot, session),
-                                weight_of::in_session(session, key),
+                                weight_of::in_session(session, key).unwrap(),
                             )
                         })
                         .unwrap()
@@ -160,7 +162,9 @@ fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does(
         handle.cancellation_token().cancel();
         let player = thread::scope(|scope| {
             scope
-                .spawn(move || movement.player(&handle, |session| double::in_session(session, key)))
+                .spawn(move || {
+                    movement.player(&handle, |session| double::in_session(session, key).unwrap())
+                })
                 .join()
                 .unwrap()
         });
@@ -182,7 +186,7 @@ fn a_movement_none_of_whose_players_was_cancelled_is_ok() {
             scope
                 .spawn(move || {
                     movement
-                        .player(&handle, |session| double::in_session(session, key))
+                        .player(&handle, |session| double::in_session(session, key).unwrap())
                         .unwrap()
                 })
                 .join()

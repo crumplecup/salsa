@@ -11,30 +11,34 @@ crate::setup::knobs!(jars(query_a, query_b));
 impl Needs for Knobs {}
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=initial)]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     query.db().signal(1);
     query.db().wait_for(2);
-    *query_b::in_query(query)
+    Ok(*query_b::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=initial)]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     query.db().wait_for(1);
     query.db().signal(2);
-    *query_a::in_query(query) + 1
+    Ok(*query_a::in_query(query)? + 1)
 }
 
 fn cycle_fn(
     _db: &impl Needs,
     _cycle: &salsa::Cycle,
-    _last_provisional_value: &u32,
-    _value: u32,
-) -> u32 {
+    _last_provisional_value: &Result<u32, salsa::Failed>,
+    _value: Result<u32, salsa::Failed>,
+) -> Result<u32, salsa::Failed> {
     panic!("cancel!")
 }
 
-fn initial(_db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&u32>) -> u32 {
-    0
+fn initial(
+    _db: &impl Needs,
+    _id: salsa::Id,
+    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
+) -> Result<u32, salsa::Failed> {
+    Ok(0)
 }
 
 #[test]

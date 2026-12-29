@@ -52,10 +52,11 @@ struct MyTracked<'db> {
 fn the_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) {
+) -> Result<(), salsa::Failed> {
     let field = MyInput::field_in(query.slotted(input), query);
     let tracked0 = MyTracked::new_in(query, NotEq::from(field));
     assert_eq!(MyTracked::field_in(tracked0.slotted(), query).field, field);
+    Ok(())
 }
 
 #[test]
@@ -70,7 +71,7 @@ fn execute() {
     .unwrap();
     let run = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            the_fn::in_session(session, session.adopt(input).unwrap());
+            the_fn::in_session(session, session.adopt(input).unwrap()).unwrap();
         })
         .unwrap()
     };

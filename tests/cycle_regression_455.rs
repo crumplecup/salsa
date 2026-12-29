@@ -24,36 +24,39 @@ impl Needs for TestDb {}
 fn memoized<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let field = MyInput::field_in(query.slotted(input), query);
-    *memoized_a::in_query(query, MyTracked::new_in(query, field).key())
+    Ok(*memoized_a::in_query(
+        query,
+        MyTracked::new_in(query, field).key(),
+    )?)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
 fn memoized_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     MyTracked::new_in(query, 0);
-    *memoized_b::in_query(query, tracked)
+    Ok(*memoized_b::in_query(query, tracked)?)
 }
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&u32>,
+    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
     _input: MyTracked,
-) -> u32 {
-    0
+) -> Result<u32, salsa::Failed> {
+    Ok(0)
 }
 
 #[salsa::tracked(returns(copy))]
 fn memoized_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let incr = MyTracked::field_in(query.slotted(tracked), query);
-    let a = *memoized_a::in_query(query, tracked);
-    if a > 8 { a } else { a + incr }
+    let a = *memoized_a::in_query(query, tracked)?;
+    Ok(if a > 8 { a } else { a + incr })
 }
 
 #[salsa::input]
@@ -78,7 +81,7 @@ fn cycle_memoized() {
     .to_db(&db);
     let run = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            memoized::in_session(session, session.adopt(input).unwrap())
+            memoized::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

@@ -3,7 +3,7 @@
 macro_rules! ask_cancellable {
     ($db:expr, $query:ident $(, $key:expr)*) => {
         salsa::with_session($db, |session| {
-            $query::in_session(session $(, session.adopt($key).unwrap())*)
+            $query::in_session(session $(, session.adopt($key).unwrap())*).unwrap()
         })
     };
 }

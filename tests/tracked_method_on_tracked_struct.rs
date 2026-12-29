@@ -33,9 +33,9 @@ impl Input {
     fn source_tree<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Input>,
-    ) -> salsa::Detached<SourceTree<'static>, TestDb> {
+    ) -> Result<salsa::Detached<SourceTree<'static>, TestDb>, salsa::Failed> {
         let name = Input::name_in(query.slotted(this), query).clone();
-        query.detach(SourceTree::new_in(query, name).slotted().key())
+        Ok(query.detach(SourceTree::new_in(query, name).slotted().key()))
     }
 }
 
@@ -50,8 +50,8 @@ impl<'db1> SourceTree<'db1> {
     pub fn inherent_item_name<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, SourceTree<'db>>,
-    ) -> String {
-        SourceTree::name_in(query.slotted(this), query).clone()
+    ) -> Result<String, salsa::Failed> {
+        Ok(SourceTree::name_in(query.slotted(this), query).clone())
     }
 }
 
@@ -63,8 +63,8 @@ impl<'db1> ItemName for SourceTree<'db1> {
     fn trait_item_name<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, SourceTree<'db>>,
-    ) -> String {
-        SourceTree::name_in(query.slotted(this), query).clone()
+    ) -> Result<String, salsa::Failed> {
+        Ok(SourceTree::name_in(query.slotted(this), query).clone())
     }
 }
 
@@ -78,7 +78,7 @@ fn name_of(
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
         let input = Input::new_in(session, "foo".to_string()).key();
-        let source_tree = Input_source_tree::in_session(session, input);
+        let source_tree = Input_source_tree::in_session(session, input).unwrap();
         let source_tree = session.attach::<SourceTree<'static>>(source_tree).unwrap();
         run(session, source_tree)
     })
@@ -88,7 +88,9 @@ fn name_of(
 #[test]
 fn test_inherent() {
     let name = name_of(|session, source_tree| {
-        SourceTree_inherent_item_name::in_session(session, source_tree).clone()
+        SourceTree_inherent_item_name::in_session(session, source_tree)
+            .unwrap()
+            .clone()
     });
     expect_test::expect![[r#"
         "foo"
@@ -99,7 +101,9 @@ fn test_inherent() {
 #[test]
 fn test_trait() {
     let name = name_of(|session, source_tree| {
-        SourceTree_ItemName_trait_item_name::in_session(session, source_tree).clone()
+        SourceTree_ItemName_trait_item_name::in_session(session, source_tree)
+            .unwrap()
+            .clone()
     });
     expect_test::expect![[r#"
         "foo"

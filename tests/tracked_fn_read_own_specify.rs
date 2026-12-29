@@ -36,33 +36,34 @@ struct MyTracked<'db> {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let slot = query.slotted(input);
     query.db().push_log(format!("tracked_fn({:?})", slot.id()));
     let t = MyTracked::new_in(query, MyInput::field_in(slot, query) * 2);
-    tracked_fn_extra::specify_in(query, t, 2222);
-    *tracked_fn_extra::in_query(query, t.slotted().key())
+    tracked_fn_extra::specify_in(query, t, Ok(2222));
+    Ok(*tracked_fn_extra::in_query(query, t.slotted().key())?)
 }
 
 #[salsa::tracked(returns(copy))]
 fn tracked_fn_specify_twice<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) {
+) -> Result<(), salsa::Failed> {
     let t = MyTracked::new_in(query, MyInput::field_in(query.slotted(input), query) * 2);
-    tracked_fn_extra::specify_in(query, t, 1111);
-    tracked_fn_extra::specify_in(query, t, 2222);
+    tracked_fn_extra::specify_in(query, t, Ok(1111));
+    tracked_fn_extra::specify_in(query, t, Ok(2222));
+    Ok(())
 }
 
 #[salsa::tracked(returns(copy), specify)]
 fn tracked_fn_extra<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     query
         .db()
         .push_log(format!("tracked_fn_extra({:?})", input.id()));
-    0
+    Ok(0)
 }
 
 fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
@@ -80,7 +81,7 @@ fn execute() {
     let input = new_input(&db, 22);
     let run = |db: &LoggerDatabase| {
         salsa::with_session(db, |session| {
-            tracked_fn::in_session(session, session.adopt(input).unwrap())
+            tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };
@@ -106,7 +107,7 @@ fn specify_twice_panics() {
     let db = LoggerDatabase::default();
     let input = new_input(&db, 22);
     salsa::with_session(&db, |session| {
-        tracked_fn_specify_twice::in_session(session, session.adopt(input).unwrap());
+        tracked_fn_specify_twice::in_session(session, session.adopt(input).unwrap()).unwrap();
     })
     .unwrap();
 }

@@ -30,25 +30,25 @@ struct Cell {
 fn reads_untracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     query.db().report_untracked_read();
-    Cell::value_in(query.slotted(cell), query)
+    Ok(Cell::value_in(query.slotted(cell), query))
 }
 
 #[salsa::tracked(returns(copy))]
 fn reads_that<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    *reads_untracked::in_query(query, cell) + 1
+) -> Result<usize, salsa::Failed> {
+    Ok(*reads_untracked::in_query(query, cell)? + 1)
 }
 
 #[salsa::tracked(returns(copy))]
 fn reads_only_the_cell<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    Cell::value_in(query.slotted(cell), query) + 1
+) -> Result<usize, salsa::Failed> {
+    Ok(Cell::value_in(query.slotted(cell), query) + 1)
 }
 
 #[salsa::db(jars(Cell, reads_untracked, reads_that, reads_only_the_cell))]
@@ -70,14 +70,14 @@ fn new_cell(db: &Db, value: usize, durability: Durability) -> Cell {
 
 fn reads_that_of(db: &Db, cell: Cell) -> usize {
     salsa::with_session(db, |session| {
-        reads_that::in_session(session, session.adopt(cell).unwrap())
+        reads_that::in_session(session, session.adopt(cell).unwrap()).unwrap()
     })
     .unwrap()
 }
 
 fn reads_only_the_cell_of(db: &Db, cell: Cell) -> usize {
     salsa::with_session(db, |session| {
-        reads_only_the_cell::in_session(session, session.adopt(cell).unwrap())
+        reads_only_the_cell::in_session(session, session.adopt(cell).unwrap()).unwrap()
     })
     .unwrap()
 }

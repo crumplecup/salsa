@@ -20,24 +20,24 @@ crate::setup::knobs!(jars(query_a, query_b, query_c));
 impl Needs for Knobs {}
 
 #[salsa::tracked(returns(copy))]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-    *query_b::in_query(query)
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+    Ok(*query_b::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     // Signal that t1 has started computing query_b
     query.db().signal(1);
     // Wait for t2 and t3 to block on us
     query.db().wait_for(3);
     // Wait for cancellation to happen
     query.db().wait_for(4);
-    *query_c::in_query(query)
+    Ok(*query_c::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-    42
+fn query_c<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+    Ok(42)
 }
 
 /// Test that when a thread is cancelled, other blocked threads successfully

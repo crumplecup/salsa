@@ -48,16 +48,16 @@ impl ExtraFieldDatabase {
 fn dep_a_db<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
-    MyInput::field_in(query.slotted(input), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(MyInput::field_in(query.slotted(input), query))
 }
 
 #[salsa::tracked(returns(copy))]
 fn dep_b_db<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
-    MyInput::field_in(query.slotted(input), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(MyInput::field_in(query.slotted(input), query))
 }
 
 #[salsa::tracked(returns(copy))]
@@ -65,19 +65,19 @@ fn db_field_branch_query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     a: salsa::Branded<'db, 'b, MyInput>,
     b: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
-    if query.db().extra() == 0 {
-        *dep_a_db::in_query(query, a)
+) -> Result<u32, salsa::Failed> {
+    Ok(if query.db().extra() == 0 {
+        *dep_a_db::in_query(query, a)?
     } else {
-        *dep_b_db::in_query(query, b)
-    }
+        *dep_b_db::in_query(query, b)?
+    })
 }
 
 /// The entry from outside a query, for inputs that are found live.
 fn branch(db: &ExtraFieldDatabase, a: MyInput, b: MyInput) -> u32 {
     salsa::with_session(db, |session| {
         let (a, b) = (session.adopt(a).unwrap(), session.adopt(b).unwrap());
-        db_field_branch_query::in_session(session, a, b)
+        db_field_branch_query::in_session(session, a, b).unwrap()
     })
     .unwrap()
 }

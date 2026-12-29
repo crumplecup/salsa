@@ -607,6 +607,13 @@ impl<Db: Database> DbLocal<Db> {
         }
     }
 
+    /// Drops what the running query has accumulated.
+    #[cfg(feature = "accumulator")]
+    pub(crate) fn discard_accumulated(&self) {
+        let depth = self.core.with_query_stack(|stack| stack.len());
+        drop(self.take_staged(depth));
+    }
+
     /// Add a value to what the running query has accumulated.
     ///
     /// Returns `Err` if not in a query.

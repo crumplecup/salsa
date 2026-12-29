@@ -31,32 +31,36 @@ const MAX: CycleValue = CycleValue(3);
 // Signal 2: T2 has entered `query_b`
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+fn query_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
     query.db().signal(1);
 
     // Wait for Thread T2 to enter `query_b` before we continue.
     query.db().wait_for(2);
 
-    *query_b::in_query(query)
+    Ok(*query_b::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
     // Wait for Thread T1 to enter `query_a` before we continue.
     query.db().wait_for(1);
 
     query.db().signal(2);
 
-    let a_value = *query_a::in_query(query);
-    CycleValue(a_value.0 + 1).min(MAX)
+    let a_value = *query_a::in_query(query)?;
+    Ok(CycleValue(a_value.0 + 1).min(MAX))
 }
 
 fn initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&CycleValue>,
-) -> CycleValue {
-    MIN
+    _last_provisional_value: Option<&Result<CycleValue, salsa::Failed>>,
+) -> Result<CycleValue, salsa::Failed> {
+    Ok(MIN)
 }
 
 #[test_log::test]

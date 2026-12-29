@@ -22,10 +22,10 @@ struct Input {
 fn test<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, Input>,
-) -> Vec<String> {
-    (0..Input::number_in(query.slotted(input), query))
+) -> Result<Vec<String>, salsa::Failed> {
+    Ok((0..Input::number_in(query.slotted(input), query))
         .map(|i| format!("test {i}"))
-        .collect()
+        .collect())
 }
 
 #[test]
@@ -33,7 +33,7 @@ fn invoke() {
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
         let input = Input::new_in(session, 3);
-        let x: &Vec<String> = test::in_session(session, input.key());
+        let x: &Vec<String> = test::in_session(session, input.key()).unwrap();
         expect_test::expect![[r#"
             [
                 "test 0",

@@ -16,18 +16,18 @@ struct ContainsRef<'db> {
 fn tracked_fn_return_ref<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> &'db str {
-    MyInput::text_in(query.slotted(input), query)
+) -> Result<&'db str, salsa::Failed> {
+    Ok(MyInput::text_in(query.slotted(input), query))
 }
 
 #[salsa::tracked]
 fn tracked_fn_return_struct_containing_ref<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> ContainsRef<'db> {
-    ContainsRef {
+) -> Result<ContainsRef<'db>, salsa::Failed> {
+    Ok(ContainsRef {
         text: MyInput::text_in(query.slotted(input), query),
-    }
+    })
 }
 
 fn main() {}

@@ -12,7 +12,7 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use serde::de::{DeserializeOwned, DeserializeSeed, SeqAccess, Visitor};
+use serde::de::{DeserializeOwned, DeserializeSeed, EnumAccess, SeqAccess, VariantAccess, Visitor};
 use serde::ser::{SerializeSeq, SerializeTuple};
 use serde::{Deserializer, Serialize, Serializer};
 
@@ -118,7 +118,59 @@ persist_by_serde!(
     f32,
     f64,
     String,
+    crate::Failed,
 );
+
+/// What a tracked function returns: the value or the error, told apart by a tag, as serde tells a `Result` apart. A pair of which
+/// one half is there would not do: there is no telling `Some` of nothing, as `Ok(None)` and `Ok(())` are, from `None`.
+impl<T: Persist, E: Persist> Persist for Result<T, E> {
+    fn save<S: Serializer>(&self, rows: &RowWriter<'_>, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Ok(value) => {
+                serializer.serialize_newtype_variant("Result", 0, "Ok", &Saving(value, rows))
+            }
+            Err(error) => {
+                serializer.serialize_newtype_variant("Result", 1, "Err", &Saving(error, rows))
+            }
+        }
+    }
+
+    fn load<'de, D: Deserializer<'de>>(
+        rows: &RowReader<'_>,
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        enum Side {
+            #[serde(rename = "Ok")]
+            Value,
+            #[serde(rename = "Err")]
+            Error,
+        }
+
+        struct ResultVisitor<'a, 't, T, E>(&'a RowReader<'t>, PhantomData<fn() -> (T, E)>);
+
+        impl<'de, T: Persist, E: Persist> Visitor<'de> for ResultVisitor<'_, '_, T, E> {
+            type Value = Result<T, E>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a result")
+            }
+
+            fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
+                match data.variant()? {
+                    (Side::Value, variant) => variant
+                        .newtype_variant_seed(Loading::<T>::new(self.0))
+                        .map(Ok),
+                    (Side::Error, variant) => variant
+                        .newtype_variant_seed(Loading::<E>::new(self.0))
+                        .map(Err),
+                }
+            }
+        }
+
+        deserializer.deserialize_enum("Result", &["Ok", "Err"], ResultVisitor(rows, PhantomData))
+    }
+}
 
 impl<T: Persist> Persist for Box<T> {
     fn save<S: Serializer>(&self, rows: &RowWriter<'_>, serializer: S) -> Result<S::Ok, S::Error> {

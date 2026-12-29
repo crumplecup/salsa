@@ -49,16 +49,22 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 fn described<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     let value = Source::value_in(Source::get_in(query).unwrap(), query);
-    format!("{}:{}", Key::n_in(query.slotted(key), query), value)
+    Ok(format!(
+        "{}:{}",
+        Key::n_in(query.slotted(key), query),
+        value
+    ))
 }
 
 /// What `described` gives for the key of the number, which is interned if it is not.
 fn described_of(db: &Db, n: usize) -> String {
     salsa::with_session(db, |session| {
-        described::in_session(session, Key::new_in(session, n).key()).clone()
+        described::in_session(session, Key::new_in(session, n).key())
+            .unwrap()
+            .clone()
     })
     .unwrap()
 }

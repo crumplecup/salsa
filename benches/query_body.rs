@@ -56,8 +56,8 @@ struct Cells {
 fn root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    Cell::value_in(query.slotted(input), query) + 1
+) -> Result<usize, salsa::Failed> {
+    Ok(Cell::value_in(query.slotted(input), query) + 1)
 }
 
 /// The cells are plain handles, which the query lets in one by one. The fetch that runs it gives it the query and the key, so it is never
@@ -67,13 +67,13 @@ fn root<'db, 'b>(
 fn nested_proof<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cells: salsa::Branded<'db, 'b, Cells>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let cells = query.slotted(cells);
     let _ = Cells::round_in(cells, query);
     Cells::list_in(cells, query)
         .iter()
-        .map(|&cell| *root::in_query(query, query.adopt(cell).unwrap()))
-        .sum()
+        .map(|&cell| root::in_query(query, query.adopt(cell).unwrap()).map(|value| *value))
+        .sum::<Result<_, salsa::Failed>>()
 }
 
 /// The handles kept with no lifetime: a field of a struct holds `Detached<Cell, TestDb>`, and this query is generic over its
@@ -83,13 +83,13 @@ fn nested_proof<'db, 'b>(
 fn nested_kept<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cells: salsa::Branded<'db, 'b, Cells>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let cells = query.slotted(cells);
     let _ = Cells::round_in(cells, query);
     Cells::kept_in(cells, query)
         .iter()
-        .map(|&kept| *root::in_query(query, query.attach::<Cell>(kept).unwrap()))
-        .sum()
+        .map(|&kept| root::in_query(query, query.attach::<Cell>(kept).unwrap()).map(|value| *value))
+        .sum::<Result<_, salsa::Failed>>()
 }
 
 #[inline(never)]
@@ -97,7 +97,7 @@ fn warm(db: &TestDb, cells: &[Cell]) -> usize {
     salsa::with_session(db, |session| {
         cells
             .iter()
-            .map(|&cell| root::in_session(session, session.adopt(cell).unwrap()))
+            .map(|&cell| root::in_session(session, session.adopt(cell).unwrap()).unwrap())
             .sum()
     })
     .unwrap()
@@ -112,8 +112,8 @@ fn rerun(db: &mut TestDb, cells: Cells, rounds: usize, mode: Mode) -> usize {
         sum += salsa::with_session(&*db, |session| {
             let cells = session.adopt(cells).unwrap();
             match mode {
-                Mode::Proof => nested_proof::in_session(session, cells),
-                Mode::Kept => nested_kept::in_session(session, cells),
+                Mode::Proof => nested_proof::in_session(session, cells).unwrap(),
+                Mode::Kept => nested_kept::in_session(session, cells).unwrap(),
             }
         })
         .unwrap();

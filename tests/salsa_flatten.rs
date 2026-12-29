@@ -95,12 +95,12 @@ macro_rules! make {
 /// What a query gives, asked of a database: the plain keys are admitted by the session.
 macro_rules! ask {
     ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session)).unwrap()
+        salsa::with_session($db, |session| $query::in_session(session).unwrap()).unwrap()
     };
     ($db:expr, $query:ident, $a:expr) => {{
         let a = $a;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(a).unwrap())
+            $query::in_session(session, session.adopt(a).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -185,12 +185,12 @@ fn library_value(db: &Db) -> usize {
 fn layer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     depth: salsa::Branded<'db, 'b, Key<'db>>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let source = single!(query, Source, value_in);
-    match *Key::n_in(query.slotted(depth), query) {
+    Ok(match *Key::n_in(query.slotted(depth), query) {
         0 => source,
-        n => *layer::in_query(query, Key::new_in(query, n - 1).key()) + source,
-    }
+        n => *layer::in_query(query, Key::new_in(query, n - 1).key())? + source,
+    })
 }
 
 /// Two queries that call each other and settle: a cycle between queries not persisted.
@@ -198,34 +198,34 @@ fn layer<'db, 'b>(
 fn ping<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> usize {
-    (*pong::in_query(query, key)).max(single!(query, Source, value_in))
+) -> Result<usize, salsa::Failed> {
+    Ok((*pong::in_query(query, key)?).max(single!(query, Source, value_in)))
 }
 
 fn ping_initial<'db>(
     _db: &'db impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&usize>,
+    _last_provisional_value: Option<&Result<usize, salsa::Failed>>,
     _key: Key<'db>,
-) -> usize {
-    0
+) -> Result<usize, salsa::Failed> {
+    Ok(0)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = pong_initial)]
 fn pong<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> usize {
-    (*ping::in_query(query, key)).min(single!(query, Source, value_in))
+) -> Result<usize, salsa::Failed> {
+    Ok((*ping::in_query(query, key)?).min(single!(query, Source, value_in)))
 }
 
 fn pong_initial<'db>(
     _db: &'db impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&usize>,
+    _last_provisional_value: Option<&Result<usize, salsa::Failed>>,
     _key: Key<'db>,
-) -> usize {
-    0
+) -> Result<usize, salsa::Failed> {
+    Ok(0)
 }
 
 /// Queries that all call each other, as rust-analyzer's do: walked along every path through
@@ -236,23 +236,22 @@ const CLUSTER: usize = 14;
 fn cluster<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let me = *Key::n_in(query.slotted(key), query);
     let others = (0..CLUSTER)
         .filter(|other| *other != me)
-        .map(|other| *cluster::in_query(query, Key::new_in(query, other).key()))
-        .max()
-        .unwrap_or(0);
-    others.min(single!(query, Source, value_in))
+        .map(|other| cluster::in_query(query, Key::new_in(query, other).key()).map(|value| *value))
+        .try_fold(0, |max, value| value.map(|value: usize| value.max(max)))?;
+    Ok(others.min(single!(query, Source, value_in)))
 }
 
 fn cluster_initial<'db>(
     _db: &'db impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&usize>,
+    _last_provisional_value: Option<&Result<usize, salsa::Failed>>,
     _key: Key<'db>,
-) -> usize {
-    0
+) -> Result<usize, salsa::Failed> {
+    Ok(0)
 }
 
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
@@ -262,12 +261,12 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 fn persisted<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     k: salsa::Branded<'db, 'b, Key<'db>>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    *layer::in_query(query, Key::new_in(query, DEPTH).key())
-        + *ping::in_query(query, Key::new_in(query, 0).key())
-        + *cluster::in_query(query, Key::new_in(query, 0).key())
-        + *Key::n_in(query.slotted(k), query)
+    Ok(*layer::in_query(query, Key::new_in(query, DEPTH).key())?
+        + *ping::in_query(query, Key::new_in(query, 0).key())?
+        + *cluster::in_query(query, Key::new_in(query, 0).key())?
+        + *Key::n_in(query.slotted(k), query))
 }
 
 const DEPTH: usize = 60;
@@ -427,11 +426,11 @@ struct Library {
 fn reads_both<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     EXECUTED_BOTH.fetch_add(1, Ordering::SeqCst);
-    single!(query, Source, value_in)
+    Ok(single!(query, Source, value_in)
         + single!(query, Library, value_in)
-        + *Key::n_in(query.slotted(key), query)
+        + *Key::n_in(query.slotted(key), query))
 }
 
 /// Reads only the workspace's input.
@@ -439,9 +438,9 @@ fn reads_both<'db, 'b>(
 fn reads_workspace<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     EXECUTED_WORKSPACE.fetch_add(1, Ordering::SeqCst);
-    single!(query, Source, value_in) + *Key::n_in(query.slotted(key), query)
+    Ok(single!(query, Source, value_in) + *Key::n_in(query.slotted(key), query))
 }
 
 static EXECUTED_BOTH: AtomicUsize = AtomicUsize::new(0);
@@ -524,8 +523,8 @@ struct Unrelated {
 fn keyed_by_plain<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Plain<'db>>,
-) -> usize {
-    single!(query, Source, value_in) + *Plain::n_in(query.slotted(key), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(single!(query, Source, value_in) + *Plain::n_in(query.slotted(key), query))
 }
 
 /// Whether the query that interns the key has read an input yet.
@@ -547,11 +546,16 @@ struct Mode {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn reads_keyed_by_plain<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn reads_keyed_by_plain<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
     if single!(query, Mode, read_before_interning_in) {
         let _ = single!(query, Unrelated, value_in);
     }
-    *keyed_by_plain::in_query(query, Plain::new_in(query, 7).key())
+    Ok(*keyed_by_plain::in_query(
+        query,
+        Plain::new_in(query, 7).key(),
+    )?)
 }
 
 /// Compute the query, let revisions pass that neither read it nor intern its key again, save,
@@ -628,20 +632,20 @@ struct SideB {
 
 /// Not persisted; which input it reads depends on the switch, and its answer is the same either way.
 #[salsa::tracked(returns(copy))]
-fn middle<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    if single!(query, Switch, value_in) == 0 {
+fn middle<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
+    Ok(if single!(query, Switch, value_in) == 0 {
         single!(query, SideA, value_in)
     } else {
         single!(query, SideB, value_in)
-    }
+    })
 }
 
 static EXECUTED_OUTER: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
     EXECUTED_OUTER.fetch_add(1, Ordering::SeqCst);
-    *middle::in_query(query) + 1
+    Ok(*middle::in_query(query)? + 1)
 }
 
 /// What is done between the rerun of `middle` and the save.
@@ -754,13 +758,13 @@ static EXECUTED_READERS: AtomicUsize = AtomicUsize::new(0);
 fn reader<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     k: salsa::Branded<'db, 'b, Key<'db>>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     EXECUTED_READERS.fetch_add(1, Ordering::SeqCst);
     let mut sum = 0;
     for &page in single!(query, Pages, all_in) {
         sum += Page::value_in(query.adopt_slot(page).unwrap(), query);
     }
-    sum + *Key::n_in(query.slotted(k), query)
+    Ok(sum + *Key::n_in(query.slotted(k), query))
 }
 
 /// How long a restored database takes to find `readers` memos that each read `pages` inputs still valid, and how many ran again.
@@ -841,12 +845,12 @@ struct Group {
 fn total<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let mut cells = 0;
     for &cell in Group::cells_in(query.slotted(group), query) {
         cells += Cell::value_in(query.adopt_slot(cell).unwrap(), query);
     }
-    cells + single!(query, Library, value_in)
+    Ok(cells + single!(query, Library, value_in))
 }
 
 static MEMBER_EXECUTIONS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
@@ -857,17 +861,17 @@ fn member<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
     key: salsa::Detached<Key<'static>, Db>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let key = query.attach::<Key<'static>>(key).unwrap();
     let n = *Key::n_in(query.slotted(key), query);
     MEMBER_EXECUTIONS[n % 2].fetch_add(1, Ordering::SeqCst);
-    *total::in_query(query, group) + n
+    Ok(*total::in_query(query, group)? + n)
 }
 
 /// What `member` gives for a group and the key of a number, asked of a database.
 fn member_of(db: &Db, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
     salsa::with_session(db, |session| {
-        member::in_session(session, session.adopt(group).unwrap(), key)
+        member::in_session(session, session.adopt(group).unwrap(), key).unwrap()
     })
     .unwrap()
 }
@@ -1669,11 +1673,11 @@ fn what_flattening_shows_verifies_a_memo_only_when_nothing_it_covers_changed() {
 fn shape<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
-) -> usize {
-    Group::cells_in(query.slotted(group), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(Group::cells_in(query.slotted(group), query)
         .iter()
         .filter(|&&cell| Cell::value_in(query.adopt_slot(cell).unwrap(), query) >= LARGE)
-        .count()
+        .count())
 }
 
 /// The value at which a cell is large.
@@ -1686,9 +1690,9 @@ static SHAPE_FINGERPRINTED: AtomicUsize = AtomicUsize::new(0);
 fn shape_fingerprint<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     SHAPE_FINGERPRINTED.fetch_add(1, Ordering::SeqCst);
-    *shape::in_query(query, group)
+    Ok(*shape::in_query(query, group)?)
 }
 
 static SIZED_EXECUTIONS: AtomicUsize = AtomicUsize::new(0);
@@ -1699,10 +1703,10 @@ fn sized<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
     key: salsa::Detached<Key<'static>, Db>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let key = query.attach::<Key<'static>>(key).unwrap();
     SIZED_EXECUTIONS.fetch_add(1, Ordering::SeqCst);
-    *shape::in_query(query, group) + *Key::n_in(query.slotted(key), query)
+    Ok(*shape::in_query(query, group)? + *Key::n_in(query.slotted(key), query))
 }
 
 /// Whether `shape` is declared to have a saved fingerprint.
@@ -1729,7 +1733,7 @@ fn ask_sizes(db: &Db, fixture: &Fixture) {
         let key = detached_key(db, n);
         let group = fixture.groups[n % 2];
         salsa::with_session(db, |session| {
-            sized::in_session(session, session.adopt(group).unwrap(), key)
+            sized::in_session(session, session.adopt(group).unwrap(), key).unwrap()
         })
         .unwrap();
     }
@@ -1908,20 +1912,20 @@ struct Shaped<'db> {
 fn shaped<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
-) -> salsa::Detached<Shaped<'static>, Db> {
-    let count = *shape::in_query(query, group);
-    query.detach(Shaped::new_in(query, count).slotted().key())
+) -> Result<salsa::Detached<Shaped<'static>, Db>, salsa::Failed> {
+    let count = *shape::in_query(query, group)?;
+    Ok(query.detach(Shaped::new_in(query, count).slotted().key()))
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn shaped_fingerprint<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let shaped = query
-        .attach::<Shaped<'static>>(*shaped::in_query(query, group))
+        .attach::<Shaped<'static>>(*shaped::in_query(query, group)?)
         .unwrap();
-    *Shaped::count_in(query.slotted(shaped), query)
+    Ok(*Shaped::count_in(query.slotted(shaped), query))
 }
 
 static READ_THROUGH_A_STRUCT: AtomicUsize = AtomicUsize::new(0);
@@ -1932,13 +1936,13 @@ fn sized_through_a_struct<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
     key: salsa::Detached<Key<'static>, Db>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let key = query.attach::<Key<'static>>(key).unwrap();
     READ_THROUGH_A_STRUCT.fetch_add(1, Ordering::SeqCst);
     let shaped = query
-        .attach::<Shaped<'static>>(*shaped::in_query(query, group))
+        .attach::<Shaped<'static>>(*shaped::in_query(query, group)?)
         .unwrap();
-    *Shaped::count_in(query.slotted(shaped), query) + *Key::n_in(query.slotted(key), query)
+    Ok(*Shaped::count_in(query.slotted(shaped), query) + *Key::n_in(query.slotted(key), query))
 }
 
 /// How many queries that read a tracked struct's field ran again after `edit`, with `shaped`
@@ -1950,6 +1954,7 @@ fn read_through_a_struct_after(test: &str, cutoff: Cutoff, format: Format, edit:
             let group = fixture.groups[n % 2];
             salsa::with_session(db, |session| {
                 sized_through_a_struct::in_session(session, session.adopt(group).unwrap(), key)
+                    .unwrap()
             })
             .unwrap();
         }

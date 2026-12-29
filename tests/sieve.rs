@@ -24,10 +24,10 @@ struct MyInput {
 fn read<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     this: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let field = MyInput::field_in(query.slotted(this), query);
     query.db().push_log(format!("read({field})"));
-    field
+    Ok(field)
 }
 
 fn new_inputs(db: &LoggerDatabase) -> [MyInput; 3] {
@@ -43,7 +43,7 @@ fn new_inputs(db: &LoggerDatabase) -> [MyInput; 3] {
 
 fn read_of(db: &LoggerDatabase, input: MyInput) -> u32 {
     salsa::with_session(db, |session| {
-        read::in_session(session, session.adopt(input).unwrap())
+        read::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }

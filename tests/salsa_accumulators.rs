@@ -66,17 +66,20 @@ struct Key<'db> {
 }
 
 fn leaf<'db, 'b>(query: &Query<'db, 'b, impl Needs>, n: u32) -> u32 {
-    *leaf_query::in_query(query, Key::new_in(query, n).key())
+    *leaf_query::in_query(query, Key::new_in(query, n).key()).unwrap()
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn leaf_query<'db, 'b>(query: &Query<'db, 'b, impl Needs>, key: Branded<'db, 'b, Key<'db>>) -> u32 {
+fn leaf_query<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    key: Branded<'db, 'b, Key<'db>>,
+) -> Result<u32, salsa::Failed> {
     let n = Key::n_in(query.slotted(key), query);
     query.db().record("leaf");
     if diagnostics_wanted(query) & (1 << n) != 0 {
         Diagnostic(n).accumulate_in(query);
     }
-    0
+    Ok(0)
 }
 
 fn state<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Slotted<'db, 'b, State> {
@@ -92,71 +95,71 @@ fn reversed<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> bool {
 }
 
 #[salsa::tracked(returns(copy))]
-fn transient<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+fn transient<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     query.db().record("transient");
-    leaf(query, 0) + leaf(query, 1)
+    Ok(leaf(query, 0) + leaf(query, 1))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn root<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+fn root<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     query.db().record("root");
     // Call order decides contribution order.
-    if reversed(query) {
+    Ok(if reversed(query) {
         let leaf = leaf(query, 1);
-        leaf + *transient::in_query(query)
+        leaf + *transient::in_query(query)?
     } else {
-        let transient = *transient::in_query(query);
+        let transient = *transient::in_query(query)?;
         transient + leaf(query, 1)
-    }
+    })
 }
 
 #[salsa::tracked(returns(copy))]
-fn unsaved_producer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+fn unsaved_producer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     if diagnostics_wanted(query) != 0 {
         Diagnostic(10).accumulate_in(query);
     }
-    leaf(query, 0)
+    Ok(leaf(query, 0))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn unsaved_parent<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
-    *unsaved_producer::in_query(query)
+fn unsaved_parent<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+    Ok(*unsaved_producer::in_query(query)?)
 }
 
 /// No transient links: an empty diagnostic graph can be reused across a restore.
 #[salsa::tracked(persist, returns(copy))]
-fn direct<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+fn direct<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     query.db().record("direct");
-    leaf(query, 0)
+    Ok(leaf(query, 0))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn optional<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
-    if reversed(query) {
+fn optional<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+    Ok(if reversed(query) {
         leaf(query, 1)
     } else {
         leaf(query, 0) + leaf(query, 1)
-    }
+    })
 }
 
 /// The entries from outside a query.
 fn run_leaf(db: &Db, n: u32) -> u32 {
     salsa::with_session(db, |session| {
-        leaf_query::in_session(session, Key::new_in(session, n).key())
+        leaf_query::in_session(session, Key::new_in(session, n).key()).unwrap()
     })
     .unwrap()
 }
 
 fn run_root(db: &Db) -> u32 {
-    salsa::with_session(db, |session| root::in_session(session)).unwrap()
+    salsa::with_session(db, |session| root::in_session(session).unwrap()).unwrap()
 }
 
 fn run_direct(db: &Db) -> u32 {
-    salsa::with_session(db, |session| direct::in_session(session)).unwrap()
+    salsa::with_session(db, |session| direct::in_session(session).unwrap()).unwrap()
 }
 
 fn run_unsaved_parent(db: &Db) -> u32 {
-    salsa::with_session(db, |session| unsaved_parent::in_session(session)).unwrap()
+    salsa::with_session(db, |session| unsaved_parent::in_session(session).unwrap()).unwrap()
 }
 
 /// The singleton, as a plain handle to set it with.

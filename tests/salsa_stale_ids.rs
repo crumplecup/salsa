@@ -54,9 +54,11 @@ impl Database for Db {}
 #[salsa::tracked(persist, returns(ref))]
 fn owner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Module<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
     let value = Source::value_in(Source::get_in(query).unwrap(), query);
-    vec![query.detach(Module::new_in(query, 1, value).slotted().key())]
+    Ok(vec![
+        query.detach(Module::new_in(query, 1, value).slotted().key()),
+    ])
 }
 
 /// Not saved. Makes the module `1` while the source is 1: the first to make it in the restored process takes what the
@@ -64,27 +66,31 @@ fn owner<'db, 'b>(
 #[salsa::tracked(returns(ref))]
 fn thief<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Module<'static>, Db>> {
-    if Source::value_in(Source::get_in(query).unwrap(), query) == 1 {
-        vec![query.detach(Module::new_in(query, 1, 0).slotted().key())]
-    } else {
-        Vec::new()
-    }
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
+    Ok(
+        if Source::value_in(Source::get_in(query).unwrap(), query) == 1 {
+            vec![query.detach(Module::new_in(query, 1, 0).slotted().key())]
+        } else {
+            Vec::new()
+        },
+    )
 }
 
 /// Not saved. Makes another module, which takes the slot the deleted one left.
 #[salsa::tracked(returns(ref))]
 fn other<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Module<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
     let _ = Source::value_in(Source::get_in(query).unwrap(), query);
-    vec![query.detach(Module::new_in(query, 99, 7).slotted().key())]
+    Ok(vec![
+        query.detach(Module::new_in(query, 99, 7).slotted().key()),
+    ])
 }
 
 /// What one of these queries gives, asked of the database.
 macro_rules! modules {
     ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session).clone()).unwrap()
+        salsa::with_session($db, |session| $query::in_session(session).unwrap().clone()).unwrap()
     };
 }
 

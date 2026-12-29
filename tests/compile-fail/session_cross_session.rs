@@ -19,8 +19,8 @@ struct Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    *Cell::value_in(query.slotted(cell), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
 fn main() {
@@ -34,7 +34,7 @@ fn main() {
         let cell = session_a.adopt(cell).unwrap();
         // A key adopted by one session is not accepted by another.
         salsa::with_session(&b, |session_b| {
-            double::in_session(session_b, cell);
+            double::in_session(session_b, cell).unwrap();
         });
     })
     .unwrap();

@@ -26,9 +26,9 @@ struct MyTracked<'db> {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<MyTracked<'static>, TestDb> {
+) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Failed> {
     let half = MyInput::field_in(query.slotted(input), query) / 2;
-    query.detach(MyTracked::new_in(query, half).key())
+    Ok(query.detach(MyTracked::new_in(query, half).key()))
 }
 
 fn main() {
@@ -38,7 +38,7 @@ fn main() {
     })
     .unwrap();
     let tracked = salsa::with_session(&db, |session| {
-        tracked_fn::in_session(session, session.adopt(input).unwrap()).to_db(&db)
+        tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap().to_db(&db)
     })
     .unwrap();
     input.set_field(&mut db).to(24);

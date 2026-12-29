@@ -23,8 +23,8 @@ struct MyInput {
 fn tracked_fn<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> u32 {
-    MyInput::field_in(query.slotted(input), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(MyInput::field_in(query.slotted(input), query) * 2)
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn execute() {
     let db = TestDb::default();
     let doubled = salsa::with_session(&db, |session| {
         let input = MyInput::new_in(session, 22);
-        tracked_fn::in_session(session, input.key())
+        tracked_fn::in_session(session, input.key()).unwrap()
     })
     .unwrap();
     assert_eq!(doubled, 44);

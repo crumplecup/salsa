@@ -19,8 +19,8 @@ struct Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    *Cell::value_in(query.slotted(cell), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
 fn main() {
@@ -36,7 +36,7 @@ fn main() {
         salsa::with_movement(&b, |movement_b| {
             movement_b
                 .player(&b, |session| {
-                    double::in_session(session, cell);
+                    double::in_session(session, cell).unwrap();
                 })
                 .unwrap();
         })

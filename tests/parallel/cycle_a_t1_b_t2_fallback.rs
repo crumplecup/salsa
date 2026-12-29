@@ -28,31 +28,31 @@ const OFFSET_B: u32 = 0b1000;
 // Signal 2: T2 has entered `query_b`
 
 #[salsa::tracked(returns(copy), cycle_result=cycle_result_a)]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     query.db().signal(1);
 
     // Wait for Thread T2 to enter `query_b` before we continue.
     query.db().wait_for(2);
 
-    *query_b::in_query(query) | OFFSET_A
+    Ok(*query_b::in_query(query)? | OFFSET_A)
 }
 
 #[salsa::tracked(returns(copy), cycle_result=cycle_result_b)]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     // Wait for Thread T1 to enter `query_a` before we continue.
     query.db().wait_for(1);
 
     query.db().signal(2);
 
-    *query_a::in_query(query) | OFFSET_B
+    Ok(*query_a::in_query(query)? | OFFSET_B)
 }
 
-fn cycle_result_a(_db: &impl Needs, _id: salsa::Id) -> u32 {
-    FALLBACK_A
+fn cycle_result_a(_db: &impl Needs, _id: salsa::Id) -> Result<u32, salsa::Failed> {
+    Ok(FALLBACK_A)
 }
 
-fn cycle_result_b(_db: &impl Needs, _id: salsa::Id) -> u32 {
-    FALLBACK_B
+fn cycle_result_b(_db: &impl Needs, _id: salsa::Id) -> Result<u32, salsa::Failed> {
+    Ok(FALLBACK_B)
 }
 
 #[test_log::test]

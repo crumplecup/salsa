@@ -133,10 +133,18 @@ impl Input {
                 query.db().report_untracked_read();
                 value
             }
-            Self::MinIterate(inputs) => *min_iterate::in_query(query, query.adopt(inputs).unwrap()),
-            Self::MaxIterate(inputs) => *max_iterate::in_query(query, query.adopt(inputs).unwrap()),
-            Self::MinPanic(inputs) => *min_panic::in_query(query, query.adopt(inputs).unwrap()),
-            Self::MaxPanic(inputs) => *max_panic::in_query(query, query.adopt(inputs).unwrap()),
+            Self::MinIterate(inputs) => {
+                *min_iterate::in_query(query, query.adopt(inputs).unwrap()).unwrap()
+            }
+            Self::MaxIterate(inputs) => {
+                *max_iterate::in_query(query, query.adopt(inputs).unwrap()).unwrap()
+            }
+            Self::MinPanic(inputs) => {
+                *min_panic::in_query(query, query.adopt(inputs).unwrap()).unwrap()
+            }
+            Self::MaxPanic(inputs) => {
+                *max_panic::in_query(query, query.adopt(inputs).unwrap()).unwrap()
+            }
             Self::Successor(ref input) => match input.eval_in(query) {
                 Value::N(num) => Value::N(num + 1),
                 other => other,
@@ -164,16 +172,16 @@ impl Input {
                 value
             }
             Self::MinIterate(inputs) => {
-                min_iterate::in_session(session, session.adopt(inputs).unwrap())
+                min_iterate::in_session(session, session.adopt(inputs).unwrap()).unwrap()
             }
             Self::MaxIterate(inputs) => {
-                max_iterate::in_session(session, session.adopt(inputs).unwrap())
+                max_iterate::in_session(session, session.adopt(inputs).unwrap()).unwrap()
             }
             Self::MinPanic(inputs) => {
-                min_panic::in_session(session, session.adopt(inputs).unwrap())
+                min_panic::in_session(session, session.adopt(inputs).unwrap()).unwrap()
             }
             Self::MaxPanic(inputs) => {
-                max_panic::in_session(session, session.adopt(inputs).unwrap())
+                max_panic::in_session(session, session.adopt(inputs).unwrap()).unwrap()
             }
             Self::Successor(ref input) => match input.eval_of(session) {
                 Value::N(num) => Value::N(num + 1),
@@ -217,11 +225,12 @@ const MAX_ITERATIONS: u32 = 3;
 fn cycle_recover(
     _db: &impl Needs,
     cycle: &salsa::Cycle,
-    last_provisional_value: &Value,
-    value: Value,
+    last_provisional_value: &Result<Value, salsa::Failed>,
+    value: Result<Value, salsa::Failed>,
     _inputs: Inputs,
-) -> Value {
-    if &value == last_provisional_value {
+) -> Result<Value, salsa::Failed> {
+    let value = value?;
+    Ok(if Ok(&value) == last_provisional_value.as_ref() {
         value
     } else if value
         .to_value()
@@ -232,7 +241,7 @@ fn cycle_recover(
         Value::TooManyIterations
     } else {
         value
-    }
+    })
 }
 
 /// Fold an iterator of `Value` into a `Value`, given some binary operator to apply to two `u8`.
@@ -264,17 +273,17 @@ where
 fn min_iterate<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
-) -> Value {
-    fold_values(values(query, inputs), u8::min)
+) -> Result<Value, salsa::Failed> {
+    Ok(fold_values(values(query, inputs), u8::min))
 }
 
 fn min_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Value>,
+    _last_provisional_value: Option<&Result<Value, salsa::Failed>>,
     _inputs: Inputs,
-) -> Value {
-    Value::N(255)
+) -> Result<Value, salsa::Failed> {
+    Ok(Value::N(255))
 }
 
 /// Query maximum value of inputs, with cycle recovery.
@@ -282,17 +291,17 @@ fn min_initial(
 fn max_iterate<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
-) -> Value {
-    fold_values(values(query, inputs), u8::max)
+) -> Result<Value, salsa::Failed> {
+    Ok(fold_values(values(query, inputs), u8::max))
 }
 
 fn max_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Value>,
+    _last_provisional_value: Option<&Result<Value, salsa::Failed>>,
     _inputs: Inputs,
-) -> Value {
-    Value::N(0)
+) -> Result<Value, salsa::Failed> {
+    Ok(Value::N(0))
 }
 
 /// Query minimum value of inputs, without cycle recovery.
@@ -300,8 +309,8 @@ fn max_initial(
 fn min_panic<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
-) -> Value {
-    fold_values(values(query, inputs), u8::min)
+) -> Result<Value, salsa::Failed> {
+    Ok(fold_values(values(query, inputs), u8::min))
 }
 
 /// Query maximum value of inputs, without cycle recovery.
@@ -309,8 +318,8 @@ fn min_panic<'db, 'b>(
 fn max_panic<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
-) -> Value {
-    fold_values(values(query, inputs), u8::max)
+) -> Result<Value, salsa::Failed> {
+    Ok(fold_values(values(query, inputs), u8::max))
 }
 
 fn untracked(num: u8) -> Input {
@@ -1329,65 +1338,65 @@ fn repeat_query_participating_in_cycle() {
     fn head<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
-        let a = *query_a::in_query(query, input);
+    ) -> Result<u32, salsa::Failed> {
+        let a = *query_a::in_query(query, input)?;
 
-        a.min(2)
+        Ok(a.min(2))
     }
 
     fn initial(
         _db: &impl LocalNeeds,
         _id: salsa::Id,
-        _last_provisional_value: Option<&u32>,
+        _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
         _input: Input,
-    ) -> u32 {
-        0
+    ) -> Result<u32, salsa::Failed> {
+        Ok(0)
     }
 
     #[salsa::tracked(returns(copy))]
     fn query_a<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
-        let _ = *query_b::in_query(query, input);
+    ) -> Result<u32, salsa::Failed> {
+        let _ = *query_b::in_query(query, input)?;
 
-        *query_hot::in_query(query, input)
+        Ok(*query_hot::in_query(query, input)?)
     }
 
     #[salsa::tracked(returns(copy))]
     fn query_b<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
-        let _ = *query_c::in_query(query, input);
+    ) -> Result<u32, salsa::Failed> {
+        let _ = *query_c::in_query(query, input)?;
 
-        *query_hot::in_query(query, input)
+        Ok(*query_hot::in_query(query, input)?)
     }
 
     #[salsa::tracked(returns(copy))]
     fn query_c<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
-        let _ = *query_d::in_query(query, input);
+    ) -> Result<u32, salsa::Failed> {
+        let _ = *query_d::in_query(query, input)?;
 
-        *query_hot::in_query(query, input)
+        Ok(*query_hot::in_query(query, input)?)
     }
 
     #[salsa::tracked(returns(copy))]
     fn query_d<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
-        *query_hot::in_query(query, input)
+    ) -> Result<u32, salsa::Failed> {
+        Ok(*query_hot::in_query(query, input)?)
     }
 
     #[salsa::tracked(returns(copy))]
     fn query_hot<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
-        let value = *head::in_query(query, input);
+    ) -> Result<u32, salsa::Failed> {
+        let value = *head::in_query(query, input)?;
 
         let _ = Input::stable_in(query.slotted(input), query);
 
@@ -1395,7 +1404,7 @@ fn repeat_query_participating_in_cycle() {
 
         let _ = Input::value_in(query.slotted(input), query);
 
-        value + 1
+        Ok(value + 1)
     }
 
     let mut db = ExecuteValidateLoggerDatabase::default();
@@ -1404,7 +1413,7 @@ fn repeat_query_participating_in_cycle() {
 
     fn head_of(db: &ExecuteValidateLoggerDatabase, input: Input) -> u32 {
         salsa::with_session(db, |session| {
-            head::in_session(session, session.adopt(input).unwrap())
+            head::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     }
@@ -1504,73 +1513,73 @@ fn repeat_query_participating_in_cycle2() {
     fn head<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
-        let a = *query_a::in_query(query, input);
+    ) -> Result<u32, salsa::Failed> {
+        let a = *query_a::in_query(query, input)?;
 
-        a.min(2)
+        Ok(a.min(2))
     }
 
     fn initial(
         _db: &impl LocalNeeds,
         _id: salsa::Id,
-        _last_provisional_value: Option<&u32>,
+        _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
         _input: Input,
-    ) -> u32 {
-        0
+    ) -> Result<u32, salsa::Failed> {
+        Ok(0)
     }
 
     #[salsa::tracked(returns(copy), cycle_initial=initial)]
     fn query_a<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
-        let _ = *query_hot::in_query(query, input);
-        *query_b::in_query(query, input)
+    ) -> Result<u32, salsa::Failed> {
+        let _ = *query_hot::in_query(query, input)?;
+        Ok(*query_b::in_query(query, input)?)
     }
 
     #[salsa::tracked(returns(copy))]
     fn query_b<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
-        let _ = *query_hot::in_query(query, input);
-        *query_c::in_query(query, input)
+    ) -> Result<u32, salsa::Failed> {
+        let _ = *query_hot::in_query(query, input)?;
+        Ok(*query_c::in_query(query, input)?)
     }
 
     #[salsa::tracked(returns(copy))]
     fn query_c<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
-        let _ = *query_hot::in_query(query, input);
-        *query_d::in_query(query, input)
+    ) -> Result<u32, salsa::Failed> {
+        let _ = *query_hot::in_query(query, input)?;
+        Ok(*query_d::in_query(query, input)?)
     }
 
     #[salsa::tracked(returns(copy))]
     fn query_d<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
-        let _ = *query_hot::in_query(query, input);
+    ) -> Result<u32, salsa::Failed> {
+        let _ = *query_hot::in_query(query, input)?;
 
-        let value = *head::in_query(query, input);
+        let value = *head::in_query(query, input)?;
         let _ = Input::value_in(query.slotted(input), query);
 
-        value + 1
+        Ok(value + 1)
     }
 
     #[salsa::tracked(returns(copy))]
     fn query_hot<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> u32 {
+    ) -> Result<u32, salsa::Failed> {
         let _ = Input::stable_in(query.slotted(input), query);
 
         let _ = Interned::new_in(query, 2);
 
-        let _ = *head::in_query(query, input);
+        let _ = *head::in_query(query, input)?;
 
-        1
+        Ok(1)
     }
 
     let mut db = ExecuteValidateLoggerDatabase::default();
@@ -1579,7 +1588,7 @@ fn repeat_query_participating_in_cycle2() {
 
     fn head_of(db: &ExecuteValidateLoggerDatabase, input: Input) -> u32 {
         salsa::with_session(db, |session| {
-            head::in_session(session, session.adopt(input).unwrap())
+            head::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     }

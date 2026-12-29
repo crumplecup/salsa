@@ -40,13 +40,16 @@ impl serde::Serialize for Value {
 }
 
 #[salsa::tracked(persist, returns(clone))]
-fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Value {
-    Value(Setting::value_in(Setting::get_in(query).unwrap(), query))
+fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<Value, salsa::Failed> {
+    Ok(Value(Setting::value_in(
+        Setting::get_in(query).unwrap(),
+        query,
+    )))
 }
 
 /// What `read` gives, asked of the database.
 fn read_of(db: &Db) -> Value {
-    salsa::with_session(db, |session| read::in_session(session)).unwrap()
+    salsa::with_session(db, |session| read::in_session(session).unwrap()).unwrap()
 }
 
 /// The setting, as the database holds it.

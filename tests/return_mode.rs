@@ -49,7 +49,7 @@ struct DefaultTracked<'db> {
 fn default_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, DefaultInput>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     let input: &String = DefaultInput::text_in(query.slotted(input), query);
 
     let interned = DefaultInterned::new_in(query, input.clone());
@@ -58,7 +58,7 @@ fn default_fn<'db, 'b>(
     let tracked = DefaultTracked::new_in(query, input.clone());
     let _: &String = DefaultTracked::text_in(tracked.slotted(), query);
 
-    input.clone()
+    Ok(input.clone())
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn default_test() {
     salsa::with_session(&TestDb::default(), |session| {
         let input = DefaultInput::new_in(session, "Test".into());
         let _: &String = DefaultInput::text_in(input, session);
-        let x: &String = default_fn::in_session(session, input.key());
+        let x: &String = default_fn::in_session(session, input.key()).unwrap();
         expect_test::expect![[r#"
             "Test"
         "#]]
@@ -85,16 +85,16 @@ struct CopyInput {
 fn copy_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, CopyInput>,
-) -> &'static str {
+) -> Result<&'static str, salsa::Failed> {
     let input: &'static str = CopyInput::text_in(query.slotted(input), query);
-    input
+    Ok(input)
 }
 
 #[test]
 fn copy_test() {
     salsa::with_session(&TestDb::default(), |session| {
         let input = CopyInput::new_in(session, "Test");
-        let x: &str = copy_fn::in_session(session, input.key());
+        let x: &str = copy_fn::in_session(session, input.key()).unwrap();
         expect_test::expect![[r#"
             "Test"
         "#]]
@@ -113,16 +113,16 @@ struct CloneInput {
 fn clone_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, CloneInput>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     let input: String = CloneInput::text_in(query.slotted(input), query);
-    input
+    Ok(input)
 }
 
 #[test]
 fn clone_test() {
     salsa::with_session(&TestDb::default(), |session| {
         let input = CloneInput::new_in(session, "Test".into());
-        let x: String = clone_fn::in_session(session, input.key());
+        let x: String = clone_fn::in_session(session, input.key()).unwrap();
         expect_test::expect![[r#"
             "Test"
         "#]]
@@ -141,16 +141,16 @@ struct RefInput {
 fn ref_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, RefInput>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     let input: &String = RefInput::text_in(query.slotted(input), query);
-    input.to_owned()
+    Ok(input.to_owned())
 }
 
 #[test]
 fn ref_test() {
     salsa::with_session(&TestDb::default(), |session| {
         let input = RefInput::new_in(session, "Test".into());
-        let x: &String = ref_fn::in_session(session, input.key());
+        let x: &String = ref_fn::in_session(session, input.key()).unwrap();
         expect_test::expect![[r#"
             "Test"
         "#]]
@@ -169,16 +169,16 @@ struct DerefInput {
 fn deref_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, DerefInput>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     let input: &str = DerefInput::text_in(query.slotted(input), query);
-    input.to_owned()
+    Ok(input.to_owned())
 }
 
 #[test]
 fn deref_test() {
     salsa::with_session(&TestDb::default(), |session| {
         let input = DerefInput::new_in(session, "Test".into());
-        let x: &str = deref_fn::in_session(session, input.key());
+        let x: &str = deref_fn::in_session(session, input.key()).unwrap();
         expect_test::expect![[r#"
             "Test"
         "#]]
@@ -197,16 +197,16 @@ struct AsRefInput {
 fn as_ref_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, AsRefInput>,
-) -> Option<String> {
+) -> Result<Option<String>, salsa::Failed> {
     let input: Option<&String> = AsRefInput::text_in(query.slotted(input), query);
-    input.cloned()
+    Ok(input.cloned())
 }
 
 #[test]
 fn as_ref_test() {
     salsa::with_session(&TestDb::default(), |session| {
         let input = AsRefInput::new_in(session, Some("Test".into()));
-        let x: Option<&String> = as_ref_fn::in_session(session, input.key());
+        let x: Option<&String> = as_ref_fn::in_session(session, input.key()).unwrap();
         expect_test::expect![[r#"
             Some(
                 "Test",
@@ -227,9 +227,9 @@ struct AsDerefInput {
 fn as_deref_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, AsDerefInput>,
-) -> Option<String> {
+) -> Result<Option<String>, salsa::Failed> {
     let input: Option<&str> = AsDerefInput::text_in(query.slotted(input), query);
-    input.map(|s| s.to_owned())
+    Ok(input.map(|s| s.to_owned()))
 }
 
 #[salsa::tracked]
@@ -238,9 +238,9 @@ impl AsDerefInput {
     fn as_deref_method<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Self>,
-    ) -> Option<String> {
+    ) -> Result<Option<String>, salsa::Failed> {
         let input: Option<&str> = AsDerefInput::text_in(query.slotted(this), query);
-        input.map(|s| s.to_owned())
+        Ok(input.map(|s| s.to_owned()))
     }
 }
 
@@ -248,7 +248,7 @@ impl AsDerefInput {
 fn as_deref_test() {
     salsa::with_session(&TestDb::default(), |session| {
         let input = AsDerefInput::new_in(session, Some("Test".into()));
-        let x: Option<&str> = as_deref_fn::in_session(session, input.key());
+        let x: Option<&str> = as_deref_fn::in_session(session, input.key()).unwrap();
         expect_test::expect![[r#"
             Some(
                 "Test",
@@ -263,7 +263,8 @@ fn as_deref_test() {
 fn as_deref_method_test() {
     salsa::with_session(&TestDb::default(), |session| {
         let input = AsDerefInput::new_in(session, Some("Test".into()));
-        let x: Option<&str> = AsDerefInput_as_deref_method::in_session(session, input.key());
+        let x: Option<&str> =
+            AsDerefInput_as_deref_method::in_session(session, input.key()).unwrap();
         expect_test::expect![[r#"
             Some(
                 "Test",

@@ -38,12 +38,16 @@ const MIN: CycleValue = CycleValue(0);
 const MAX: CycleValue = CycleValue(1);
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
-    *query_b::in_query(query)
+fn query_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
+    Ok(*query_b::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
     // Wait for thread 2 to have entered `query_c`.
     tracing::debug!("Wait for signal 1 from thread 2");
     query.db().wait_for(1);
@@ -52,36 +56,38 @@ fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
     query.db().signal(2);
     tracing::debug!("Signal 2 for thread 2");
 
-    let c_value = *query_c::in_query(query);
+    let c_value = *query_c::in_query(query)?;
 
     tracing::debug!("query_b: c = {:?}", c_value);
 
-    let a_value = *query_a::in_query(query);
+    let a_value = *query_a::in_query(query)?;
 
     tracing::debug!("query_b: a = {:?}", a_value);
 
-    CycleValue(a_value.0 + 1).min(MAX)
+    Ok(CycleValue(a_value.0 + 1).min(MAX))
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+fn query_c<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
     tracing::debug!("query_c: signaling thread1 to call c");
     query.db().signal(1);
 
     tracing::debug!("query_c: waiting for signal");
     // Wait for thread 1 to acquire the lock on query_b
     query.db().wait_for(1);
-    let b = *query_b::in_query(query);
+    let b = *query_b::in_query(query)?;
     tracing::debug!("query_c: b = {:?}", b);
-    b
+    Ok(b)
 }
 
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&CycleValue>,
-) -> CycleValue {
-    MIN
+    _last_provisional_value: Option<&Result<CycleValue, salsa::Failed>>,
+) -> Result<CycleValue, salsa::Failed> {
+    Ok(MIN)
 }
 
 #[test_log::test]

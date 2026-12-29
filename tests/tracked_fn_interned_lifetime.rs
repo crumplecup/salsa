@@ -24,7 +24,8 @@ fn foo(
     _db: &impl Needs,
     _: salsa::Detached<Interned<'static>, TestDb>,
     _: salsa::Detached<Interned<'static>, TestDb>,
-) {
+) -> Result<(), salsa::Failed> {
+    Ok(())
 }
 
 #[test]
@@ -32,7 +33,7 @@ fn the_test() {
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
         let i = session.detach(Interned::new_in(session, 123).key());
-        foo::in_session(session, i, i);
+        foo::in_session(session, i, i).unwrap();
     })
     .unwrap();
 }

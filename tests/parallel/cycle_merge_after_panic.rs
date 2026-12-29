@@ -49,46 +49,47 @@ const NUM_WORKERS: usize = 4;
 
 #[salsa::tracked(
     returns(copy),
-    cycle_fn = |_, _, previous: &u32, _, _, _, _| (previous + 1).min(FIXPOINT_LIMIT),
-    cycle_initial = |_, _, _, _, _, _| 0
+    cycle_fn = |_, _, previous: &Result<u32, salsa::Failed>, _, _, _, _| previous.clone().map(|previous| (previous + 1).min(FIXPOINT_LIMIT)),
+    cycle_initial = |_, _, _, _, _, _| Ok(0)
 )]
 fn implicit_attribute_inner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     scope: u32,
     index: u32,
     infer: bool,
-) -> u32 {
-    if infer {
+) -> Result<u32, salsa::Failed> {
+    Ok(if infer {
         for chunk in 0..index / CHUNK_SIZE {
-            analyze_non_terminal_call_range::in_query(query, scope, chunk);
+            analyze_non_terminal_call_range::in_query(query, scope, chunk)?;
         }
         let target_scope = (scope + 1 + (index + 1) % (NUM_SCOPES - 1)) % NUM_SCOPES;
-        *implicit_attribute_inner::in_query(query, target_scope, index % 7, false)
+        *implicit_attribute_inner::in_query(query, target_scope, index % 7, false)?
     } else {
-        let first = *implicit_attribute_inner::in_query(query, scope, (index + 2) % 3, true);
+        let first = *implicit_attribute_inner::in_query(query, scope, (index + 2) % 3, true)?;
         if first >= FIXPOINT_LIMIT {
             let expression = NUM_EXPRESSIONS - 1 - (3 * index) % (NUM_EXPRESSIONS / 2);
             let other_scope = (scope + 1 + index % NUM_SCOPES) % NUM_SCOPES;
-            implicit_attribute_inner::in_query(query, other_scope, expression, true);
+            implicit_attribute_inner::in_query(query, other_scope, expression, true)?;
         }
 
         (first + 1).min(FIXPOINT_LIMIT)
-    }
+    })
 }
 
 #[salsa::tracked(
     returns(copy),
     cycle_fn = |_, _, _, _, _, _| panic!("range cycle"),
-    cycle_initial = |_, _, _, _, _| ()
+    cycle_initial = |_, _, _, _, _| Ok(())
 )]
 fn analyze_non_terminal_call_range<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     scope: u32,
     chunk: u32,
-) {
+) -> Result<(), salsa::Failed> {
     for expression in chunk * CHUNK_SIZE..(chunk + 1) * CHUNK_SIZE {
-        implicit_attribute_inner::in_query(query, scope, expression, true);
+        implicit_attribute_inner::in_query(query, scope, expression, true)?;
     }
+    Ok(())
 }
 
 fn attempt() {
@@ -106,6 +107,7 @@ fn attempt() {
             panic::catch_unwind(AssertUnwindSafe(|| {
                 match salsa::with_session(&db, |session| {
                     implicit_attribute_inner::in_session(session, scope, worker as u32, false)
+                        .unwrap()
                 }) {
                     Ok(value) => value,
                     // A thread that blocked on a query that panicked unwinds as the query does.

@@ -29,12 +29,13 @@ fn hello() {
     fn hello<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         bool: salsa::Branded<'db, 'b, Bool>,
-    ) {
+    ) -> Result<(), salsa::Failed> {
         if Bool::value_in(query.slotted(bool), query) {
             True::new_in(query);
         } else {
             False::new_in(query);
-        }
+        };
+        Ok(())
     }
 
     #[salsa::db(jars(Bool, True<'static>, False<'static>, hello))]
@@ -55,7 +56,7 @@ fn hello() {
     .to_db(&db);
     let run = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            hello::in_session(session, session.adopt(input).unwrap())
+            hello::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

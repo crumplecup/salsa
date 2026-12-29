@@ -26,16 +26,16 @@ struct Cell {
 fn inner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    *Cell::value_in(query.slotted(cell), query) + 1
+) -> Result<u32, salsa::Failed> {
+    Ok(*Cell::value_in(query.slotted(cell), query) + 1)
 }
 
 #[salsa::tracked]
 fn outer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    *inner::in_query(query, cell) + 1
+) -> Result<u32, salsa::Failed> {
+    Ok(*inner::in_query(query, cell)? + 1)
 }
 
 /// A new cell, as the database holds it.
@@ -104,7 +104,7 @@ fn said_by_running(db: &TestDb, cell: Cell) -> Vec<Said> {
     let subscriber = tracing_subscriber::registry().with(executions.clone());
     tracing::subscriber::with_default(subscriber, || {
         salsa::with_session(db, |session| {
-            outer::in_session(session, session.adopt(cell).unwrap());
+            outer::in_session(session, session.adopt(cell).unwrap()).unwrap();
         })
         .unwrap();
     });

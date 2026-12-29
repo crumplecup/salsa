@@ -6,10 +6,11 @@ struct Node<'db> {
 }
 
 #[salsa::tracked]
-fn leak(db: &impl Needs) {
+fn leak(db: &impl Needs) -> Result<(), salsa::Failed> {
     // A key made in a query is of it, and is not given back: only data is.
     let kept = salsa::with_query(db, |query| Node::new_in(query, 1).key()).unwrap();
     let _ = kept;
+Ok(())
 }
 
 fn main() {}

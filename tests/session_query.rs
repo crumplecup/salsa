@@ -53,13 +53,13 @@ fn cell(db: &TestDb, value: u32) -> Cell {
 fn make_node<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make_node>>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Detached<Node<'static>, TestDb, salsa::By<make_node>> {
+) -> Result<Detached<Node<'static>, TestDb, salsa::By<make_node>>, salsa::Failed> {
     MADE.fetch_add(1, Ordering::SeqCst);
     let value = *Cell::value_in(query.slotted(cell), query);
     let node = Node::new_in(query, value + 100);
     // It is read in the query that made it, from the slot that was kept.
     assert_eq!(*Node::weight_in(node.slotted(), query), value + 100);
-    query.detach_made(node)
+    Ok(query.detach_made(node))
 }
 
 /// A query that finds it again, for the database it is running with, and reads it.
@@ -67,10 +67,10 @@ fn make_node<'db, 'b>(
 fn read_node<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    let handle = *make_node::in_query(query, cell);
+) -> Result<u32, salsa::Failed> {
+    let handle = *make_node::in_query(query, cell)?;
     let node = query.attach::<Node<'static>>(handle).unwrap();
-    *Node::weight_in(query.slotted(node), query)
+    Ok(*Node::weight_in(query.slotted(node), query))
 }
 
 /// The same, with the handle left in the value that was read: what proves it live is that the query read it, and nothing is looked for.
@@ -78,10 +78,10 @@ fn read_node<'db, 'b>(
 fn read_node_held<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    let held = make_node::in_query(query, cell);
+) -> Result<u32, salsa::Failed> {
+    let held = make_node::in_query(query, cell)?;
     let node = query.open::<Node<'_>>(held);
-    *Node::weight_in(query.slotted(node), query)
+    Ok(*Node::weight_in(query.slotted(node), query))
 }
 
 /// Makes the struct only while the cell is even: what it gives back is the handle, or nothing.
@@ -89,12 +89,12 @@ fn read_node_held<'db, 'b>(
 fn make_node_if_even<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make_node_if_even>>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Option<Detached<Node<'static>, TestDb, salsa::By<make_node_if_even>>> {
+) -> Result<Option<Detached<Node<'static>, TestDb, salsa::By<make_node_if_even>>>, salsa::Failed> {
     let value = *Cell::value_in(query.slotted(cell), query);
-    value.is_multiple_of(2).then(|| {
+    Ok(value.is_multiple_of(2).then(|| {
         let node = Node::new_in(query, value);
         query.detach_made(node)
-    })
+    }))
 }
 
 /// Opens the handle in what it read, with no check, whenever there is one.
@@ -102,11 +102,13 @@ fn make_node_if_even<'db, 'b>(
 fn read_node_if_even<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Option<u32> {
-    let held = make_node_if_even::in_query(query, cell);
-    let held = held.some()?;
+) -> Result<Option<u32>, salsa::Failed> {
+    let held = make_node_if_even::in_query(query, cell)?;
+    let Some(held) = held.some() else {
+        return Ok(None);
+    };
     let node = query.open::<Node<'_>>(held);
-    Some(*Node::weight_in(query.slotted(node), query))
+    Ok(Some(*Node::weight_in(query.slotted(node), query)))
 }
 
 /// What a query that is keyed on a cell gives for it.
@@ -114,7 +116,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $cell:expr) => {{
         let cell = $cell;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(cell).unwrap())
+            $query::in_session(session, session.adopt(cell).unwrap()).unwrap()
         })
         .unwrap()
     }};

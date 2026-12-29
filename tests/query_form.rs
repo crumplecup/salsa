@@ -29,17 +29,23 @@ struct Cell {
 }
 
 #[salsa::tracked(returns(copy))]
-fn double<'db, 'b>(query: &Query<'db, 'b, impl Needs>, cell: Branded<'db, 'b, Cell>) -> u32 {
+fn double<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    cell: Branded<'db, 'b, Cell>,
+) -> Result<u32, salsa::Failed> {
     DOUBLED.fetch_add(1, Ordering::SeqCst);
-    *Cell::value_in(query.slotted(cell), query) * 2
+    Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
 /// Reads `double` once, as the query that is running, and uses what it read a thousand times: it is never asked for the database.
 #[salsa::tracked(returns(copy))]
-fn many_doubles<'db, 'b>(query: &Query<'db, 'b, impl Needs>, cell: Branded<'db, 'b, Cell>) -> u32 {
+fn many_doubles<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    cell: Branded<'db, 'b, Cell>,
+) -> Result<u32, salsa::Failed> {
     RAN.fetch_add(1, Ordering::SeqCst);
-    let doubled = double::in_query(query, cell);
-    (0..1000).map(|_| *doubled).sum()
+    let doubled = double::in_query(query, cell)?;
+    Ok((0..1000).map(|_| *doubled).sum())
 }
 
 #[test]
@@ -51,7 +57,7 @@ fn a_function_written_for_a_query_is_called_as_any_is_and_is_run_with_the_proof(
     .unwrap();
     let many_doubles_of = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            many_doubles::in_session(session, session.adopt(cell).unwrap())
+            many_doubles::in_session(session, session.adopt(cell).unwrap()).unwrap()
         })
         .unwrap()
     };
@@ -67,16 +73,16 @@ fn a_function_written_for_a_query_is_called_as_any_is_and_is_run_with_the_proof(
 }
 
 #[salsa::tracked(returns(copy))]
-fn answer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+fn answer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     let _ = query.running();
-    42
+    Ok(42)
 }
 
 #[test]
 fn a_function_written_for_a_query_may_have_no_key() {
     let db = TestDb::default();
     assert_eq!(
-        salsa::with_session(&db, |session| answer::in_session(session)).unwrap(),
+        salsa::with_session(&db, |session| answer::in_session(session).unwrap()).unwrap(),
         42
     );
 }

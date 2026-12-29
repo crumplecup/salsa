@@ -44,17 +44,17 @@ struct MyInput {
 fn final_result<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     query
         .db()
         .push_log(format!("final_result({:?})", input.id()));
 
     let mut sum = 0;
-    for tracked_struct in create_tracked_structs::in_query(query, input).iter() {
+    for tracked_struct in create_tracked_structs::in_query(query, input)?.iter() {
         let tracked = query.attach::<MyTracked<'static>>(*tracked_struct).unwrap();
-        sum += *contribution_from_struct::in_query(query, tracked);
+        sum += *contribution_from_struct::in_query(query, tracked)?;
     }
-    sum
+    Ok(sum)
 }
 
 #[salsa::tracked]
@@ -67,34 +67,34 @@ struct MyTracked<'db> {
 fn create_tracked_structs<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Vec<salsa::Detached<MyTracked<'static>, DiscardLoggerDatabase>> {
+) -> Result<Vec<salsa::Detached<MyTracked<'static>, DiscardLoggerDatabase>>, salsa::Failed> {
     query
         .db()
         .push_log(format!("intermediate_result({:?})", input.id()));
 
-    (0..MyInput::field_in(query.slotted(input), query))
+    Ok((0..MyInput::field_in(query.slotted(input), query))
         .map(|i| MyTracked::new_in(query, i))
         .collect::<Vec<_>>()
         .into_iter()
         .map(|made| query.detach(made.slotted().key()))
-        .collect()
+        .collect())
 }
 
 #[salsa::tracked(returns(copy))]
 fn contribution_from_struct<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let m = MyTracked::new_in(query, MyTracked::field_in(query.slotted(tracked), query));
-    *copy_field::in_query(query, m.slotted().key()) * 2
+    Ok(*copy_field::in_query(query, m.slotted().key())? * 2)
 }
 
 #[salsa::tracked(returns(copy))]
 fn copy_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
-) -> u32 {
-    MyTracked::field_in(query.slotted(tracked), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(MyTracked::field_in(query.slotted(tracked), query))
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn basic() {
     .unwrap();
     let run = |db: &DiscardLoggerDatabase| {
         salsa::with_session(db, |session| {
-            final_result::in_session(session, session.adopt(input).unwrap())
+            final_result::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

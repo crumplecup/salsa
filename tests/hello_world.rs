@@ -32,13 +32,13 @@ struct MyInput {
 fn final_result<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     query
         .db()
         .push_log(format!("final_result({:?})", input.id()));
-    let tracked = *intermediate_result::in_query(query, input);
+    let tracked = *intermediate_result::in_query(query, input)?;
     let tracked = query.slotted(query.attach::<MyTracked<'static>>(tracked).unwrap());
-    MyTracked::field_in(tracked, query) * 2
+    Ok(MyTracked::field_in(tracked, query) * 2)
 }
 
 #[salsa::tracked]
@@ -51,12 +51,12 @@ struct MyTracked<'db> {
 fn intermediate_result<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<MyTracked<'static>, LoggerDatabase> {
+) -> Result<salsa::Detached<MyTracked<'static>, LoggerDatabase>, salsa::Failed> {
     query
         .db()
         .push_log(format!("intermediate_result({:?})", input.id()));
     let field = MyInput::field_in(query.slotted(input), query);
-    query.detach(MyTracked::new_in(query, field / 2).slotted().key())
+    Ok(query.detach(MyTracked::new_in(query, field / 2).slotted().key()))
 }
 
 fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
@@ -70,7 +70,7 @@ fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
 
 fn run(db: &LoggerDatabase, input: MyInput) -> u32 {
     salsa::with_session(db, |session| {
-        final_result::in_session(session, session.adopt(input).unwrap())
+        final_result::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }

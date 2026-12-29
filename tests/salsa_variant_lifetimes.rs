@@ -43,16 +43,16 @@ struct Setting {
 }
 
 #[salsa::tracked(persist, returns(ref))]
-fn answer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> String {
+fn answer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<String, salsa::Failed> {
     RUNS.fetch_add(1, Ordering::SeqCst);
-    Setting::value_in(Setting::get_in(query).unwrap(), query)
+    Ok(Setting::value_in(Setting::get_in(query).unwrap(), query)
         .0
-        .to_string()
+        .to_string())
 }
 
 /// What `answer` gives.
 fn answered(db: &TestDb) -> String {
-    salsa::with_session(db, |session| answer::in_session(session).clone()).unwrap()
+    salsa::with_session(db, |session| answer::in_session(session).unwrap().clone()).unwrap()
 }
 
 #[test]

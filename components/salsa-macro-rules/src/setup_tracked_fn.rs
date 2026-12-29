@@ -292,6 +292,7 @@ macro_rules! setup_tracked_fn {
                         /// session's own storage, so the key they make is of it, which its type says.
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
+                        #[inline]
                         pub fn in_session<$db_lt, '__salsa_b, $DB>(
                             session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
                             $($input_id: $($in_ty)*,)*
@@ -314,6 +315,7 @@ macro_rules! setup_tracked_fn {
                         /// interned in the query's own storage, so the key they make is of it.
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
+                        #[inline]
                         pub fn in_query<$db_lt, '__salsa_b, $DB, __M>(
                             query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                             $($input_id: $($in_ty)*,)*
@@ -340,6 +342,7 @@ macro_rules! setup_tracked_fn {
                         /// database, which its type says, so the database is not asked.
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
+                        #[inline]
                         pub fn in_session<$db_lt, '__salsa_b, $DB>(
                             session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
@@ -360,6 +363,7 @@ macro_rules! setup_tracked_fn {
                         /// The same, read by the query that is running, and held: see [`Seared`].
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
+                        #[inline]
                         pub fn in_query<$db_lt, '__salsa_b, $DB, __M>(
                             query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*

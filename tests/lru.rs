@@ -53,20 +53,20 @@ struct MyInput {
 fn get_hot_potato<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> Arc<HotPotato> {
+) -> Result<Arc<HotPotato>, salsa::Failed> {
     let field = MyInput::field_in(query.slotted(input), query);
     query.db().push_log(format!("get_hot_potato({field:?})"));
-    Arc::new(HotPotato::new(field))
+    Ok(Arc::new(HotPotato::new(field)))
 }
 
 #[salsa::tracked(returns(copy))]
 fn get_hot_potato2<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let field = MyInput::field_in(query.slotted(input), query);
     query.db().push_log(format!("get_hot_potato2({field:?})"));
-    get_hot_potato::in_query(query, input).0
+    Ok(get_hot_potato::in_query(query, input)?.0)
 }
 
 fn load_n_potatoes() -> usize {
@@ -85,14 +85,16 @@ fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
 /// The id of the potato that the input has.
 fn potato(db: &LoggerDatabase, input: MyInput) -> u32 {
     salsa::with_session(db, |session| {
-        get_hot_potato::in_session(session, session.adopt(input).unwrap()).0
+        get_hot_potato::in_session(session, session.adopt(input).unwrap())
+            .unwrap()
+            .0
     })
     .unwrap()
 }
 
 fn potato2(db: &LoggerDatabase, input: MyInput) -> u32 {
     salsa::with_session(db, |session| {
-        get_hot_potato2::in_session(session, session.adopt(input).unwrap())
+        get_hot_potato2::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -189,10 +191,10 @@ fn eviction_defaults_to_lru() {
     fn read<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
-    ) -> u32 {
+    ) -> Result<u32, salsa::Failed> {
         let field = MyInput::field_in(query.slotted(input), query);
         query.db().push_log(format!("read({field})"));
-        field
+        Ok(field)
     }
 
     // The query is local to the test, so the database that runs it is too.
@@ -211,7 +213,7 @@ fn eviction_defaults_to_lru() {
     .unwrap();
     let read_of = |db: &LoggerDatabase, input: MyInput| {
         salsa::with_session(db, |session| {
-            read::in_session(session, session.adopt(input).unwrap())
+            read::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

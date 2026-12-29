@@ -85,25 +85,25 @@ struct Child<'db> {
 fn overridable<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     owner: salsa::Branded<'db, 'b, Owner<'db>>,
-) -> salsa::Detached<Child<'static>, EventDatabase> {
+) -> Result<salsa::Detached<Child<'static>, EventDatabase>, salsa::Failed> {
     let value = Owner::value_in(query.slotted(owner), query);
-    query.detach(Child::new_in(query, value + 10).slotted().key())
+    Ok(query.detach(Child::new_in(query, value + 10).slotted().key()))
 }
 
 #[salsa::tracked(returns(copy))]
 fn specify_over_derived_memo<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Child<'static>, EventDatabase> {
+) -> Result<salsa::Detached<Child<'static>, EventDatabase>, salsa::Failed> {
     let owner = Owner::new_in(query, 1);
-    if Input::specify_in(query.slotted(input), query) {
+    Ok(if Input::specify_in(query.slotted(input), query) {
         let replacement = Child::new_in(query, 99);
         let replacement = query.detach(replacement.slotted().key());
-        overridable::specify_in(query, owner, replacement);
+        overridable::specify_in(query, owner, Ok(replacement));
         replacement
     } else {
-        *overridable::in_query(query, owner.slotted().key())
-    }
+        *overridable::in_query(query, owner.slotted().key())?
+    })
 }
 
 #[test]
@@ -118,7 +118,8 @@ fn specify_discards_tracked_outputs_of_derived_memo() {
     let value = |db: &EventDatabase| {
         salsa::with_session(db, |session| {
             let child =
-                specify_over_derived_memo::in_session(session, session.adopt(input).unwrap());
+                specify_over_derived_memo::in_session(session, session.adopt(input).unwrap())
+                    .unwrap();
             let child = session.slotted(session.attach::<Child<'static>>(child).unwrap());
             Child::value_in(child, session)
         })

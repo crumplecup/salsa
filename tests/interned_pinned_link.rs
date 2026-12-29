@@ -53,10 +53,10 @@ impl Needs for TestDb {}
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Parent<'static>, TestDb> {
+) -> Result<salsa::Detached<Parent<'static>, TestDb>, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
     let child = Child::new_in(query, SameShard(value));
-    query.detach(Parent::new_in(query, query.pinning(child)).key())
+    Ok(query.detach(Parent::new_in(query, query.pinning(child)).key()))
 }
 
 /// Interns children that nothing reads, so that slots are reused.
@@ -64,10 +64,10 @@ fn make<'db, 'b>(
 fn churn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
     Child::new_in(query, SameShard(1_000 + value));
-    value
+    Ok(value)
 }
 
 /// A `Pinned` is the id and nothing more: what makes it `!Unpin` (so that a `Pinned` held any way but as a whole field is refused) has no size.
@@ -91,14 +91,14 @@ fn a_link_in_a_field_names_a_slot_that_is_not_reused() {
     .unwrap();
     // The parent is made once; what keeps it is this handle, and nothing verifies `make` again.
     let parent = salsa::with_session(&db, |session| {
-        make::in_session(session, session.adopt(input).unwrap())
+        make::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap();
 
     for step in 1..40u32 {
         other.set_value(&mut db).to(step);
         salsa::with_session(&db, |session| {
-            churn::in_session(session, session.adopt(other).unwrap());
+            churn::in_session(session, session.adopt(other).unwrap()).unwrap();
         })
         .unwrap();
         if step % 4 != 0 {

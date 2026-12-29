@@ -12,18 +12,25 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 #[salsa::tracked(returns(copy))]
-fn initial_value(db: &impl Needs) -> u32 {
-    salsa::with_query(db, |query| *self::query::in_query(query)).unwrap()
+fn initial_value(db: &impl Needs) -> Result<u32, salsa::Failed> {
+    salsa::with_query(db, |query| self::query::in_query(query).map(|value| *value)).unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-    let val = *self::query::in_query(query);
-    if val < 5 { val + 1 } else { val }
+fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+    let val = *self::query::in_query(query)?;
+    Ok(if val < 5 { val + 1 } else { val })
 }
 
-fn cycle_initial(db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&u32>) -> u32 {
-    salsa::with_query(db, |query| *initial_value::in_query(query)).unwrap()
+fn cycle_initial(
+    db: &impl Needs,
+    _id: salsa::Id,
+    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
+) -> Result<u32, salsa::Failed> {
+    salsa::with_query(db, |query| {
+        initial_value::in_query(query).map(|value| *value)
+    })
+    .unwrap()
 }
 
 #[test_log::test]
@@ -31,5 +38,5 @@ fn cycle_initial(db: &impl Needs, _id: salsa::Id, _last_provisional_value: Optio
 fn the_test() {
     let db = TestDb::default();
 
-    salsa::with_session(&db, |session| query::in_session(session)).unwrap();
+    salsa::with_session(&db, |session| query::in_session(session).unwrap()).unwrap();
 }

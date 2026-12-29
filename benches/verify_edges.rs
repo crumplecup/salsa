@@ -57,8 +57,8 @@ struct Cells {
 fn middle<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    Cell::value_in(query.slotted(cell), query) + 1
+) -> Result<usize, salsa::Failed> {
+    Ok(Cell::value_in(query.slotted(cell), query) + 1)
 }
 
 #[salsa::tracked(returns(copy))]
@@ -66,11 +66,11 @@ fn middle<'db, 'b>(
 fn top<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cells: salsa::Branded<'db, 'b, Cells>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     Cells::list_in(query.slotted(cells), query)
         .iter()
-        .map(|&cell| *middle::in_query(query, query.attach(cell).unwrap()))
-        .sum()
+        .map(|&cell| middle::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
+        .sum::<Result<_, salsa::Failed>>()
 }
 
 #[inline(never)]
@@ -79,7 +79,7 @@ fn verify_rounds(db: &mut TestDb, tick: Tick, cells: Cells, rounds: usize) -> us
     for round in 0..rounds {
         tick.set_value(db).to(round + 1);
         sum += salsa::with_session(black_box(&*db), |session| {
-            top::in_session(session, session.adopt(black_box(cells)).unwrap())
+            top::in_session(session, session.adopt(black_box(cells)).unwrap()).unwrap()
         })
         .unwrap();
     }
@@ -109,7 +109,8 @@ fn main() {
         salsa::with_session(&db, |session| top::in_session(
             session,
             session.adopt(cells).unwrap()
-        ))
+        )
+        .unwrap())
         .unwrap(),
         expected
     );

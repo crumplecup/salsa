@@ -29,9 +29,9 @@ error: only a single lifetime parameter is accepted
    |                                                            ^^
 
 error: only functions with a single salsa struct as their input can be specified
-  --> tests/compile-fail/tracked_fn_incompatibles.rs:47:18
+  --> tests/compile-fail/tracked_fn_incompatibles.rs:48:18
    |
-47 | #[salsa::tracked(specify)]
+48 | #[salsa::tracked(specify)]
    |                  ^^^^^^^
 
 error: `self` parameter is only allowed in associated functions
@@ -43,25 +43,49 @@ error: `self` parameter is only allowed in associated functions
    = note: associated functions are those in `impl` or `trait` definitions
 
 error[E0415]: identifier `input` is bound more than once in this parameter list
-  --> tests/compile-fail/tracked_fn_incompatibles.rs:51:5
+  --> tests/compile-fail/tracked_fn_incompatibles.rs:52:5
    |
-51 |     input: salsa::Branded<'db, 'b, MyInput>,
+52 |     input: salsa::Branded<'db, 'b, MyInput>,
    |     ^^^^^ used as parameter more than once
 
 error[E0308]: mismatched types
-  --> tests/compile-fail/tracked_fn_incompatibles.rs:45:6
+  --> tests/compile-fail/tracked_fn_incompatibles.rs:46:4
    |
-42 | fn tracked_fn_with_receiver_not_applied_to_impl_block<'db, 'b>(
-   |    -------------------------------------------------- implicitly returns `()` as its body has no tail or `return` expression
-...
-45 | ) -> u32 {}
-   |      ^^^ expected `u32`, found `()`
+46 | Ok(())}
+   | -- ^^ expected `u32`, found `()`
+   | |
+   | arguments to this enum variant are incorrect
+   |
+help: the type constructed contains `()` due to the type of the argument passed
+  --> tests/compile-fail/tracked_fn_incompatibles.rs:46:1
+   |
+46 | Ok(())}
+   | ^^^--^
+   |    |
+   |    this argument influences the type of `Ok`
+note: tuple variant defined here
+  --> $RUST/core/src/result.rs
+   |
+   |     Ok(#[stable(feature = "rust1", since = "1.0.0")] T),
+   |     ^^
 
 error[E0308]: mismatched types
-  --> tests/compile-fail/tracked_fn_incompatibles.rs:52:6
+  --> tests/compile-fail/tracked_fn_incompatibles.rs:54:4
    |
-48 | fn tracked_fn_with_too_many_arguments_for_specify<'db, 'b>(
-   |    ---------------------------------------------- implicitly returns `()` as its body has no tail or `return` expression
-...
-52 | ) -> u32 {
-   |      ^^^ expected `u32`, found `()`
+54 | Ok(())
+   | -- ^^ expected `u32`, found `()`
+   | |
+   | arguments to this enum variant are incorrect
+   |
+help: the type constructed contains `()` due to the type of the argument passed
+  --> tests/compile-fail/tracked_fn_incompatibles.rs:54:1
+   |
+54 | Ok(())
+   | ^^^--^
+   |    |
+   |    this argument influences the type of `Ok`
+note: tuple variant defined here
+  --> $RUST/core/src/result.rs
+   |
+   |     Ok(#[stable(feature = "rust1", since = "1.0.0")] T),
+   |     ^^

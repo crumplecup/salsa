@@ -45,12 +45,13 @@ struct MyInterned<'db> {
 fn test<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) {
+) -> Result<(), salsa::Failed> {
     let input = is_send(is_sync(input.keyed()));
     let field = MyInput::field_in(query.slotted(query.reopen::<MyInput>(input)), query).clone();
     let interned = is_send(is_sync(MyInterned::new_in(query, field)));
     let kept = is_send(is_sync(query.detach(interned.key())));
     let _tracked_struct = is_send(is_sync(MyTracked::new_in(query, kept)));
+    Ok(())
 }
 
 fn is_send<T: Send>(t: T) -> T {
@@ -74,7 +75,7 @@ fn execute() {
 
     salsa::with_session(&db, |session| {
         let input = MyInput::new_in(session, "Hello".to_string()).key();
-        test::in_session(session, input);
+        test::in_session(session, input).unwrap();
     })
     .unwrap();
 }

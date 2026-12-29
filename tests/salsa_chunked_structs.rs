@@ -54,20 +54,20 @@ impl Database for Db {}
 #[salsa::tracked(returns(ref))]
 fn cells<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Cell<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Cell<'static>, Db>>, salsa::Failed> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
-    (0..STRUCTS)
+    Ok((0..STRUCTS)
         .map(|name| {
             let size = if name == CHANGING { source } else { 0 };
             query.detach(Cell::new_in(query, name, size).slotted().key())
         })
-        .collect()
+        .collect())
 }
 
 /// Asks for the cells, in a session of the database.
 fn ask_cells(db: &Db) {
     salsa::with_session(db, |session| {
-        cells::in_session(session);
+        cells::in_session(session).unwrap();
     })
     .unwrap();
 }

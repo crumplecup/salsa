@@ -22,8 +22,8 @@ struct Name<'db> {
 fn tracked_fn<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     name: Branded<'db, 'b, Name<'db>>,
-) -> String {
-    Name::name_in(query.slotted(name), query).clone()
+) -> Result<String, salsa::Failed> {
+    Ok(Name::name_in(query.slotted(name), query).clone())
 }
 
 #[test]
@@ -31,7 +31,7 @@ fn execute() {
     let db = TestDb::default();
     let out = salsa::with_session(&db, |session| {
         let name = Name::new_in(session, "Salsa".to_string());
-        tracked_fn::in_session(session, name.key())
+        tracked_fn::in_session(session, name.key()).unwrap()
     })
     .unwrap();
     assert_eq!(out, "Salsa");

@@ -13,13 +13,13 @@ common::logger_database!(jars(tracked_fn));
 impl Needs for LoggerDatabase {}
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn<'db, 'b>(_query: &Query<'db, 'b, impl Needs>) -> u32 {
-    44
+fn tracked_fn<'db, 'b>(_query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+    Ok(44)
 }
 
 #[test]
 fn execute() {
     let db = LoggerDatabase::default();
-    let out = salsa::with_session(&db, |session| tracked_fn::in_session(session)).unwrap();
+    let out = salsa::with_session(&db, |session| tracked_fn::in_session(session).unwrap()).unwrap();
     assert_eq!(out, 44);
 }

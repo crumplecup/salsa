@@ -11,7 +11,7 @@ use crate::ir::{
 pub fn parse_statements<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl crate::Db>,
     source: salsa::Branded<'db, 'b, SourceProgram>,
-) -> salsa::Detached<Program<'static>, crate::db::CalcDatabaseImpl> {
+) -> Result<salsa::Detached<Program<'static>, crate::db::CalcDatabaseImpl>, salsa::Failed> {
     // Get the source text from the database
     let source_text = SourceProgram::text_in(query.slotted(source), query);
 
@@ -45,7 +45,7 @@ pub fn parse_statements<'db, 'b>(
         }
     }
 
-    keep!(query, Program::new_in(query, result))
+    Ok(keep!(query, Program::new_in(query, result)))
 }
 // ANCHOR_END: parse_statements
 
@@ -355,7 +355,7 @@ fn parse_string(source_text: &str) -> String {
         let source_program = SourceProgram::new_in(session, source_text.to_string()).key();
 
         // Invoke the parser
-        let statements = parse_statements::in_session(session, source_program);
+        let statements = parse_statements::in_session(session, source_program).unwrap();
 
         // Read out any diagnostics
         let accumulated =

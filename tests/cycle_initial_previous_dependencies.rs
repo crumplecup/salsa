@@ -33,27 +33,27 @@ struct Input {
     payload: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| initial_of(db, input))]
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| Ok(initial_of(db, input)))]
 fn choose<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    if *choose::in_query(query, input) == 0 {
-        value::in_query(query, input);
+) -> Result<u32, salsa::Failed> {
+    if *choose::in_query(query, input)? == 0 {
+        value::in_query(query, input)?;
     }
-    1
+    Ok(1)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_value)]
 fn value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    if *choose::in_query(query, input) == 0 {
+) -> Result<u32, salsa::Failed> {
+    Ok(if *choose::in_query(query, input)? == 0 {
         Input::payload_in(query.slotted(input), query)
     } else {
-        *value::in_query(query, input)
-    }
+        *value::in_query(query, input)?
+    })
 }
 
 /// What a cycle callback reads of a key that it is given plain.
@@ -64,8 +64,13 @@ fn initial_of(db: &impl Needs, input: Input) -> u32 {
     .unwrap()
 }
 
-fn initial_value(_db: &impl Needs, _id: salsa::Id, previous: Option<&u32>, _input: Input) -> u32 {
-    previous.copied().unwrap_or(0)
+fn initial_value(
+    _db: &impl Needs,
+    _id: salsa::Id,
+    previous: Option<&Result<u32, salsa::Failed>>,
+    _input: Input,
+) -> Result<u32, salsa::Failed> {
+    previous.cloned().unwrap_or(Ok(0))
 }
 
 /// What `value` is, asked in a database that went through the revisions, and in one that never saw the first: which are the same.
@@ -114,14 +119,14 @@ fn new_input(db: &TestDb, initial: u32, payload: u32) -> Input {
 
 fn run_choose(db: &TestDb, input: Input) -> u32 {
     salsa::with_session(db, |session| {
-        choose::in_session(session, session.adopt(input).unwrap())
+        choose::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }
 
 fn run_value(db: &TestDb, input: Input) -> u32 {
     salsa::with_session(db, |session| {
-        value::in_session(session, session.adopt(input).unwrap())
+        value::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }

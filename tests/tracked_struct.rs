@@ -45,42 +45,42 @@ struct MyInput {
 fn intermediate<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<Tracked<'static>, TestDb> {
+) -> Result<salsa::Detached<Tracked<'static>, TestDb>, salsa::Failed> {
     let input = query.slotted(input);
     let tracked = Tracked::new_in(
         query,
         MyInput::field1_in(input, query),
         MyInput::field2_in(input, query),
     );
-    query.detach(tracked.slotted().key())
+    Ok(query.detach(tracked.slotted().key()))
 }
 
 #[salsa::tracked(returns(copy))]
 fn accumulate<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> (usize, usize) {
-    let tracked = *intermediate::in_query(query, input);
+) -> Result<(usize, usize), salsa::Failed> {
+    let tracked = *intermediate::in_query(query, input)?;
     let tracked = query.attach::<Tracked<'static>>(tracked).unwrap();
-    let one = *read_tracked_1::in_query(query, tracked);
-    let two = *read_tracked_2::in_query(query, tracked);
-    (one, two)
+    let one = *read_tracked_1::in_query(query, tracked)?;
+    let two = *read_tracked_2::in_query(query, tracked)?;
+    Ok((one, two))
 }
 
 #[salsa::tracked(returns(copy))]
 fn read_tracked_1<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, Tracked<'db>>,
-) -> usize {
-    Tracked::untracked_1_in(query.slotted(tracked), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(Tracked::untracked_1_in(query.slotted(tracked), query))
 }
 
 #[salsa::tracked(returns(copy))]
 fn read_tracked_2<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, Tracked<'db>>,
-) -> usize {
-    Tracked::untracked_2_in(query.slotted(tracked), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(Tracked::untracked_2_in(query.slotted(tracked), query))
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn execute() {
     .unwrap();
     let run = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            accumulate::in_session(session, session.adopt(input).unwrap())
+            accumulate::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

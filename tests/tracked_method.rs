@@ -57,23 +57,24 @@ impl MyInput {
     fn tracked_fn<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, MyInput>,
-    ) -> u32 {
-        MyInput::field_in(query.slotted(this), query) * 2
+    ) -> Result<u32, salsa::Failed> {
+        Ok(MyInput::field_in(query.slotted(this), query) * 2)
     }
 
     #[salsa::tracked(returns(ref))]
     fn tracked_fn_ref<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, MyInput>,
-    ) -> u32 {
-        MyInput::field_in(query.slotted(this), query) * 3
+    ) -> Result<u32, salsa::Failed> {
+        Ok(MyInput::field_in(query.slotted(this), query) * 3)
     }
 
     #[salsa::tracked(returns(copy))]
     fn tracked_unit<'db, 'b>(
         _query: &salsa::Query<'db, 'b, impl Needs>,
         _this: salsa::Branded<'db, 'b, MyInput>,
-    ) {
+    ) -> Result<(), salsa::Failed> {
+        Ok(())
     }
 }
 
@@ -83,8 +84,8 @@ impl TrackedTrait for MyInput {
     fn tracked_trait_fn<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, MyInput>,
-    ) -> u32 {
-        MyInput::field_in(query.slotted(this), query) * 4
+    ) -> Result<u32, salsa::Failed> {
+        Ok(MyInput::field_in(query.slotted(this), query) * 4)
     }
 }
 
@@ -93,13 +94,16 @@ fn execute() {
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
         let object = MyInput::new_in(session, 22).key();
-        assert_eq!(MyInput_tracked_fn::in_session(session, object), 44);
-        assert_eq!(*MyInput_tracked_fn_ref::in_session(session, object), 66);
+        assert_eq!(MyInput_tracked_fn::in_session(session, object).unwrap(), 44);
         assert_eq!(
-            MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object),
+            *MyInput_tracked_fn_ref::in_session(session, object).unwrap(),
+            66
+        );
+        assert_eq!(
+            MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object).unwrap(),
             88
         );
-        let _: () = MyInput_tracked_unit::in_session(session, object);
+        let _: () = MyInput_tracked_unit::in_session(session, object).unwrap();
     })
     .unwrap();
 }
@@ -109,7 +113,7 @@ fn debug_name() {
     let db = ExecuteValidateLoggerDatabase::default();
     let output = salsa::with_session(&db, |session| {
         let object = MyInput::new_in(session, 22).key();
-        MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object)
+        MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object).unwrap()
     })
     .unwrap();
     assert_eq!(output, 88);

@@ -33,22 +33,22 @@ struct MyInput {
 fn result_depends_on_x<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     query
         .db()
         .push_log(format!("result_depends_on_x({:?})", input.id()));
-    MyInput::x_in(query.slotted(input), query) + 1
+    Ok(MyInput::x_in(query.slotted(input), query) + 1)
 }
 
 #[salsa::tracked(returns(copy))]
 fn result_depends_on_y<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     query
         .db()
         .push_log(format!("result_depends_on_y({:?})", input.id()));
-    MyInput::y_in(query.slotted(input), query) - 1
+    Ok(MyInput::y_in(query.slotted(input), query) - 1)
 }
 
 #[test]
@@ -65,13 +65,13 @@ fn execute() {
     .unwrap();
     let x = |db: &LoggerDatabase| {
         salsa::with_session(db, |session| {
-            result_depends_on_x::in_session(session, session.adopt(input).unwrap())
+            result_depends_on_x::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };
     let y = |db: &LoggerDatabase| {
         salsa::with_session(db, |session| {
-            result_depends_on_y::in_session(session, session.adopt(input).unwrap())
+            result_depends_on_y::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

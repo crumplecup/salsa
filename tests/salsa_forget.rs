@@ -66,12 +66,12 @@ impl Database for Db {}
 fn modules<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     switch: salsa::Branded<'db, 'b, Switch>,
-) -> Vec<salsa::Detached<Module<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
     let mut found = vec![query.detach(Module::new_in(query, "a".to_owned()).slotted().key())];
     if Switch::on_in(query.slotted(switch), query) {
         found.push(query.detach(Module::new_in(query, "b".to_owned()).slotted().key()));
     }
-    found
+    Ok(found)
 }
 
 /// What is known of an item: it reads the switch, so it is stale when the switch is written, and the name of
@@ -80,22 +80,24 @@ fn modules<'db, 'b>(
 fn describe<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item<'db>>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     let _ = Switch::on_in(Switch::get_in(query).unwrap(), query);
     let item = query.slotted(item);
     let module = *Item::module_in(item, query);
     let module = query.slotted(query.attach::<Module<'static>>(module).unwrap());
-    format!(
+    Ok(format!(
         "{}:{}",
         Module::name_in(module, query),
         Item::n_in(item, query)
-    )
+    ))
 }
 
 /// The modules there are, as the switch says.
 fn modules_of(db: &Db, switch: Switch) -> Vec<salsa::Detached<Module<'static>, Db>> {
     salsa::with_session(db, |session| {
-        modules::in_session(session, session.adopt(switch).unwrap()).clone()
+        modules::in_session(session, session.adopt(switch).unwrap())
+            .unwrap()
+            .clone()
     })
     .unwrap()
 }
@@ -108,7 +110,9 @@ fn item_of(db: &Db, module: salsa::Detached<Module<'static>, Db>, n: usize) -> s
 /// What `describe` says of the item that has the id.
 fn describe_of(db: &Db, item: salsa::Id) -> String {
     salsa::with_session(db, |session| {
-        describe::in_session(session, session.adopt_id::<Item>(item).unwrap()).clone()
+        describe::in_session(session, session.adopt_id::<Item>(item).unwrap())
+            .unwrap()
+            .clone()
     })
     .unwrap()
 }
@@ -116,7 +120,7 @@ fn describe_of(db: &Db, item: salsa::Id) -> String {
 /// What `stable` says of the item that has the id.
 fn stable_of(db: &Db, item: salsa::Id) -> usize {
     salsa::with_session(db, |session| {
-        stable::in_session(session, session.adopt_id::<Item>(item).unwrap())
+        stable::in_session(session, session.adopt_id::<Item>(item).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -205,8 +209,8 @@ fn a_query_says_which_keys_it_holds_a_memo_for() {
 fn stable<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item<'db>>,
-) -> usize {
-    Item::n_in(query.slotted(item), query) * 10
+) -> Result<usize, salsa::Failed> {
+    Ok(Item::n_in(query.slotted(item), query) * 10)
 }
 
 #[test]

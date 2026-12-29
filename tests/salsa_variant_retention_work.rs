@@ -61,19 +61,20 @@ struct Diagnostic;
 fn native<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let input = query.slotted(input);
-    let previous = (*Input::previous_in(input, query)).map_or(0, |previous| {
-        *native::in_query(query, query.adopt(previous).unwrap())
-    });
+    let previous = match *Input::previous_in(input, query) {
+        Some(previous) => *native::in_query(query, query.adopt(previous).unwrap())?,
+        None => 0,
+    };
     let output = Output::new_in(query, previous + Input::value_in(input, query).0);
-    *Output::value_in(output.slotted(), query)
+    Ok(*Output::value_in(output.slotted(), query))
 }
 
 /// What `native` gives for the input.
 fn native_of(db: &Db, input: Input) -> usize {
     salsa::with_session(db, |session| {
-        native::in_session(session, session.adopt(input).unwrap())
+        native::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }

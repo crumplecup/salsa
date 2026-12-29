@@ -38,7 +38,9 @@ macro_rules! run {
         let db: &Db = &*$db;
         let id = $id;
         salsa::with_session(db, |session| {
-            $query::in_session(session, session.adopt_id::<Arguments>(id).unwrap()).clone()
+            $query::in_session(session, session.adopt_id::<Arguments>(id).unwrap())
+                .unwrap()
+                .clone()
         })
         .unwrap()
     }};
@@ -86,17 +88,27 @@ fn source_of<'db, 'b>(
 fn first<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Vec<u32> {
+) -> Result<Vec<u32>, salsa::Failed> {
     let value = *Source::value_in(source_of(query, arguments), query);
-    vec![value + Arguments::offset_in(query.slotted(arguments), query); 16]
+    Ok(vec![
+        value
+            + Arguments::offset_in(
+                query.slotted(arguments),
+                query
+            );
+        16
+    ])
 }
 
 #[salsa::tracked(returns(ref))]
 fn second<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Vec<u32> {
-    vec![*Source::value_in(source_of(query, arguments), query); 8]
+) -> Result<Vec<u32>, salsa::Failed> {
+    Ok(vec![
+        *Source::value_in(source_of(query, arguments), query);
+        8
+    ])
 }
 
 fn owners(db: &Db, id: Id) -> QueryOwnership {
@@ -326,11 +338,11 @@ fn retirement_work_is_independent_of_shared_and_completed_history() {
 fn footprint<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
-) -> Vec<u32> {
+) -> Result<Vec<u32>, salsa::Failed> {
     // Keep the read set identical with and without the ownership callback.
     let source = source_of(query, arguments);
     std::hint::black_box(Source::owners_in(source, query));
-    vec![*Source::value_in(source, query); 16]
+    Ok(vec![*Source::value_in(source, query); 16])
 }
 
 #[test]

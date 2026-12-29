@@ -27,9 +27,9 @@ impl<'de> serde::Deserialize<'de> for Held {
 static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[salsa::tracked(persist, returns(clone))]
-fn held<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Held {
+fn held<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<Held, salsa::Failed> {
     RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Held(7)
+    Ok(Held(7))
 }
 
 #[salsa::db(jars(Keyed<'static>, held))]
@@ -42,7 +42,7 @@ impl Database for Db {}
 
 /// What the query gives, in a session of the database.
 fn held_in(db: &Db) -> Held {
-    salsa::with_session(db, |session| held::in_session(session)).unwrap()
+    salsa::with_session(db, |session| held::in_session(session).unwrap()).unwrap()
 }
 
 #[test]

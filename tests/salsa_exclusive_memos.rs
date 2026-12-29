@@ -59,23 +59,25 @@ struct Cell<'db> {
 fn payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> Vec<u32> {
+) -> Result<Vec<u32>, salsa::Failed> {
     let setting = Setting::value_in(Setting::get_in(query).unwrap(), query);
-    vec![setting + *Key::n_in(query.slotted(key), query); 8]
+    Ok(vec![setting + *Key::n_in(query.slotted(key), query); 8])
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn maker<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> salsa::Detached<Cell<'static>, Db> {
+fn maker<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<salsa::Detached<Cell<'static>, Db>, salsa::Failed> {
     let setting = Setting::value_in(Setting::get_in(query).unwrap(), query);
-    query.detach(Cell::new_in(query, 0, setting / 10).slotted().key())
+    Ok(query.detach(Cell::new_in(query, 0, setting / 10).slotted().key()))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn observed<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+fn observed<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
     let cell = query
-        .attach::<Cell<'static>>(*maker::in_query(query))
+        .attach::<Cell<'static>>(*maker::in_query(query)?)
         .unwrap();
-    *Cell::value_in(query.slotted(cell), query)
+    Ok(*Cell::value_in(query.slotted(cell), query))
 }
 
 #[salsa::db(jars(Setting, Key<'static>, Cell<'static>, ReusableKey<'static>, payload, maker, observed, mixed_value, reusable_key, key_number, read_reusable_number, paired_value, untracked_value, assigned_value, assigned_cell, persisted_reusable_number, native_double, persisted_double, native_cell_value, persisted_cell_value, persisted_tracked_value), events(Executions))]
@@ -144,13 +146,15 @@ macro_rules! make {
 macro_rules! ask {
     ($db:expr, $query:ident) => {{
         let db: &Db = &*$db;
-        salsa::with_session(db, |session| $query::in_session(session)).unwrap()
+        salsa::with_session(db, |session| $query::in_session(session).unwrap()).unwrap()
     }};
 }
 
 fn payload_of(db: &Db, key: Key<'_>) -> Vec<u32> {
     salsa::with_session(db, |session| {
-        payload::in_session(session, session.adopt(key).unwrap()).clone()
+        payload::in_session(session, session.adopt(key).unwrap())
+            .unwrap()
+            .clone()
     })
     .unwrap()
 }
@@ -288,17 +292,17 @@ enum MixedKey<'db> {
 fn mixed_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, MixedKey<'db>>,
-) -> u32 {
-    match MixedKey::split(key, query) {
+) -> Result<u32, salsa::Failed> {
+    Ok(match MixedKey::split(key, query) {
         MixedKeySplit::Key(key) => *Key::n_in(query.slotted(key), query),
         MixedKeySplit::Setting(setting) => Setting::value_in(query.slotted(setting), query),
         MixedKeySplit::Cell(cell) => *Cell::value_in(query.slotted(cell), query),
-    }
+    })
 }
 
 fn mixed_of(db: &Db, key: MixedKey<'_>) -> u32 {
     salsa::with_session(db, |session| {
-        mixed_value::in_session(session, session.adopt(key).unwrap())
+        mixed_value::in_session(session, session.adopt(key).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -365,25 +369,27 @@ struct ReusableKey<'db> {
 #[salsa::tracked(returns(copy))]
 fn reusable_key<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> salsa::Detached<ReusableKey<'static>, Db> {
+) -> Result<salsa::Detached<ReusableKey<'static>, Db>, salsa::Failed> {
     let setting = Setting::value_in(Setting::get_in(query).unwrap(), query);
-    query.detach(ReusableKey::new_in(query, ReusableNumber(setting)).key())
+    Ok(query.detach(ReusableKey::new_in(query, ReusableNumber(setting)).key()))
 }
 
 #[salsa::tracked(returns(copy))]
 fn key_number<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, ReusableKey<'db>>,
-) -> u32 {
-    ReusableKey::number_in(query.slotted(key), query).0
+) -> Result<u32, salsa::Failed> {
+    Ok(ReusableKey::number_in(query.slotted(key), query).0)
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_reusable_number<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+fn read_reusable_number<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Failed> {
     let key = query
-        .attach::<ReusableKey<'static>>(*reusable_key::in_query(query))
+        .attach::<ReusableKey<'static>>(*reusable_key::in_query(query)?)
         .unwrap();
-    *key_number::in_query(query, key)
+    Ok(*key_number::in_query(query, key)?)
 }
 
 /// What `key_number` gives for a key that `reusable_key` gave.
@@ -393,6 +399,7 @@ fn key_number_of(db: &Db, key: salsa::Detached<ReusableKey<'static>, Db>) -> u32
             session,
             session.attach::<ReusableKey<'static>>(key).unwrap(),
         )
+        .unwrap()
     })
     .unwrap()
 }
@@ -518,15 +525,15 @@ fn paired_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     setting: salsa::Branded<'db, 'b, Setting>,
     key: salsa::Detached<Key<'static>, Db>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let key = query.attach::<Key<'static>>(key).unwrap();
-    Setting::value_in(query.slotted(setting), query) + *Key::n_in(query.slotted(key), query)
+    Ok(Setting::value_in(query.slotted(setting), query) + *Key::n_in(query.slotted(key), query))
 }
 
 fn paired_of(db: &Db, setting: Setting, key: Key<'_>) -> u32 {
     salsa::with_session(db, |session| {
         let key = session.detach(session.adopt(key).unwrap());
-        paired_value::in_session(session, session.adopt(setting).unwrap(), key)
+        paired_value::in_session(session, session.adopt(setting).unwrap(), key).unwrap()
     })
     .unwrap()
 }
@@ -601,31 +608,33 @@ fn bulk_payload_access_does_not_freeze_unverified_tracked_fields() {
 }
 
 #[salsa::tracked(returns(copy))]
-fn untracked_value<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+fn untracked_value<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Failed> {
     query.db().report_untracked_read();
-    Setting::value_in(Setting::get_in(query).unwrap(), query)
+    Ok(Setting::value_in(Setting::get_in(query).unwrap(), query))
 }
 
 #[salsa::tracked(specify, returns(copy))]
 fn assigned_value<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
     _cell: salsa::Branded<'db, 'b, Cell<'db>>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     panic!("a specified value must remain resident")
 }
 
 #[salsa::tracked(returns(copy))]
 fn assigned_cell<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> salsa::Detached<Cell<'static>, Db> {
+) -> Result<salsa::Detached<Cell<'static>, Db>, salsa::Failed> {
     let cell = Cell::new_in(query, 1, 0);
-    assigned_value::specify_in(query, cell, 17);
-    query.detach(cell.slotted().key())
+    assigned_value::specify_in(query, cell, Ok(17));
+    Ok(query.detach(cell.slotted().key()))
 }
 
 fn assigned_of(db: &Db, cell: salsa::Detached<Cell<'static>, Db>) -> u32 {
     salsa::with_session(db, |session| {
-        assigned_value::in_session(session, session.attach::<Cell<'static>>(cell).unwrap())
+        assigned_value::in_session(session, session.attach::<Cell<'static>>(cell).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -652,8 +661,10 @@ fn bulk_payload_drop_retains_values_that_cannot_be_recomputed() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn persisted_reusable_number<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-    *read_reusable_number::in_query(query)
+fn persisted_reusable_number<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Failed> {
+    Ok(*read_reusable_number::in_query(query)?)
 }
 
 #[test]
@@ -678,13 +689,15 @@ fn closure_verification_retains_idle_dependency_keys_like_ordinary_verification(
 }
 
 #[salsa::tracked(returns(copy))]
-fn native_double<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-    Setting::value_in(Setting::get_in(query).unwrap(), query) * 2
+fn native_double<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+    Ok(Setting::value_in(Setting::get_in(query).unwrap(), query) * 2)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn persisted_double<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-    *native_double::in_query(query) + 1
+fn persisted_double<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Failed> {
+    Ok(*native_double::in_query(query)? + 1)
 }
 
 #[test]
@@ -716,16 +729,18 @@ fn closure_verification_can_overlap_query_replacement() {
 fn native_cell_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell<'db>>,
-) -> u32 {
-    *Cell::value_in(query.slotted(cell), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(*Cell::value_in(query.slotted(cell), query))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn persisted_cell_value<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+fn persisted_cell_value<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Failed> {
     let cell = query
-        .attach::<Cell<'static>>(*maker::in_query(query))
+        .attach::<Cell<'static>>(*maker::in_query(query)?)
         .unwrap();
-    *native_cell_value::in_query(query, cell)
+    Ok(*native_cell_value::in_query(query, cell)?)
 }
 
 #[test]
@@ -742,13 +757,14 @@ fn closure_verification_does_not_freeze_unverified_tracked_fields() {
 fn persisted_tracked_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell<'db>>,
-) -> u32 {
-    *Cell::value_in(query.slotted(cell), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(*Cell::value_in(query.slotted(cell), query))
 }
 
 fn persisted_tracked_of(db: &Db, cell: salsa::Detached<Cell<'static>, Db>) -> u32 {
     salsa::with_session(db, |session| {
         persisted_tracked_value::in_session(session, session.attach::<Cell<'static>>(cell).unwrap())
+            .unwrap()
     })
     .unwrap()
 }

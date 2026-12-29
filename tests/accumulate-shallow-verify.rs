@@ -31,16 +31,24 @@ struct List {
 struct Values(u32);
 
 #[salsa::tracked(returns(copy))]
-fn compute_single<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, List>) {
+fn compute_single<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, List>,
+) -> Result<(), salsa::Failed> {
     Values(List::value_in(query.slotted(input), query)).accumulate_in(query);
+    Ok(())
 }
 
 #[salsa::tracked(returns(copy))]
-fn compute<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, List>) {
-    compute_single::in_query(query, input);
+fn compute<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, List>,
+) -> Result<(), salsa::Failed> {
+    compute_single::in_query(query, input)?;
     if let Some(next) = List::next_in(query.slotted(input), query) {
-        compute::in_query(query, query.adopt(next).unwrap());
-    }
+        compute::in_query(query, query.adopt(next).unwrap())?;
+    };
+    Ok(())
 }
 
 #[test]
@@ -69,7 +77,7 @@ fn shallow_verification_preserves_accumulated_values() {
 
     head.set_value(&mut db).to(11);
     salsa::with_session(&db, |session| {
-        compute_single::in_session(session, session.adopt(tail).unwrap());
+        compute_single::in_session(session, session.adopt(tail).unwrap()).unwrap();
     })
     .unwrap();
     assert_eq!(values(&db), [11, 1]);

@@ -172,8 +172,8 @@ fn tree_of(value: u32) -> Tree {
 fn typed<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> Tree {
-    tree_of(Node::value_in(query.slotted(node), query))
+) -> Result<Tree, salsa::Failed> {
+    Ok(tree_of(Node::value_in(query.slotted(node), query)))
 }
 
 #[salsa::db(jars(Node, All, typed))]
@@ -192,7 +192,7 @@ fn read_all(db: &Db) -> usize {
         let mut size = 0;
         for &node in nodes {
             let node = session.adopt(node).unwrap();
-            size += matches!(typed::in_session(session, node), Tree::Pair(_)) as usize;
+            size += matches!(typed::in_session(session, node).unwrap(), Tree::Pair(_)) as usize;
         }
         size
     })

@@ -1423,9 +1423,9 @@ mod field_inspection_tests {
     fn make<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         setting: salsa::Branded<'db, 'b, Setting>,
-    ) -> salsa::Detached<Output<'static>, TestDb> {
+    ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Failed> {
         let value = *Setting::value_in(query.slotted(setting), query);
-        query.detach(Output::new_in(query, value).key())
+        Ok(query.detach(Output::new_in(query, value).key()))
     }
 
     /// A setting holding `value`.
@@ -1441,7 +1441,7 @@ mod field_inspection_tests {
     /// What `make` gives for `setting`.
     fn made(db: &TestDb, setting: Setting) -> salsa::Detached<Output<'static>, TestDb> {
         salsa::with_session(db, |session| {
-            *make::in_session(session, session.adopt(setting).unwrap())
+            *make::in_session(session, session.adopt(setting).unwrap()).unwrap()
         })
         .unwrap()
     }
@@ -1450,8 +1450,8 @@ mod field_inspection_tests {
     fn payload<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         setting: salsa::Branded<'db, 'b, Setting>,
-    ) -> String {
-        Setting::value_in(query.slotted(setting), query).to_string()
+    ) -> Result<String, salsa::Failed> {
+        Ok(Setting::value_in(query.slotted(setting), query).to_string())
     }
 
     #[test]

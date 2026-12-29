@@ -178,13 +178,15 @@ struct InternedOverGeneric {
 }
 
 #[salsa::tracked(returns(clone))]
-fn intern_stuff<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> String {
+fn intern_stuff<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<String, salsa::Failed> {
     let s1 = InternedString::new_in(query, "Hello, ".to_string());
     let s2 = InternedString::new_in(query, "World, ");
     let kept = (query.detach(s1.key()), query.detach(s2.key()));
     let s3 = InternedPair::new_in(query, kept);
 
-    format!("{:?}", InternedPair::debug_in(s3, query))
+    Ok(format!("{:?}", InternedPair::debug_in(s3, query)))
 }
 
 #[test]
@@ -194,7 +196,7 @@ fn execute() {
         "InternedPair { data: (Detached(Id(80)), Detached(Id(81))) }"
     "#]]
     .assert_debug_eq(
-        &salsa::with_session(&db, |session| intern_stuff::in_session(session)).unwrap(),
+        &salsa::with_session(&db, |session| intern_stuff::in_session(session).unwrap()).unwrap(),
     );
 }
 

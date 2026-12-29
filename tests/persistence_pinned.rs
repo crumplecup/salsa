@@ -50,20 +50,20 @@ struct Parent<'db> {
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Parent<'static>, Db> {
+) -> Result<salsa::Detached<Parent<'static>, Db>, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
     let child = Child::new_in(query, SameShard(value));
-    query.detach(Parent::new_in(query, query.pinning(child)).key())
+    Ok(query.detach(Parent::new_in(query, query.pinning(child)).key()))
 }
 
 #[salsa::tracked(returns(copy))]
 fn churn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
     Child::new_in(query, SameShard(1_000 + value));
-    value
+    Ok(value)
 }
 
 #[salsa::db(jars(Input, Child<'static>, Parent<'static>, make, churn))]
@@ -96,7 +96,7 @@ fn churn_and_read(db: &mut Db, parent: u64, other: u64) {
     for step in 1..40u32 {
         other.set_value(db).to(step);
         salsa::with_session(db, |session| {
-            churn::in_session(session, session.adopt(other).unwrap());
+            churn::in_session(session, session.adopt(other).unwrap()).unwrap();
         })
         .unwrap();
         if step % 4 != 0 {
@@ -123,7 +123,7 @@ fn made() -> (Db, u64, u64) {
     })
     .unwrap();
     let parent = salsa::with_session(&db, |session| {
-        make::in_session(session, session.adopt(input.to_db(&db)).unwrap())
+        make::in_session(session, session.adopt(input.to_db(&db)).unwrap()).unwrap()
     })
     .unwrap();
     (db, parent.id().as_bits(), other.id().as_bits())

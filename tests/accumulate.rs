@@ -34,7 +34,10 @@ struct MyInput {
 struct Log(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(copy))]
-fn push_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
+fn push_logs<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, MyInput>,
+) -> Result<(), salsa::Failed> {
     let slot = query.slotted(input);
     let (a, b) = (
         MyInput::field_a_in(slot, query),
@@ -45,32 +48,41 @@ fn push_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b
     // We don't invoke `push_a_logs` (or `push_b_logs`) with a value of 0.
     // This allows us to test what happens a change in inputs causes a function not to be called at all.
     if a > 0 {
-        push_a_logs::in_query(query, input);
+        push_a_logs::in_query(query, input)?;
     }
 
     if b > 0 {
-        push_b_logs::in_query(query, input);
-    }
+        push_b_logs::in_query(query, input)?;
+    };
+    Ok(())
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_a_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
+fn push_a_logs<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, MyInput>,
+) -> Result<(), salsa::Failed> {
     let field_a = MyInput::field_a_in(query.slotted(input), query);
     query.db().push_log(format!("push_a_logs({field_a})"));
 
     for i in 0..field_a {
         Log(format!("log_a({i} of {field_a})")).accumulate_in(query);
     }
+    Ok(())
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_b_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
+fn push_b_logs<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, MyInput>,
+) -> Result<(), salsa::Failed> {
     let field_a = MyInput::field_b_in(query.slotted(input), query);
     query.db().push_log(format!("push_b_logs({field_a})"));
 
     for i in 0..field_a {
         Log(format!("log_b({i} of {field_a})")).accumulate_in(query);
     }
+    Ok(())
 }
 
 /// A new input, found again by what the test changes it with.

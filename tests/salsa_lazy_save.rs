@@ -43,21 +43,25 @@ struct Untouched {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn of_the_edited<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn of_the_edited<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
     RUNS.fetch_add(1, Ordering::Relaxed);
-    Edited::value_in(Edited::get_in(query).unwrap(), query) * 10
+    Ok(Edited::value_in(Edited::get_in(query).unwrap(), query) * 10)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn of_the_untouched<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn of_the_untouched<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
     RUNS.fetch_add(1, Ordering::Relaxed);
-    Untouched::value_in(Untouched::get_in(query).unwrap(), query) * 10
+    Ok(Untouched::value_in(Untouched::get_in(query).unwrap(), query) * 10)
 }
 
 /// What a query that takes no key gives, asked of a database.
 macro_rules! ask {
     ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session)).unwrap()
+        salsa::with_session($db, |session| $query::in_session(session).unwrap()).unwrap()
     };
 }
 
@@ -211,35 +215,39 @@ struct Made<'db> {
 
 /// What a maker reads the setting by, as cfgs are read: a query, which the swap that ends a flip puts back as it was.
 #[salsa::tracked(returns(copy), persist)]
-fn setting<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    Edited::value_in(Edited::get_in(query).unwrap(), query)
+fn setting<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
+    Ok(Edited::value_in(Edited::get_in(query).unwrap(), query))
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn make<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> salsa::Detached<Made<'static>, Db> {
-    query.detach(
-        Made::new_in(query, 0, *setting::in_query(query))
+fn make<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<salsa::Detached<Made<'static>, Db>, salsa::Failed> {
+    Ok(query.detach(
+        Made::new_in(query, 0, *setting::in_query(query)?)
             .slotted()
             .key(),
-    )
+    ))
 }
 
 static READS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn what_it_says<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn what_it_says<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
     READS.fetch_add(1, Ordering::Relaxed);
     let made = query
-        .attach::<Made<'static>>(*make::in_query(query))
+        .attach::<Made<'static>>(*make::in_query(query)?)
         .unwrap();
-    *Made::says_in(query.slotted(made), query)
+    Ok(*Made::says_in(query.slotted(made), query))
 }
 
 /// The field a flip writes, as the struct that `make` gives has it.
 fn says_of_made(db: &Db) -> usize {
     salsa::with_session(db, |session| {
         let made = session
-            .attach::<Made<'static>>(make::in_session(session))
+            .attach::<Made<'static>>(make::in_session(session).unwrap())
             .unwrap();
         *Made::says_in(session.slotted(made), session)
     })

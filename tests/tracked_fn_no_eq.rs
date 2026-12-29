@@ -20,22 +20,28 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy), no_eq)]
-fn abs_float<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, Input>) -> f32 {
+fn abs_float<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, Input>,
+) -> Result<f32, salsa::Failed> {
     let number = Input::number_in(query.slotted(input), query);
     query.db().push_log(format!("abs_float({number})"));
-    number.abs() as f32
+    Ok(number.abs() as f32)
 }
 
 #[salsa::tracked(returns(copy))]
-fn derived<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, Input>) -> u32 {
-    let x = *abs_float::in_query(query, input);
+fn derived<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, Input>,
+) -> Result<u32, salsa::Failed> {
+    let x = *abs_float::in_query(query, input)?;
     query.db().push_log("derived".to_string());
-    x as u32
+    Ok(x as u32)
 }
 
 fn run(db: &LoggerDatabase, input: Input) -> u32 {
     salsa::with_session(db, |session| {
-        derived::in_session(session, session.adopt(input).unwrap())
+        derived::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }

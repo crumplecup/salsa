@@ -52,23 +52,23 @@ struct Node<'db> {
 fn node_of<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> Option<salsa::Detached<Node<'static>, TestDb>> {
+) -> Result<Option<salsa::Detached<Node<'static>, TestDb>>, salsa::Failed> {
     let value = *Cell::value_in(query.slotted(cell), query);
-    (value > 0).then(|| query.detach(Node::new_in(query, value + 100).slotted().key()))
+    Ok((value > 0).then(|| query.detach(Node::new_in(query, value + 100).slotted().key())))
 }
 
 #[salsa::tracked(returns(copy))]
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    *Cell::value_in(query.slotted(cell), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
 /// The node that `node_of` makes for the cell, if it makes one.
 fn node_for(db: &TestDb, cell: Cell) -> Option<salsa::Detached<Node<'static>, TestDb>> {
     salsa::with_session(db, |session| {
-        node_of::in_session(session, session.adopt(cell).unwrap())
+        node_of::in_session(session, session.adopt(cell).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -100,7 +100,7 @@ fn what_was_detached_is_found_again_in_a_later_session() {
 
     let got = salsa::with_session(&db, |session| {
         let key = session.attach::<Cell>(kept).unwrap();
-        double::in_session(session, key)
+        double::in_session(session, key).unwrap()
     })
     .unwrap();
     assert_eq!(got, 42);
@@ -119,7 +119,7 @@ fn a_handle_goes_to_another_thread_and_is_attached_by_a_player() {
                     // The thread has only the handle, which is not borrowed from anything.
                     salsa::with_session(&handle, |session| {
                         let key = session.attach::<Cell>(kept).unwrap();
-                        double::in_session(session, key)
+                        double::in_session(session, key).unwrap()
                     })
                     .unwrap()
                 })

@@ -155,9 +155,9 @@ mod tests {
     fn make<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         source: salsa::Branded<'db, 'b, Source>,
-    ) -> salsa::Detached<Output<'static>, TestDb> {
+    ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Failed> {
         let value = Source::value_in(query.slotted(source), query).clone();
-        query.detach(Output::new_in(query, "output".into(), value).key())
+        Ok(query.detach(Output::new_in(query, "output".into(), value).key()))
     }
 
     /// A source with `value`.
@@ -173,7 +173,7 @@ mod tests {
     /// What `make` gives for `source`.
     fn made(db: &TestDb, source: Source) -> salsa::Detached<Output<'static>, TestDb> {
         salsa::with_session(db, |session| {
-            *make::in_session(session, session.adopt(source).unwrap())
+            *make::in_session(session, session.adopt(source).unwrap()).unwrap()
         })
         .unwrap()
     }

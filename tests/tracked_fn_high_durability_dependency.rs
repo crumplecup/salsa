@@ -24,14 +24,14 @@ struct MyInput {
 fn tracked_fn<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
-) -> u32 {
-    MyInput::field_in(query.slotted(input), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(MyInput::field_in(query.slotted(input), query) * 2)
 }
 
 /// The entry from outside a query: the handle is admitted to the session, which says whether it is of this database.
 fn run(db: &TestDb, input: MyInput) -> u32 {
     salsa::with_session(db, |session| {
-        tracked_fn::in_session(session, session.adopt(input).unwrap())
+        tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }

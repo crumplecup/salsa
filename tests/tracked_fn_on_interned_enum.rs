@@ -60,25 +60,25 @@ enum EnumOfEnum<'db> {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     enum_: salsa::Branded<'db, 'b, Enum<'db>>,
-) -> String {
-    match Enum::split(enum_, query) {
+) -> Result<String, salsa::Failed> {
+    Ok(match Enum::split(enum_, query) {
         EnumSplit::Name(name) => Name::name_in(query.slotted(name), query).clone(),
         EnumSplit::NameAndAge(name_and_age) => {
             NameAndAge::name_and_age_in(query.slotted(name_and_age), query).clone()
         }
         EnumSplit::Age(age) => Age::age_in(query.slotted(age), query).to_string(),
-    }
+    })
 }
 
 #[salsa::tracked(returns(clone))]
 fn tracked_fn2<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     enum_: salsa::Branded<'db, 'b, EnumOfEnum<'db>>,
-) -> String {
-    match EnumOfEnum::split(enum_, query) {
-        EnumOfEnumSplit::Enum(enum_) => (*tracked_fn::in_query(query, enum_)).clone(),
+) -> Result<String, salsa::Failed> {
+    Ok(match EnumOfEnum::split(enum_, query) {
+        EnumOfEnumSplit::Enum(enum_) => (*tracked_fn::in_query(query, enum_)?).clone(),
         EnumOfEnumSplit::Input(input) => Input::value_in(query.slotted(input), query).clone(),
-    }
+    })
 }
 
 #[test]
@@ -96,9 +96,11 @@ fn execute() {
             .detach(Input::new_in(session, "Hello world!".to_string()).key())
             .to_db(&db);
 
-        let ask = |key: Enum<'_>| tracked_fn::in_session(session, session.adopt(key).unwrap());
-        let ask2 =
-            |key: EnumOfEnum<'_>| tracked_fn2::in_session(session, session.adopt(key).unwrap());
+        let ask =
+            |key: Enum<'_>| tracked_fn::in_session(session, session.adopt(key).unwrap()).unwrap();
+        let ask2 = |key: EnumOfEnum<'_>| {
+            tracked_fn2::in_session(session, session.adopt(key).unwrap()).unwrap()
+        };
         // Asked twice, so that the second is a hit.
         for _ in 0..2 {
             assert_eq!(ask(Enum::Name(name)), "Salsa");

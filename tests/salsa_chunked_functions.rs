@@ -52,32 +52,32 @@ impl Database for Db {}
 fn derived<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     let n = *Key::n_in(query.slotted(key), query);
-    if n == CHANGING {
+    Ok(if n == CHANGING {
         format!(
             "{n}:{}",
             Source::value_in(Source::get_in(query).unwrap(), query)
         )
     } else {
         format!("{n}:fixed")
-    }
+    })
 }
 
 #[salsa::tracked(returns(ref))]
 fn keys<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Key<'static>, Db>> {
-    (0..KEYS)
+) -> Result<Vec<salsa::Detached<Key<'static>, Db>>, salsa::Failed> {
+    Ok((0..KEYS)
         .map(|n| query.detach(Key::new_in(query, n).key()))
-        .collect()
+        .collect())
 }
 
 /// Every memo asked for, as the queries of a run that uses what it restored do.
 fn read_all(db: &Db) {
     salsa::with_session(db, |session| {
-        for &key in keys::in_session(session) {
-            derived::in_session(session, session.attach::<Key<'static>>(key).unwrap());
+        for &key in keys::in_session(session).unwrap() {
+            derived::in_session(session, session.attach::<Key<'static>>(key).unwrap()).unwrap();
         }
     })
     .unwrap();

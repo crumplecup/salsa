@@ -57,11 +57,11 @@ impl Database for Db {}
 fn lookup<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, Name<'db>>,
-) -> Option<u32> {
+) -> Result<Option<u32>, salsa::Failed> {
     let text = Name::text_in(query.slotted(name), query);
     salsa::keyed::read(query, scope_of(query, text), name.id(), Durability::LOW);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
-    SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied())
+    Ok(SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied()))
 }
 
 /// The scope of a name: those that begin with `b.` are of one, as the names of one crate are, and the rest of another.
@@ -114,7 +114,7 @@ impl Db {
     fn read(&self, text: &str) -> Option<u32> {
         salsa::with_session(self, |session| {
             let name = Name::new_in(session, text.to_owned());
-            *lookup::in_session(session, name.key())
+            *lookup::in_session(session, name.key()).unwrap()
         })
         .unwrap()
     }
@@ -196,18 +196,18 @@ fn contains<'db, 'b>(
     held: salsa::Branded<'db, 'b, Held>,
     name: salsa::Detached<Name<'static>, Db>,
     whole: bool,
-) -> bool {
+) -> Result<bool, salsa::Failed> {
     let name = query.slotted(query.attach::<Name<'static>>(name).unwrap());
     let text = Name::text_in(name, query);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
     let held = query.slotted(held);
     if whole {
-        return Held::names_in(held, query).contains(text);
+        return Ok(Held::names_in(held, query).contains(text));
     }
     let (found, durability) =
         salsa::keyed::unrecorded(query.db(), || Held::names_in(held, query).contains(text));
     salsa::keyed::read(query, scope_of(query, text), name.key().id(), durability);
-    found
+    Ok(found)
 }
 
 /// The durability of what a read without a dependency read of the input.
@@ -215,9 +215,9 @@ fn contains<'db, 'b>(
 fn unrecorded_durability<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     held: salsa::Branded<'db, 'b, Held>,
-) -> Durability {
+) -> Result<Durability, salsa::Failed> {
     let held = query.slotted(held);
-    salsa::keyed::unrecorded(query.db(), || Held::names_in(held, query)).1
+    Ok(salsa::keyed::unrecorded(query.db(), || Held::names_in(held, query)).1)
 }
 
 /// A new input of the names.
@@ -232,7 +232,7 @@ fn new_held(db: &Db, names: Vec<String>) -> Held {
 fn contains_of(db: &Db, held: Held, text: &str, whole: bool) -> bool {
     salsa::with_session(db, |session| {
         let name = session.detach(Name::new_in(session, text.to_owned()).key());
-        *contains::in_session(session, session.adopt(held).unwrap(), name, whole)
+        *contains::in_session(session, session.adopt(held).unwrap(), name, whole).unwrap()
     })
     .unwrap()
 }
@@ -308,7 +308,7 @@ fn what_is_read_without_a_dependency_says_the_durability_of_what_it_read() {
         .to(vec!["a".to_owned()]);
     let durability_of = |db: &Db, held: Held| {
         salsa::with_session(db, |session| {
-            unrecorded_durability::in_session(session, session.adopt(held).unwrap())
+            unrecorded_durability::in_session(session, session.adopt(held).unwrap()).unwrap()
         })
         .unwrap()
     };
@@ -329,17 +329,17 @@ struct SavedName<'db> {
 fn saved_lookup<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, SavedName<'db>>,
-) -> Option<u32> {
+) -> Result<Option<u32>, salsa::Failed> {
     let text = SavedName::text_in(query.slotted(name), query);
     salsa::keyed::read(query, scope_of(query, text), name.id(), Durability::LOW);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
-    SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied())
+    Ok(SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied()))
 }
 
 fn read_saved(db: &Db, text: &str) -> Option<u32> {
     salsa::with_session(db, |session| {
         let name = SavedName::new_in(session, text.to_owned());
-        *saved_lookup::in_session(session, name.key())
+        *saved_lookup::in_session(session, name.key()).unwrap()
     })
     .unwrap()
 }
@@ -476,27 +476,27 @@ fn far_key(n: u32) -> salsa::Id {
 fn unsaved_far_lookup<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, SavedName<'db>>,
-) -> Option<u32> {
+) -> Result<Option<u32>, salsa::Failed> {
     let text = SavedName::text_in(query.slotted(name), query);
     salsa::keyed::read(query, scope_of(query, text), far_key(0), Durability::LOW);
-    SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied())
+    Ok(SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied()))
 }
 
 #[salsa::tracked(persist)]
 fn saved_far_lookup<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, SavedName<'db>>,
-) -> Option<u32> {
+) -> Result<Option<u32>, salsa::Failed> {
     let text = SavedName::text_in(query.slotted(name), query);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
-    *unsaved_far_lookup::in_query(query, name)
+    Ok(*unsaved_far_lookup::in_query(query, name)?)
 }
 
 /// What `saved_far_lookup` gives for the name.
 fn far_lookup_of(db: &Db, text: &str) -> Option<u32> {
     salsa::with_session(db, |session| {
         let name = SavedName::new_in(session, text.to_owned());
-        *saved_far_lookup::in_session(session, name.key())
+        *saved_far_lookup::in_session(session, name.key()).unwrap()
     })
     .unwrap()
 }

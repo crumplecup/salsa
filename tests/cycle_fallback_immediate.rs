@@ -16,14 +16,14 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 #[salsa::tracked(returns(copy), cycle_result=db_)]
-fn one_o_one<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
-    let val = *one_o_one::in_query(query);
-    val + 1
+fn one_o_one<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Failed> {
+    let val = *one_o_one::in_query(query)?;
+    Ok(val + 1)
 }
 
 // These callback names must not be shadowed by generated adapter parameters.
-fn db_(_db: &impl Needs, _id: salsa::Id) -> u32 {
-    100
+fn db_(_db: &impl Needs, _id: salsa::Id) -> Result<u32, salsa::Failed> {
+    Ok(100)
 }
 
 #[test_log::test]
@@ -31,23 +31,23 @@ fn simple() {
     let db = TestDb::default();
 
     assert_eq!(
-        salsa::with_session(&db, |session| one_o_one::in_session(session)).unwrap(),
+        salsa::with_session(&db, |session| one_o_one::in_session(session).unwrap()).unwrap(),
         100
     );
 }
 
 #[salsa::tracked(returns(copy), cycle_result=id_)]
-fn two_queries1<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> i32 {
-    *two_queries2::in_query(query) + 1
+fn two_queries1<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<i32, salsa::Failed> {
+    Ok(*two_queries2::in_query(query)? + 1)
 }
 
 #[salsa::tracked(returns(copy), cycle_result=id_)]
-fn two_queries2<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> i32 {
-    *two_queries1::in_query(query)
+fn two_queries2<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<i32, salsa::Failed> {
+    Ok(*two_queries1::in_query(query)?)
 }
 
-fn id_(_db: &impl Needs, _id: salsa::Id) -> i32 {
-    1
+fn id_(_db: &impl Needs, _id: salsa::Id) -> Result<i32, salsa::Failed> {
+    Ok(1)
 }
 
 #[test]
@@ -55,8 +55,8 @@ fn two_queries() {
     let db = TestDb::default();
 
     salsa::with_session(&db, |session| {
-        assert_eq!(two_queries1::in_session(session), 1);
-        assert_eq!(two_queries2::in_session(session), 1);
+        assert_eq!(two_queries1::in_session(session).unwrap(), 1);
+        assert_eq!(two_queries2::in_session(session).unwrap(), 1);
     })
     .unwrap();
 }

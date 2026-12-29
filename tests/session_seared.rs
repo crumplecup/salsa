@@ -55,9 +55,9 @@ fn cell(db: &TestDb, value: u32) -> Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     DOUBLED.fetch_add(1, Ordering::SeqCst);
-    *Cell::value_in(query.slotted(cell), query) * 2
+    Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
 /// Reads `double` once, and uses what it read a thousand times.
@@ -65,9 +65,9 @@ fn double<'db, 'b>(
 fn many_doubles<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    let doubled = double::in_query(query, cell);
-    (0..1000).map(|_| *doubled).sum()
+) -> Result<u32, salsa::Failed> {
+    let doubled = double::in_query(query, cell)?;
+    Ok((0..1000).map(|_| *doubled).sum())
 }
 
 /// What a query that is keyed on a cell gives for it.
@@ -75,7 +75,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $cell:expr) => {{
         let cell = $cell;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(cell).unwrap())
+            $query::in_session(session, session.adopt(cell).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -111,9 +111,9 @@ impl Cell {
     fn tripled<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
-    ) -> u32 {
+    ) -> Result<u32, salsa::Failed> {
         TRIPLED.fetch_add(1, Ordering::SeqCst);
-        *Cell::value_in(query.slotted(this), query) * 3
+        Ok(*Cell::value_in(query.slotted(this), query) * 3)
     }
 
     /// An associated function of one salsa struct is keyed as a method of it is.
@@ -121,8 +121,8 @@ impl Cell {
     fn quadrupled<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
-    ) -> u32 {
-        *Cell::value_in(query.slotted(this), query) * 4
+    ) -> Result<u32, salsa::Failed> {
+        Ok(*Cell::value_in(query.slotted(this), query) * 4)
     }
 
     /// More than one input is interned, so it is called and not read by key.
@@ -131,8 +131,8 @@ impl Cell {
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
         by: u32,
-    ) -> u32 {
-        *Cell::value_in(query.slotted(this), query) * by
+    ) -> Result<u32, salsa::Failed> {
+        Ok(*Cell::value_in(query.slotted(this), query) * by)
     }
 }
 
@@ -141,10 +141,10 @@ impl Cell {
 fn many_triples<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    let tripled = Cell_tripled::in_query(query, cell);
-    let quadrupled = Cell_quadrupled::in_query(query, cell);
-    (0..100).map(|_| *tripled + *quadrupled).sum()
+) -> Result<u32, salsa::Failed> {
+    let tripled = Cell_tripled::in_query(query, cell)?;
+    let quadrupled = Cell_quadrupled::in_query(query, cell)?;
+    Ok((0..100).map(|_| *tripled + *quadrupled).sum())
 }
 
 #[test]
@@ -171,8 +171,8 @@ fn a_method_is_called_with_all_its_keys() {
     let cell = cell(&db, 5);
     salsa::with_session(&db, |session| {
         let key = session.adopt(cell).unwrap();
-        assert_eq!(Cell_scaled::in_session(session, key, 7), 35);
-        assert_eq!(Cell_tripled::in_session(session, key), 15);
+        assert_eq!(Cell_scaled::in_session(session, key, 7).unwrap(), 35);
+        assert_eq!(Cell_tripled::in_session(session, key).unwrap(), 15);
     })
     .unwrap();
 }

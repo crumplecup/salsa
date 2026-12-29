@@ -32,47 +32,55 @@ impl std::ops::Add for CycleValue {
 const MIN: CycleValue = CycleValue(0);
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
-    let b = *query_b::in_query(query);
+fn query_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
+    let b = *query_b::in_query(query)?;
 
     tracing::info!("query_b: {b:?}");
-    if b < CycleValue(1) {
-        *query_c::in_query(query)
+    Ok(if b < CycleValue(1) {
+        *query_c::in_query(query)?
     } else {
         b
-    }
+    })
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
-    *query_a::in_query(query)
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
+    Ok(*query_a::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
-    let a_value = *query_a::in_query(query);
-    let d_value = *query_d::in_query(query);
+fn query_c<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
+    let a_value = *query_a::in_query(query)?;
+    let d_value = *query_d::in_query(query)?;
 
-    a_value + d_value + CycleValue(1)
+    Ok(a_value + d_value + CycleValue(1))
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_d<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
-    *query_c::in_query(query)
+fn query_d<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
+    Ok(*query_c::in_query(query)?)
 }
 
 fn initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&CycleValue>,
-) -> CycleValue {
-    MIN
+    _last_provisional_value: Option<&Result<CycleValue, salsa::Failed>>,
+) -> Result<CycleValue, salsa::Failed> {
+    Ok(MIN)
 }
 
 #[test]
 fn the_test() {
     let db = ExecuteValidateLoggerDatabase::default();
-    let result = salsa::with_session(&db, |session| query_a::in_session(session)).unwrap();
+    let result = salsa::with_session(&db, |session| query_a::in_session(session).unwrap()).unwrap();
 
     assert_eq!(result, CycleValue(1));
 

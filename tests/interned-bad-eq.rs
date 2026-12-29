@@ -49,19 +49,19 @@ impl PartialEq for Wrapper {
 fn consumer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Value<'static>, TestDb> {
-    producer::in_query(query, input).value
+) -> Result<salsa::Detached<Value<'static>, TestDb>, salsa::Failed> {
+    Ok(producer::in_query(query, input)?.value)
 }
 
 #[salsa::tracked(returns(copy))]
 fn producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Wrapper {
+) -> Result<Wrapper, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
-    Wrapper {
+    Ok(Wrapper {
         value: query.detach(Value::new_in(query, value).key()),
-    }
+    })
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn bad_equality_cannot_expose_unvalidated_interned_data() {
     .unwrap();
     let consumed = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            consumer::in_session(session, session.adopt(input).unwrap())
+            consumer::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };
@@ -92,7 +92,9 @@ fn bad_equality_cannot_expose_unvalidated_interned_data() {
     // The producer now interns B instead of A, but the wrappers compare equal.
     input.set_value(&mut db).to(1);
     let b = salsa::with_session(&db, |session| {
-        producer::in_session(session, session.adopt(input).unwrap()).value
+        producer::in_session(session, session.adopt(input).unwrap())
+            .unwrap()
+            .value
     })
     .unwrap();
     assert_eq!(value_of(&db, b), 1);

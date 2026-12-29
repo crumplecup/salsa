@@ -48,8 +48,8 @@ fn root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     round: salsa::Branded<'db, 'b, Round>,
     input: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    Round::value_in(query.slotted(round), query) + Cell::value_in(query.slotted(input), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(Round::value_in(query.slotted(round), query) + Cell::value_in(query.slotted(input), query))
 }
 
 #[inline(never)]
@@ -61,7 +61,8 @@ fn rerun(db: &mut TestDb, round: Round, cells: &[Cell], rounds: usize) -> usize 
             let round = session.adopt(round).unwrap();
             let mut sum = 0;
             for &cell in cells {
-                sum += root::in_session(session, round, session.adopt(black_box(cell)).unwrap());
+                sum += root::in_session(session, round, session.adopt(black_box(cell)).unwrap())
+                    .unwrap();
             }
             sum
         })
@@ -87,7 +88,7 @@ fn main() {
     salsa::with_session(&db, |session| {
         let round = session.adopt(round).unwrap();
         for &cell in &cells {
-            root::in_session(session, round, session.adopt(cell).unwrap());
+            root::in_session(session, round, session.adopt(cell).unwrap()).unwrap();
         }
     })
     .unwrap();

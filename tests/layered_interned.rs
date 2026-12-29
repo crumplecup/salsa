@@ -35,11 +35,11 @@ mod schema {
     pub fn text<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         path: salsa::Branded<'db, 'b, Path<'db, _>>,
-    ) -> String {
+    ) -> Result<String, salsa::Failed> {
         super::RUNS.fetch_add(1, super::Ordering::Relaxed);
         let name = Path::name_in(query.slotted(path), query);
         let name = query.slotted(query.attach(name).unwrap());
-        Name::text_in(name, query).clone()
+        Ok(Name::text_in(name, query).clone())
     }
 }
 
@@ -70,8 +70,8 @@ fn nested_handles_keep_the_application_identity() {
     .unwrap();
     salsa::with_session(&db, |session| {
         let key = session.attach(path).unwrap();
-        assert_eq!(schema::text::in_session(session, key), "crate");
-        assert_eq!(schema::text::in_session(session, key), "crate");
+        assert_eq!(schema::text::in_session(session, key).unwrap(), "crate");
+        assert_eq!(schema::text::in_session(session, key).unwrap(), "crate");
         assert_eq!(RUNS.load(Ordering::Relaxed), 1);
         let slot = session.slotted(key);
         let name = schema::Path::name_in(slot, session);
@@ -84,7 +84,7 @@ fn nested_handles_keep_the_application_identity() {
 fn answer(db: &Db) -> String {
     salsa::with_session(db, |session| {
         let path = Root::path_in(Root::get_in(session).unwrap(), session);
-        schema::text::in_session(session, session.attach(path).unwrap())
+        schema::text::in_session(session, session.attach(path).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -171,9 +171,9 @@ fn identity_parameter_does_not_prevent_reclamation() {
     fn intern_value<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         input: salsa::Branded<'db, 'b, Input>,
-    ) -> salsa::Detached<Value<'static, _>, _> {
+    ) -> Result<salsa::Detached<Value<'static, _>, _>, salsa::Failed> {
         let value = Input::value_in(query.slotted(input), query);
-        query.detach(Value::new_in(query, SameShard(value), PhantomData).key())
+        Ok(query.detach(Value::new_in(query, SameShard(value), PhantomData).key()))
     }
 
     #[salsa::db(jars(Input, Value<'static, GcDb>, intern_value))]
@@ -190,14 +190,14 @@ fn identity_parameter_does_not_prevent_reclamation() {
     })
     .unwrap();
     let first = salsa::with_session(&db, |session| {
-        intern_value::in_session(session, session.adopt(input).unwrap())
+        intern_value::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap();
     let mut reused = false;
     for value in 1..10 {
         input.set_value(&mut db).to(value);
         salsa::with_session(&db, |session| {
-            let current = intern_value::in_session(session, session.adopt(input).unwrap());
+            let current = intern_value::in_session(session, session.adopt(input).unwrap()).unwrap();
             if current.id().index() == first.id().index() {
                 assert_ne!(current, first, "reuse must advance the generation");
                 reused = true;

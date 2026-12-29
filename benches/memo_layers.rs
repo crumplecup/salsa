@@ -127,9 +127,9 @@ struct Item {
 fn scaled<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item>,
-) -> usize {
-    Item::value_in(query.slotted(item), query)
-        * Setting::value_in(Setting::get_in(query).unwrap(), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(Item::value_in(query.slotted(item), query)
+        * Setting::value_in(Setting::get_in(query).unwrap(), query))
 }
 
 /// How many times `report` ran, so benchmarks can assert what they reuse.
@@ -140,9 +140,9 @@ static REPORTED: AtomicUsize = AtomicUsize::new(0);
 fn report<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     REPORTED.fetch_add(1, Ordering::Relaxed);
-    render(*scaled::in_query(query, item))
+    Ok(render(*scaled::in_query(query, item)?))
 }
 
 fn render(scaled: usize) -> String {
@@ -174,7 +174,11 @@ fn read_all(db: &TestDb, items: &[Item]) -> usize {
     salsa::with_session(db, |session| {
         items
             .iter()
-            .map(|&item| report::in_session(session, session.adopt(black_box(item)).unwrap()).len())
+            .map(|&item| {
+                report::in_session(session, session.adopt(black_box(item)).unwrap())
+                    .unwrap()
+                    .len()
+            })
             .sum()
     })
     .unwrap()

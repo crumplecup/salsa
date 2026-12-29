@@ -21,16 +21,16 @@ struct File {
 fn byte_len<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> usize {
-    File::text_in(query.slotted(file), query).len()
+) -> Result<usize, salsa::Failed> {
+    Ok(File::text_in(query.slotted(file), query).len())
 }
 
 #[salsa::tracked(returns(copy))]
 fn line_count<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> usize {
-    File::text_in(query.slotted(file), query).lines().count()
+) -> Result<usize, salsa::Failed> {
+    Ok(File::text_in(query.slotted(file), query).lines().count())
 }
 
 #[test_log::test]
@@ -46,9 +46,12 @@ fn promotion_preserves_a_concurrent_replacement() {
         let lines = thread::spawn(move || ask!(&other, line_count, file));
         let (len, again) = salsa::with_session(&db, |session| {
             let key = session.adopt(file).unwrap();
-            let len = byte_len::in_session(session, key);
+            let len = byte_len::in_session(session, key).unwrap();
             // Recomputing a lost memo would give the same value at a different address.
-            (*len, std::ptr::eq(len, byte_len::in_session(session, key)))
+            (
+                *len,
+                std::ptr::eq(len, byte_len::in_session(session, key).unwrap()),
+            )
         })
         .unwrap();
 

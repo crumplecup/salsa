@@ -29,13 +29,21 @@ struct MyInput {
 struct Log(#[allow(dead_code)] u32);
 
 #[salsa::tracked(returns(copy))]
-fn push_log<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
+fn push_log<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, MyInput>,
+) -> Result<(), salsa::Failed> {
     Log(MyInput::value_in(query.slotted(input), query)).accumulate_in(query);
+    Ok(())
 }
 
 #[salsa::tracked(returns(copy))]
-fn outer<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
-    push_log::in_query(query, input);
+fn outer<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, MyInput>,
+) -> Result<(), salsa::Failed> {
+    push_log::in_query(query, input)?;
+    Ok(())
 }
 
 #[test]

@@ -224,13 +224,15 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 fn total<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     RAN.fetch_add(1, Ordering::Relaxed);
     let node = query.slotted(node);
     Node::children_in(node, query)
         .iter()
-        .map(|&child| *total::in_query(query, query.adopt(child).unwrap()))
-        .fold(Node::value_in(node, query), usize::wrapping_add)
+        .try_fold(Node::value_in(node, query), |all, &child| {
+            total::in_query(query, query.adopt(child).unwrap())
+                .map(|value| all.wrapping_add(*value))
+        })
 }
 
 /// What a tree is made of, in the order its nodes are made: for each node, which of the earlier ones are its children.
@@ -287,7 +289,9 @@ fn read_trees(db: &TestDb, count: usize) -> usize {
     salsa::with_session(db, |session| {
         let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
         (0..count)
-            .map(|tree| total::in_session(session, session.adopt(black_box(roots[tree])).unwrap()))
+            .map(|tree| {
+                total::in_session(session, session.adopt(black_box(roots[tree])).unwrap()).unwrap()
+            })
             .fold(0, usize::wrapping_add)
     })
     .unwrap()

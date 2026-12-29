@@ -21,14 +21,14 @@ struct Child<'db> {
 #[salsa::tracked(returns(copy))]
 fn give<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
-) -> Detached<Child<'static>, TestDb> {
-    query.detach(Child::new_in(query, 1).key())
+) -> Result<Detached<Child<'static>, TestDb>, salsa::Failed> {
+    Ok(query.detach(Child::new_in(query, 1).key()))
 }
 
 /// A tracked struct is deleted when the query that made it stops making it, so a link that does not say which function made it is not
 /// opened with nothing looked at: it is attached.
 fn open_it<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
-    let link = give::in_query(query);
+    let link = give::in_query(query).unwrap();
     let _ = query.open::<Child<'static>>(link);
 }
 

@@ -33,21 +33,27 @@ struct File {
 struct Log(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(copy))]
-fn compile<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, File>) -> u32 {
-    *parse::in_query(query, input)
+fn compile<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, File>,
+) -> Result<u32, salsa::Failed> {
+    Ok(*parse::in_query(query, input)?)
 }
 
 #[salsa::tracked(returns(copy))]
-fn parse<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, File>) -> u32 {
+fn parse<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, File>,
+) -> Result<u32, salsa::Failed> {
     let value: Result<u32, _> = File::content_in(query.slotted(input), query).parse();
 
-    match value {
+    Ok(match value {
         Ok(value) => value,
         Err(error) => {
             Log(error.to_string()).accumulate_in(query);
             0
         }
-    }
+    })
 }
 
 /// A file, and what is accumulated by compiling it.

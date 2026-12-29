@@ -44,11 +44,11 @@ fn noting<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     seed: salsa::Branded<'db, 'b, Seed>,
     index: usize,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let value = Seed::value_in(query.slotted(seed), query) + index;
     Note(value).accumulate_in(query);
     Note(value + 1).accumulate_in(query);
-    value
+    Ok(value)
 }
 
 /// Each round writes the seed, so that every `noting` runs again and pushes two values.
@@ -61,7 +61,7 @@ fn accumulate_rerun(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
             let seed = session.adopt(seed).unwrap();
             let mut sum = 0;
             for index in 0..COUNT {
-                sum += *noting::in_session(session, seed, index);
+                sum += *noting::in_session(session, seed, index).unwrap();
             }
             sum
         })
@@ -84,7 +84,7 @@ fn main() {
     salsa::with_session(&db, |session| {
         let seed = session.adopt(seed).unwrap();
         for index in 0..COUNT {
-            black_box(noting::in_session(session, seed, index));
+            black_box(noting::in_session(session, seed, index).unwrap());
         }
     })
     .unwrap();

@@ -51,14 +51,14 @@ impl Needs for TestDb {}
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Option<salsa::Detached<Holder<'static>, TestDb>> {
+) -> Result<Option<salsa::Detached<Holder<'static>, TestDb>>, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
     if value == 0 {
-        return None;
+        return Ok(None);
     }
     let child = Child::new_in(query, value, value);
     let holder = Holder::new_in(query, query.detach(child.key()));
-    Some(query.detach(holder.key()))
+    Ok(Some(query.detach(holder.key())))
 }
 
 /// Reads a tracked field of the child through the link the holder keeps, and nothing else.
@@ -66,10 +66,12 @@ fn make<'db, 'b>(
 fn read_tracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
-) -> Option<u32> {
+) -> Result<Option<u32>, salsa::Failed> {
     let link = Holder::link_in(query.slotted(holder), query);
-    let child = query.attach::<Child<'static>>(link).ok()?;
-    Some(*Child::tracked_in(query.slotted(child), query))
+    let Ok(child) = query.attach::<Child<'static>>(link) else {
+        return Ok(None);
+    };
+    Ok(Some(*Child::tracked_in(query.slotted(child), query)))
 }
 
 /// Reads an untracked field of the child through the link the holder keeps, and nothing else.
@@ -77,10 +79,12 @@ fn read_tracked<'db, 'b>(
 fn read_untracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
-) -> Option<u32> {
+) -> Result<Option<u32>, salsa::Failed> {
     let link = Holder::link_in(query.slotted(holder), query);
-    let child = query.attach::<Child<'static>>(link).ok()?;
-    Some(*Child::value_in(query.slotted(child), query))
+    let Ok(child) = query.attach::<Child<'static>>(link) else {
+        return Ok(None);
+    };
+    Ok(Some(*Child::value_in(query.slotted(child), query)))
 }
 
 /// Makes the child and its holder, reads the child through the link with `$read`, then has the maker stop making the child: what `$read`
@@ -99,14 +103,14 @@ macro_rules! after_the_child_is_gone {
             })
             .unwrap();
             let holder = salsa::with_session(&db, |session| {
-                make::in_session(session, session.adopt(input).unwrap())
+                make::in_session(session, session.adopt(input).unwrap()).unwrap()
             })
             .unwrap()
             .unwrap();
             let ask = |db: &TestDb| {
                 salsa::with_session(db, |session| {
                     let holder = session.attach::<Holder<'static>>(holder).unwrap();
-                    $read::in_session(session, holder)
+                    $read::in_session(session, holder).unwrap()
                 })
                 .unwrap()
             };
@@ -116,7 +120,7 @@ macro_rules! after_the_child_is_gone {
             input.set_value(&mut db).to(0);
             salsa::with_session(&db, |session| {
                 assert_eq!(
-                    make::in_session(session, session.adopt(input).unwrap()),
+                    make::in_session(session, session.adopt(input).unwrap()).unwrap(),
                     None
                 );
             })

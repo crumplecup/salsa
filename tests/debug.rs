@@ -73,8 +73,11 @@ fn input() {
 fn leak_debug_string<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> String {
-    format!("{:?}", MyInput::debug_in(query.slotted(input), query))
+) -> Result<String, salsa::Failed> {
+    Ok(format!(
+        "{:?}",
+        MyInput::debug_in(query.slotted(input), query)
+    ))
 }
 
 fn new_input(db: &TestDb, field: u32) -> MyInput {
@@ -95,7 +98,7 @@ fn untracked_dependencies() {
     let input = new_input(&db, 22);
     let leak = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            leak_debug_string::in_session(session, session.adopt(input).unwrap())
+            leak_debug_string::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };
@@ -118,16 +121,16 @@ fn untracked_dependencies() {
 fn dep_a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
-    MyInput::field_in(query.slotted(input), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(MyInput::field_in(query.slotted(input), query))
 }
 
 #[salsa::tracked(returns(copy))]
 fn dep_b<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
-    MyInput::field_in(query.slotted(input), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(MyInput::field_in(query.slotted(input), query))
 }
 
 #[salsa::tracked(returns(copy))]
@@ -136,15 +139,15 @@ fn debug_branch_query<'db, 'b>(
     selector: salsa::Branded<'db, 'b, MyInput>,
     a: salsa::Branded<'db, 'b, MyInput>,
     b: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     // `Debug` for salsa structs is explicitly untracked; branching on it is unsound.
     // This test demonstrates it can break the backdate invariant.
     let s = format!("{:?}", MyInput::debug_in(query.slotted(selector), query));
-    if s.contains("field: 0") {
-        *dep_a::in_query(query, a)
+    Ok(if s.contains("field: 0") {
+        *dep_a::in_query(query, a)?
     } else {
-        *dep_b::in_query(query, b)
-    }
+        *dep_b::in_query(query, b)?
+    })
 }
 
 /// Backdating warns about branching on the output of a Salsa struct's derived `Debug` output,
@@ -164,6 +167,7 @@ fn debug_branch_can_trip_backdate_assertion() {
                 session.adopt(a).unwrap(),
                 session.adopt(b).unwrap(),
             )
+            .unwrap()
         })
         .unwrap()
     };

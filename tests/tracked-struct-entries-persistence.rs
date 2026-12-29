@@ -39,22 +39,22 @@ struct Entity<'db> {
 fn maybe_entity<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Option<salsa::Detached<Entity<'static>, TestDb>> {
-    Input::enabled_in(query.slotted(input), query).then(|| {
+) -> Result<Option<salsa::Detached<Entity<'static>, TestDb>>, salsa::Failed> {
+    Ok(Input::enabled_in(query.slotted(input), query).then(|| {
         query.detach(
             Entity::new_in(query, DELETED_VALUE.to_owned())
                 .slotted()
                 .key(),
         )
-    })
+    }))
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn consume<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     entity: salsa::Branded<'db, 'b, Entity<'db>>,
-) -> usize {
-    Entity::value_in(query.slotted(entity), query).len()
+) -> Result<usize, salsa::Failed> {
+    Ok(Entity::value_in(query.slotted(entity), query).len())
 }
 
 #[test]
@@ -69,7 +69,9 @@ fn deleted_tracked_structs_are_not_persisted() {
     .unwrap();
     let is_some = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            maybe_entity::in_session(session, session.adopt(input).unwrap()).is_some()
+            maybe_entity::in_session(session, session.adopt(input).unwrap())
+                .unwrap()
+                .is_some()
         })
         .unwrap()
     };

@@ -39,7 +39,7 @@ fn halve<'db, 'b>(
 ) -> Result<u32, Failed> {
     HALVED.fetch_add(1, Ordering::SeqCst);
     let n = MyInput::field_in(query.slotted(input), query);
-    assert!(n % 2 == 0, "{n} is odd");
+    assert!(n.is_multiple_of(2), "{n} is odd");
     Ok(n / 2)
 }
 

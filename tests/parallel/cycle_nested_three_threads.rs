@@ -37,39 +37,45 @@ const MAX: CycleValue = CycleValue(3);
 // Signal 3: T3 has entered `query_c`
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+fn query_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
     query.db().signal(1);
     query.db().wait_for(3);
 
-    *query_b::in_query(query)
+    Ok(*query_b::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
     query.db().wait_for(1);
     query.db().signal(2);
     query.db().wait_for(3);
 
-    let c_value = *query_c::in_query(query);
-    CycleValue(c_value.0 + 1).min(MAX)
+    let c_value = *query_c::in_query(query)?;
+    Ok(CycleValue(c_value.0 + 1).min(MAX))
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+fn query_c<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<CycleValue, salsa::Failed> {
     query.db().wait_for(2);
     query.db().signal(3);
 
-    let a_value = *query_a::in_query(query);
-    let b_value = *query_b::in_query(query);
-    CycleValue(a_value.0.max(b_value.0))
+    let a_value = *query_a::in_query(query)?;
+    let b_value = *query_b::in_query(query)?;
+    Ok(CycleValue(a_value.0.max(b_value.0)))
 }
 
 fn initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&CycleValue>,
-) -> CycleValue {
-    MIN
+    _last_provisional_value: Option<&Result<CycleValue, salsa::Failed>>,
+) -> Result<CycleValue, salsa::Failed> {
+    Ok(MIN)
 }
 
 #[test_log::test]

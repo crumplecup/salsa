@@ -76,7 +76,7 @@ fn new_input(db: &TestDb, value: u32) -> Input {
 /// What `intern` gives for the input.
 fn intern_of(db: &TestDb, input: Input) -> salsa::Detached<Value<'static>, TestDb> {
     salsa::with_session(db, |session| {
-        intern::in_session(session, session.adopt(input).unwrap())
+        intern::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -84,7 +84,7 @@ fn intern_of(db: &TestDb, input: Input) -> salsa::Detached<Value<'static>, TestD
 /// What `payload` gives for the value, and nothing else is read.
 fn payload_of(db: &TestDb, value: salsa::Detached<Value<'static>, TestDb>) {
     salsa::with_session(db, |session| {
-        payload::in_session(session, session.attach::<Value<'static>>(value).unwrap());
+        payload::in_session(session, session.attach::<Value<'static>>(value).unwrap()).unwrap();
     })
     .unwrap();
 }
@@ -96,7 +96,8 @@ fn shared_payload_of(
 ) -> (std::sync::Weak<str>, String) {
     salsa::with_session(db, |session| {
         let payload =
-            shared_payload::in_session(session, session.attach::<Value<'static>>(value).unwrap());
+            shared_payload::in_session(session, session.attach::<Value<'static>>(value).unwrap())
+                .unwrap();
         (Arc::downgrade(payload), payload.to_string())
     })
     .unwrap()
@@ -116,9 +117,16 @@ fn panic_during_memo_cleanup_leaves_slot_reusable() {
     assert_eq!(old_payload.strong_count(), 2);
 
     input.set_value(&mut db).to(1);
-    assert!(catch_unwind(AssertUnwindSafe(|| intern_of(&db, input))).is_err());
+    // The panic is the result of the query that was interning when it happened.
+    let failed = salsa::with_session(&db, |session| {
+        intern::in_session(session, session.adopt(input).unwrap()).map(|_| ())
+    })
+    .unwrap();
+    assert_eq!(failed.unwrap_err().message(), "memo cleanup panic");
     assert_eq!(old_payload.strong_count(), 0);
 
+    // It is kept for the revision and no longer: the query runs again, and the slot is there to be had.
+    db.synthetic_write(salsa::Durability::LOW);
     let replacement = intern_of(&db, input);
     assert_eq!(replacement.id(), old_id.next_generation().unwrap());
     let value = salsa::with_session(&db, |session| {
@@ -235,26 +243,26 @@ fn database(on_discard: OnDiscard) -> TestDb {
 fn intern<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Value<'static>, TestDb> {
+) -> Result<salsa::Detached<Value<'static>, TestDb>, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
-    query.detach(Value::new_in(query, SameShard(value)).key())
+    Ok(query.detach(Value::new_in(query, SameShard(value)).key()))
 }
 
 #[salsa::tracked(returns(ref))]
 fn payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     value: salsa::Branded<'db, 'b, Value<'db>>,
-) -> Arc<str> {
-    Value::value_in(query.slotted(value), query)
+) -> Result<Arc<str>, salsa::Failed> {
+    Ok(Value::value_in(query.slotted(value), query)
         .0
         .to_string()
-        .into()
+        .into())
 }
 
 #[salsa::tracked(returns(ref))]
 fn shared_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     value: salsa::Branded<'db, 'b, Value<'db>>,
-) -> Arc<str> {
-    Arc::clone(&payload::in_query(query, value))
+) -> Result<Arc<str>, salsa::Failed> {
+    Ok((*payload::in_query(query, value)?).clone())
 }

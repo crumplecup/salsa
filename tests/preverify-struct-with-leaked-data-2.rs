@@ -46,7 +46,7 @@ struct MyTracked<'db> {
 fn function<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> (usize, usize) {
+) -> Result<(usize, usize), salsa::Failed> {
     let slot = query.slotted(input);
 
     // Read input 1
@@ -61,12 +61,12 @@ fn function<'db, 'b>(
 
     // Read the tracked field
     let kept = query.detach(tracked.slotted().key());
-    let result = *counter_field::in_query(query, input, kept);
+    let result = *counter_field::in_query(query, input, kept)?;
 
     // Read input 2. This will cause us to re-execute on revision 2.
     let _field2 = MyInput::field2_in(slot, query);
 
-    (result, MyTracked::counter_in(tracked.slotted(), query))
+    Ok((result, MyTracked::counter_in(tracked.slotted(), query)))
 }
 
 #[salsa::tracked(returns(copy))]
@@ -74,12 +74,12 @@ fn counter_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
     tracked: salsa::Detached<MyTracked<'static>, EventLoggerDatabase>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     // Read input 2. This will cause us to re-execute on revision 2.
     let _field2 = MyInput::field2_in(query.slotted(input), query);
 
     let tracked = query.slotted(query.attach::<MyTracked<'static>>(tracked).unwrap());
-    MyTracked::counter_in(tracked, query)
+    Ok(MyTracked::counter_in(tracked, query))
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn test_leaked_inputs_ignored() {
     .unwrap();
     let run = |db: &EventLoggerDatabase| {
         salsa::with_session(db, |session| {
-            function::in_session(session, session.adopt(input).unwrap())
+            function::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

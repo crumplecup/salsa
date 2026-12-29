@@ -33,7 +33,7 @@ pub fn main() {
     let db: CalcDatabaseImpl = Default::default();
     let diagnostics = salsa::with_session(&db, |session| {
         let source_program = SourceProgram::new_in(session, String::new()).key();
-        compile::compile::in_session(session, source_program);
+        compile::compile::in_session(session, source_program).unwrap();
         compile::compile::accumulated_in::<Diagnostic, _>(session, source_program)
     })
     .unwrap();

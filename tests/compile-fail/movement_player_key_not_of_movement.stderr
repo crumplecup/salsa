@@ -9,7 +9,7 @@ error[E0521]: borrowed data escapes outside of closure
 ...
 36 | /             movement
 37 | |                 .player(&db, |player| {
-38 | |                     double::in_session(player, key);
+38 | |                     double::in_session(player, key).unwrap();
 39 | |                 })
    | |                  ^
    | |                  |
@@ -24,5 +24,5 @@ error[E0521]: borrowed data escapes outside of closure
 35 |         salsa::with_movement(&db, |movement| {
    |                                    -------- `movement` is only valid in the closure body
 ...
-38 |                     double::in_session(player, key);
+38 |                     double::in_session(player, key).unwrap();
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `movement` escapes the closure body here

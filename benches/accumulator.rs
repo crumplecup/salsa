@@ -50,10 +50,13 @@ struct Expression<'db> {
 fn root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Vec<usize> {
+) -> Result<Vec<usize>, salsa::Failed> {
     (0..Input::expressions_in(query.slotted(input), query))
-        .map(|i| *infer_expression::in_query(query, Expression::new_in(query, i).key()))
-        .collect()
+        .map(|i| {
+            infer_expression::in_query(query, Expression::new_in(query, i).key())
+                .map(|value| *value)
+        })
+        .collect::<Result<Vec<_>, salsa::Failed>>()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -61,7 +64,7 @@ fn root<'db, 'b>(
 fn infer_expression<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     expression: salsa::Branded<'db, 'b, Expression<'db>>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let number = Expression::number_in(query.slotted(expression), query);
 
     if number.is_multiple_of(10) {
@@ -70,10 +73,10 @@ fn infer_expression<'db, 'b>(
 
     if number != 0 && number.is_multiple_of(2) {
         let sub_expression = Expression::new_in(query, number / 2).key();
-        let _ = infer_expression::in_query(query, sub_expression);
+        let _ = infer_expression::in_query(query, sub_expression)?;
     }
 
-    number
+    Ok(number)
 }
 
 /// Collects accumulated diagnostics from cached query results.
@@ -99,7 +102,8 @@ fn accumulator(bencher: divan::Bencher) {
             for input in inputs.iter().copied() {
                 salsa::with_session(black_box(&db), |session| {
                     let result =
-                        root::in_session(session, session.adopt(black_box(input)).unwrap());
+                        root::in_session(session, session.adopt(black_box(input)).unwrap())
+                            .unwrap();
                     assert!(!black_box(result).is_empty());
                 })
                 .unwrap();

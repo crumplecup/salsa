@@ -37,9 +37,9 @@ struct MyTracked<'db> {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> salsa::Detached<MyTracked<'static>, TestDb> {
+) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Failed> {
     let field = MyInput::field_in(query.slotted(input), query);
-    query.detach(MyTracked::new_in(query, field / 2).key())
+    Ok(query.detach(MyTracked::new_in(query, field / 2).key()))
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn execute() {
     .map(|input| input.to_db(&db));
     let run = |db: &TestDb, input: MyInput| {
         salsa::with_session(db, |session| {
-            tracked_fn::in_session(session, session.adopt(input).unwrap())
+            tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

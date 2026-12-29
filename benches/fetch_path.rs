@@ -52,12 +52,12 @@ fn nested<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     round: salsa::Branded<'db, 'b, Round>,
     cells: salsa::Branded<'db, 'b, Cells>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let _ = Round::value_in(query.slotted(round), query);
     Cells::list_in(query.slotted(cells), query)
         .iter()
-        .map(|&cell| *root::in_query(query, query.attach(cell).unwrap()))
-        .sum()
+        .map(|&cell| root::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
+        .sum::<Result<_, salsa::Failed>>()
 }
 
 #[salsa::input]
@@ -71,8 +71,8 @@ struct Cells {
 fn root<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    Cell::value_in(query.slotted(input), query) + 1
+) -> Result<usize, salsa::Failed> {
+    Ok(Cell::value_in(query.slotted(input), query) + 1)
 }
 
 /// The cell that holds `value`, as the plain handle that the benchmark keeps.
@@ -89,7 +89,7 @@ fn warm(db: &TestDb, cells: &[Cell]) -> usize {
     salsa::with_session(db, |session| {
         cells
             .iter()
-            .map(|&cell| root::in_session(session, session.adopt(cell).unwrap()))
+            .map(|&cell| root::in_session(session, session.adopt(cell).unwrap()).unwrap())
             .sum()
     })
     .unwrap()
@@ -102,7 +102,7 @@ fn fetch_cached(db: &TestDb, cells: &[Cell], rounds: usize) -> usize {
         sum += salsa::with_session(black_box(db), |session| {
             let mut sum = 0;
             for &cell in cells {
-                sum += root::in_session(session, session.adopt(black_box(cell)).unwrap());
+                sum += root::in_session(session, session.adopt(black_box(cell)).unwrap()).unwrap();
             }
             sum
         })
@@ -123,6 +123,7 @@ fn fetch_nested(db: &mut TestDb, round: Round, cells: Cells, rounds: usize) -> u
                 session.adopt(round).unwrap(),
                 session.adopt(cells).unwrap(),
             )
+            .unwrap()
         })
         .unwrap();
     }

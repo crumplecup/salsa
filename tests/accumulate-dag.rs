@@ -39,27 +39,39 @@ struct MyInput {
 struct Log(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(copy))]
-fn push_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
-    push_a_logs::in_query(query, input);
-    push_b_logs::in_query(query, input);
+fn push_logs<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, MyInput>,
+) -> Result<(), salsa::Failed> {
+    push_a_logs::in_query(query, input)?;
+    push_b_logs::in_query(query, input)?;
+    Ok(())
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_a_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
+fn push_a_logs<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, MyInput>,
+) -> Result<(), salsa::Failed> {
     let count = MyInput::field_a_in(query.slotted(input), query);
     for i in 0..count {
         Log(format!("log_a({i} of {count})")).accumulate_in(query);
     }
+    Ok(())
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_b_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
+fn push_b_logs<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, MyInput>,
+) -> Result<(), salsa::Failed> {
     // Note that b calls a
-    push_a_logs::in_query(query, input);
+    push_a_logs::in_query(query, input)?;
     let count = MyInput::field_b_in(query.slotted(input), query);
     for i in 0..count {
         Log(format!("log_b({i} of {count})")).accumulate_in(query);
     }
+    Ok(())
 }
 
 #[test]

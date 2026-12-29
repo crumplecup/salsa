@@ -56,7 +56,7 @@ struct Diagnostic(#[allow(dead_code)] String);
 fn check_file<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
-) -> Vec<u32> {
+) -> Result<Vec<u32>, salsa::Failed> {
     let file = query.slotted(file);
     let name = File::name_in(file, query);
     let issues = File::issues_in(file, query);
@@ -67,7 +67,7 @@ fn check_file<'db, 'b>(
     let mut collected_issues = HashSet::<u32>::from_iter(issues.iter().copied());
 
     for &dep in File::dependencies_in(file, query) {
-        let issues = check_file::in_query(query, query.adopt(dep).unwrap());
+        let issues = check_file::in_query(query, query.adopt(dep).unwrap())?;
         collected_issues.extend(issues.iter().copied());
     }
 
@@ -78,7 +78,7 @@ fn check_file<'db, 'b>(
         Diagnostic(format!("file {name}: issue {issue}")).accumulate_in(query);
     }
 
-    sorted_issues
+    Ok(sorted_issues)
 }
 
 /// A new file, as a plain handle to set it with.
@@ -104,19 +104,19 @@ fn diagnostics_of(db: &LoggerDatabase, file: File) -> String {
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Vec<u32>>,
+    _last_provisional_value: Option<&Result<Vec<u32>, salsa::Failed>>,
     _file: File,
-) -> Vec<u32> {
-    vec![]
+) -> Result<Vec<u32>, salsa::Failed> {
+    Ok(vec![])
 }
 
 fn cycle_fn(
     _db: &impl Needs,
     _cycle: &salsa::Cycle,
-    _last_provisional_value: &[u32],
-    value: Vec<u32>,
+    _last_provisional_value: &Result<Vec<u32>, salsa::Failed>,
+    value: Result<Vec<u32>, salsa::Failed>,
     _file: File,
-) -> Vec<u32> {
+) -> Result<Vec<u32>, salsa::Failed> {
     value
 }
 

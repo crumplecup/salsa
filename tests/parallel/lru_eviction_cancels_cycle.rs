@@ -32,30 +32,30 @@ struct Input {
 fn cycle_query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     // Signal that we've started the cycle query
     query.db().signal(1);
     // Wait for signal that the cancellation flag has been set
     query.db().wait_for(2);
     // This fetch will check for cancellation and throw PendingWrite
-    *inner_query::in_query(query, input)
+    Ok(*inner_query::in_query(query, input)?)
 }
 
 #[salsa::tracked(returns(copy))]
 fn inner_query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    Input::value_in(query.slotted(input), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(Input::value_in(query.slotted(input), query))
 }
 
 fn cycle_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&u32>,
+    _last_provisional_value: Option<&Result<u32, salsa::Failed>>,
     _input: Input,
-) -> u32 {
-    0
+) -> Result<u32, salsa::Failed> {
+    Ok(0)
 }
 
 /// Test that `trigger_lru_eviction` during cycle iteration causes the query to recompute.

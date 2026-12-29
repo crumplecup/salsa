@@ -32,27 +32,27 @@ struct Setting {
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(persist, returns(ref))]
-fn memo<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> String {
+fn memo<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<String, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    format!(
+    Ok(format!(
         "answer {}",
         Setting::value_in(Setting::get_in(query).unwrap(), query)
-    )
+    ))
 }
 
 #[salsa::tracked]
-fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> String {
-    (*memo::in_query(query)).clone()
+fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<String, salsa::Failed> {
+    Ok((*memo::in_query(query)?).clone())
 }
 
 /// What `memo` gives, asked of the database.
 fn memo_of(db: &Db) -> String {
-    salsa::with_session(db, |session| memo::in_session(session).clone()).unwrap()
+    salsa::with_session(db, |session| memo::in_session(session).unwrap().clone()).unwrap()
 }
 
 /// What `outer` gives, asked of the database.
 fn outer_of(db: &Db) -> String {
-    salsa::with_session(db, |session| outer::in_session(session).clone()).unwrap()
+    salsa::with_session(db, |session| outer::in_session(session).unwrap().clone()).unwrap()
 }
 
 #[salsa::db(jars(Setting, memo, outer), spill(common::GlobalSpill))]
@@ -322,7 +322,9 @@ fn lazy_snapshot_decode_failures_are_typed_without_a_store() {
         || {
             let mut fixture = Fixture::new();
             let text = String::from_utf8(save(&mut fixture.db).unwrap()).unwrap();
-            let encoded = serde_json::to_string(&rmp_serde::to_vec("answer 42").unwrap()).unwrap();
+            let encoded =
+                serde_json::to_string(&rmp_serde::to_vec(&Ok::<&str, ()>("answer 42")).unwrap())
+                    .unwrap();
             let payload = format!("\"value\":{encoded}");
             assert!(text.contains(&payload));
 

@@ -20,7 +20,7 @@ impl<'db> SourceTree<'db> {
     pub fn all_items<'db, 'b>(
         _query: &salsa::Query<'db, 'b, impl Needs>,
         _tree: salsa::Branded<'db, 'b, SourceTree<'db>>,
-    ) -> Vec<Item> {
+    ) -> Result<Vec<Item>, salsa::Failed> {
         todo!()
     }
 }
@@ -29,7 +29,8 @@ impl<'db> SourceTree<'db> {
 fn use_tree<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
     _tree: salsa::Branded<'db, 'b, SourceTree<'db>>,
-) {
+) -> Result<(), salsa::Failed> {
+    Ok(())
 }
 
 #[allow(unused)]

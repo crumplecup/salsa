@@ -34,13 +34,13 @@ struct MyInput {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
-) -> u32 {
-    MyInput::field_in(query.slotted(input), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(MyInput::field_in(query.slotted(input), query) * 2)
 }
 
 fn run(db: &ExecuteValidateLoggerDatabase, input: MyInput) -> u32 {
     salsa::with_session(db, |session| {
-        tracked_fn::in_session(session, session.adopt(input).unwrap())
+        tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }

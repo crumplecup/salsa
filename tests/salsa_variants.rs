@@ -75,7 +75,7 @@ fn serial() -> MutexGuard<'static, ()> {
 macro_rules! ask {
     ($db:expr, $query:ident) => {{
         let db: &Db = &*$db;
-        salsa::with_session(db, |session| $query::in_session(session)).unwrap()
+        salsa::with_session(db, |session| $query::in_session(session).unwrap()).unwrap()
     }};
 }
 
@@ -124,20 +124,20 @@ fn setting_now(db: &Db, setting: Setting) -> usize {
 
 /// What reads the setting through a query that is saved too, as results read other results.
 #[salsa::tracked(returns(copy), persist)]
-fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    setting_value(query)
+fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
+    Ok(setting_value(query))
 }
 
 /// What is not saved is read through, as a parse is: what a result read of it is what it read.
 #[salsa::tracked(returns(copy))]
-fn unsaved<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    *read::in_query(query)
+fn unsaved<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
+    Ok(*read::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn derived<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn derived<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
     RUNS.fetch_add(1, Ordering::Relaxed);
-    *unsaved::in_query(query) * 10
+    Ok(*unsaved::in_query(query)? * 10)
 }
 
 #[salsa::db(jars(Setting, Names, Name<'static>, Steady, Held<'static>, Holder<'static>, Size, Word<'static>, Count, Made<'static>, Asked<'static>, Of, read, unsaved, derived, looked_up, looked_up_by_number, steady, both, holder, the_held, identity_of_the_held, asked_by_a_describer, squares, total, only_in_the_flip, asks_in_the_flip, asked_before_the_flip_writes, is_set, reads_whether_set, names, the_first_name, made, reads_the_made, of_the_asked, asked_key, asks_in_one_context, of_the_input))]
@@ -401,7 +401,7 @@ fn held_value(db: &Db, wanted: usize) -> Option<usize> {
 fn looked_up<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, Name<'db>>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     let names = Names::get_in(query).unwrap();
     let wanted = *Name::n_in(query.slotted(name), query);
@@ -412,13 +412,13 @@ fn looked_up<'db, 'b>(
             .map_or(0, |(_, value)| *value)
     });
     salsa::keyed::read_of(query, NAMES, names.id(), name.id(), durability);
-    found
+    Ok(found)
 }
 
 /// What the name that is 1 holds, asked from outside any query.
 fn looked_up_of_one(db: &Db) -> usize {
     salsa::with_session(db, |session| {
-        looked_up::in_session(session, Name::new_in(session, 1).key())
+        looked_up::in_session(session, Name::new_in(session, 1).key()).unwrap()
     })
     .unwrap()
 }
@@ -539,7 +539,7 @@ fn number_key(n: usize) -> salsa::Id {
 fn looked_up_by_number<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     name: salsa::Branded<'db, 'b, Name<'db>>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     let names = Names::get_in(query).unwrap();
     let wanted = *Name::n_in(query.slotted(name), query);
@@ -550,7 +550,7 @@ fn looked_up_by_number<'db, 'b>(
             .map_or(0, |(_, value)| *value)
     });
     salsa::keyed::read_of(query, NUMBERS, names.id(), number_key(wanted), durability);
-    found
+    Ok(found)
 }
 
 /// What the number says a key holds: what the name of that number holds.
@@ -566,7 +566,7 @@ fn number_holds(db: &Db, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
 /// What the name that is 1 holds, read through the key of its number.
 fn looked_up_by_number_of_one(db: &Db) -> usize {
     salsa::with_session(db, |session| {
-        looked_up_by_number::in_session(session, Name::new_in(session, 1).key())
+        looked_up_by_number::in_session(session, Name::new_in(session, 1).key()).unwrap()
     })
     .unwrap()
 }
@@ -643,16 +643,16 @@ struct Steady {
 
 /// A saved query nothing writes under: in a process that restored it, its value is the bytes it was saved as until something asks for it.
 #[salsa::tracked(returns(copy), persist)]
-fn steady<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    Steady::value_in(Steady::get_in(query).unwrap(), query)
+fn steady<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
+    Ok(Steady::value_in(Steady::get_in(query).unwrap(), query))
 }
 
 static BOTH: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn both<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn both<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
     BOTH.fetch_add(1, Ordering::Relaxed);
-    *read::in_query(query) * 10 + *steady::in_query(query)
+    Ok(*read::in_query(query)? * 10 + *steady::in_query(query)?)
 }
 
 #[test]
@@ -702,9 +702,9 @@ struct Holder<'db> {
 #[salsa::tracked(returns(copy), persist)]
 fn holder<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> salsa::Detached<Holder<'static>, Db> {
+) -> Result<salsa::Detached<Holder<'static>, Db>, salsa::Failed> {
     let held = query.detach(Held::new_in(query, setting_value(query)).slotted().key());
-    query.detach(Holder::new_in(query, held).slotted().key())
+    Ok(query.detach(Holder::new_in(query, held).slotted().key()))
 }
 
 static HELD_RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -716,13 +716,13 @@ const HELD: u32 = 2;
 #[salsa::tracked(returns(copy), persist)]
 fn the_held<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> salsa::Detached<Held<'static>, Db> {
+) -> Result<salsa::Detached<Held<'static>, Db>, salsa::Failed> {
     HELD_RUNS.fetch_add(1, Ordering::Relaxed);
-    let holder = *holder::in_query(query);
+    let holder = *holder::in_query(query)?;
     let slot = query.slotted(query.attach::<Holder<'static>>(holder).unwrap());
     let (held, durability) = salsa::keyed::unrecorded(query.db(), || Holder::held_in(slot, query));
     salsa::keyed::read_of(query, HELD, holder.id(), holder.id(), durability);
-    held
+    Ok(held)
 }
 
 /// A describer that says too little: that there is a struct, and not which.
@@ -738,12 +738,14 @@ fn write_what_is_held(db: &mut Db, setting: Setting, value: usize) {
 }
 
 #[salsa::tracked(returns(copy))]
-fn identity_of_the_held<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    let held = *the_held::in_query(query);
-    *Held::identity_in(
+fn identity_of_the_held<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
+    let held = *the_held::in_query(query)?;
+    Ok(*Held::identity_in(
         query.slotted(query.attach::<Held<'static>>(held).unwrap()),
         query,
-    )
+    ))
 }
 
 #[test]
@@ -787,8 +789,10 @@ fn describes_by_asking(db: &Db, _scope: salsa::Id, _key: salsa::Id) -> Option<u6
 }
 
 #[salsa::tracked(returns(copy))]
-fn asked_by_a_describer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    setting_value(query)
+fn asked_by_a_describer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
+    Ok(setting_value(query))
 }
 
 #[test]
@@ -825,22 +829,22 @@ struct Size {
 #[salsa::tracked(returns(ref), persist)]
 fn squares<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> std::collections::HashMap<usize, usize> {
+) -> Result<std::collections::HashMap<usize, usize>, salsa::Failed> {
     let size = Size::value_in(Size::get_in(query).unwrap(), query);
-    (0..size).map(|n| (n, n * n)).collect()
+    Ok((0..size).map(|n| (n, n * n)).collect())
 }
 
 /// How many squares there are.
 fn squares_len(db: &Db) -> usize {
-    salsa::with_session(db, |session| squares::in_session(session).len()).unwrap()
+    salsa::with_session(db, |session| squares::in_session(session).unwrap().len()).unwrap()
 }
 
 static TOTALS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn total<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn total<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
     TOTALS.fetch_add(1, Ordering::Relaxed);
-    setting_value(query) * squares::in_query(query).values().sum::<usize>()
+    Ok(setting_value(query) * squares::in_query(query)?.values().sum::<usize>())
 }
 
 #[test]
@@ -880,19 +884,23 @@ static INNER_RUNS: AtomicUsize = AtomicUsize::new(0);
 static OUTER_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn only_in_the_flip<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn only_in_the_flip<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
     INNER_RUNS.fetch_add(1, Ordering::Relaxed);
-    setting_value(query) * 10
+    Ok(setting_value(query) * 10)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn asks_in_the_flip<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn asks_in_the_flip<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
     OUTER_RUNS.fetch_add(1, Ordering::Relaxed);
-    if setting_value(query) == 2 {
-        *only_in_the_flip::in_query(query)
+    Ok(if setting_value(query) == 2 {
+        *only_in_the_flip::in_query(query)?
     } else {
         0
-    }
+    })
 }
 
 #[test]
@@ -935,8 +943,10 @@ fn a_result_is_given_back_whose_dependency_nothing_has_asked_for_yet() {
 // A result is kept only as the answer to the values in force when it is kept.
 
 #[salsa::tracked(returns(copy), persist)]
-fn asked_before_the_flip_writes<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    setting_value(query) * 7
+fn asked_before_the_flip_writes<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
+    Ok(setting_value(query) * 7)
 }
 
 #[test]
@@ -967,14 +977,16 @@ static READER_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 /// The same under every setting of the test.
 #[salsa::tracked(returns(copy), persist)]
-fn is_set<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> bool {
-    setting_value(query) > 0
+fn is_set<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<bool, salsa::Failed> {
+    Ok(setting_value(query) > 0)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn reads_whether_set<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn reads_whether_set<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
     READER_RUNS.fetch_add(1, Ordering::Relaxed);
-    usize::from(*is_set::in_query(query))
+    Ok(usize::from(*is_set::in_query(query)?))
 }
 
 #[test]
@@ -1332,17 +1344,19 @@ struct Count {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn names<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn names<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
     // How many of the numbers their words give back.
     let count = Count::value_in(Count::get_in(query).unwrap(), query);
-    (0..count)
+    Ok((0..count)
         .filter(|&number| *Word::number_in(Word::new_in(query, number), query) == number)
-        .count()
+        .count())
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn the_first_name<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    setting_value(query) + *Word::number_in(Word::new_in(query, 0), query)
+fn the_first_name<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
+    Ok(setting_value(query) + *Word::number_in(Word::new_in(query, 0), query))
 }
 
 /// The segments of `saved` that hold the interned names, with the chunks a tool would plan for each.
@@ -1449,20 +1463,22 @@ struct Made<'db> {
 #[salsa::tracked(persist, returns(clone))]
 fn made<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Made<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Made<'static>, Db>>, salsa::Failed> {
     let mut made = vec![query.detach(Made::new_in(query, 10).slotted().key())];
     if setting_value(query) == 2 {
         made.push(query.detach(Made::new_in(query, 20).slotted().key()));
     }
-    made
+    Ok(made)
 }
 
 static READS_OF_THE_MADE: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn reads_the_made<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+fn reads_the_made<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
     READS_OF_THE_MADE.fetch_add(1, Ordering::Relaxed);
-    made::in_query(query)
+    Ok(made::in_query(query)?
         .iter()
         .map(|made| {
             Made::holds_in(
@@ -1470,7 +1486,7 @@ fn reads_the_made<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
                 query,
             )
         })
-        .sum()
+        .sum())
 }
 
 #[test]
@@ -1564,15 +1580,15 @@ struct Asked<'db> {
 fn of_the_asked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     asked: salsa::Branded<'db, 'b, Asked<'db>>,
-) -> usize {
-    *Asked::number_in(query.slotted(asked), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(*Asked::number_in(query.slotted(asked), query))
 }
 
 #[salsa::tracked(returns(copy))]
 fn asked_key<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> salsa::Detached<Asked<'static>, Db> {
-    query.detach(Asked::new_in(query, setting_value(query)).key())
+) -> Result<salsa::Detached<Asked<'static>, Db>, salsa::Failed> {
+    Ok(query.detach(Asked::new_in(query, setting_value(query)).key()))
 }
 
 #[test]
@@ -1586,7 +1602,8 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
         salsa::with_session(&db, |session| of_the_asked::in_session(
             session,
             session.attach::<Asked<'static>>(key).unwrap()
-        ))
+        )
+        .unwrap())
         .unwrap(),
         7
     );
@@ -1604,11 +1621,13 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
 
 /// Interns its key only under the first context's setting.
 #[salsa::tracked(returns(copy), persist)]
-fn asks_in_one_context<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    match setting_value(query) {
-        2 => *of_the_asked::in_query(query, Asked::new_in(query, 7).key()),
+fn asks_in_one_context<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<usize, salsa::Failed> {
+    Ok(match setting_value(query) {
+        2 => *of_the_asked::in_query(query, Asked::new_in(query, 7).key())?,
         _ => 0,
-    }
+    })
 }
 
 #[test]
@@ -1640,15 +1659,15 @@ static OF_RUNS: AtomicUsize = AtomicUsize::new(0);
 fn of_the_input<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     of: salsa::Branded<'db, 'b, Of>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     OF_RUNS.fetch_add(1, Ordering::Relaxed);
-    Of::number_in(query.slotted(of), query) * setting_value(query)
+    Ok(Of::number_in(query.slotted(of), query) * setting_value(query))
 }
 
 /// What the query gives for an input.
 fn of_the_input_of(db: &Db, of: Of) -> usize {
     salsa::with_session(db, |session| {
-        of_the_input::in_session(session, session.adopt(of).unwrap())
+        of_the_input::in_session(session, session.adopt(of).unwrap()).unwrap()
     })
     .unwrap()
 }

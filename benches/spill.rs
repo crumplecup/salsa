@@ -125,9 +125,12 @@ static DESCRIBED: AtomicUsize = AtomicUsize::new(0);
 fn described<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     item: salsa::Branded<'db, 'b, Item>,
-) -> String {
+) -> Result<String, salsa::Failed> {
     DESCRIBED.fetch_add(1, Ordering::Relaxed);
-    format!("{:>32}", Item::value_in(query.slotted(item), query))
+    Ok(format!(
+        "{:>32}",
+        Item::value_in(query.slotted(item), query)
+    ))
 }
 
 /// Keeps spilled values in memory, so benchmarks measure Salsa rather than I/O.
@@ -167,7 +170,9 @@ fn read_all(db: &TestDb, items: &[Item]) -> usize {
         items
             .iter()
             .map(|&item| {
-                described::in_session(session, session.adopt(black_box(item)).unwrap()).len()
+                described::in_session(session, session.adopt(black_box(item)).unwrap())
+                    .unwrap()
+                    .len()
             })
             .sum()
     })

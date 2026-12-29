@@ -53,7 +53,7 @@ fn input_field_read_many() {
             let mut sum = 0;
             for input in inputs.iter().copied() {
                 let input = session.attach::<InputValue>(black_box(input)).unwrap();
-                sum += read_input_field::in_session(session, input);
+                sum += read_input_field::in_session(session, input).unwrap();
             }
             sum
         })
@@ -84,7 +84,7 @@ fn interned_field_read_many() {
                 let interned = session
                     .attach::<InternedValue<'static>>(black_box(interned))
                     .unwrap();
-                sum += read_interned_field::in_session(session, interned);
+                sum += read_interned_field::in_session(session, interned).unwrap();
             }
             sum
         })
@@ -101,7 +101,9 @@ fn tracked_field_read_many() {
         warm_db(&db);
         let tracked_values = salsa::with_session(&db, |session| {
             let input = TrackedInput::new_in(session, black_box(MANY)).key();
-            make_tracked_values::in_session(session, input).clone()
+            make_tracked_values::in_session(session, input)
+                .unwrap()
+                .clone()
         })
         .unwrap();
         (db, tracked_values)
@@ -114,7 +116,7 @@ fn tracked_field_read_many() {
                 let tracked = session
                     .attach::<TrackedValue<'static>>(black_box(tracked))
                     .unwrap();
-                sum += read_tracked_field::in_session(session, tracked);
+                sum += read_tracked_field::in_session(session, tracked).unwrap();
             }
             sum
         })
@@ -131,7 +133,9 @@ fn untracked_field_read_many() {
         warm_db(&db);
         let tracked_values = salsa::with_session(&db, |session| {
             let input = TrackedInput::new_in(session, black_box(MANY)).key();
-            make_tracked_values::in_session(session, input).clone()
+            make_tracked_values::in_session(session, input)
+                .unwrap()
+                .clone()
         })
         .unwrap();
         (db, tracked_values)
@@ -144,7 +148,7 @@ fn untracked_field_read_many() {
                 let tracked = session
                     .attach::<TrackedValue<'static>>(black_box(tracked))
                     .unwrap();
-                sum += read_untracked_field::in_session(session, tracked);
+                sum += read_untracked_field::in_session(session, tracked).unwrap();
             }
             sum
         })
@@ -157,7 +161,7 @@ fn untracked_field_read_many() {
 fn warm_db(db: &TestDb) {
     let value = salsa::with_session(black_box(db), |session| {
         let input = WarmupInput::new_in(session, black_box(13)).key();
-        warmup_query::in_session(session, input)
+        warmup_query::in_session(session, input).unwrap()
     })
     .unwrap();
     assert_eq!(black_box(value), 13);
@@ -178,8 +182,8 @@ struct WarmupInput {
 fn warmup_query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, WarmupInput>,
-) -> usize {
-    WarmupInput::value_in(query.slotted(input), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(WarmupInput::value_in(query.slotted(input), query))
 }
 
 #[salsa::input]
@@ -193,8 +197,8 @@ struct InputValue {
 fn read_input_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InputValue>,
-) -> usize {
-    InputValue::value_in(query.slotted(input), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(InputValue::value_in(query.slotted(input), query))
 }
 
 #[salsa::interned]
@@ -208,8 +212,8 @@ struct InternedValue<'db> {
 fn read_interned_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     interned: salsa::Branded<'db, 'b, InternedValue<'db>>,
-) -> usize {
-    InternedValue::value_in(query.slotted(interned), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(InternedValue::value_in(query.slotted(interned), query))
 }
 
 #[salsa::input]
@@ -231,12 +235,12 @@ struct TrackedValue<'db> {
 fn make_tracked_values<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, TrackedInput>,
-) -> Vec<salsa::Detached<TrackedValue<'static>, TestDb>> {
+) -> Result<Vec<salsa::Detached<TrackedValue<'static>, TestDb>>, salsa::Failed> {
     let count = TrackedInput::count_in(query.slotted(input), query);
 
-    (0..count)
+    Ok((0..count)
         .map(|value| query.detach(TrackedValue::new_in(query, value, value).key()))
-        .collect()
+        .collect())
 }
 
 #[salsa::tracked(returns(copy))]
@@ -244,8 +248,8 @@ fn make_tracked_values<'db, 'b>(
 fn read_tracked_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, TrackedValue<'db>>,
-) -> usize {
-    TrackedValue::value_in(query.slotted(tracked), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(TrackedValue::value_in(query.slotted(tracked), query))
 }
 
 #[salsa::tracked(returns(copy))]
@@ -253,8 +257,8 @@ fn read_tracked_field<'db, 'b>(
 fn read_untracked_field<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     tracked: salsa::Branded<'db, 'b, TrackedValue<'db>>,
-) -> usize {
-    *TrackedValue::index_in(query.slotted(tracked), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(*TrackedValue::index_in(query.slotted(tracked), query))
 }
 
 /// What is counted of a case: its setup is not.

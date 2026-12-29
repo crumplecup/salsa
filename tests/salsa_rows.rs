@@ -144,13 +144,13 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 fn shape<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> Tree {
+) -> Result<Tree, salsa::Failed> {
     RAN.fetch_add(1, Ordering::Relaxed);
     let value = Node::value_in(query.slotted(node), query);
-    Tree::Pair(Arc::new((
+    Ok(Tree::Pair(Arc::new((
         BIG[value as usize % SHAPES].clone(),
         Tree::Leaf(value),
-    )))
+    ))))
 }
 
 /// The big subtrees, each held once: a memo that names one names the same subtree, at one address, as the memos of its twins do.
@@ -188,7 +188,7 @@ fn answers(db: &Db) -> Vec<Tree> {
     salsa::with_session(db, |session| {
         All::nodes_in(All::get_in(session).unwrap(), session)
             .iter()
-            .map(|&node| shape::in_session(session, session.adopt(node).unwrap()))
+            .map(|&node| shape::in_session(session, session.adopt(node).unwrap()).unwrap())
             .collect()
     })
     .unwrap()
@@ -205,7 +205,7 @@ fn nodes(db: &Db) -> Vec<Node> {
 /// What `shape` gives for the node.
 fn shape_of(db: &Db, node: Node) -> Tree {
     salsa::with_session(db, |session| {
-        shape::in_session(session, session.adopt(node).unwrap())
+        shape::in_session(session, session.adopt(node).unwrap()).unwrap()
     })
     .unwrap()
 }

@@ -37,8 +37,11 @@ impl MyInput {
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Self>,
         other: salsa::Branded<'db, 'b, Self>,
-    ) -> u32 {
-        Self::field_in(query.slotted(this), query) + Self::field_in(query.slotted(other), query)
+    ) -> Result<u32, salsa::Failed> {
+        Ok(
+            Self::field_in(query.slotted(this), query)
+                + Self::field_in(query.slotted(other), query),
+        )
     }
 }
 
@@ -51,9 +54,9 @@ impl TrackedTrait for MyInput {
         query: &salsa::Query<'db, 'b, impl Needs>,
         this: salsa::Branded<'db, 'b, Self>,
         ty: Self::Type,
-    ) -> Self::Type {
+    ) -> Result<Self::Type, salsa::Failed> {
         Self::untracked_trait_fn();
-        *MyInput_tracked_fn::in_query(query, this, this) + ty
+        Ok(*MyInput_tracked_fn::in_query(query, this, this)? + ty)
     }
 
     fn untracked_trait_fn() {}
@@ -65,7 +68,7 @@ fn execute() {
     salsa::with_session(&db, |session| {
         let object = MyInput::new_in(session, 10).key();
         assert_eq!(
-            MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object, 1),
+            MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object, 1).unwrap(),
             21
         );
     })

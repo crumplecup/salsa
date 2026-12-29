@@ -36,24 +36,24 @@ impl Database for Db {}
 fn reads<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    Cell::value_in(query.slotted(cell), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(Cell::value_in(query.slotted(cell), query))
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn first<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    *reads::in_query(query, cell) + 1
+) -> Result<usize, salsa::Failed> {
+    Ok(*reads::in_query(query, cell)? + 1)
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn second<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    *reads::in_query(query, cell) + 2
+) -> Result<usize, salsa::Failed> {
+    Ok(*reads::in_query(query, cell)? + 2)
 }
 
 const CELLS: u64 = 50;
@@ -115,8 +115,8 @@ fn ingredients_that_read_the_same_query_walk_it_once_between_them() {
     salsa::with_session(&db, |session| {
         for value in 0..CELLS {
             let cell = Cell::new_in(session, value as usize).key();
-            first::in_session(session, cell);
-            second::in_session(session, cell);
+            first::in_session(session, cell).unwrap();
+            second::in_session(session, cell).unwrap();
         }
     })
     .unwrap();

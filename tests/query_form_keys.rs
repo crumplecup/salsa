@@ -31,8 +31,8 @@ fn add3<'db, 'b>(
     b: Branded<'db, 'b, N>,
     c: Branded<'db, 'b, N>,
     scale: u32,
-) -> u32 {
-    (*add::in_query(query, a, b) + N::value_in(query.slotted(c), query)) * scale
+) -> Result<u32, salsa::Failed> {
+    Ok((*add::in_query(query, a, b)? + N::value_in(query.slotted(c), query)) * scale)
 }
 
 #[salsa::tracked(returns(copy))]
@@ -40,9 +40,9 @@ fn add<'db, 'b>(
     query: &Query<'db, 'b, impl Needs>,
     a: Branded<'db, 'b, N>,
     b: Branded<'db, 'b, N>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     ADDED.fetch_add(1, Ordering::SeqCst);
-    N::value_in(query.slotted(a), query) + N::value_in(query.slotted(b), query)
+    Ok(N::value_in(query.slotted(a), query) + N::value_in(query.slotted(b), query))
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn a_query_with_several_keys_is_given_them_branded_and_depends_on_what_it_reads(
     let run = |db: &TestDb| {
         salsa::with_session(db, |session| {
             let [a, b, c] = [a, b, c].map(|key| session.attach::<N>(key).unwrap());
-            add3::in_session(session, a, b, c, 10)
+            add3::in_session(session, a, b, c, 10).unwrap()
         })
         .unwrap()
     };

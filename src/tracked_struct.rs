@@ -2072,27 +2072,29 @@ mod slot_lifecycle_tests {
     fn original<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         source: salsa::Branded<'db, 'b, Source>,
-    ) -> Option<salsa::Detached<Output<'static>, TestDb>> {
-        (*Source::present_in(query.slotted(source), query)).then(|| {
-            let output = Output::new_in(query, "original".into(), "first".into());
-            query.detach(output.key())
-        })
+    ) -> Result<Option<salsa::Detached<Output<'static>, TestDb>>, salsa::Failed> {
+        Ok(
+            (*Source::present_in(query.slotted(source), query)).then(|| {
+                let output = Output::new_in(query, "original".into(), "first".into());
+                query.detach(output.key())
+            }),
+        )
     }
 
     #[salsa::tracked]
     fn replacement<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
-    ) -> salsa::Detached<Output<'static>, TestDb> {
+    ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Failed> {
         let output = Output::new_in(query, "replacement".into(), "second".into());
-        query.detach(output.key())
+        Ok(query.detach(output.key()))
     }
 
     #[salsa::tracked(returns(clone))]
     fn text_of<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         output: salsa::Branded<'db, 'b, Output<'db>>,
-    ) -> String {
-        Output::text_in(query.slotted(output), query).to_string()
+    ) -> Result<String, salsa::Failed> {
+        Ok(Output::text_in(query.slotted(output), query).to_string())
     }
 
     /// A supertype of the output: a query of it reaches the memos of the slot through the page, not through the type.
@@ -2105,12 +2107,12 @@ mod slot_lifecycle_tests {
     fn text_of_either<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         either: salsa::Branded<'db, 'b, Either<'db>>,
-    ) -> String {
-        match Either::split(either, query) {
+    ) -> Result<String, salsa::Failed> {
+        Ok(match Either::split(either, query) {
             EitherSplit::Output(output) => {
                 Output::text_in(query.slotted(output), query).to_string()
             }
-        }
+        })
     }
 
     type Made = salsa::Detached<Output<'static>, TestDb>;
@@ -2128,21 +2130,21 @@ mod slot_lifecycle_tests {
     /// What `original` gives for `source`.
     fn original_of(db: &TestDb, source: Source) -> Option<Made> {
         salsa::with_session(db, |session| {
-            *original::in_session(session, session.adopt(source).unwrap())
+            *original::in_session(session, session.adopt(source).unwrap()).unwrap()
         })
         .unwrap()
     }
 
     /// What `replacement` gives.
     fn replacement_of(db: &TestDb) -> Made {
-        salsa::with_session(db, |session| *replacement::in_session(session)).unwrap()
+        salsa::with_session(db, |session| *replacement::in_session(session).unwrap()).unwrap()
     }
 
     /// What `text_of` gives for `output`.
     fn text_of_output(db: &TestDb, output: Made) -> String {
         salsa::with_session(db, |session| {
             let output = session.attach::<Output<'static>>(output).unwrap();
-            text_of::in_session(session, output)
+            text_of::in_session(session, output).unwrap()
         })
         .unwrap()
     }
@@ -2152,7 +2154,7 @@ mod slot_lifecycle_tests {
         salsa::with_session(db, |session| {
             let output = output.to_db(db);
             let either = session.adopt(Either::Output(output)).unwrap();
-            text_of_either::in_session(session, either)
+            text_of_either::in_session(session, either).unwrap()
         })
         .unwrap()
     }

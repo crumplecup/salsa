@@ -77,18 +77,18 @@ impl Database for Db {}
 fn saved<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
-) -> Vec<u32> {
+) -> Result<Vec<u32>, salsa::Failed> {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
-    vec![Source::value_in(query.slotted(source), query); 16]
+    Ok(vec![Source::value_in(query.slotted(source), query); 16])
 }
 
 #[salsa::tracked(returns(copy))]
 fn transient<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
-    Source::value_in(query.slotted(source), query)
+    Ok(Source::value_in(query.slotted(source), query))
 }
 
 #[salsa::tracked(returns(copy))]
@@ -96,9 +96,9 @@ fn composite<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
     offset: u32,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
-    Source::value_in(query.slotted(source), query) + offset
+    Ok(Source::value_in(query.slotted(source), query) + offset)
 }
 
 /// A new struct, as the database holds it.
@@ -115,7 +115,9 @@ macro_rules! make {
 /// What `saved` gives for the source.
 fn saved_of(db: &Db, source: Source) -> Vec<u32> {
     salsa::with_session(db, |session| {
-        saved::in_session(session, session.adopt(source).unwrap()).clone()
+        saved::in_session(session, session.adopt(source).unwrap())
+            .unwrap()
+            .clone()
     })
     .unwrap()
 }
@@ -123,7 +125,7 @@ fn saved_of(db: &Db, source: Source) -> Vec<u32> {
 /// What `transient` gives for the source.
 fn transient_of(db: &Db, source: Source) -> u32 {
     salsa::with_session(db, |session| {
-        transient::in_session(session, session.adopt(source).unwrap())
+        transient::in_session(session, session.adopt(source).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -131,7 +133,7 @@ fn transient_of(db: &Db, source: Source) -> u32 {
 /// What `composite` gives for the source and the offset.
 fn composite_of(db: &Db, source: Source, offset: u32) -> u32 {
     salsa::with_session(db, |session| {
-        composite::in_session(session, session.adopt(source).unwrap(), offset)
+        composite::in_session(session, session.adopt(source).unwrap(), offset).unwrap()
     })
     .unwrap()
 }

@@ -49,9 +49,9 @@ impl Needs for TestDb {}
 fn producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs, salsa::By<producer>>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Value<'static>, TestDb, salsa::By<producer>> {
+) -> Result<salsa::Detached<Value<'static>, TestDb, salsa::By<producer>>, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
-    query.detach_made(Value::new_made(query, SameShard(value)))
+    Ok(query.detach_made(Value::new_made(query, SameShard(value))))
 }
 
 /// Interns values that nothing reads, so that slots are reused.
@@ -59,10 +59,10 @@ fn producer<'db, 'b>(
 fn churn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
     Value::new_in(query, SameShard(1_000 + value));
-    value
+    Ok(value)
 }
 
 /// Opens the link that `producer` gave: a handle in a value that this query read.
@@ -70,10 +70,10 @@ fn churn<'db, 'b>(
 fn consumer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    let held = producer::in_query(query, input);
+) -> Result<u32, salsa::Failed> {
+    let held = producer::in_query(query, input)?;
     let value = query.slotted(query.open::<Value<'_>>(held));
-    Value::value_in(value, query).0
+    Ok(Value::value_in(value, query).0)
 }
 
 /// Two arguments: the interned value is kept in the key, and opened again from it where the query runs.
@@ -82,18 +82,18 @@ fn pair<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     value: salsa::Branded<'db, 'b, Value<'db>>,
     plus: u32,
-) -> u32 {
-    Value::value_in(query.slotted(value), query).0 + plus
+) -> Result<u32, salsa::Failed> {
+    Ok(Value::value_in(query.slotted(value), query).0 + plus)
 }
 
 #[salsa::tracked(returns(copy))]
 fn caller<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    let held = producer::in_query(query, input);
+) -> Result<u32, salsa::Failed> {
+    let held = producer::in_query(query, input)?;
     let value = query.open::<Value<'_>>(held);
-    *pair::in_query(query, value, 3)
+    Ok(*pair::in_query(query, value, 3)?)
 }
 
 #[test]
@@ -110,15 +110,15 @@ fn held_links_are_retained_whatever_is_reused_around_them() {
         salsa::with_session(db, |session| {
             let input = session.adopt(input).unwrap();
             (
-                consumer::in_session(session, input),
-                caller::in_session(session, input),
+                consumer::in_session(session, input).unwrap(),
+                caller::in_session(session, input).unwrap(),
             )
         })
         .unwrap()
     };
     let churn = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            churn::in_session(session, session.adopt(other).unwrap());
+            churn::in_session(session, session.adopt(other).unwrap()).unwrap();
         })
         .unwrap();
     };

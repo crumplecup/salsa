@@ -47,21 +47,22 @@ impl Database for Db {}
 #[salsa::tracked(returns(ref))]
 fn modules<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Module<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
     let names: &[usize] = if Source::value_in(Source::get_in(query).unwrap(), query) == 2 {
         &[0, 2, 3]
     } else {
         &[0, 1, 2, 3]
     };
-    names
+    Ok(names
         .iter()
         .map(|name| query.detach(Module::new_in(query, *name).slotted().key()))
-        .collect()
+        .collect())
 }
 
 fn ids(db: &Db) -> Vec<u64> {
     salsa::with_session(db, |session| {
         modules::in_session(session)
+            .unwrap()
             .iter()
             .map(|module| module.id().as_bits())
             .collect()

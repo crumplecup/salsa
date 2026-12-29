@@ -46,7 +46,7 @@ fn main() -> Result<()> {
         // needed files using the on-demand mechanism.
         let (sum, diagnostics) = salsa::with_session(&db, |session| {
             let initial = session.attach::<File>(initial).unwrap();
-            let sum = compile::in_session(session, initial);
+            let sum = compile::in_session(session, initial).unwrap();
             let diagnostics = compile::accumulated_in::<Diagnostic, _>(session, initial);
             (sum, diagnostics)
         })
@@ -244,16 +244,19 @@ struct ParsedFile<'db> {
 fn compile<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, File>,
-) -> u32 {
-    let parsed = *parse::in_query(query, input);
-    *sum::in_query(query, query.attach::<ParsedFile<'static>>(parsed).unwrap())
+) -> Result<u32, salsa::Failed> {
+    let parsed = *parse::in_query(query, input)?;
+    Ok(*sum::in_query(
+        query,
+        query.attach::<ParsedFile<'static>>(parsed).unwrap(),
+    )?)
 }
 
 #[salsa::tracked(returns(copy))]
 fn parse<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, File>,
-) -> salsa::Detached<ParsedFile<'static>, LazyInputDatabase> {
+) -> Result<salsa::Detached<ParsedFile<'static>, LazyInputDatabase>, salsa::Failed> {
     let mut lines = File::contents_in(query.slotted(input), query).lines();
     let value = match lines.next().map(|line| (line.parse::<u32>(), line)) {
         Some((Ok(num), _)) => num,
@@ -280,26 +283,32 @@ fn parse<'db, 'b>(
                 .unwrap()
                 .join(relative_path);
             match query.db().input(query, link_path) {
-                Ok(file) => Some(*parse::in_query(query, query.attach::<File>(file).unwrap())),
+                Ok(file) => Some(
+                    parse::in_query(query, query.attach::<File>(file).unwrap())
+                        .map(|parsed| *parsed),
+                ),
                 Err(err) => {
                     Diagnostic::push_error(query, input, err);
                     None
                 }
             }
         })
-        .collect();
-    query.detach(ParsedFile::new_in(query, value, links).key())
+        .collect::<Result<_, salsa::Failed>>()?;
+    Ok(query.detach(ParsedFile::new_in(query, value, links).key()))
 }
 
 #[salsa::tracked(returns(copy))]
 fn sum<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, ParsedFile<'db>>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let input = query.slotted(input);
-    ParsedFile::value_in(input, query)
+    Ok(ParsedFile::value_in(input, query)
         + ParsedFile::links_in(input, query)
             .iter()
-            .map(|&file| *sum::in_query(query, query.attach::<ParsedFile<'static>>(file).unwrap()))
-            .sum::<u32>()
+            .map(|&file| {
+                sum::in_query(query, query.attach::<ParsedFile<'static>>(file).unwrap())
+                    .map(|value| *value)
+            })
+            .sum::<Result<u32, salsa::Failed>>()?)
 }

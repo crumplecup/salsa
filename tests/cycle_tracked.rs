@@ -84,10 +84,10 @@ struct GraphInput {
 fn create_graph<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, GraphInput>,
-) -> Graph {
+) -> Result<Graph, salsa::Failed> {
     let simple = GraphInput::simple_in(query.slotted(input), query);
     let input = query.detach(input).to_db(query.db());
-    if simple {
+    Ok(if simple {
         let a = Node::new_in(query, "a".to_string(), vec![], input);
         let b = Node::new_in(
             query,
@@ -128,7 +128,7 @@ fn create_graph<'db, 'b>(
         );
 
         keep(query, [a, b, c, d])
-    }
+    })
 }
 
 fn keep<'db, 'b, const N: usize>(
@@ -148,11 +148,11 @@ fn keep<'db, 'b, const N: usize>(
 fn cost_to_start<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node<'db>>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let node = query.slotted(node);
     let mut min_cost = usize::MAX;
     let graph_input = Node::graph_in(node, query);
-    let graph = create_graph::in_query(query, query.adopt(graph_input).unwrap());
+    let graph = create_graph::in_query(query, query.adopt(graph_input).unwrap())?;
 
     for edge in Node::edges_in(node, query) {
         if edge.to == 0 {
@@ -160,7 +160,7 @@ fn cost_to_start<'db, 'b>(
         }
 
         let next = query.attach::<Node<'static>>(graph.nodes[edge.to]).unwrap();
-        let edge_cost_to_start = *cost_to_start::in_query(query, next);
+        let edge_cost_to_start = *cost_to_start::in_query(query, next)?;
 
         // We hit a cycle, never take this edge because it will always be more expensive than
         // any other edge
@@ -171,16 +171,16 @@ fn cost_to_start<'db, 'b>(
         min_cost = min_cost.min(edge.cost + edge_cost_to_start);
     }
 
-    min_cost
+    Ok(min_cost)
 }
 
 fn max_initial(
     _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&usize>,
+    _last_provisional_value: Option<&Result<usize, salsa::Failed>>,
     _node: Node,
-) -> usize {
-    usize::MAX
+) -> Result<usize, salsa::Failed> {
+    Ok(usize::MAX)
 }
 
 /// Tests for cycles where the cycle head is stored on a tracked struct
@@ -199,9 +199,9 @@ fn main() {
     // The graph, and the cost from `c` to the start, as of the revision that is current.
     let cost_of_c = |db: &EventLoggerDatabase| {
         salsa::with_session(db, |session| {
-            let graph = create_graph::in_session(session, session.adopt(input).unwrap());
+            let graph = create_graph::in_session(session, session.adopt(input).unwrap()).unwrap();
             let c = graph.find_node(session, "c").unwrap();
-            cost_to_start::in_session(session, session.attach::<Node<'static>>(c).unwrap())
+            cost_to_start::in_session(session, session.attach::<Node<'static>>(c).unwrap()).unwrap()
         })
         .unwrap()
     };
@@ -289,7 +289,7 @@ struct IterationNode<'db> {
 fn create_tracked_in_cycle<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, GraphInput>,
-) -> Vec<salsa::Detached<IterationNode<'static>, EventLoggerDatabase>> {
+) -> Result<Vec<salsa::Detached<IterationNode<'static>, EventLoggerDatabase>>, salsa::Failed> {
     // Check if we should create more nodes based on the input.
     let variant = GraphInput::fixpoint_variant_in(query.slotted(input), query);
 
@@ -297,12 +297,12 @@ fn create_tracked_in_cycle<'db, 'b>(
         query.detach(IterationNode::new_in(query, name, iteration).key())
     };
 
-    if variant == 0 {
+    Ok(if variant == 0 {
         // Base case - no cycle, just return a single node.
         vec![make("base".to_string(), 0)]
     } else {
         // Create a cycle by calling ourselves.
-        let previous = Vec::clone(&create_tracked_in_cycle::in_query(query, input));
+        let previous = (*create_tracked_in_cycle::in_query(query, input)?).clone();
 
         // In later iterations, create additional tracked structs.
         if previous.is_empty() {
@@ -321,18 +321,19 @@ fn create_tracked_in_cycle<'db, 'b>(
                 previous
             }
         }
-    }
+    })
 }
+
+type Nodes<D> =
+    Result<Vec<salsa::Detached<IterationNode<'static>, <D as salsa::Identity>::Is>>, salsa::Failed>;
 
 fn initial_with_structs<D: Needs>(
     _db: &D,
     _id: salsa::Id,
-    _last_provisional_value: Option<
-        &Vec<salsa::Detached<IterationNode<'static>, <D as salsa::Identity>::Is>>,
-    >,
+    _last_provisional_value: Option<&Nodes<D>>,
     _input: GraphInput,
-) -> Vec<salsa::Detached<IterationNode<'static>, <D as salsa::Identity>::Is>> {
-    vec![]
+) -> Nodes<D> {
+    Ok(vec![])
 }
 
 #[test_log::test]
@@ -351,6 +352,7 @@ fn test_cycle_with_fixpoint_structs() {
     let names = |db: &EventLoggerDatabase| {
         salsa::with_session(db, |session| {
             create_tracked_in_cycle::in_session(session, session.adopt(input).unwrap())
+                .unwrap()
                 .into_iter()
                 .map(|node| {
                     let node =
@@ -418,20 +420,24 @@ fn cycle_tracked_struct_with_tracked_field() {
     common::logger_database!(jars(NameWithOffset<'static>, query_a, query_b));
     impl LocalNeeds for LoggerDatabase {}
 
-    #[salsa::tracked(returns(copy), cycle_initial=|_, _, _| 0)]
-    fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl LocalNeeds>) -> u32 {
-        let offset = *query_b::in_query(query);
+    #[salsa::tracked(returns(copy), cycle_initial=|_, _, _| Ok(0))]
+    fn query_a<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+    ) -> Result<u32, salsa::Failed> {
+        let offset = *query_b::in_query(query)?;
         let tracked = NameWithOffset::new_in(query, "test".to_string(), offset);
-        NameWithOffset::offset_in(tracked.slotted(), query)
+        Ok(NameWithOffset::offset_in(tracked.slotted(), query))
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl LocalNeeds>) -> u32 {
-        let base_offset = *query_a::in_query(query);
-        (base_offset + 1).min(5)
+    fn query_b<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+    ) -> Result<u32, salsa::Failed> {
+        let base_offset = *query_a::in_query(query)?;
+        Ok((base_offset + 1).min(5))
     }
 
     let db = LoggerDatabase::default();
-    let result = salsa::with_session(&db, |session| query_a::in_session(session)).unwrap();
+    let result = salsa::with_session(&db, |session| query_a::in_session(session).unwrap()).unwrap();
     assert_eq!(result, 5);
 }

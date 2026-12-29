@@ -88,25 +88,27 @@ static RENDERED: AtomicUsize = AtomicUsize::new(0);
 fn render<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     RENDERED.fetch_add(1, Ordering::Relaxed);
     let mut hash = Cell::value_in(query.slotted(cell), query) as u64;
     for step in 0..Settings::work_in(Settings::get_in(query).unwrap(), query) as u64 {
         hash = black_box(hash.rotate_left(5) ^ step.wrapping_mul(0x9e37_79b9_7f4a_7c15));
     }
-    hash as usize >> 8
+    Ok(hash as usize >> 8)
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn row_sum<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     row: salsa::Branded<'db, 'b, Row>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let first = Row::first_in(query.slotted(row), query);
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)[first..first + WIDTH]
         .iter()
-        .map(|&cell| *render::in_query(query, query.adopt(cell).unwrap()))
-        .fold(0, usize::wrapping_add)
+        .try_fold(0, |all: usize, &cell| {
+            render::in_query(query, query.adopt(cell).unwrap())
+                .map(|value| all.wrapping_add(*value))
+        })
 }
 
 /// The inputs of a new database, and the answers of the first `rows` rows.
@@ -144,7 +146,7 @@ fn read_rows(db: &TestDb, rows: usize) -> usize {
         (0..rows)
             .map(|row| {
                 let row = Sheet::rows_in(sheet, session)[row];
-                row_sum::in_session(session, session.adopt(black_box(row)).unwrap())
+                row_sum::in_session(session, session.adopt(black_box(row)).unwrap()).unwrap()
             })
             .fold(0, usize::wrapping_add)
     })

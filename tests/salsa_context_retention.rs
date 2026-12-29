@@ -94,13 +94,13 @@ struct Pair<'db> {
 fn pair<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     context: salsa::Branded<'db, 'b, Context>,
-) -> salsa::Detached<Pair<'static>, Db> {
+) -> Result<salsa::Detached<Pair<'static>, Db>, salsa::Failed> {
     let value = Context::value_in(query.slotted(context), query);
-    query.detach(
+    Ok(query.detach(
         Pair::new_in(query, value, Payload::new(value))
             .slotted()
             .key(),
-    )
+    ))
 }
 
 /// A direct memo payload serves as the control: spilling it does release the original.
@@ -108,19 +108,22 @@ fn pair<'db, 'b>(
 fn direct<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     context: salsa::Branded<'db, 'b, Context>,
-) -> Payload {
-    Payload::new(Context::value_in(query.slotted(context), query))
+) -> Result<Payload, salsa::Failed> {
+    Ok(Payload::new(Context::value_in(
+        query.slotted(context),
+        query,
+    )))
 }
 
 #[salsa::tracked(returns(copy))]
 fn read_map<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     context: salsa::Branded<'db, 'b, Context>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let pair = query
-        .attach::<Pair<'static>>(*pair::in_query(query, context))
+        .attach::<Pair<'static>>(*pair::in_query(query, context)?)
         .unwrap();
-    Pair::map_in(query.slotted(pair), query).bytes.len()
+    Ok(Pair::map_in(query.slotted(pair), query).bytes.len())
 }
 
 #[derive(Default)]
@@ -208,10 +211,10 @@ struct Maps {
 fn maps<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> Maps {
+) -> Result<Maps, salsa::Failed> {
     OWNERS.fetch_add(1, Ordering::SeqCst);
     let slotted = query.slotted(inputs);
-    Maps {
+    Ok(Maps {
         external: Arc::new(Payload::new(MapInputs::external_in(slotted, query))),
         local: Arc::new(Payload::new(MapInputs::local_in(slotted, query))),
         module: query.detach(
@@ -219,7 +222,7 @@ fn maps<'db, 'b>(
                 .slotted()
                 .key(),
         ),
-    }
+    })
 }
 
 /// Separate query boundaries let each projection backdate independently of the other.
@@ -227,34 +230,34 @@ fn maps<'db, 'b>(
 fn external_map<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> Arc<Payload> {
-    Arc::clone(&maps::in_query(query, inputs).external)
+) -> Result<Arc<Payload>, salsa::Failed> {
+    Ok(Arc::clone(&maps::in_query(query, inputs)?.external))
 }
 
 #[salsa::tracked(returns(ref))]
 fn local_map<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> Arc<Payload> {
-    Arc::clone(&maps::in_query(query, inputs).local)
+) -> Result<Arc<Payload>, salsa::Failed> {
+    Ok(Arc::clone(&maps::in_query(query, inputs)?.local))
 }
 
 #[salsa::tracked(returns(copy))]
 fn external_consumer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> u8 {
+) -> Result<u8, salsa::Failed> {
     EXTERNAL_READS.fetch_add(1, Ordering::SeqCst);
-    external_map::in_query(query, inputs).bytes[0]
+    Ok(external_map::in_query(query, inputs)?.bytes[0])
 }
 
 #[salsa::tracked(returns(copy))]
 fn local_consumer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> u8 {
+) -> Result<u8, salsa::Failed> {
     LOCAL_READS.fetch_add(1, Ordering::SeqCst);
-    local_map::in_query(query, inputs).bytes[0]
+    Ok(local_map::in_query(query, inputs)?.bytes[0])
 }
 
 /// Another persisted result can retain module identity without retaining a map.
@@ -262,8 +265,8 @@ fn local_consumer<'db, 'b>(
 fn remembered_module<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
-) -> salsa::Detached<Module<'static>, Db> {
-    maps::in_query(query, inputs).module
+) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Failed> {
+    Ok(maps::in_query(query, inputs)?.module)
 }
 
 /// Like RA's module identity fields, `name` is immutable and reading it records no input edge.
@@ -272,8 +275,8 @@ fn remembered_module<'db, 'b>(
 fn module_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     module: salsa::Branded<'db, 'b, Module<'db>>,
-) -> Payload {
-    Payload::new(*Module::name_in(query.slotted(module), query))
+) -> Result<Payload, salsa::Failed> {
+    Ok(Payload::new(*Module::name_in(query.slotted(module), query)))
 }
 
 #[salsa::input(persist)]
@@ -289,40 +292,40 @@ struct ModuleContext {
 fn referenced_module<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     context: salsa::Branded<'db, 'b, ModuleContext>,
-) -> salsa::Detached<Module<'static>, Db> {
+) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Failed> {
     let dependency = ModuleContext::dependency_in(query.slotted(context), query);
-    maps::in_query(query, query.adopt(dependency).unwrap()).module
+    Ok(maps::in_query(query, query.adopt(dependency).unwrap())?.module)
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn context_module<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     context: salsa::Branded<'db, 'b, ModuleContext>,
-) -> salsa::Detached<Module<'static>, Db> {
+) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Failed> {
     MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
-    let shared = *referenced_module::in_query(query, context);
+    let shared = *referenced_module::in_query(query, context)?;
     let shared = query.attach::<Module<'static>>(shared).unwrap();
-    module_payload::in_query(query, shared);
+    module_payload::in_query(query, shared)?;
     let name = ModuleContext::name_in(query.slotted(context), query);
-    query.detach(Module::new_in(query, name).slotted().key())
+    Ok(query.detach(Module::new_in(query, name).slotted().key()))
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn child_module<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     module: salsa::Branded<'db, 'b, Module<'db>>,
-) -> salsa::Detached<Module<'static>, Db> {
+) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Failed> {
     MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
     let name = *Module::name_in(query.slotted(module), query) + 1;
-    query.detach(Module::new_in(query, name).slotted().key())
+    Ok(query.detach(Module::new_in(query, name).slotted().key()))
 }
 
 #[salsa::tracked(returns(ref))]
 fn scratch_module_payload<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     module: salsa::Branded<'db, 'b, Module<'db>>,
-) -> Payload {
-    Payload::new(*Module::name_in(query.slotted(module), query))
+) -> Result<Payload, salsa::Failed> {
+    Ok(Payload::new(*Module::name_in(query.slotted(module), query)))
 }
 
 // What the tests ask of the database: each runs its query in a session of its own, with the plain
@@ -364,7 +367,7 @@ fn external_of(db: &Db, inputs: MapInputs) -> usize {
 
 fn pair_marker(db: &Db, context: Context) -> Weak<()> {
     run(db, |session| {
-        let pair = *pair::in_session(session, session.adopt(context).unwrap());
+        let pair = *pair::in_session(session, session.adopt(context).unwrap()).unwrap();
         let pair = session.attach::<Pair<'static>>(pair).unwrap();
         Arc::downgrade(&Pair::map_in(session.slotted(pair), session).alive)
     })
@@ -372,25 +375,32 @@ fn pair_marker(db: &Db, context: Context) -> Weak<()> {
 
 fn direct_marker(db: &Db, context: Context) -> Weak<()> {
     run(db, |session| {
-        Arc::downgrade(&direct::in_session(session, session.adopt(context).unwrap()).alive)
+        Arc::downgrade(
+            &direct::in_session(session, session.adopt(context).unwrap())
+                .unwrap()
+                .alive,
+        )
     })
 }
 
 fn read_map_of(db: &Db, context: Context) -> usize {
     run(db, |session| {
-        read_map::in_session(session, session.adopt(context).unwrap())
+        read_map::in_session(session, session.adopt(context).unwrap()).unwrap()
     })
 }
 
 fn maps_module(db: &Db, inputs: MapInputs) -> salsa::Detached<Module<'static>, Db> {
     run(db, |session| {
-        maps::in_session(session, session.adopt(inputs).unwrap()).module
+        maps::in_session(session, session.adopt(inputs).unwrap())
+            .unwrap()
+            .module
     })
 }
 
 fn maps_external_byte(db: &Db, inputs: MapInputs) -> u8 {
     run(db, |session| {
         maps::in_session(session, session.adopt(inputs).unwrap())
+            .unwrap()
             .external
             .bytes[0]
     })
@@ -398,37 +408,41 @@ fn maps_external_byte(db: &Db, inputs: MapInputs) -> u8 {
 
 fn external_byte(db: &Db, inputs: MapInputs) -> u8 {
     run(db, |session| {
-        external_map::in_session(session, session.adopt(inputs).unwrap()).bytes[0]
+        external_map::in_session(session, session.adopt(inputs).unwrap())
+            .unwrap()
+            .bytes[0]
     })
 }
 
 fn local_byte(db: &Db, inputs: MapInputs) -> u8 {
     run(db, |session| {
-        local_map::in_session(session, session.adopt(inputs).unwrap()).bytes[0]
+        local_map::in_session(session, session.adopt(inputs).unwrap())
+            .unwrap()
+            .bytes[0]
     })
 }
 
 fn external_consumer_of(db: &Db, inputs: MapInputs) -> u8 {
     run(db, |session| {
-        external_consumer::in_session(session, session.adopt(inputs).unwrap())
+        external_consumer::in_session(session, session.adopt(inputs).unwrap()).unwrap()
     })
 }
 
 fn local_consumer_of(db: &Db, inputs: MapInputs) -> u8 {
     run(db, |session| {
-        local_consumer::in_session(session, session.adopt(inputs).unwrap())
+        local_consumer::in_session(session, session.adopt(inputs).unwrap()).unwrap()
     })
 }
 
 fn remembered_module_of(db: &Db, inputs: MapInputs) -> salsa::Detached<Module<'static>, Db> {
     run(db, |session| {
-        remembered_module::in_session(session, session.adopt(inputs).unwrap())
+        remembered_module::in_session(session, session.adopt(inputs).unwrap()).unwrap()
     })
 }
 
 fn context_module_of(db: &Db, context: ModuleContext) -> salsa::Detached<Module<'static>, Db> {
     run(db, |session| {
-        context_module::in_session(session, session.adopt(context).unwrap())
+        context_module::in_session(session, session.adopt(context).unwrap()).unwrap()
     })
 }
 
@@ -438,20 +452,21 @@ fn child_module_of(
 ) -> salsa::Detached<Module<'static>, Db> {
     run(db, |session| {
         child_module::in_session(session, session.attach::<Module<'static>>(module).unwrap())
+            .unwrap()
     })
 }
 
 fn module_payload_byte(db: &Db, module: salsa::Detached<Module<'static>, Db>) -> u8 {
     run(db, |session| {
         let module = session.attach::<Module<'static>>(module).unwrap();
-        module_payload::in_session(session, module).bytes[0]
+        module_payload::in_session(session, module).unwrap().bytes[0]
     })
 }
 
 fn module_payload_marker(db: &Db, module: salsa::Detached<Module<'static>, Db>) -> Weak<()> {
     run(db, |session| {
         let module = session.attach::<Module<'static>>(module).unwrap();
-        Arc::downgrade(&module_payload::in_session(session, module).alive)
+        Arc::downgrade(&module_payload::in_session(session, module).unwrap().alive)
     })
 }
 
@@ -461,7 +476,11 @@ fn module_markers(db: &Db, modules: &[salsa::Detached<Module<'static>, Db>]) -> 
         .flat_map(|&module| {
             let scratch = run(db, |session| {
                 let module = session.attach::<Module<'static>>(module).unwrap();
-                Arc::downgrade(&scratch_module_payload::in_session(session, module).alive)
+                Arc::downgrade(
+                    &scratch_module_payload::in_session(session, module)
+                        .unwrap()
+                        .alive,
+                )
             });
             [module_payload_marker(db, module), scratch]
         })
@@ -699,14 +718,14 @@ fn context_keyed_payloads_can_have_no_input_dependencies() {
 fn markers(db: &Db, inputs: MapInputs) -> [Weak<()>; 2] {
     run(db, |session| {
         let inputs = session.adopt(inputs).unwrap();
-        let owner = maps::in_session(session, inputs);
+        let owner = maps::in_session(session, inputs).unwrap();
         assert!(Arc::ptr_eq(
             &owner.external,
-            external_map::in_session(session, inputs)
+            external_map::in_session(session, inputs).unwrap()
         ));
         assert!(Arc::ptr_eq(
             &owner.local,
-            local_map::in_session(session, inputs)
+            local_map::in_session(session, inputs).unwrap()
         ));
         [
             Arc::downgrade(&owner.external.alive),

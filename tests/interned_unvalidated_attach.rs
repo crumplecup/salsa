@@ -28,9 +28,9 @@ trait Needs:
 fn intern_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Value<'static>, GcDb> {
+) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
-    query.detach(Value::new_in(query, value).key())
+    Ok(query.detach(Value::new_in(query, value).key()))
 }
 
 #[salsa::db(jars(Input, Value<'static>, intern_value))]
@@ -50,7 +50,7 @@ fn an_unretained_interned_handle_is_refused_until_what_made_it_is_read() {
     .unwrap();
     let make = |db: &GcDb| {
         salsa::with_session(db, |session| {
-            intern_value::in_session(session, session.adopt(input).unwrap())
+            intern_value::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     };

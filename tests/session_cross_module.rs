@@ -23,8 +23,8 @@ mod producer {
     pub fn double<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
-    ) -> u32 {
-        Cell::value_in(query.slotted(cell), query) * 2
+    ) -> Result<u32, salsa::Failed> {
+        Ok(Cell::value_in(query.slotted(cell), query) * 2)
     }
 
     /// A borrowed result.
@@ -32,8 +32,11 @@ mod producer {
     pub fn label<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
-    ) -> String {
-        format!("cell {}", Cell::value_in(query.slotted(cell), query))
+    ) -> Result<String, salsa::Failed> {
+        Ok(format!(
+            "cell {}",
+            Cell::value_in(query.slotted(cell), query)
+        ))
     }
 
     /// A key that has the lifetime of the database.
@@ -41,25 +44,25 @@ mod producer {
     pub(crate) fn make<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
-    ) -> salsa::Detached<Item<'static>, crate::TestDb> {
+    ) -> Result<salsa::Detached<Item<'static>, crate::TestDb>, salsa::Failed> {
         let value = Cell::value_in(query.slotted(cell), query);
-        query.detach(Item::new_in(query, value + 100).slotted().key())
+        Ok(query.detach(Item::new_in(query, value + 100).slotted().key()))
     }
 
     #[salsa::tracked(returns(copy))]
     pub fn number_of<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         item: salsa::Branded<'db, 'b, Item<'db>>,
-    ) -> u32 {
-        Item::number_in(query.slotted(item), query)
+    ) -> Result<u32, salsa::Failed> {
+        Ok(Item::number_in(query.slotted(item), query))
     }
 
     #[salsa::tracked(returns(copy))]
     pub(crate) fn triple<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
-    ) -> u32 {
-        Cell::value_in(query.slotted(cell), query) * 3
+    ) -> Result<u32, salsa::Failed> {
+        Ok(Cell::value_in(query.slotted(cell), query) * 3)
     }
 
     pub mod inner {
@@ -70,15 +73,15 @@ mod producer {
         pub(crate) fn quadruple<'db, 'b>(
             query: &salsa::Query<'db, 'b, impl Needs>,
             cell: salsa::Branded<'db, 'b, Cell>,
-        ) -> u32 {
-            Cell::value_in(query.slotted(cell), query) * 4
+        ) -> Result<u32, salsa::Failed> {
+            Ok(Cell::value_in(query.slotted(cell), query) * 4)
         }
     }
 
     /// `quadruple` is private to `producer`, and is called from `producer`, outside of the module that defines it.
     pub fn quadruple_in_a_session(db: &impl Needs, cell: Cell) -> u32 {
         salsa::with_session(db, |session| {
-            inner::quadruple::in_session(session, session.adopt(cell).unwrap())
+            inner::quadruple::in_session(session, session.adopt(cell).unwrap()).unwrap()
         })
         .unwrap()
     }
@@ -125,7 +128,7 @@ fn a_public_query_is_called_in_a_session_from_another_module() {
     let cell = new_cell(&db, 4);
 
     let answer = salsa::with_session(&db, |session| {
-        double::in_session(session, session.adopt(cell).unwrap())
+        double::in_session(session, session.adopt(cell).unwrap()).unwrap()
     });
     assert_eq!(answer.unwrap(), 8);
 }
@@ -137,11 +140,11 @@ fn a_query_that_gives_a_borrowed_result_and_one_that_is_crate_visible_are_too() 
 
     salsa::with_session(&db, |session| {
         assert_eq!(
-            label::in_session(session, session.adopt(cell).unwrap()),
+            label::in_session(session, session.adopt(cell).unwrap()).unwrap(),
             "cell 5"
         );
         assert_eq!(
-            triple::in_session(session, session.adopt(cell).unwrap()),
+            triple::in_session(session, session.adopt(cell).unwrap()).unwrap(),
             15
         );
     })
@@ -162,12 +165,13 @@ fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session(
     let cell = new_cell(&db, 7);
 
     salsa::with_session(&db, |session| {
-        let item = make::in_session(session, session.adopt(cell).unwrap());
+        let item = make::in_session(session, session.adopt(cell).unwrap()).unwrap();
         assert_eq!(
             number_of::in_session(
                 session,
                 session.attach::<producer::Item<'static>>(item).unwrap()
-            ),
+            )
+            .unwrap(),
             107
         );
     })
@@ -178,10 +182,10 @@ fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session(
 fn reads_in_a_query<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    let doubled = double::in_query(query, cell);
-    let tripled = triple::in_query(query, cell);
-    *doubled + *tripled
+) -> Result<u32, salsa::Failed> {
+    let doubled = double::in_query(query, cell)?;
+    let tripled = triple::in_query(query, cell)?;
+    Ok(*doubled + *tripled)
 }
 
 #[test]
@@ -190,7 +194,7 @@ fn the_entry_that_a_running_query_reads_with_is_called_from_another_module() {
     let cell = new_cell(&db, 2);
 
     let answer = salsa::with_session(&db, |session| {
-        reads_in_a_query::in_session(session, session.adopt(cell).unwrap())
+        reads_in_a_query::in_session(session, session.adopt(cell).unwrap()).unwrap()
     })
     .unwrap();
     assert_eq!(answer, 4 + 6);

@@ -36,24 +36,24 @@ struct Input {
     value: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| Input::value_in(query.slotted(query.adopt(input).unwrap()), query)).unwrap())]
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| Ok(salsa::with_query(db, |query| Input::value_in(query.slotted(query.adopt(input).unwrap()), query)).unwrap()))]
 fn outer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     query.db().push_log("outer".to_owned());
     // Establish a provisional value before entering the inner cycle.
-    outer::in_query(query, input);
-    *inner::in_query(query, input)
+    outer::in_query(query, input)?;
+    Ok(*inner::in_query(query, input)?)
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| *outer::in_query(query, query.adopt(input).unwrap())).unwrap())]
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| Ok(salsa::with_query(db, |query| *outer::in_query(query, query.adopt(input).unwrap()).unwrap()).unwrap()))]
 fn inner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     query.db().push_log("inner".to_owned());
-    *inner::in_query(query, input)
+    Ok(*inner::in_query(query, input)?)
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn initializer_can_read_an_existing_provisional_value() {
     .unwrap();
     let run = |db: &LoggerDatabase| {
         salsa::with_session(db, |session| {
-            outer::in_session(session, session.attach::<Input>(input).unwrap())
+            outer::in_session(session, session.attach::<Input>(input).unwrap()).unwrap()
         })
         .unwrap()
     };

@@ -58,11 +58,11 @@ struct Group {
 
 /// Reads every input of the group.
 #[salsa::tracked(returns(copy))]
-fn group_sum<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
-    Group::nodes_in(Group::get_in(query).unwrap(), query)
+fn group_sum<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Failed> {
+    Ok(Group::nodes_in(Group::get_in(query).unwrap(), query)
         .iter()
         .map(|n| Node::value_in(query.adopt_slot(*n).unwrap(), query))
-        .sum()
+        .sum())
 }
 
 /// What `member` reads through: a query that is not saved, so that what `member` is saved as depending on is the edges this
@@ -71,8 +71,8 @@ fn group_sum<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
 fn reach<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     own: salsa::Branded<'db, 'b, Node>,
-) -> usize {
-    *group_sum::in_query(query) + Node::value_in(query.slotted(own), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(*group_sum::in_query(query)? + Node::value_in(query.slotted(own), query))
 }
 
 /// How many times `member` ran.
@@ -82,15 +82,15 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 fn member<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     own: salsa::Branded<'db, 'b, Node>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     RAN.fetch_add(1, Ordering::Relaxed);
-    *reach::in_query(query, own) + 1
+    Ok(*reach::in_query(query, own)? + 1)
 }
 
 /// What `member` gives for a node.
 fn member_of(db: &Db, node: Node) -> usize {
     salsa::with_session(db, |session| {
-        member::in_session(session, session.adopt(node).unwrap())
+        member::in_session(session, session.adopt(node).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -110,7 +110,7 @@ fn nodes_of(db: &Db, numbers: impl IntoIterator<Item = usize>) -> Vec<Node> {
 fn read_all(db: &Db, nodes: &[Node]) {
     salsa::with_session(db, |session| {
         for &node in nodes {
-            member::in_session(session, session.adopt(node).unwrap());
+            member::in_session(session, session.adopt(node).unwrap()).unwrap();
         }
     })
     .unwrap();

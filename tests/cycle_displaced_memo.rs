@@ -71,7 +71,7 @@ fn displaced_memo_cannot_expose_unvalidated_interned_memos() {
 
 fn run_consumer(db: &TestDb, input: Input) -> Option<salsa::Detached<Value<'static>, TestDb>> {
     salsa::with_session(db, |session| {
-        consumer::in_session(session, session.adopt(input).unwrap())
+        consumer::in_session(session, session.adopt(input).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -87,9 +87,9 @@ fn displaced_memo() -> (TestDb, Input) {
     let run = |db: &TestDb| {
         salsa::with_session(db, |session| {
             let input = session.adopt(input).unwrap();
-            outer::in_session(session, input);
-            recursive_reader::in_session(session, input);
-            consumer::in_session(session, input);
+            outer::in_session(session, input).unwrap();
+            recursive_reader::in_session(session, input).unwrap();
+            consumer::in_session(session, input).unwrap();
         })
         .unwrap();
     };
@@ -99,8 +99,8 @@ fn displaced_memo() -> (TestDb, Input) {
     input.set_enabled(&mut db).to(true);
     salsa::with_session(&db, |session| {
         let input = session.adopt(input).unwrap();
-        consumer::in_session(session, input);
-        producer::in_session(session, input);
+        consumer::in_session(session, input).unwrap();
+        producer::in_session(session, input).unwrap();
     })
     .unwrap();
 
@@ -114,64 +114,65 @@ fn displaced_memo() -> (TestDb, Input) {
 fn payload<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
     _value: salsa::Branded<'db, 'b, Value<'db>>,
-) -> String {
-    String::from("payload")
+) -> Result<String, salsa::Failed> {
+    Ok(String::from("payload"))
 }
 
 #[salsa::tracked(returns(copy))]
 fn consumer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Option<salsa::Detached<Value<'static>, TestDb>> {
-    *producer::in_query(query, input)
+) -> Result<Option<salsa::Detached<Value<'static>, TestDb>>, salsa::Failed> {
+    Ok(*producer::in_query(query, input)?)
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| true)]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(true))]
 fn recursive_reader<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> bool {
-    producer::in_query(query, input).is_some()
+) -> Result<bool, salsa::Failed> {
+    Ok(producer::in_query(query, input)?.is_some())
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| None)]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(None))]
 fn producer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Option<salsa::Detached<Value<'static>, TestDb>> {
-    condition::in_query(query, input);
-    let present = *recursive_reader::in_query(query, input);
+) -> Result<Option<salsa::Detached<Value<'static>, TestDb>>, salsa::Failed> {
+    condition::in_query(query, input)?;
+    let present = *recursive_reader::in_query(query, input)?;
 
     // Both outcomes intern a value, so this does not depend on missing changed_at updates.
     let value = Value::new_in(query, u32::from(present));
-    present.then(|| query.detach(value.key()))
+    Ok(present.then(|| query.detach(value.key())))
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| false)]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(false))]
 fn condition<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> bool {
-    !*outer::in_query(query, input)
+) -> Result<bool, salsa::Failed> {
+    Ok(!*outer::in_query(query, input)?)
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| false)]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(false))]
 fn outer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> bool {
-    if *condition::in_query(query, input) {
-        dependency::in_query(query, input);
+) -> Result<bool, salsa::Failed> {
+    if *condition::in_query(query, input)? {
+        dependency::in_query(query, input)?;
     }
-    true
+    Ok(true)
 }
 
 #[salsa::tracked(returns(copy))]
 fn dependency<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) {
+) -> Result<(), salsa::Failed> {
     if Input::enabled_in(query.slotted(input), query) {
-        recursive_reader::in_query(query, input);
-    }
+        recursive_reader::in_query(query, input)?;
+    };
+    Ok(())
 }

@@ -64,12 +64,12 @@ impl Database for Db {}
 fn total<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let cells: usize = Group::cells_in(query.slotted(group), query)
         .iter()
         .map(|&cell| Cell::value_in(query.slotted(query.adopt(cell).unwrap()), query))
         .sum();
-    cells + Library::value_in(Library::get_in(query).unwrap(), query)
+    Ok(cells + Library::value_in(Library::get_in(query).unwrap(), query))
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -77,10 +77,10 @@ fn member<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
     key: salsa::Detached<Key<'static>, Db>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let key = query.attach::<Key<'static>>(key).unwrap();
 
-    *total::in_query(query, group) + *Key::n_in(query.slotted(key), query)
+    Ok(*total::in_query(query, group)? + *Key::n_in(query.slotted(key), query))
 }
 
 const GROUPS: usize = 60;
@@ -133,7 +133,7 @@ impl Fixture {
             for (group, handle) in self.groups.iter().enumerate() {
                 for n in 0..2 {
                     let key = session.detach(Key::new_in(session, group * 2 + n).key());
-                    member::in_session(session, session.adopt(*handle).unwrap(), key);
+                    member::in_session(session, session.adopt(*handle).unwrap(), key).unwrap();
                 }
             }
         })

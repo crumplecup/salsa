@@ -6,7 +6,7 @@ error[E0521]: borrowed data escapes outside of closure
 35 |         // A key adopted by one session is not accepted by another.
 36 |         salsa::with_session(&b, |session_b| {
    |                                  --------- `session_b` is only valid in the closure body
-37 |             double::in_session(session_b, cell);
+37 |             double::in_session(session_b, cell).unwrap();
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `session_b` escapes the closure body here
    |
    = note: requirement occurs because of the type `Branded<'_, '_, Cell, salsa::plumbing::One<salsa::plumbing::input::Value<Cell>>>`, which makes the generic argument `'_` invariant
@@ -22,7 +22,7 @@ error[E0521]: borrowed data escapes outside of closure
    |                              `session_a` is only valid in the closure body
    |                              has type `&Session<'_, '1, TestDb>`
 ...
-37 |             double::in_session(session_b, cell);
+37 |             double::in_session(session_b, cell).unwrap();
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |             |
    |             `session_a` escapes the closure body here

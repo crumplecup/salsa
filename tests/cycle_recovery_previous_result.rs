@@ -57,92 +57,103 @@ struct Literal<'db> {
     value: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(0))]
 fn u<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    let w = *w::in_query(query, input);
+) -> Result<u32, salsa::Failed> {
+    let w = *w::in_query(query, input)?;
     if w == 1 {
-        c::in_query(query, input);
+        c::in_query(query, input)?;
     }
-    Input::phase_in(query.slotted(input), query)
+    Ok(Input::phase_in(query.slotted(input), query))
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(0))]
 fn w<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    (*u::in_query(query, input)).max(1)
+) -> Result<u32, salsa::Failed> {
+    Ok((*u::in_query(query, input)?).max(1))
 }
 
-#[salsa::tracked(cycle_initial = |_, _, _, _| ())]
-fn c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) {
+#[salsa::tracked(cycle_initial = |_, _, _, _| Ok(()))]
+fn c<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> Result<(), salsa::Failed> {
     if Input::phase_in(query.slotted(input), query) == 3 {
         // b finishes before c discovers its dependency on the outer a.
-        b::in_query(query, input);
-        a::in_query(query, input);
-    }
+        b::in_query(query, input)?;
+        a::in_query(query, input)?;
+    };
+    Ok(())
 }
 
-#[salsa::tracked(cycle_initial = |_, _, _, _| ())]
-fn b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) {
-    c::in_query(query, input);
+#[salsa::tracked(cycle_initial = |_, _, _, _| Ok(()))]
+fn b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> Result<(), salsa::Failed> {
+    c::in_query(query, input)?;
+    Ok(())
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| None, cycle_fn = recover)]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(None), cycle_fn = recover)]
 fn a<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> Option<salsa::Detached<Literal<'static>, TestDb>> {
-    if *choose::in_query(query, input) == 0 {
-        a::in_query(query, input);
+) -> Result<Option<salsa::Detached<Literal<'static>, TestDb>>, salsa::Failed> {
+    Ok(if *choose::in_query(query, input)? == 0 {
+        a::in_query(query, input)?;
         let payload = Input::payload_in(query.slotted(input), query);
         Some(query.detach(Literal::new_in(query, payload).key()))
     } else {
         // w's old dependencies validate c, but its fresh execution omits c.
         // b then adds a as a cycle head without carrying a's previous inputs.
-        w::in_query(query, input);
-        b::in_query(query, input);
+        w::in_query(query, input)?;
+        b::in_query(query, input)?;
         None
-    }
+    })
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 99)]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| Ok(99))]
 fn choose<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    if *choose::in_query(query, input) == 99 {
-        a::in_query(query, input);
+) -> Result<u32, salsa::Failed> {
+    Ok(if *choose::in_query(query, input)? == 99 {
+        a::in_query(query, input)?;
         0
     } else {
         1
-    }
+    })
 }
 
 fn recover(
     db: &impl Needs,
     _cycle: &salsa::Cycle,
-    previous: &Option<salsa::Detached<Literal<'static>, TestDb>>,
-    current: Option<salsa::Detached<Literal<'static>, TestDb>>,
+    previous: &Result<Option<salsa::Detached<Literal<'static>, TestDb>>, salsa::Failed>,
+    current: Result<Option<salsa::Detached<Literal<'static>, TestDb>>, salsa::Failed>,
     input: Input,
-) -> Option<salsa::Detached<Literal<'static>, TestDb>> {
+) -> Result<Option<salsa::Detached<Literal<'static>, TestDb>>, salsa::Failed> {
+    let previous = previous.clone()?;
+    let current = current?;
     salsa::with_query(db, |query| {
         let input = query.adopt(input).unwrap();
         if Input::read_previous_in_recovery_in(query.slotted(input), query)
-            && let Some(previous) = previous
+            && let Some(previous) = &previous
         {
             read_previous_literal::in_query(
                 query,
                 input,
                 query.attach::<Literal<'static>>(*previous).unwrap(),
-            );
+            )
+            .unwrap();
         }
     })
     .unwrap();
-    current.or(*previous)
+    Ok(current.or(previous))
 }
 
 #[salsa::tracked(returns(copy))]
@@ -150,11 +161,11 @@ fn read_previous_literal<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
     literal: salsa::Branded<'db, 'b, Literal<'db>>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     // Changing the payload forces this query to execute during validation. The
     // previous result's dependencies must be validated before it reads the literal.
     Input::payload_in(query.slotted(input), query);
-    Literal::value_in(query.slotted(literal), query)
+    Ok(Literal::value_in(query.slotted(literal), query))
 }
 
 #[test]
@@ -178,18 +189,20 @@ fn check_recovery_retains_inputs(read_previous_in_recovery: bool) {
 
     // Warm from u, then enter the old cycle from w through a.
     salsa::with_session(&db, |session| {
-        u::in_session(session, session.adopt(input).unwrap());
+        u::in_session(session, session.adopt(input).unwrap()).unwrap();
     })
     .unwrap();
     input.set_phase(&mut db).to(3);
     let a = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            a::in_session(session, session.adopt(input).unwrap()).map(|literal| {
-                Literal::value_in(
-                    session.slotted(session.attach::<Literal<'static>>(literal).unwrap()),
-                    session,
-                )
-            })
+            a::in_session(session, session.adopt(input).unwrap())
+                .unwrap()
+                .map(|literal| {
+                    Literal::value_in(
+                        session.slotted(session.attach::<Literal<'static>>(literal).unwrap()),
+                        session,
+                    )
+                })
         })
         .unwrap()
     };

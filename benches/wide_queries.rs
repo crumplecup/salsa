@@ -45,11 +45,11 @@ struct Config {
 fn parent<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let config = Config::get_in(query).unwrap();
     let _ = Config::stamp_in(config, query);
     let types = Config::types_in(config, query);
-    parent_reads(query, cell, types)
+    Ok(parent_reads(query, cell, types))
 }
 
 /// Changed to start a revision in which no `Cell` changed.
@@ -66,8 +66,8 @@ macro_rules! wide {
             fn $name<'db, 'b>(
                 query: &salsa::Query<'db, 'b, impl Needs>,
                 cell: salsa::Branded<'db, 'b, Cell>,
-            ) -> u32 {
-                Cell::value_in(query.slotted(cell), query).wrapping_add($n)
+            ) -> Result<u32, salsa::Failed> {
+                Ok(Cell::value_in(query.slotted(cell), query).wrapping_add($n))
             }
         )*
 
@@ -81,7 +81,7 @@ macro_rules! wide {
             let mut at = 0_usize;
             $(
                 if at < types {
-                    sum = sum.wrapping_add(*$name::in_query(query, cell));
+                    sum = sum.wrapping_add(*$name::in_query(query, cell).unwrap());
                 }
                 at += 1;
             )*
@@ -93,7 +93,7 @@ macro_rules! wide {
         const QUERIES_IN: &[for<'s, 'b> fn(
             &salsa::Session<'s, 'b, TestDb>,
             salsa::Branded<'s, 'b, Cell>,
-        ) -> u32] = &[$($name::in_session),*];
+        ) -> Result<u32, salsa::Failed>] = &[$($name::in_session),*];
     };
 }
 
@@ -235,7 +235,7 @@ fn run_all(db: &TestDb, cells: &[Cell], types: usize) -> u32 {
         for &cell in cells {
             let cell = session.adopt(black_box(cell)).unwrap();
             for query in &QUERIES_IN[..types] {
-                sum = sum.wrapping_add(query(session, cell));
+                sum = sum.wrapping_add(query(session, cell).unwrap());
             }
         }
         sum
@@ -307,7 +307,7 @@ fn run_attached(db: &TestDb, kept: &[salsa::Detached<Cell, TestDb>], types: usiz
         for &detached in kept {
             let cell = session.attach::<Cell>(black_box(detached)).unwrap();
             for query in &QUERIES_IN[..types] {
-                sum = sum.wrapping_add(query(session, cell));
+                sum = sum.wrapping_add(query(session, cell).unwrap());
             }
         }
         sum
@@ -382,7 +382,7 @@ fn run_players_movement(db: &TestDb, cells: &[Cell]) -> u32 {
                     let mut sum = 0_u32;
                     for &key in &keys {
                         for query in &QUERIES_IN[..PLAYER_TYPES] {
-                            sum = sum.wrapping_add(query(session, key));
+                            sum = sum.wrapping_add(query(session, key).unwrap());
                         }
                     }
                     sum
@@ -435,8 +435,8 @@ macro_rules! pairs {
                 query: &salsa::Query<'db, 'b, impl Needs>,
                 cell: salsa::Branded<'db, 'b, Cell>,
                 by: u32,
-            ) -> u32 {
-                Cell::value_in(query.slotted(cell), query).wrapping_add(by).wrapping_add($n)
+            ) -> Result<u32, salsa::Failed> {
+                Ok(Cell::value_in(query.slotted(cell), query).wrapping_add(by).wrapping_add($n))
             }
         )*
 
@@ -445,7 +445,7 @@ macro_rules! pairs {
             &salsa::Session<'s, 'b, TestDb>,
             salsa::Branded<'s, 'b, Cell>,
             u32,
-        ) -> u32] = &[$($name::in_session),*];
+        ) -> Result<u32, salsa::Failed>] = &[$($name::in_session),*];
     };
 }
 
@@ -506,7 +506,7 @@ fn pairs_sum(db: &TestDb, cells: &[Cell]) -> u32 {
         for &cell in cells.iter() {
             let cell = session.adopt(black_box(cell)).unwrap();
             for query in PAIRS_IN {
-                sum = sum.wrapping_add(query(session, cell, 7));
+                sum = sum.wrapping_add(query(session, cell, 7).unwrap());
             }
         }
         sum
@@ -554,9 +554,9 @@ struct Node<'db> {
 fn node_of<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> salsa::Detached<Node<'static>, TestDb> {
+) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Failed> {
     let value = Cell::value_in(query.slotted(cell), query);
-    query.detach(Node::new_in(query, value).key())
+    Ok(query.detach(Node::new_in(query, value).key()))
 }
 
 #[salsa::interned]
@@ -579,7 +579,9 @@ fn tracked_reads() {
             cells
                 .iter()
                 .map(|&cell| {
-                    node_of::in_session(session, session.adopt(cell).unwrap()).to_db(session.db())
+                    node_of::in_session(session, session.adopt(cell).unwrap())
+                        .unwrap()
+                        .to_db(session.db())
                 })
                 .collect()
         })
@@ -719,7 +721,9 @@ fn run_parents(db: &TestDb, cells: &[Cell]) -> u32 {
     salsa::with_session(db, |session| {
         cells
             .iter()
-            .map(|&cell| parent::in_session(session, session.adopt(black_box(cell)).unwrap()))
+            .map(|&cell| {
+                parent::in_session(session, session.adopt(black_box(cell)).unwrap()).unwrap()
+            })
             .fold(0, u32::wrapping_add)
     })
     .unwrap()

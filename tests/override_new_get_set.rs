@@ -56,9 +56,9 @@ struct MyTracked<'db> {
 fn tracked_text<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     _input: salsa::Branded<'db, 'b, MyInput>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     let made = MyTracked::from_string_in(query, "tracked".to_string());
-    MyTracked::text_in(made.slotted(), query).len()
+    Ok(MyTracked::text_in(made.slotted(), query).len())
 }
 
 /// The names that the attributes give are the names of the session forms, which are named after them.
@@ -73,7 +73,7 @@ fn execute() {
         assert_eq!(MyInterned::text_in(interned, session), "interned");
 
         assert_eq!(
-            tracked_text::in_session(session, input.key()),
+            tracked_text::in_session(session, input.key()).unwrap(),
             "tracked".len()
         );
 

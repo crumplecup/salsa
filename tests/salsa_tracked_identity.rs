@@ -67,47 +67,47 @@ const MODULES: usize = 8;
 #[salsa::tracked(returns(ref))]
 fn modules<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Module<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
-    (0..MODULES)
+    Ok((0..MODULES)
         .map(|n| query.detach(Module::new_in(query, n, source + n).slotted().key()))
-        .collect()
+        .collect())
 }
 
 /// Not saved, and makes the modules the same query makes, under the same identities.
 #[salsa::tracked(returns(ref))]
 fn the_same_modules<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Module<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
-    (0..MODULES)
+    Ok((0..MODULES)
         .map(|n| query.detach(Module::new_in(query, n, source + n).slotted().key()))
-        .collect()
+        .collect())
 }
 
 /// Not saved either, and makes modules under other names: other identities.
 #[salsa::tracked(returns(ref))]
 fn renamed_modules<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Module<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
-    (0..MODULES)
+    Ok((0..MODULES)
         .map(|n| query.detach(Module::new_in(query, n + 1000, source + n).slotted().key()))
-        .collect()
+        .collect())
 }
 
 /// Saved, and holds the id of one of the modules, as an index of impls holds a module's.
 #[salsa::tracked(persist, returns(copy))]
 fn mentions<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> salsa::Detached<Module<'static>, Db> {
-    modules::in_query(query)[3]
+) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Failed> {
+    Ok(modules::in_query(query)?[3])
 }
 
 /// What one of these queries gives, asked of the database.
 macro_rules! asked {
     ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session).clone()).unwrap()
+        salsa::with_session($db, |session| $query::in_session(session).unwrap().clone()).unwrap()
     };
 }
 
@@ -130,7 +130,7 @@ fn size_of_module(db: &Db, module: salsa::Detached<Module<'static>, Db>) -> usiz
 
 /// What `mentions` gives, asked of the database.
 fn mentions_of(db: &Db) -> salsa::Detached<Module<'static>, Db> {
-    salsa::with_session(db, |session| mentions::in_session(session)).unwrap()
+    salsa::with_session(db, |session| mentions::in_session(session).unwrap()).unwrap()
 }
 
 /// What a query that was not saved makes when it runs again in the process that restored the

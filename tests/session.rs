@@ -32,17 +32,20 @@ struct Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    *Cell::value_in(query.slotted(cell), query) * 2
+    Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
 #[salsa::tracked(returns(ref))]
 fn label<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> String {
-    format!("cell {}", Cell::value_in(query.slotted(cell), query))
+) -> Result<String, salsa::Failed> {
+    Ok(format!(
+        "cell {}",
+        Cell::value_in(query.slotted(cell), query)
+    ))
 }
 
 /// A cell of the database, as a handle that is kept.
@@ -65,9 +68,9 @@ fn a_memo_is_shared_by_the_sessions_of_a_database() {
     for _ in 0..2 {
         salsa::with_session(&db, |session| {
             let cell = session.adopt(cell).unwrap();
-            assert_eq!(double::in_session(session, cell), 20);
-            assert_eq!(double::in_session(session, cell), 20);
-            assert_eq!(label::in_session(session, cell), "cell 10");
+            assert_eq!(double::in_session(session, cell).unwrap(), 20);
+            assert_eq!(double::in_session(session, cell).unwrap(), 20);
+            assert_eq!(label::in_session(session, cell).unwrap(), "cell 10");
         })
         .unwrap();
     }
@@ -78,7 +81,7 @@ fn a_memo_is_shared_by_the_sessions_of_a_database() {
     for _ in 0..2 {
         salsa::with_session(&db, |session| {
             let cell = session.adopt(cell).unwrap();
-            assert_eq!(double::in_session(session, cell), 22);
+            assert_eq!(double::in_session(session, cell).unwrap(), 22);
         })
         .unwrap();
     }
@@ -96,7 +99,7 @@ fn sessions_are_for_threads_that_run_a_job() {
             threads.spawn(move || {
                 salsa::with_session(&db, |session| {
                     let cell = session.adopt(cell).unwrap();
-                    assert_eq!(double::in_session(session, cell), 6);
+                    assert_eq!(double::in_session(session, cell).unwrap(), 6);
                 })
                 .unwrap();
             });
@@ -118,7 +121,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
         assert_eq!(Cell::label_in(slot, session), "ten");
 
         // The same key, for the queries that take one.
-        assert_eq!(double::in_session(session, slot.key()), 20);
+        assert_eq!(double::in_session(session, slot.key()).unwrap(), 20);
     })
     .unwrap();
 
@@ -127,7 +130,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
     salsa::with_session(&db, |session| {
         let slot = session.adopt_slot(cell).unwrap();
         assert_eq!(slot.field(session, 0).0, 11);
-        assert_eq!(double::in_session(session, slot.key()), 22);
+        assert_eq!(double::in_session(session, slot.key()).unwrap(), 22);
     })
     .unwrap();
 }
@@ -139,7 +142,7 @@ fn an_input_made_in_a_session_is_of_it_and_is_not_adopted() {
     let made = salsa::with_session(&db, |session| {
         let slot = Cell::builder(7, "seven".to_string()).new_in(session);
         assert_eq!(slot.field(session, 0).0, 7);
-        assert_eq!(double::in_session(session, slot.key()), 14);
+        assert_eq!(double::in_session(session, slot.key()).unwrap(), 14);
         slot.field(session, 0).0
     })
     .unwrap();
@@ -160,9 +163,9 @@ fn offset<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
     by: u32,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    *Cell::value_in(query.slotted(cell), query) + by
+    Ok(*Cell::value_in(query.slotted(cell), query) + by)
 }
 
 #[test]
@@ -175,8 +178,8 @@ fn a_query_of_several_arguments_is_interned_in_the_session_and_is_the_same_query
     for _ in 0..2 {
         salsa::with_session(&db, |session| {
             let cell = session.adopt(cell).unwrap();
-            assert_eq!(offset::in_session(session, cell, 1), 11);
-            assert_eq!(offset::in_session(session, cell, 2), 12);
+            assert_eq!(offset::in_session(session, cell, 1).unwrap(), 11);
+            assert_eq!(offset::in_session(session, cell, 2).unwrap(), 12);
         })
         .unwrap();
     }
@@ -185,8 +188,8 @@ fn a_query_of_several_arguments_is_interned_in_the_session_and_is_the_same_query
     cell.set_value(&mut db).to(20);
     salsa::with_session(&db, |session| {
         let cell = session.adopt(cell).unwrap();
-        assert_eq!(offset::in_session(session, cell, 1), 21);
-        assert_eq!(offset::in_session(session, cell, 2), 22);
+        assert_eq!(offset::in_session(session, cell, 1).unwrap(), 21);
+        assert_eq!(offset::in_session(session, cell, 2).unwrap(), 22);
     })
     .unwrap();
 }

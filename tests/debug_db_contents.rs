@@ -40,9 +40,9 @@ struct TrackedStruct<'db> {
 fn tracked_fn<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, InputStruct>,
-) -> salsa::Detached<TrackedStruct<'static>, TestDb> {
+) -> Result<salsa::Detached<TrackedStruct<'static>, TestDb>, salsa::Failed> {
     let field = InputStruct::field_in(query.slotted(input), query);
-    query.detach(TrackedStruct::new_in(query, field * 2).slotted().key())
+    Ok(query.detach(TrackedStruct::new_in(query, field * 2).slotted().key()))
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn execute() {
 
     // test tracked structs
     let (tracked1, field) = salsa::with_session(&db, |session| {
-        let tracked1 = tracked_fn::in_session(session, session.adopt(input1).unwrap());
+        let tracked1 = tracked_fn::in_session(session, session.adopt(input1).unwrap()).unwrap();
         let slot = session.slotted(session.attach::<TrackedStruct<'static>>(tracked1).unwrap());
         (tracked1.to_db(&db), TrackedStruct::field_in(slot, session))
     })

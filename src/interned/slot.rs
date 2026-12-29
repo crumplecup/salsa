@@ -137,9 +137,9 @@ mod tests {
     fn intern<'db, 'b>(
         query: &salsa::Query<'db, 'b, impl Needs>,
         source: salsa::Branded<'db, 'b, Source>,
-    ) -> salsa::Detached<Symbol<'static>, TestDb> {
+    ) -> Result<salsa::Detached<Symbol<'static>, TestDb>, salsa::Failed> {
         let text = Source::text_in(query.slotted(source), query).clone();
-        query.detach(Symbol::new_in(query, SameShard(text)).key())
+        Ok(query.detach(Symbol::new_in(query, SameShard(text)).key()))
     }
 
     /// A source with `text`.
@@ -155,7 +155,7 @@ mod tests {
     /// What `intern` gives for `source`.
     fn interned(db: &TestDb, source: Source) -> salsa::Detached<Symbol<'static>, TestDb> {
         salsa::with_session(db, |session| {
-            *intern::in_session(session, session.adopt(source).unwrap())
+            *intern::in_session(session, session.adopt(source).unwrap()).unwrap()
         })
         .unwrap()
     }

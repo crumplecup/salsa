@@ -31,10 +31,12 @@ fn a_waiter_is_given_the_failure() {
     let db_t2 = db.clone();
     db_t2.signal_on_will_block(2);
 
-    let t1 = std::thread::spawn(move || ask!(&db_t1, slow_to_fail));
+    let ask =
+        |db: &Knobs| salsa::with_session(db, |session| slow_to_fail::in_session(session)).unwrap();
+    let t1 = std::thread::spawn(move || ask(&db_t1));
     let t2 = std::thread::spawn(move || {
         db_t2.wait_for(1);
-        ask!(&db_t2, slow_to_fail)
+        ask(&db_t2)
     });
 
     let first = t1.join().expect("the thread that ran it is not unwound");

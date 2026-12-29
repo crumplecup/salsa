@@ -9,14 +9,14 @@ struct Cell {
 fn double<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> u32 {
-    *Cell::value_in(query.slotted(cell), query) * 2
+) -> Result<u32, salsa::Failed> {
+    Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
 fn leak(db: &impl Needs, cell: Cell) {
     // What the query read is held for the length of the query, and is not given back with it: the
     // reading is of this query, and what is kept out of it would be used by one that did not read it.
-    let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell).unwrap()));
+    let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell).unwrap()).unwrap());
     let _ = kept;
 }
 

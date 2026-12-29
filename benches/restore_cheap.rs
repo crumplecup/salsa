@@ -166,42 +166,46 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 fn leaf_saved<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     RAN.fetch_add(1, Ordering::Relaxed);
-    mix(Node::value_in(query.slotted(node), query))
+    Ok(mix(Node::value_in(query.slotted(node), query)))
 }
 
 #[salsa::tracked(returns(copy))]
 fn leaf_left<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     RAN.fetch_add(1, Ordering::Relaxed);
-    mix(Node::value_in(query.slotted(node), query))
+    Ok(mix(Node::value_in(query.slotted(node), query)))
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn total_saved<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     RAN.fetch_add(1, Ordering::Relaxed);
     Node::children_in(query.slotted(node), query)
         .iter()
-        .map(|&child| *leaf_saved::in_query(query, query.adopt(child).unwrap()))
-        .fold(0, usize::wrapping_add)
+        .try_fold(0, |all: usize, &child| {
+            leaf_saved::in_query(query, query.adopt(child).unwrap())
+                .map(|value| all.wrapping_add(*value))
+        })
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn total_left<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
-) -> usize {
+) -> Result<usize, salsa::Failed> {
     RAN.fetch_add(1, Ordering::Relaxed);
     Node::children_in(query.slotted(node), query)
         .iter()
-        .map(|&child| *leaf_left::in_query(query, query.adopt(child).unwrap()))
-        .fold(0, usize::wrapping_add)
+        .try_fold(0, |all: usize, &child| {
+            leaf_left::in_query(query, query.adopt(child).unwrap())
+                .map(|value| all.wrapping_add(*value))
+        })
 }
 
 /// Builds the forest and reads every root: what `scratch` measures, in a function of its own so that a
@@ -251,8 +255,8 @@ fn read_trees(db: &TestDb, leaves: Leaves) -> usize {
             .map(|&root| {
                 let root = session.adopt(black_box(root)).unwrap();
                 match leaves {
-                    Leaves::Saved => total_saved::in_session(session, root),
-                    Leaves::Left => total_left::in_session(session, root),
+                    Leaves::Saved => total_saved::in_session(session, root).unwrap(),
+                    Leaves::Left => total_left::in_session(session, root).unwrap(),
                 }
             })
             .fold(0, usize::wrapping_add)

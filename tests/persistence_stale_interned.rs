@@ -73,7 +73,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $input:expr) => {{
         let input = $input;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(input).unwrap())
+            $query::in_session(session, session.adopt(input).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -83,9 +83,11 @@ macro_rules! ask {
 fn payload_of(db: &TestDb, input: Input) -> u32 {
     salsa::with_session(db, |session| {
         let value = session
-            .attach::<Value<'static>>(create::in_session(session, session.adopt(input).unwrap()))
+            .attach::<Value<'static>>(
+                create::in_session(session, session.adopt(input).unwrap()).unwrap(),
+            )
             .unwrap();
-        payload::in_session(session, value)
+        payload::in_session(session, value).unwrap()
     })
     .unwrap()
 }
@@ -200,17 +202,17 @@ fn restore_into_a_later_revision() {
 fn create<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> salsa::Detached<Value<'static>, TestDb> {
+) -> Result<salsa::Detached<Value<'static>, TestDb>, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
-    query.detach(Value::new_in(query, value).key())
+    Ok(query.detach(Value::new_in(query, value).key()))
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn payload<'db, 'b>(
     _query: &salsa::Query<'db, 'b, impl Needs>,
     _value: salsa::Branded<'db, 'b, Value<'db>>,
-) -> u32 {
-    1
+) -> Result<u32, salsa::Failed> {
+    Ok(1)
 }
 
 #[salsa::interned]
@@ -223,40 +225,46 @@ struct TransientValue<'db> {
 fn outer<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
-    *inner::in_query(query, TransientValue::new_in(query, value).key())
+    Ok(*inner::in_query(
+        query,
+        TransientValue::new_in(query, value).key(),
+    )?)
 }
 
 #[salsa::tracked(returns(copy))]
 fn inner<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     value: salsa::Branded<'db, 'b, TransientValue<'db>>,
-) -> u32 {
-    TransientValue::value_in(query.slotted(value), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(TransientValue::value_in(query.slotted(value), query))
 }
 
 #[salsa::tracked(persist, returns(copy))]
 fn flattened_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
-    *forwarding_value::in_query(query, input)
+) -> Result<u32, salsa::Failed> {
+    Ok(*forwarding_value::in_query(query, input)?)
 }
 
 #[salsa::tracked(returns(copy))]
 fn forwarding_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
-) -> u32 {
+) -> Result<u32, salsa::Failed> {
     let value = Input::value_in(query.slotted(input), query);
-    *persisted_value::in_query(query, Value::new_in(query, value).key())
+    Ok(*persisted_value::in_query(
+        query,
+        Value::new_in(query, value).key(),
+    )?)
 }
 
 #[salsa::tracked(persist, returns(copy))]
 fn persisted_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     value: salsa::Branded<'db, 'b, Value<'db>>,
-) -> u32 {
-    *Value::value_in(query.slotted(value), query)
+) -> Result<u32, salsa::Failed> {
+    Ok(*Value::value_in(query.slotted(value), query))
 }

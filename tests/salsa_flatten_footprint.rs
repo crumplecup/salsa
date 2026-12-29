@@ -35,16 +35,16 @@ impl Database for Db {}
 fn reads<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    Cell::value_in(query.slotted(cell), query)
+) -> Result<usize, salsa::Failed> {
+    Ok(Cell::value_in(query.slotted(cell), query))
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn total<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
-) -> usize {
-    *reads::in_query(query, cell) + 1
+) -> Result<usize, salsa::Failed> {
+    Ok(*reads::in_query(query, cell)? + 1)
 }
 
 /// Enough cells that the highest edge needs ten words of 64 bits.
@@ -116,7 +116,7 @@ fn a_save_says_what_its_flattening_holds() {
     let mut db = Db::default();
     salsa::with_session(&db, |session| {
         for value in 0..CELLS {
-            total::in_session(session, Cell::new_in(session, value as usize).key());
+            total::in_session(session, Cell::new_in(session, value as usize).key()).unwrap();
         }
     })
     .unwrap();

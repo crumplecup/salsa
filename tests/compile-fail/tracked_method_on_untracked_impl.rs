@@ -5,8 +5,8 @@ struct MyInput {
 
 impl MyInput {
     #[salsa::tracked]
-    fn tracked_method_on_untracked_impl(self, db: &impl Db) -> u32 {
-        input.field(db)
+    fn tracked_method_on_untracked_impl(self, db: &impl Db) -> Result<u32, salsa::Failed> {
+        Ok(input.field(db))
     }
 }
 

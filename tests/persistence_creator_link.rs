@@ -64,9 +64,9 @@ static ALONE_RUNS: AtomicUsize = AtomicUsize::new(0);
 fn make<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs, By<make>>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Option<Detached<Child<'static>, Db, By<make>>> {
+) -> Result<Option<Detached<Child<'static>, Db, By<make>>>, salsa::Failed> {
     let value = Number::value_in(query.slotted(number), query);
-    (value != 0).then(|| query.detach_made(Child::new_in(query, value)))
+    Ok((value != 0).then(|| query.detach_made(Child::new_in(query, value))))
 }
 
 /// Opens the link in what it read from `make`.
@@ -74,11 +74,13 @@ fn make<'db, 'b>(
 fn use_made<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Option<u32> {
+) -> Result<Option<u32>, salsa::Failed> {
     MADE_RUNS.fetch_add(1, Ordering::Relaxed);
-    let link = make::in_query(query, number).some()?;
+    let Some(link) = make::in_query(query, number)?.some() else {
+        return Ok(None);
+    };
     let child = query.open::<Child<'static>>(link);
-    Some(*Child::value_in(query.slotted(child), query))
+    Ok(Some(*Child::value_in(query.slotted(child), query)))
 }
 
 /// Makes a child, and keeps the link to it in the field of an interned struct, which is what it gives.
@@ -86,12 +88,12 @@ fn use_made<'db, 'b>(
 fn make_holder<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs, By<make_holder>>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Option<Detached<Holder<'static>, Db>> {
+) -> Result<Option<Detached<Holder<'static>, Db>>, salsa::Failed> {
     let value = Number::value_in(query.slotted(number), query);
-    (value != 0).then(|| {
+    Ok((value != 0).then(|| {
         let link = query.detach_made(Child::new_in(query, value));
         query.detach(Holder::new_in(query, link).key())
-    })
+    }))
 }
 
 /// Reads the holder from `make_holder`, and attaches the link it keeps: a link read from a field, which nothing says is live.
@@ -99,13 +101,17 @@ fn make_holder<'db, 'b>(
 fn use_loose<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     number: salsa::Branded<'db, 'b, Number>,
-) -> Option<u32> {
+) -> Result<Option<u32>, salsa::Failed> {
     LOOSE_RUNS.fetch_add(1, Ordering::Relaxed);
-    let holder = make_holder::in_query(query, number).some()?;
+    let Some(holder) = make_holder::in_query(query, number)?.some() else {
+        return Ok(None);
+    };
     let holder = query.open::<Holder<'static>>(holder);
     let link = Holder::link_in(query.slotted(holder), query);
-    let child = query.attach::<Child<'static>>(link).ok()?;
-    Some(*Child::value_in(query.slotted(child), query))
+    let Ok(child) = query.attach::<Child<'static>>(link) else {
+        return Ok(None);
+    };
+    Ok(Some(*Child::value_in(query.slotted(child), query)))
 }
 
 /// Depends on nothing but the link the holder keeps and the child it names: only the dependency on the struct says that it is gone.
@@ -113,11 +119,13 @@ fn use_loose<'db, 'b>(
 fn use_link_alone<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
-) -> Option<u32> {
+) -> Result<Option<u32>, salsa::Failed> {
     ALONE_RUNS.fetch_add(1, Ordering::Relaxed);
     let link = Holder::link_in(query.slotted(holder), query);
-    let child = query.attach::<Child<'static>>(link).ok()?;
-    Some(*Child::value_in(query.slotted(child), query))
+    let Ok(child) = query.attach::<Child<'static>>(link) else {
+        return Ok(None);
+    };
+    Ok(Some(*Child::value_in(query.slotted(child), query)))
 }
 
 fn new_number(db: &Db, value: u32) -> Number {
@@ -133,7 +141,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $number:expr) => {{
         let number = $number;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(number).unwrap())
+            $query::in_session(session, session.adopt(number).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -213,7 +221,7 @@ fn a_restored_reader_of_a_link_alone_runs_again_when_the_child_is_deleted() {
             let holder = ask!(&db, make_holder, number).unwrap();
             let answer = salsa::with_session(&db, |session| {
                 let holder = session.attach::<Holder<'static>>(holder).unwrap();
-                use_link_alone::in_session(session, holder)
+                use_link_alone::in_session(session, holder).unwrap()
             })
             .unwrap();
             assert_eq!(answer, Some(5));
@@ -250,7 +258,7 @@ fn a_restored_reader_of_a_link_alone_runs_again_when_the_child_is_deleted() {
             let ask_alone = |db: &Db| {
                 salsa::with_session(db, |session| {
                     let holder = session.attach::<Holder<'static>>(holder).unwrap();
-                    use_link_alone::in_session(session, holder)
+                    use_link_alone::in_session(session, holder).unwrap()
                 })
                 .unwrap()
             };

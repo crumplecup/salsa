@@ -46,20 +46,20 @@ impl Database for Db {}
 #[salsa::tracked(returns(ref))]
 fn modules<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
-) -> Vec<salsa::Detached<Module<'static>, Db>> {
+) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Failed> {
     let source = Source::get_in(query).unwrap();
     let names: &[usize] = if Source::value_in(source, query) == 2 {
         &[0, 2, 3]
     } else {
         &[0, 1, 2, 3]
     };
-    names
+    Ok(names
         .iter()
         .map(|name| Module::new_in(query, *name))
         .collect::<Vec<_>>()
         .into_iter()
         .map(|made| query.detach(made.slotted().key()))
-        .collect()
+        .collect())
 }
 
 /// Whether the module that is about to be deleted is read in the revision that deletes it.
@@ -73,7 +73,7 @@ enum Read {
 
 /// How many modules there are, as the query gives them in a session of the database.
 fn count(db: &Db) -> usize {
-    salsa::with_session(db, |session| modules::in_session(session).len()).unwrap()
+    salsa::with_session(db, |session| modules::in_session(session).unwrap().len()).unwrap()
 }
 
 /// How many modules there are after the change, and after a further change that makes them all again, with the module
@@ -84,7 +84,8 @@ fn modules_after_a_change(read: Read) -> (usize, usize) {
         session.detach(Source::new_in(session, 1).key()).to_db(&db)
     })
     .unwrap();
-    let doomed = salsa::with_session(&db, |session| modules::in_session(session)[1]).unwrap();
+    let doomed =
+        salsa::with_session(&db, |session| modules::in_session(session).unwrap()[1]).unwrap();
 
     source.set_value(&mut db).to(2);
 
