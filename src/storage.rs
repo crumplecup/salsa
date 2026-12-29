@@ -175,25 +175,10 @@ impl<Db: HasStorage> Storage<Db> {
     ///
     /// This will discard the local state of this [`Storage`], thereby returning a value that
     /// is both [`Sync`] and [`std::panic::UnwindSafe`].
-    pub fn into_zalsa_handle(mut self) -> StorageHandle<Db> {
-        self.zalsa_local
-            .record_unfilled_pages(self.handle.zalsa_impl.table());
-        let Self {
-            handle,
-            zalsa_local,
-            scratches,
-        } = &mut self;
-        // Avoid rust's annoying destructure prevention rules for `Drop` types
-        // SAFETY: We forget `Self` afterwards to discard the original copy, and the destructure
-        // above makes sure we won't forget to take into account newly added fields.
-        let handle = unsafe { std::ptr::read(handle) };
-        // SAFETY: We forget `Self` afterwards to discard the original copy, and the destructure
-        // above makes sure we won't forget to take into account newly added fields.
-        unsafe { std::ptr::drop_in_place(zalsa_local) };
-        // SAFETY: As for `zalsa_local`.
-        unsafe { std::ptr::drop_in_place(scratches) };
-        std::mem::forget::<Self>(self);
-        handle
+    pub fn into_zalsa_handle(self) -> StorageHandle<Db> {
+        // The handle that is given is a clone of this one, which is dropped on the way out: what a storage that is dropped gives back
+        // (the unfilled pages of the thread, its lanes of the pools) is given back by its own `Drop`, so that nothing is moved out of it.
+        self.handle.clone()
     }
 
     // ANCHOR: cancel_other_workers
