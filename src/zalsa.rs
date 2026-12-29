@@ -440,8 +440,7 @@ impl<'z, Db: Database> Decoding<'z, Db> {
         drop(
             ingredient
                 .column()
-                .replace(&mut guard, memo.into_box())
-                .map(|old| crate::table::memo::Slotted::taken(old, reading.pools())),
+                .replace(&mut guard, memo.into_box(), reading.pools()),
         );
         self.decoded_memos.push(DecodedMemo { query, input, id });
         Ok(())

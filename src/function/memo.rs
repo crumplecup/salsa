@@ -1060,7 +1060,6 @@ fn restore<C: Configuration>(
 impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
     type Db = C::DbView;
 
-    #[cfg(feature = "persistence")]
     fn give_back(&mut self, pools: &crate::reading::Pools<C::DbView>) {
         self.header.revisions.give_back(pools);
     }

@@ -778,11 +778,11 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
             reading,
         } = self;
         ingredient.touch_memos();
-        let old = column.replace(&mut guard, memo);
+        let old = column.replace(&mut guard, memo, reading.pools());
         column.map(&mut guard, |memo| {
             published(memo, old.as_deref(), owner_index, key, reading);
         });
-        old.map(|old| crate::table::memo::Slotted::taken(old, reading.pools()))
+        old
     }
 
     /// Takes the memo of the query of this mutation out of its slot and drops it, and says what it made.
@@ -797,9 +797,7 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
         column: &crate::table::column::Column<M, Sh>,
     ) -> Option<crate::table::memo::Slotted<'guard, M>> {
         let reading = self.reading;
-        column
-            .take(&mut self.guard)
-            .map(|memo| crate::table::memo::Slotted::taken(memo, reading.pools()))
+        column.take(&mut self.guard, reading.pools())
     }
 
     /// Calls `drop_value_in_memory` of the ingredient this mutation is of.

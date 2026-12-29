@@ -627,7 +627,6 @@ mod tests {
 
     impl crate::table::memo::Memo for CountDrop {
         type Db = crate::DatabaseImpl<crate::storage_layout::Empty>;
-        #[cfg(feature = "persistence")]
         fn give_back(&mut self, _pools: &crate::reading::Pools<Self::Db>) {}
         #[cfg(feature = "persistence")]
         fn vacant() -> Box<Self> {

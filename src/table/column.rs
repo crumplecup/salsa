@@ -416,7 +416,12 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
 
     /// Publish a memo at a slot that nothing else holds, and give back the memo it displaced: no reader borrows it.
     #[cfg(feature = "persistence")]
-    pub(crate) fn replace(&self, guard: &mut SlotGuardMut<'_>, memo: Box<M>) -> Option<Box<M>> {
+    pub(crate) fn replace<'p>(
+        &self,
+        guard: &mut SlotGuardMut<'_>,
+        memo: Box<M>,
+        pools: &'p crate::reading::Pools<M::Db>,
+    ) -> Option<crate::table::memo::Slotted<'p, M>> {
         let dir = self
             .dir_of(guard.pos)
             .unwrap_or_else(|| not_of_a_struct(guard.pos));
@@ -429,7 +434,8 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
             .swap(Box::into_raw(memo), Ordering::AcqRel);
         // SAFETY: A non-null entry is a `Box<M>`, and the guard says that no reader has a reference to it, so this takes the
         // only ownership.
-        (!old.is_null()).then(|| unsafe { Box::from_raw(old) })
+        (!old.is_null())
+            .then(|| crate::table::memo::Slotted::taken(unsafe { Box::from_raw(old) }, pools))
     }
 
     /// The memo at a slot of a struct that nothing says, if the query is of it and one was published: the guard is compared with the
@@ -443,13 +449,18 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
     }
 
     /// Take the memo out of a slot that nothing else holds.
-    pub(crate) fn take(&self, guard: &mut SlotGuardMut<'_>) -> Option<Box<M>> {
+    pub(crate) fn take<'p>(
+        &self,
+        guard: &mut SlotGuardMut<'_>,
+        pools: &'p crate::reading::Pools<M::Db>,
+    ) -> Option<crate::table::memo::Slotted<'p, M>> {
         let page = self.dir_of(guard.pos)?.page(guard.pos.local())?;
         let old = page
             .entry(guard.pos.slot)
             .swap(std::ptr::null_mut(), Ordering::AcqRel);
         // SAFETY: As in `replace`.
-        (!old.is_null()).then(|| unsafe { Box::from_raw(old) })
+        (!old.is_null())
+            .then(|| crate::table::memo::Slotted::taken(unsafe { Box::from_raw(old) }, pools))
     }
 
     /// Call `f` on the memo of a slot that nothing else holds.
@@ -627,7 +638,6 @@ mod tests {
 
     impl Memo for Probe {
         type Db = crate::DatabaseImpl<crate::storage_layout::Empty>;
-        #[cfg(feature = "persistence")]
         fn give_back(&mut self, _pools: &crate::reading::Pools<Self::Db>) {}
         #[cfg(feature = "persistence")]
         fn vacant() -> Box<Self> {
@@ -699,20 +709,23 @@ mod tests {
             assert_eq!(drops.load(Ordering::Relaxed), 1);
 
             let mut exclusive = SlotGuardMut::new(pos(1, 2, 3));
+            let pools = crate::reading::Pools::default();
             #[cfg(feature = "persistence")]
             {
                 let old = column
-                    .replace(&mut exclusive, probe(3, &drops))
+                    .replace(&mut exclusive, probe(3, &drops), &pools)
                     .expect("one was there");
                 assert_eq!(old.value, 2);
             }
-            let taken = column.take(&mut exclusive).expect("the replacement");
+            let taken = column
+                .take(&mut exclusive, &pools)
+                .expect("the replacement");
             // Without `replace` (it is for what keeps results) the memo that is taken is the one that was published.
             assert_eq!(
                 taken.value,
                 if cfg!(feature = "persistence") { 3 } else { 2 }
             );
-            assert!(column.take(&mut exclusive).is_none());
+            assert!(column.take(&mut exclusive, &pools).is_none());
             assert_eq!(column.map(&mut exclusive, |m| m.value), None);
         });
     }
@@ -732,8 +745,9 @@ mod tests {
             assert_eq!(column.get(&two).map(|m| m.value), Some(20));
 
             let mut exclusive = SlotGuardMut::new(pos(2, 0, 0));
-            assert!(column.take(&mut exclusive).is_some());
-            assert!(column.take(&mut exclusive).is_none());
+            let pools = crate::reading::Pools::default();
+            assert!(column.take(&mut exclusive, &pools).is_some());
+            assert!(column.take(&mut exclusive, &pools).is_none());
             assert_eq!(drops.load(Ordering::Relaxed), 1);
         });
     }

@@ -1069,11 +1069,9 @@ where
         guard: &mut crate::table::column::SlotGuardMut<'_>,
         reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Option<crate::table::column::StaleOutputs> {
-        let mut memo = self.column.take(guard)?;
-        let outputs = memo.header.stale_outputs(reading);
-        // The memo is dropped here: the list of its edges is given back first.
-        memo.header.revisions.give_back(reading.pools());
-        Some(outputs)
+        // The memo is dropped here, which gives back the slots it holds, as it is if what is done with it unwinds.
+        let memo = self.column.take(guard, reading.pools())?;
+        Some(memo.header.stale_outputs(reading))
     }
 
     fn discard_memo(
@@ -1082,7 +1080,8 @@ where
         guard: &mut crate::table::column::SlotGuardMut<'_>,
         executor: Option<Id>,
     ) {
-        let Some(mut memo) = self.column.take(guard) else {
+        // The memo is dropped at the end, which gives back the slots it holds, as it is if what is done with it unwinds.
+        let Some(memo) = self.column.take(guard, zalsa.reading().pools()) else {
             return;
         };
         if let Some(id) = executor {
@@ -1090,8 +1089,6 @@ where
             zalsa.event(|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
             memo.header.remove_outputs(zalsa, executor);
         }
-        // The memo is dropped here: the list of its edges is given back first.
-        memo.header.revisions.give_back(zalsa.reading().pools());
     }
 
     #[cfg(feature = "salsa_unstable")]
