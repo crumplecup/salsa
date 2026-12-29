@@ -3,7 +3,7 @@ use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
 use crate::function::memo::Memo;
 use crate::function::sync::ClaimResult;
-use crate::function::{IngredientImpl, Reentrancy};
+use crate::function::{ColumnPages, IngredientImpl, Reentrancy};
 use crate::ingredient_cache::Bound;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
@@ -80,8 +80,9 @@ where
         let key = this.database_key_index(id);
         #[cfg(feature = "persistence")]
         let memo = {
-            let hit = slot
-                .get()
+            let page = slot.page_if_made();
+            let hit = page
+                .and_then(|page| page.get())
                 .filter(|memo| {
                     super::memo::verified_and_read(zalsa, zalsa_local, &memo.header, key)
                 })
@@ -90,7 +91,14 @@ where
                 // The read is recorded.
                 Some(memo) => {
                     crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
-                    this.eviction.record_use(id.many());
+                    this.eviction.record_use(
+                        id.many(),
+                        || Some(page.unwrap_or_else(|| slot.page()).visits()),
+                        || ColumnPages {
+                            table: zalsa.table(),
+                            column: &this.column,
+                        },
+                    );
                     memo
                 }
                 // That the memo is not current is known, and so is its slot: go on from there, and
@@ -98,14 +106,23 @@ where
                 None => {
                     crate::statistics::note_fetch_cold(this.index.erase());
                     let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id);
-                    this.eviction.record_use(id.many());
+                    this.eviction.record_use(
+                        id.many(),
+                        || Some(page.unwrap_or_else(|| slot.page()).visits()),
+                        || ColumnPages {
+                            table: zalsa.table(),
+                            column: &this.column,
+                        },
+                    );
                     memo.header.record_read(zalsa_local, key, zalsa.reading());
                     memo
                 }
             }
         };
         #[cfg(not(feature = "persistence"))]
-        let memo = match this.verify_hit::<true>(zalsa, id, slot.get()) {
+        let page = slot.page_if_made();
+        #[cfg(not(feature = "persistence"))]
+        let memo = match this.verify_hit::<true>(zalsa, id, page.and_then(|page| page.get())) {
             Some(memo) => {
                 crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
                 memo
@@ -120,10 +137,14 @@ where
         let Some(memo_value) = memo.value(zalsa) else {
             return self.read_slot_again(db, zalsa_local, id);
         };
-        self.finish_read(zalsa_local, id, memo, memo_value, zalsa.reading())
+        #[cfg(not(feature = "persistence"))]
+        let visits = || Some(page.unwrap_or_else(|| slot.page()).visits());
+        #[cfg(feature = "persistence")]
+        let visits = || None;
+        self.finish_read(zalsa_local, id, memo, memo_value, zalsa.reading(), visits)
     }
 
-    /// What a fetch does once it has the memo and its value.
+    /// What a fetch does once it has the memo and its value. `visits` finds what a policy keeps of the slot, if that is wanted.
     #[inline(always)]
     fn finish_read(
         self,
@@ -132,7 +153,10 @@ where
         memo: &'db Memo<C>,
         memo_value: &'db C::Output,
         reading: crate::reading::Reading<'_, C::DbView>,
+        visits: impl FnOnce() -> Option<&'db crate::table::column::PageVisits>,
     ) -> &'db C::Output {
+        #[cfg(feature = "persistence")]
+        let _ = visits;
         // Attach after successful decoding, before exposing a borrowed value. Exclusive
         // retirement cannot overlap fetch, and an unwinding decoder must not leave a link.
         #[cfg(not(feature = "persistence"))]
@@ -146,8 +170,14 @@ where
         }
 
         #[cfg(not(feature = "persistence"))]
-        self.ingredient()
-            .record_memo_read(zalsa_local, id, memo, self.zalsa().reading());
+        self.ingredient().record_memo_read(
+            self.zalsa(),
+            zalsa_local,
+            id,
+            memo,
+            self.zalsa().reading(),
+            visits,
+        );
 
         #[cfg(feature = "persistence")]
         let _ = zalsa_local;
@@ -171,7 +201,12 @@ where
             #[cfg(feature = "persistence")]
             memo.header.record_read(zalsa_local, key, zalsa.reading());
             if let Some(value) = memo.value(zalsa) {
-                return self.finish_read(zalsa_local, id, memo, value, zalsa.reading());
+                return self.finish_read(zalsa_local, id, memo, value, zalsa.reading(), || {
+                    self.ingredient()
+                        .memo_slot_at(zalsa, id)
+                        .ok()
+                        .map(|slot| slot.visits())
+                });
             }
         }
     }
@@ -185,14 +220,19 @@ where
     /// This must not require decoding the memo's return value.
     #[cfg(any(not(feature = "persistence"), feature = "accumulator"))]
     #[inline]
-    pub(super) fn record_memo_read(
-        &self,
+    pub(super) fn record_memo_read<'db>(
+        &'db self,
+        zalsa: &'db Zalsa<C::DbView>,
         zalsa_local: &ZalsaLocal,
         id: Id<C::StructShape>,
         memo: &Memo<C>,
         reading: crate::reading::Reading<'_, C::DbView>,
+        visits: impl FnOnce() -> Option<&'db crate::table::column::PageVisits>,
     ) {
-        self.eviction.record_use(id.many());
+        self.eviction.record_use(id.many(), visits, || ColumnPages {
+            table: zalsa.table(),
+            column: &self.column,
+        });
 
         #[cfg(feature = "persistence")]
         memo.header

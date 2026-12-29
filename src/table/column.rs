@@ -233,12 +233,62 @@ impl SlotGuardMut<'_> {
     }
 }
 
+/// What an eviction policy keeps of the slots of one page, where the slots are: the page of the memos of a struct ingredient holds it, so
+/// that what a hit finds of a slot and what it keeps of it are in the same place, found by the same page.
+#[doc(hidden)]
+pub struct PageVisits {
+    /// Two bits for each slot: the words of a policy that has them. Only the policy that keeps something has the room.
+    #[cfg(feature = "salsa_unstable")]
+    words: [AtomicU64; VISIT_WORDS],
+    /// One word more, for what the policy keeps of the page and not of a slot.
+    #[cfg(feature = "salsa_unstable")]
+    page: AtomicU64,
+}
+
+/// How many words of bits a page of slots has, at 32 slots to a word.
+#[cfg(feature = "salsa_unstable")]
+pub(crate) const VISIT_WORDS: usize = PAGE_LEN / 32;
+
+impl PageVisits {
+    /// A page that has seen no slot.
+    pub(crate) const fn new() -> Self {
+        Self {
+            #[cfg(feature = "salsa_unstable")]
+            words: [const { AtomicU64::new(0) }; VISIT_WORDS],
+            #[cfg(feature = "salsa_unstable")]
+            page: AtomicU64::new(0),
+        }
+    }
+
+    /// The word of the bits of the slots from `32 * at`: a mask is the range.
+    #[cfg(feature = "salsa_unstable")]
+    #[inline(always)]
+    pub(crate) fn word(&self, at: usize) -> &AtomicU64 {
+        &self.words[at & (VISIT_WORDS - 1)]
+    }
+
+    /// The word the policy keeps of the page.
+    #[cfg(feature = "salsa_unstable")]
+    #[inline(always)]
+    pub(crate) fn page(&self) -> &AtomicU64 {
+        &self.page
+    }
+}
+
+impl Default for PageVisits {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A column page: the memos of the slots of one page of a struct ingredient.
 struct ColumnPage<M> {
     entries: [AtomicPtr<M>; PAGE_LEN],
     /// The claim of each slot: who is computing the memo of the slot, if anyone. A separate array, so that a read of a memo does not
     /// share its cache lines with the cells of claims, which only a query that is run or verified takes.
     claims: [ClaimCell; PAGE_LEN],
+    /// What an eviction policy keeps of the slots.
+    visits: PageVisits,
 }
 
 /// The word that says whether a query is claimed at one slot, and by whom. It is a word and nothing more here: what its bits are is
@@ -264,6 +314,7 @@ impl<M> ColumnPage<M> {
         Box::new(Self {
             entries: [const { AtomicPtr::new(std::ptr::null_mut()) }; PAGE_LEN],
             claims: [const { ClaimCell::new() }; PAGE_LEN],
+            visits: PageVisits::new(),
         })
     }
 
@@ -327,6 +378,39 @@ impl<M> Dir<M> {
     }
 }
 
+/// A guarded slot, and the page of its memos that it is in: what [`Column::page_of`] finds.
+pub(crate) struct SlotPage<'db, M> {
+    page: &'db ColumnPage<M>,
+    slot: SlotIndex,
+}
+
+impl<M> Clone for SlotPage<'_, M> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for SlotPage<'_, M> {}
+
+impl<'db, M> SlotPage<'db, M> {
+    /// The memo at the slot, if one was published.
+    #[inline(always)]
+    pub(crate) fn get(&self) -> Option<&'db M> {
+        let memo = self.page.entry(self.slot).load(Ordering::Acquire);
+        // SAFETY: A non-null entry is a `Box<M>` leaked by `publish`. A memo is freed only under exclusive access to the
+        // storage (a displaced one when it retires, the rest when the struct is torn down or the column dropped), and the guard
+        // this was found with holds the borrow `'db` of the storage that excludes it.
+        unsafe { memo.as_ref() }
+    }
+
+    /// What a policy keeps of the slots of the page.
+    #[inline(always)]
+    pub(crate) fn visits(&self) -> &'db PageVisits {
+        &self.page.visits
+    }
+}
+
 /// The memos of one query, as the type they are, for the slots of structs of the shape `Sh`.
 pub(crate) struct Column<M, Sh: Shape> {
     dirs: Sh::Dirs<M>,
@@ -370,12 +454,7 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
     /// The memo at the guarded slot, if one was published.
     #[inline(always)]
     pub(crate) fn get<'db>(&'db self, guard: &SlotGuard<'db, Sh>) -> Option<&'db M> {
-        let page = Sh::typed_dir(&self.dirs, guard.pos).page(guard.pos.local())?;
-        let memo = page.entry(guard.pos.slot).load(Ordering::Acquire);
-        // SAFETY: A non-null entry is a `Box<M>` leaked by `publish`. A memo is freed only under exclusive access to the
-        // storage (a displaced one when it retires, the rest when the struct is torn down or the column dropped), and the guard
-        // holds the borrow `'db` of the storage that excludes it.
-        unsafe { memo.as_ref() }
+        self.page_if_made(guard)?.get()
     }
 
     /// The cell of the claim of the query at the guarded slot: the page is made if there is none, as a publication would make it.
@@ -389,6 +468,40 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
             None => dir.page_or_create(guard.pos),
         };
         page.claim(guard.pos.slot)
+    }
+
+    /// The guarded slot in its page if the page exists, which it does when a memo was published at the slot: what a read finds first.
+    #[inline(always)]
+    pub(crate) fn page_if_made<'db>(
+        &'db self,
+        guard: &SlotGuard<'db, Sh>,
+    ) -> Option<SlotPage<'db, M>> {
+        let page = Sh::typed_dir(&self.dirs, guard.pos).page(guard.pos.local())?;
+        Some(SlotPage {
+            page,
+            slot: guard.pos.slot,
+        })
+    }
+
+    /// The guarded slot in its page, found once for everything a read of the slot takes from it: the memo, and what a policy keeps. The
+    /// page is made if there is none, as a publication would make it.
+    #[inline(always)]
+    pub(crate) fn page_of<'db>(&'db self, guard: &SlotGuard<'db, Sh>) -> SlotPage<'db, M> {
+        let dir = Sh::typed_dir(&self.dirs, guard.pos);
+        let page = match dir.page(guard.pos.local()) {
+            Some(page) => page,
+            None => dir.page_or_create(guard.pos),
+        };
+        SlotPage {
+            page,
+            slot: guard.pos.slot,
+        }
+    }
+
+    /// What a policy keeps of the page of a slot it was told of, if the query is of the struct there and has a page.
+    #[cfg(feature = "salsa_unstable")]
+    pub(crate) fn visits_at(&self, pos: SlotPos) -> Option<&PageVisits> {
+        Some(&self.dir_of(pos)?.page(pos.local())?.visits)
     }
 
     /// Publish a memo at the guarded slot, and say the memo it displaced, which readers may still borrow.

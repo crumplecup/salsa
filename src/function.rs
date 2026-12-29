@@ -1597,6 +1597,33 @@ where
     }
 }
 
+/// The pages of what a policy keeps of the slots of a query, in the page of its memos: the table says where a slot is, and the column of the
+/// query has a page there or none.
+pub(crate) struct ColumnPages<'a, M: crate::table::memo::Memo, Sh: crate::table::column::Shape> {
+    table: &'a Table,
+    column: &'a crate::table::column::Column<M, Sh>,
+}
+
+impl<M: crate::table::memo::Memo, Sh: crate::table::column::Shape> eviction::Pages
+    for ColumnPages<'_, M, Sh>
+{
+    fn of(&self, slot: u32) -> Option<&crate::table::column::PageVisits> {
+        #[cfg(feature = "salsa_unstable")]
+        let visits = {
+            let pos = self
+                .table
+                .pos_of(Id::clamped(slot).of_kind::<crate::table::column::Many>())?;
+            self.column.visits_at(pos)
+        };
+        #[cfg(not(feature = "salsa_unstable"))]
+        let visits = {
+            let _ = (self.table, self.column, slot);
+            None
+        };
+        visits
+    }
+}
+
 impl<C> IngredientImpl<C>
 where
     C: Inputs,
@@ -1609,7 +1636,11 @@ where
         }
         let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
         let column = &*self.column;
-        self.eviction.for_each_evicted(|evict| {
+        let victims = self.eviction.evicted(&ColumnPages {
+            table: &*table,
+            column,
+        });
+        for &evict in victims {
             // What was used is what this ingredient recorded, a slot of the table.
             let (_, mut guard) = table.ingredient_and_guard_mut(evict);
             nominated += 1;
@@ -1618,7 +1649,7 @@ where
                 memo::Eviction::NoValue => no_value += 1,
                 memo::Eviction::Refused => refused += 1,
             }
-        });
+        }
         if dropped > 0 {
             self.touched.touch();
         }

@@ -2,7 +2,9 @@
 //!
 //! This is the default eviction policy when no LRU capacity is specified.
 
-use crate::{Id, function::EvictionPolicy};
+use crate::Id;
+use crate::function::EvictionPolicy;
+use crate::function::eviction::{PageVisits, Pages};
 
 /// No eviction - cache grows unbounded.
 pub struct NoopEviction;
@@ -13,8 +15,16 @@ impl EvictionPolicy for NoopEviction {
     }
 
     #[inline(always)]
-    fn record_use(&self, _id: Id<crate::table::column::Many>) {}
+    fn record_use<'v, P: Pages>(
+        &self,
+        _id: Id<crate::table::column::Many>,
+        _visits: impl FnOnce() -> Option<&'v PageVisits>,
+        _pages: impl FnOnce() -> P,
+    ) {
+    }
 
     #[inline(always)]
-    fn for_each_evicted(&mut self, _cb: impl FnMut(Id<crate::table::column::Many>)) {}
+    fn evicted<'s>(&'s mut self, _pages: &impl Pages) -> &'s [Id<crate::table::column::Many>] {
+        &[]
+    }
 }

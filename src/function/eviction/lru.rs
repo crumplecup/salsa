@@ -9,7 +9,7 @@ use crate::Id;
 use crate::hash::FxLinkedHashSet;
 use crate::sync::Mutex;
 
-use super::{EvictionPolicy, HasCapacity};
+use super::{EvictionPolicy, HasCapacity, PageVisits, Pages};
 
 /// The most any LRU keeps, when the program asks for fewer than the queries are marked with
 /// (0: what they are marked with). Counted by values and not by bytes, so a program whose values
@@ -47,6 +47,8 @@ pub fn lift_capacities(lifted: bool) {
 pub struct Lru {
     capacity: Option<NonZeroUsize>,
     set: Mutex<FxLinkedHashSet<Id<crate::table::column::Many>>>,
+    /// What the last sweep chose, which is the buffer that the next one fills.
+    victims: Vec<Id<crate::table::column::Many>>,
 }
 
 impl Lru {
@@ -63,22 +65,29 @@ impl EvictionPolicy for Lru {
         Self {
             capacity: NonZeroUsize::new(cap),
             set: Mutex::default(),
+            victims: Vec::new(),
         }
     }
 
     #[inline(always)]
-    fn record_use(&self, id: Id<crate::table::column::Many>) {
+    fn record_use<'v, P: Pages>(
+        &self,
+        id: Id<crate::table::column::Many>,
+        _visits: impl FnOnce() -> Option<&'v PageVisits>,
+        _pages: impl FnOnce() -> P,
+    ) {
         if self.capacity.is_some() {
             self.insert(id);
         }
     }
 
-    fn for_each_evicted(&mut self, mut cb: impl FnMut(Id<crate::table::column::Many>)) {
+    fn evicted<'s>(&'s mut self, _pages: &impl Pages) -> &'s [Id<crate::table::column::Many>] {
+        self.victims.clear();
         let Some(cap) = self.capacity else {
-            return;
+            return &[];
         };
         if LIFTED.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
+            return &[];
         }
         let cap = match CAPACITY_CAP.load(std::sync::atomic::Ordering::Relaxed) {
             0 => cap.get(),
@@ -87,9 +96,10 @@ impl EvictionPolicy for Lru {
         let set = self.set.get_mut();
         while set.len() > cap {
             if let Some(id) = set.pop_front() {
-                cb(id);
+                self.victims.push(id);
             }
         }
+        &self.victims
     }
 }
 

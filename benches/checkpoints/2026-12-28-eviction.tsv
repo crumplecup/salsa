@@ -5,3 +5,13 @@ fill_and_evict	sieve	boxcar-buckets	490657
 fill_and_evict	sieve	safe OnceLock buckets	495205
 fast_path	sieve	pools + compare-and-swap directory	196716
 fill_and_evict	sieve	pools + compare-and-swap directory	528947
+fast_path	sieve	state in the column page (typed-sieve-in-page)	155742
+fill_and_evict	sieve	state in the column page (typed-sieve-in-page)	497840
+fast_path	no_eviction	boxcar-buckets	129118
+fast_path	no_eviction	state in the column page (typed-sieve-in-page)	129118
+fill_and_evict	no_eviction	boxcar-buckets	444484
+fill_and_evict	no_eviction	state in the column page (typed-sieve-in-page)	444460
+fast_path	lru	boxcar-buckets	211038
+fast_path	lru	state in the column page (typed-sieve-in-page)	211038
+fill_and_evict	lru	boxcar-buckets	567439
+fill_and_evict	lru	state in the column page (typed-sieve-in-page)	568108

@@ -158,6 +158,24 @@ impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
         self.column.claim_cell(&self.guard)
     }
 
+    /// The slot in its page, which the memo and what a policy keeps of the slots are in: one lookup for both.
+    #[inline(always)]
+    pub(crate) fn page(&self) -> crate::table::column::SlotPage<'a, M> {
+        self.column.page_of(&self.guard)
+    }
+
+    /// [`Self::page`] if the page was made already, as it is when a memo was published at the slot.
+    #[inline(always)]
+    pub(crate) fn page_if_made(&self) -> Option<crate::table::column::SlotPage<'a, M>> {
+        self.column.page_if_made(&self.guard)
+    }
+
+    /// What an eviction policy keeps of the page of this slot.
+    #[inline(always)]
+    pub(crate) fn visits(&self) -> &'a crate::table::column::PageVisits {
+        self.page().visits()
+    }
+
     /// The memo, if one has been published.
     #[inline(always)]
     pub(crate) fn get(&self) -> Option<&'a M> {

@@ -73,7 +73,9 @@ where
         // cannot be read or decoded. Keep the native query edge as well as the
         // untracked read above: enclosing queries inherit this contributor graph.
         let memo = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key);
-        self.record_memo_read(zalsa_local, key, memo, zalsa.reading());
+        self.record_memo_read(zalsa, zalsa_local, key, memo, zalsa.reading(), || {
+            self.memo_slot_at(zalsa, key).ok().map(|slot| slot.visits())
+        });
 
         let db_key = self.database_key_index(key);
         let mut visited: FxHashSet<DatabaseKeyIndex> = FxHashSet::default();

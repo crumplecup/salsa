@@ -136,14 +136,12 @@
 //! [SIEVE project website]: https://cachemon.github.io/SIEVE-website/
 
 use std::collections::VecDeque;
-use std::ptr;
 
 use crate::Id;
 use crate::sync::Mutex;
-use crate::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use crate::sync::atomic::Ordering;
 
-use super::{EvictionPolicy, HasCapacity};
-use boxcar::buckets::{Buckets, Index, MaybeZeroable, buckets_for_index_bits};
+use super::{EvictionPolicy, HasCapacity, PageVisits, Pages};
 use crossbeam_utils::CachePadded;
 
 /// SIEVE eviction policy.
@@ -157,17 +155,18 @@ pub struct Sieve {
     /// atomic or the state mutex.
     capacity: usize,
 
-    /// Maps table slots to pages containing resident and visited bits.
-    ///
-    /// Once allocated, pages stay at fixed addresses so concurrent readers
-    /// can safely access them. Disabling SIEVE frees all pages.
-    state_pages: StatePages,
+    /// What a disabled policy had queued, to be forgotten at the next sweep: the bits of its slots are in the pages of the memos, which
+    /// only a sweep can find.
+    forgotten: Option<State>,
+
+    /// What the last sweep chose, which is the buffer that the next one fills.
+    victims: Vec<Id<crate::table::column::Many>>,
 
     /// Tracks the keys in insertion order, the current position of the hand,
     /// and the keys selected for eviction at the next sweep.
     ///
     /// Padding keeps queue updates from invalidating the cache lines that
-    /// resident hits read for `capacity` and `state_pages`.
+    /// resident hits read for `capacity`.
     state: CachePadded<Mutex<State>>,
 }
 
@@ -175,42 +174,62 @@ impl EvictionPolicy for Sieve {
     fn new(capacity: usize) -> Self {
         Self {
             capacity,
-            state_pages: StatePages::new(),
+            forgotten: None,
+            victims: Vec::new(),
             state: CachePadded::new(Mutex::new(State::with_capacity(capacity))),
         }
     }
 
     #[inline]
-    fn record_use(&self, id: Id<crate::table::column::Many>) {
+    fn record_use<'v, P: Pages>(
+        &self,
+        id: Id<crate::table::column::Many>,
+        visits: impl FnOnce() -> Option<&'v PageVisits>,
+        pages: impl FnOnce() -> P,
+    ) {
         if self.capacity == 0 {
             return;
         }
-        let (number, offset) = state_page_number_and_offset(id.index());
-        let page = self.state_pages.get(number);
-        if let Some(page) = page
-            && page.record_use(offset)
-        {
+        let Some(page) = visits().map(StatePage) else {
+            return;
+        };
+        let (_, offset) = state_page_number_and_offset(id.index());
+        if page.record_use(offset) {
             return;
         }
 
-        self.record_admission(id, page);
+        self.record_admission(id, page, pages);
     }
 
-    fn for_each_evicted(&mut self, mut evict: impl FnMut(Id<crate::table::column::Many>)) {
+    fn evicted<'s>(&'s mut self, pages: &impl Pages) -> &'s [Id<crate::table::column::Many>] {
+        self.victims.clear();
+        if let Some(forgotten) = self.forgotten.take() {
+            forgotten.forget(pages);
+        }
         let capacity = self.capacity;
         if capacity == 0 {
-            return;
+            return &[];
         }
 
+        let victims = &mut self.victims;
         let state = self.state.get_mut();
+        // A capacity that was lowered is met here, where the pages of the slots to choose among can be found.
+        while state.len() > capacity {
+            state.schedule_eviction(pages);
+        }
         // Pop from the end so the remaining pages keep their indexes if
         // dropping a memo panics. Unfinished evictions on this page are lost.
         while let Some(pending_page) = state.pending_pages.pop() {
-            let page = &self.state_pages[pending_page.page_number];
+            let Some(page) = pages
+                .of(pending_page.page_number.first_slot())
+                .map(StatePage)
+            else {
+                continue;
+            };
             page.clear_pending_page_index(state.pending_pages.len());
 
             pending_page.for_each_evicted_offset(page, |offset| {
-                evict(slot_id(pending_page.page_number, offset));
+                victims.push(slot_id(pending_page.page_number, offset));
             });
         }
 
@@ -219,6 +238,7 @@ impl EvictionPolicy for Sieve {
         state
             .pending_pages
             .shrink_to(capacity.div_ceil(STATE_PAGE_LEN).saturating_mul(2));
+        victims
     }
 }
 
@@ -226,22 +246,25 @@ impl HasCapacity for Sieve {
     fn set_capacity(&mut self, capacity: usize) {
         self.capacity = capacity;
         if capacity == 0 {
-            *self.state.get_mut() = State::default();
-            self.state_pages = StatePages::new();
+            let queued = std::mem::take(self.state.get_mut());
+            let forgotten = self.forgotten.get_or_insert_with(State::default);
+            forgotten.passed.extend(queued.passed);
+            forgotten.candidates.extend(queued.candidates);
+            forgotten.pending_pages.extend(queued.pending_pages);
         } else {
-            let state = self.state.get_mut();
-            state.reserve_capacity(capacity);
-            while state.len() > capacity {
-                state.schedule_eviction(&self.state_pages);
-            }
+            self.state.get_mut().reserve_capacity(capacity);
         }
     }
 }
 
 impl Sieve {
-    fn record_admission(&self, id: Id<crate::table::column::Many>, page: Option<&StatePage>) {
-        let (number, offset) = state_page_number_and_offset(id.index());
-        let page = page.unwrap_or_else(|| self.state_pages.get_or_alloc(number));
+    fn record_admission<P: Pages>(
+        &self,
+        id: Id<crate::table::column::Many>,
+        page: StatePage<'_>,
+        pages: impl FnOnce() -> P,
+    ) {
+        let (_, offset) = state_page_number_and_offset(id.index());
         let mut state = self.state.lock();
 
         // Another thread may have admitted the slot before we acquired the mutex.
@@ -249,9 +272,15 @@ impl Sieve {
             return;
         }
 
-        debug_assert!(state.len() <= self.capacity);
-        if state.len() == self.capacity {
-            state.schedule_eviction(&self.state_pages);
+        // A capacity that was lowered has not been met yet: room is made for the slot.
+        if state.len() >= self.capacity {
+            let pages = pages();
+            loop {
+                state.schedule_eviction(&pages);
+                if state.len() < self.capacity {
+                    break;
+                }
+            }
         }
 
         state.candidates.push_back(id.index());
@@ -292,6 +321,22 @@ impl State {
         }
     }
 
+    /// Makes every slot that was queued absent in the pages of the memos, and the pages without a pending entry: what a policy that is
+    /// disabled leaves behind.
+    fn forget(self, pages: &impl Pages) {
+        for &slot in self.passed.iter().chain(&self.candidates) {
+            let (_, offset) = state_page_number_and_offset(slot);
+            if let Some(page) = pages.of(slot).map(StatePage) {
+                page.clear_resident(offset);
+            }
+        }
+        for pending in &self.pending_pages {
+            if let Some(page) = pages.of(pending.page_number.first_slot()).map(StatePage) {
+                page.reset_pending_page_index();
+            }
+        }
+    }
+
     fn reserve_capacity(&mut self, capacity: usize) {
         self.passed
             .reserve_exact(capacity.saturating_sub(self.passed.len()));
@@ -303,17 +348,28 @@ impl State {
         self.passed.len() + self.candidates.len()
     }
 
-    fn schedule_eviction(&mut self, state_pages: &StatePages) {
+    fn schedule_eviction(&mut self, pages: &impl Pages) {
         // Allow two passes in case concurrent reads set visited bits again.
         // Then force an eviction to avoid scanning indefinitely.
         let mut budget = self.len().saturating_mul(2);
+        // The hand passes the slots of a page one after the other: the page is looked for when the hand reaches a new one.
+        let mut here: Option<(StatePageNumber, StatePage<'_>)> = None;
         loop {
             let slot = self
                 .candidates
                 .pop_front()
                 .expect("non-empty resident queue");
             let (number, offset) = state_page_number_and_offset(slot);
-            let page = &state_pages[number];
+            let page = match here {
+                Some((at, page)) if at == number => page,
+                _ => {
+                    let Some(page) = pages.of(slot).map(StatePage) else {
+                        continue;
+                    };
+                    here = Some((number, page));
+                    page
+                }
+            };
 
             let keep = if budget == 0 {
                 std::hint::cold_path();
@@ -342,7 +398,13 @@ impl State {
         }
     }
 
-    fn mark_pending(&mut self, number: StatePageNumber, page: &StatePage, offset: StatePageOffset) {
+    #[inline]
+    fn mark_pending(
+        &mut self,
+        number: StatePageNumber,
+        page: StatePage<'_>,
+        offset: StatePageOffset,
+    ) {
         let queue_index = page.pending_page_index().unwrap_or_else(|| {
             let index = self.pending_pages.len();
             self.pending_pages.push(PendingPage::new(number));
@@ -390,7 +452,7 @@ impl PendingPage {
     /// This intentionally uses a callback instead of an iterator. An iterator
     /// must preserve the current word and word index across calls to `next`;
     /// measured iterator versions increased `fill_and_evict` instructions.
-    fn for_each_evicted_offset(&self, page: &StatePage, mut f: impl FnMut(StatePageOffset)) {
+    fn for_each_evicted_offset(&self, page: StatePage<'_>, mut f: impl FnMut(StatePageOffset)) {
         for (word_index, &pending) in self.pending.iter().enumerate() {
             if pending == 0 {
                 continue;
@@ -409,131 +471,32 @@ impl PendingPage {
     }
 }
 
-/// Number of low slot-index bits used for the offset within a state page.
-const STATE_PAGE_LEN_BITS: usize = 10;
-/// Number of table slots represented by one independently allocated state page.
-const STATE_PAGE_LEN: usize = 1 << STATE_PAGE_LEN_BITS;
+/// Number of low slot-index bits used for the offset within a state page: a state page is the part of a page of the memos that is of one
+/// query, which holds what the policy keeps of its slots.
+const STATE_PAGE_LEN_BITS: usize = crate::table::PAGE_LEN_BITS;
+/// Number of table slots represented by one state page.
+const STATE_PAGE_LEN: usize = crate::table::PAGE_LEN;
 
-/// Number of Boxcar buckets needed to address every state page.
-///
-/// State-page numbers use 22 bits. Because Boxcar skips its smallest
-/// buckets, `buckets_for_index_bits(22)` leaves 32 page numbers uncovered.
-/// One additional bucket is needed to support the full range.
-const STATE_PAGE_BUCKETS: usize =
-    buckets_for_index_bits(u32::BITS - STATE_PAGE_LEN_BITS as u32) + 1;
+/// The number of a state page: the high bits of the index of a slot, so fewer than 2^25.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StatePageNumber(u32);
 
-/// State-page number formed from the high bits of [`Id::index`].
-type StatePageNumber = Index<STATE_PAGE_BUCKETS>;
-
-/// Maps state-page numbers to [`StatePageCell`] entries using Boxcar buckets.
-///
-/// Buckets and state pages are allocated as needed. Once allocated, pages
-/// remain at fixed addresses so concurrent readers can safely access them
-/// without taking a mutex.
-struct StatePages(Buckets<StatePageCell, STATE_PAGE_BUCKETS>);
-
-impl StatePages {
-    fn new() -> Self {
-        Self(Buckets::new())
+impl StatePageNumber {
+    /// The number of the page of a slot.
+    #[inline(always)]
+    const fn of_slot(slot: u32) -> Self {
+        Self(slot >> STATE_PAGE_LEN_BITS)
     }
 
-    /// Returns the state page, allocating it if needed.
-    ///
-    /// Concurrent callers may race to allocate the same page; all receive the
-    /// single allocation published by its [`StatePageCell`].
-    ///
-    /// # Panics
-    ///
-    /// May panic if allocating the directory bucket or state page fails.
-    fn get_or_alloc(&self, number: StatePageNumber) -> &StatePage {
-        self.0.get_or_alloc(number).get_or_alloc()
+    #[inline(always)]
+    const fn get(self) -> usize {
+        self.0 as usize
     }
 
-    #[inline]
-    fn get(&self, page_number: StatePageNumber) -> Option<&StatePage> {
-        self.0.get(page_number).and_then(StatePageCell::get)
-    }
-}
-
-impl std::ops::Index<StatePageNumber> for StatePages {
-    type Output = StatePage;
-
-    fn index(&self, page_number: StatePageNumber) -> &Self::Output {
-        self.get(page_number)
-            .expect("SIEVE state page should be allocated")
-    }
-}
-
-/// A slot in a Boxcar bucket that holds a pointer to one [`StatePage`].
-///
-/// The pointer is initially null. A page is allocated when an ID first
-/// needs it. Other slots in the bucket remain empty until used.
-/// If multiple threads allocate the same page concurrently, only one
-/// allocation is kept and shared by all threads.
-#[derive(Default)]
-struct StatePageCell {
-    /// Null before initialization; otherwise owns the published allocation.
-    ptr: AtomicPtr<StatePage>,
-}
-
-// SAFETY: Outside Shuttle, `StatePageCell` contains an atomic pointer whose
-// all-zero representation is a valid null pointer. Shuttle atomics require
-// construction.
-unsafe impl MaybeZeroable for StatePageCell {
-    fn zeroable() -> bool {
-        cfg!(not(shuttle))
-    }
-}
-
-impl StatePageCell {
-    #[inline]
-    fn get(&self) -> Option<&StatePage> {
-        let ptr = self.ptr.load(Ordering::Acquire);
-        ptr::NonNull::new(ptr).map(|ptr| {
-            // SAFETY: `Self::get_or_alloc` initializes the pointer with a valid
-            // allocation. The cell owns that allocation until it is dropped,
-            // and the returned reference cannot outlive the cell.
-            unsafe { ptr.as_ref() }
-        })
-    }
-
-    fn get_or_alloc(&self) -> &StatePage {
-        if let Some(page) = self.get() {
-            return page;
-        }
-
-        let new_page = Box::into_raw(Box::new(StatePage::default()));
-        match self.ptr.compare_exchange(
-            ptr::null_mut(),
-            new_page,
-            Ordering::Release,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => {
-                // SAFETY: We just installed this allocation.
-                unsafe { &*new_page }
-            }
-            Err(existing) => {
-                // SAFETY: This allocation was not published, so this thread
-                // still owns it.
-                unsafe { drop(Box::from_raw(new_page)) };
-
-                // SAFETY: `existing` was installed by another thread and
-                // remains owned by this slot.
-                unsafe { &*existing }
-            }
-        }
-    }
-}
-
-impl Drop for StatePageCell {
-    fn drop(&mut self) {
-        let ptr = *self.ptr.get_mut();
-        if !ptr.is_null() {
-            // SAFETY: Dropping the slot requires exclusive access, so no reader
-            // can still access the allocation.
-            unsafe { drop(Box::from_raw(ptr)) };
-        }
+    /// The index of the first slot of the page, which finds it.
+    #[inline(always)]
+    const fn first_slot(self) -> u32 {
+        self.0 << STATE_PAGE_LEN_BITS
     }
 }
 
@@ -542,6 +505,7 @@ const SLOT_STATE_BITS: usize = 2;
 /// Number of ids represented by one resident/visited word.
 const SLOTS_PER_STATE_WORD: usize = u64::BITS as usize / SLOT_STATE_BITS;
 const STATE_WORDS: usize = STATE_PAGE_LEN / SLOTS_PER_STATE_WORD;
+const _: () = assert!(STATE_WORDS == crate::table::column::VISIT_WORDS);
 
 /// Stores eviction state for [`STATE_PAGE_LEN`] consecutive table slots.
 ///
@@ -549,33 +513,26 @@ const STATE_WORDS: usize = STATE_PAGE_LEN / SLOTS_PER_STATE_WORD;
 /// This ensures that a concurrent read can only mark a slot as visited
 /// while it is still resident. If eviction removes the slot first, the
 /// read must add it back to the queue.
-#[derive(Default)]
-struct StatePage {
-    /// Each word holds 32 visited bits in the low half and the corresponding
-    /// resident bits in the high half.
+#[derive(Clone, Copy)]
+struct StatePage<'p>(
+    /// Each word holds 32 visited bits in the low half and the corresponding resident bits in the high half. If a slot's visited bit is
+    /// set, its resident bit is also set.
     ///
-    /// If a slot's visited bit is set, its resident bit is also set.
-    state: [AtomicU64; STATE_WORDS],
-    /// Position in `State::pending_pages`, counting from one.
-    /// Zero means the page has no pending entry.
-    ///
-    /// Updates must keep this index consistent with `State::pending_pages`.
-    /// The state mutex prevents concurrent admissions from adding the same
-    /// page twice. Code with `&mut Sieve`, such as the sweep, can update
-    /// both without locking because no other thread can access the policy.
-    ///
-    /// The field is atomic because state pages are shared between threads.
-    pending_page_index: AtomicU32,
-}
+    /// The word of the page holds the position in `State::pending_pages`, counting from one: zero means the page has no pending entry.
+    /// Updates must keep this index consistent with `State::pending_pages`. The state mutex prevents concurrent admissions from adding
+    /// the same page twice. Code with `&mut Sieve`, such as the sweep, can update both without locking because no other thread can
+    /// access the policy. The words are atomic because the pages of the memos are shared between threads.
+    &'p PageVisits,
+);
 
-impl StatePage {
+impl StatePage<'_> {
     /// Marks the slot as visited if it is resident.
     ///
     /// Returns `false` if the slot needs to be admitted.
     #[inline]
     fn record_use(&self, offset: StatePageOffset) -> bool {
         let (word, resident_mask, visited_mask) = offset.state_word();
-        let word = &self.state[word];
+        let word = self.0.word(word);
         let mut state = word.load(Ordering::Relaxed);
 
         // Most hits are already visited. Only unvisited slots need the
@@ -612,15 +569,16 @@ impl StatePage {
         // We checked that the slot was absent under the admission mutex.
         // A concurrent hit can only mark a resident slot, so both bits are
         // still clear. Setting just the resident bit preserves neighboring slots.
-        let old = self.state[word].fetch_or(resident_mask, Ordering::Relaxed);
+        let old = self.0.word(word).fetch_or(resident_mask, Ordering::Relaxed);
         debug_assert_eq!(old & (resident_mask | visited_mask), 0);
     }
 
     /// Atomically grants a second chance or makes an unvisited slot
     /// non-resident and eligible for pending eviction.
+    #[inline]
     fn grant_second_chance(&self, offset: StatePageOffset) -> bool {
         let (word, resident_mask, visited_mask) = offset.state_word();
-        let word = &self.state[word];
+        let word = self.0.word(word);
         let mut state = word.load(Ordering::Relaxed);
 
         loop {
@@ -649,14 +607,14 @@ impl StatePage {
     /// Combines the resident bits from two state words into
     /// a bitmap that matches the layout of `PendingPage::pending`.
     fn resident_bits(&self, pending_word: usize) -> u64 {
-        let lo = self.state[2 * pending_word].load(Ordering::Relaxed);
-        let hi = self.state[2 * pending_word + 1].load(Ordering::Relaxed);
+        let lo = self.0.word(2 * pending_word).load(Ordering::Relaxed);
+        let hi = self.0.word(2 * pending_word + 1).load(Ordering::Relaxed);
         (lo >> 32) | (hi & (u64::MAX << 32))
     }
 
     #[inline]
     fn pending_page_index(&self) -> Option<usize> {
-        match self.pending_page_index.load(Ordering::Relaxed) {
+        match self.0.page().load(Ordering::Relaxed) as u32 {
             0 => None,
             index => Some((index - 1) as usize),
         }
@@ -665,20 +623,27 @@ impl StatePage {
     #[inline]
     fn set_pending_page_index(&self, index: usize) {
         debug_assert!(self.pending_page_index().is_none());
-        let index = u32::try_from(index + 1).expect("pending page index should fit in u32");
-        self.pending_page_index.store(index, Ordering::Relaxed);
+        self.0.page().store(index as u64 + 1, Ordering::Relaxed);
     }
 
     fn clear_pending_page_index(&self, index: usize) {
         debug_assert_eq!(self.pending_page_index(), Some(index));
-        self.pending_page_index.store(0, Ordering::Relaxed);
+        self.0.page().store(0, Ordering::Relaxed);
+    }
+
+    /// Says that the page has no pending entry, whatever it had.
+    fn reset_pending_page_index(&self) {
+        self.0.page().store(0, Ordering::Relaxed);
     }
 
     /// Atomically marks the slot at `offset` absent by clearing its resident and
     /// visited bits.
+    #[inline]
     fn clear_resident(&self, offset: StatePageOffset) {
         let (word, resident_mask, visited_mask) = offset.state_word();
-        self.state[word].fetch_and(!(resident_mask | visited_mask), Ordering::Relaxed);
+        self.0
+            .word(word)
+            .fetch_and(!(resident_mask | visited_mask), Ordering::Relaxed);
     }
 }
 
@@ -724,12 +689,8 @@ impl StatePageOffset {
 /// the id is intentionally not part of this mapping.
 #[inline]
 const fn state_page_number_and_offset(slot: u32) -> (StatePageNumber, StatePageOffset) {
-    let index = slot as usize;
-    let page_number = index >> STATE_PAGE_LEN_BITS;
-    let offset = StatePageOffset::new(index & (STATE_PAGE_LEN - 1));
-    let page_number = StatePageNumber::new(page_number)
-        .expect("state-page directory should cover every page in a u32 id");
-    (page_number, offset)
+    let offset = StatePageOffset::new(slot as usize & (STATE_PAGE_LEN - 1));
+    (StatePageNumber::of_slot(slot), offset)
 }
 
 /// Reconstructs the physical table-slot id used by memo eviction.
@@ -749,109 +710,132 @@ fn slot_id(
 mod tests {
     use super::*;
 
+    /// The pages of what the policy keeps, as the pages of the memos hold them: one for every page of slots a test uses.
+    struct Store(Vec<PageVisits>);
+
+    impl Store {
+        fn new() -> Self {
+            Self((0..4).map(|_| PageVisits::new()).collect())
+        }
+
+        fn of(&self, slot: u32) -> Option<&PageVisits> {
+            self.0.get(StatePageNumber::of_slot(slot).get())
+        }
+    }
+
+    struct View<'a>(&'a Store);
+
+    impl Pages for View<'_> {
+        fn of(&self, slot: u32) -> Option<&PageVisits> {
+            self.0.of(slot)
+        }
+    }
+
     fn id(index: u32) -> Id<crate::table::column::Many> {
         assert!(index < Id::MAX_U32);
         Id::from_bits(u64::from(index) + 1).of_kind()
     }
 
-    fn drain_evicted(sieve: &mut Sieve) -> Vec<Id<crate::table::column::Many>> {
-        let mut evicted = Vec::new();
-        sieve.for_each_evicted(|id| evicted.push(id));
-        evicted
+    fn used(sieve: &Sieve, store: &Store, id: Id<crate::table::column::Many>) {
+        sieve.record_use(id, || store.of(id.index()), || View(store));
+    }
+
+    fn drain_evicted(sieve: &mut Sieve, store: &Store) -> Vec<Id<crate::table::column::Many>> {
+        sieve.evicted(&View(store)).to_vec()
     }
 
     #[test]
     fn evicting_the_newest_wraps_the_hand_before_admission() {
         crate::in_execution(|| {
+            let store = Store::new();
             let mut sieve = Sieve::new(2);
-            sieve.record_use(id(0));
-            sieve.record_use(id(0));
-            sieve.record_use(id(1));
-            sieve.record_use(id(2));
-            assert_eq!(drain_evicted(&mut sieve), [id(1)]);
+            used(&sieve, &store, id(0));
+            used(&sieve, &store, id(0));
+            used(&sieve, &store, id(1));
+            used(&sieve, &store, id(2));
+            assert_eq!(drain_evicted(&mut sieve, &store), [id(1)]);
 
             // The hand wrapped to the survivor 0 before 2 joined the queue.
-            sieve.record_use(id(3));
-            assert_eq!(drain_evicted(&mut sieve), [id(0)]);
+            used(&sieve, &store, id(3));
+            assert_eq!(drain_evicted(&mut sieve, &store), [id(0)]);
         });
     }
 
     #[test]
     fn resizing_preserves_pending_evictions_and_survivors() {
         crate::in_execution(|| {
+            let store = Store::new();
             let mut sieve = Sieve::new(3);
-            sieve.record_use(id(0));
-            sieve.record_use(id(1));
-            sieve.record_use(id(2));
+            used(&sieve, &store, id(0));
+            used(&sieve, &store, id(1));
+            used(&sieve, &store, id(2));
 
             sieve.set_capacity(1);
             sieve.set_capacity(2);
-            sieve.record_use(id(3));
-            assert_eq!(drain_evicted(&mut sieve), [id(0), id(1)]);
+            used(&sieve, &store, id(3));
+            assert_eq!(drain_evicted(&mut sieve, &store), [id(0), id(1)]);
 
-            sieve.record_use(id(4));
-            assert_eq!(drain_evicted(&mut sieve), [id(2)]);
+            used(&sieve, &store, id(4));
+            assert_eq!(drain_evicted(&mut sieve, &store), [id(2)]);
         });
     }
 
     #[test]
     fn disabling_discards_residents_and_ignores_uses() {
         crate::in_execution(|| {
+            let store = Store::new();
             let mut sieve = Sieve::new(1);
             let resident = id(0);
             let ignored_while_disabled = id(1);
             let incoming = id(2);
 
-            sieve.record_use(resident);
+            used(&sieve, &store, resident);
             sieve.set_capacity(0);
-            sieve.record_use(ignored_while_disabled);
-            assert!(drain_evicted(&mut sieve).is_empty());
+            used(&sieve, &store, ignored_while_disabled);
+            assert!(drain_evicted(&mut sieve, &store).is_empty());
 
             sieve.set_capacity(1);
-            sieve.record_use(resident);
-            sieve.record_use(incoming);
-            assert_eq!(drain_evicted(&mut sieve), [resident]);
+            used(&sieve, &store, resident);
+            used(&sieve, &store, incoming);
+            assert_eq!(drain_evicted(&mut sieve, &store), [resident]);
         });
     }
 
     #[test]
     fn drain_preserves_readmitted_slots_in_both_halves_of_a_pending_word() {
         crate::in_execution(|| {
+            let store = Store::new();
             let mut sieve = Sieve::new(2);
-            sieve.record_use(id(30));
-            sieve.record_use(id(31));
-            sieve.record_use(id(32));
-            sieve.record_use(id(63));
-            sieve.record_use(id(64));
+            used(&sieve, &store, id(30));
+            used(&sieve, &store, id(31));
+            used(&sieve, &store, id(32));
+            used(&sieve, &store, id(63));
+            used(&sieve, &store, id(64));
 
             // Both slots were selected and then re-admitted before the drain.
-            sieve.record_use(id(31));
-            sieve.record_use(id(32));
-            assert_eq!(drain_evicted(&mut sieve), [id(30), id(63), id(64)]);
+            used(&sieve, &store, id(31));
+            used(&sieve, &store, id(32));
+            assert_eq!(drain_evicted(&mut sieve, &store), [id(30), id(63), id(64)]);
         });
     }
 
     #[test]
-    fn interrupted_sweep_keeps_remaining_page_indexes_valid() {
+    fn a_page_that_was_swept_is_queued_on_again() {
         crate::in_execution(|| {
-            use std::panic::{AssertUnwindSafe, catch_unwind};
-
+            let store = Store::new();
             let mut sieve = Sieve::new(1);
             let second = STATE_PAGE_LEN as u32;
-            sieve.record_use(id(0));
-            sieve.record_use(id(second));
-            sieve.record_use(id(second + 1));
-            sieve.record_use(id(second + 2));
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                sieve.for_each_evicted(|_| panic!("interrupted sweep"));
-            }));
-            assert!(result.is_err());
+            used(&sieve, &store, id(0));
+            used(&sieve, &store, id(second));
+            used(&sieve, &store, id(second + 1));
+            used(&sieve, &store, id(second + 2));
+            let mut first = drain_evicted(&mut sieve, &store);
+            first.sort();
+            assert_eq!(first, [id(0), id(second), id(second + 1)]);
 
-            // Queue a fresh victim on the popped page. The first page is still pending.
-            sieve.record_use(id(second + 3));
-            let mut evicted = drain_evicted(&mut sieve);
-            evicted.sort();
-            assert_eq!(evicted, [id(0), id(second + 2)]);
+            // Queue a fresh victim on a page that was popped.
+            used(&sieve, &store, id(second + 3));
+            assert_eq!(drain_evicted(&mut sieve, &store), [id(second + 2)]);
         });
     }
 

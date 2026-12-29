@@ -28,9 +28,9 @@ pub(crate) enum RestoreAllocationError {
     OtherType,
 }
 
-const PAGE_LEN_BITS: usize = 7;
+pub(crate) const PAGE_LEN_BITS: usize = 7;
 const PAGE_LEN_MASK: usize = PAGE_LEN - 1;
-const PAGE_LEN: usize = 1 << PAGE_LEN_BITS;
+pub(crate) const PAGE_LEN: usize = 1 << PAGE_LEN_BITS;
 const _: () = assert!(PAGE_LEN <= u32::MAX as usize);
 const MAX_PAGES: usize = Id::MAX_USIZE / PAGE_LEN;
 
@@ -214,6 +214,15 @@ impl Table {
             Some(page) => page,
             None => foreign_handle(self, id.erase(), None),
         }
+    }
+
+    /// The position of the slot `id` names, if there is a page for it: for a policy that finds what it kept of a slot it was told of,
+    /// which may not be there any more. Whether the slot was initialized is not asked: what is kept is in the page of its memos, which
+    /// is there or is not whatever the slot is.
+    #[cfg(feature = "salsa_unstable")]
+    pub(crate) fn pos_of<K: Shape>(&self, id: Id<K>) -> Option<SlotPos> {
+        let (page, slot) = split_id(id);
+        Some(self.pages.get(page.0)?.pos(slot))
     }
 
     /// Find an initialized slot's ingredient without trusting a serialized ID.
