@@ -1,0 +1,5 @@
+case	policy	build	instructions
+fast_path	sieve	boxcar-buckets (868df530..31c3f599 tree)	170078
+fast_path	sieve	safe OnceLock buckets	179294
+fill_and_evict	sieve	boxcar-buckets	490657
+fill_and_evict	sieve	safe OnceLock buckets	495205
