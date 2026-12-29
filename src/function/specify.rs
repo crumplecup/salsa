@@ -4,9 +4,9 @@ use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::active_query::CompletedQuery;
 use crate::cycle::CycleHeads;
 use crate::function::IngredientImpl;
-use crate::function::claim::Keyed;
+use crate::function::claim::{Keyed, Tried};
 use crate::function::memo::{ErasedMemo, Memo, MemoHeader, Previous, Shown};
-use crate::function::sync::{ClaimResult, Reentrancy};
+use crate::function::sync::Reentrancy;
 use crate::ingredient_cache::Bound;
 use crate::runtime::Stamp;
 use crate::tracked_struct::TrackedStructInDb;
@@ -101,8 +101,8 @@ where
             panic!("cannot specify a value for a struct that is gone: {gone:?}")
         });
         let claim = match at.try_claim(this, zalsa_local, Reentrancy::Deny) {
-            ClaimResult::Claimed(claim) => claim,
-            ClaimResult::Running(_) | ClaimResult::Cycle { .. } => {
+            Tried::Claimed(claim) => claim,
+            Tried::Running(_) | Tried::Cycle(_) => {
                 // The one-shot query is already running and therefore wins this revision.
                 return;
             }

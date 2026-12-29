@@ -27,3 +27,5 @@ fast_path	no_eviction	a memo is stamped verified only with a proof from a check	
 fill_and_evict	no_eviction	a memo is stamped verified only with a proof from a check (+159 all in glibc malloc)	444140
 fast_path	no_eviction	a claim is made from the slot of its key and publishing takes it	126046
 fill_and_evict	no_eviction	a claim is made from the slot of its key and publishing takes it (+37 a miss)	456132
+fast_path	no_eviction	a slot takes a memo only with the right to publish	126046
+fill_and_evict	no_eviction	a slot takes a memo only with the right to publish	453890

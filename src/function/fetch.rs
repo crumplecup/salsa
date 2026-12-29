@@ -1,9 +1,8 @@
 use crate::cycle::IterationStamp;
-use crate::function::claim::Keyed;
+use crate::function::claim::{InCycle, Keyed, Tried};
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
 use crate::function::memo::{Memo, Previous};
-use crate::function::sync::ClaimResult;
 use crate::function::{ColumnPages, IngredientImpl, Reentrancy};
 use crate::ingredient_cache::Bound;
 use crate::table::memo::TypedSlot;
@@ -397,19 +396,16 @@ where
         db: &'db C::DbView,
         at: Keyed<'db, C>,
     ) -> Option<&'db Memo<C>> {
-        let this = self.ingredient();
         let zalsa = self.zalsa();
-        let id = at.tag();
-        let function_key = this.function_key(id);
         // Try to claim this query: if someone else has claimed it already, go back and start again.
         let claim = match at.try_claim(self, zalsa_local, Reentrancy::Allow) {
-            ClaimResult::Claimed(claim) => claim,
-            ClaimResult::Running(blocked_on) => {
+            Tried::Claimed(claim) => claim,
+            Tried::Running(blocked_on) => {
                 let _ = blocked_on.block_on(zalsa);
                 return None;
             }
-            ClaimResult::Cycle { .. } => {
-                return Some(self.fetch_cold_cycle(zalsa_local, db, id, function_key, at.slot()));
+            Tried::Cycle(cycle) => {
+                return Some(self.fetch_cold_cycle(zalsa_local, db, cycle));
             }
         };
 
@@ -449,17 +445,13 @@ where
         self,
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
-        id: Id<C::StructShape>,
-        database_key_index: crate::cycle::FunctionKey,
-        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+        cycle: InCycle<'db, C>,
     ) -> &'db Memo<C> {
         <C::Cycle as super::cycle_strategy::sealed::Dispatch<C>>::read_in_cycle(
             self,
             zalsa_local,
             db,
-            id,
-            database_key_index,
-            slot,
+            cycle,
         )
     }
 
@@ -483,12 +475,12 @@ where
         self,
         zalsa_local: &'db DbLocal<C::DbView>,
         db: &'db C::DbView,
-        id: Id<C::StructShape>,
-        database_key_index: crate::cycle::FunctionKey,
-        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+        cycle: InCycle<'db, C>,
     ) -> &'db Memo<C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
+        let id = cycle.tag();
+        let database_key_index = this.function_key(id);
         let cancellation_count = zalsa.runtime().cancellation_count();
         // check if there's a provisional value for this query
         // Note we don't `validate_may_be_provisional` the memo here as we want to reuse an
@@ -568,15 +560,14 @@ where
             revisions.tracked_struct_ids().is_empty(),
             "cycle initializers cannot directly create tracked structs; call another tracked query instead"
         );
-        self.insert_memo(
-            id.many(),
+        cycle.publish_initial(
+            self,
             Memo::new(
                 Some(initial_value),
                 zalsa.current_revision(),
                 revisions,
                 zalsa_local.publishing(zalsa),
             ),
-            slot,
         )
     }
 }

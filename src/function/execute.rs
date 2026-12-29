@@ -5,7 +5,7 @@ use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, IterationStamp, ProvisionalStatus};
 use crate::function::claim::Claim;
 #[cfg(feature = "persistence")]
-use crate::function::claim::Keyed;
+use crate::function::claim::{Keyed, Tried};
 use crate::function::memo::{Memo, MemoHeader, Previous};
 use crate::function::sync::ReleaseMode;
 use crate::function::{ClaimGuard, ClaimResult, IngredientImpl, Reentrancy, Run};
@@ -504,7 +504,7 @@ where
             return;
         }
         let zalsa_local = crate::plumbing::ZalsaDatabase::zalsa_local(db);
-        let crate::function::sync::ClaimResult::Claimed(claim) =
+        let Tried::Claimed(claim) =
             at.try_claim(bound, zalsa_local, crate::function::sync::Reentrancy::Deny)
         else {
             return;
@@ -838,7 +838,9 @@ where
             }
         }
 
-        let _poison_guard = PoisonProvisionalIfPanicking::new(self, id, *claim.slot());
+        // From here a panic poisons the key, under the claim: the guard holds it, so the claim is not released before.
+        let poisoning = PoisonProvisionalIfPanicking::new(self, claim);
+        let claim = &mut *poisoning.claim;
 
         let (new_value, completed_query) = loop {
             let active_query = claim.guard().zalsa_local().push_query(function_key);
@@ -1420,37 +1422,32 @@ impl Drop for DisableLocalCancellationGuard<'_> {
 /// a new fix point initial value if that happens.
 ///
 /// We could insert a fixpoint initial value here, but it seems unnecessary.
-struct PoisonProvisionalIfPanicking<'a, C: super::Inputs> {
+struct PoisonProvisionalIfPanicking<'c, 'a, C: super::Inputs> {
     ingredient: Bound<'a, IngredientImpl<C>, C::DbView>,
-    id: Id<crate::table::column::Many>,
-    /// The slot of the memo, which the query that panicked was running for: the slot is held, so it can be written to on unwinding.
-    slot: TypedSlot<'a, Memo<C>, C::StructShape>,
+    /// The claim of the query that runs, which is what the poison is published with on unwinding.
+    claim: &'c mut Claim<'a, C>,
 }
 
-impl<'a, C: super::Inputs> PoisonProvisionalIfPanicking<'a, C> {
+impl<'c, 'a, C: super::Inputs> PoisonProvisionalIfPanicking<'c, 'a, C> {
     fn new(
         ingredient: Bound<'a, IngredientImpl<C>, C::DbView>,
-        id: Id<crate::table::column::Many>,
-        slot: TypedSlot<'a, Memo<C>, C::StructShape>,
+        claim: &'c mut Claim<'a, C>,
     ) -> Self {
-        Self {
-            ingredient,
-            id,
-            slot,
-        }
+        Self { ingredient, claim }
     }
 }
 
-impl<C: super::Inputs> Drop for PoisonProvisionalIfPanicking<'_, C> {
+impl<C: super::Inputs> Drop for PoisonProvisionalIfPanicking<'_, '_, C> {
     fn drop(&mut self) {
         if thread::panicking() {
+            let id = self.claim.guard().database_key_index().slot();
             tracing::warn!(
-                query = ?self.ingredient.database_key_index(self.id),
+                query = ?self.ingredient.database_key_index(id),
                 thread = ?thread::current().name(),
                 "a query is unwound by a panic or a cancellation, and its memo is poisoned for the revision"
             );
             let revisions = crate::zalsa_local::Building::empty().into_fixpoint_initial(
-                self.ingredient.function_key(self.id),
+                self.ingredient.function_key(self.claim.tag()),
                 IterationStamp::initial(self.ingredient.zalsa().runtime().cancellation_count()),
             );
 
@@ -1458,7 +1455,7 @@ impl<C: super::Inputs> Drop for PoisonProvisionalIfPanicking<'_, C> {
             let memo = zalsa.store.pools.publishing_once(|publishing| {
                 Memo::new(None, zalsa.current_revision(), revisions, publishing)
             });
-            self.ingredient.insert_memo(self.id, memo, &self.slot);
+            self.claim.publish_and_keep(self.ingredient, memo);
         }
     }
 }

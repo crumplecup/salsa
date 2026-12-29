@@ -3,16 +3,64 @@
 //! The key, the cell of its claim and the slot its memo goes to come from one opening of the key, so a claim cannot be of one key
 //! and publish to another. A claim ends published ([`Claim::publish`], which takes it) or dropped, which releases it.
 //!
-//! Two publications are made without one, both while the claim is held further up the stack: the initial value of a cycle, and the
-//! memo that a panic poisons its key with.
+//! A slot takes a memo only with a [`MayPublish`], which is made here alone: by a [`Claim`], and by an [`InCycle`], which is what
+//! trying to claim a key that is already claimed further down gives.
 
 use crate::Id;
 use crate::function::memo::Memo;
 use crate::function::sync::{ClaimGuard, ClaimResult, Reentrancy};
 use crate::function::{Configuration, IngredientImpl, Inputs};
 use crate::ingredient_cache::Bound;
+use crate::runtime::Running;
 use crate::table::memo::TypedSlot;
 use crate::zalsa_local::DbLocal;
+
+/// The right to publish a memo to a slot. Only this module makes one.
+pub(crate) struct MayPublish(());
+
+#[cfg(test)]
+impl MayPublish {
+    /// For a test of the table, which has no query to claim.
+    pub(crate) fn for_test() -> Self {
+        Self(())
+    }
+}
+
+/// What trying to claim a key comes to.
+pub(super) enum Tried<'db, C: Configuration> {
+    Claimed(Claim<'db, C>),
+    /// Another thread is running it.
+    Running(Running<'db>),
+    /// It is claimed by this query or one that waits for it.
+    Cycle(InCycle<'db, C>),
+}
+
+/// A key that was found claimed further down, which is a cycle: the claim is held, and not by this frame.
+pub struct InCycle<'db, C: Configuration> {
+    at: Keyed<'db, C>,
+}
+
+impl<'db, C: Configuration> InCycle<'db, C> {
+    #[inline(always)]
+    pub(super) fn tag(&self) -> Id<C::StructShape> {
+        self.at.tag
+    }
+}
+
+impl<'db, C: Inputs> InCycle<'db, C> {
+    /// Publishes the value a cycle starts from, at the key that was found claimed.
+    pub(super) fn publish_initial(
+        &self,
+        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        memo: Memo<C>,
+    ) -> &'db Memo<C> {
+        let key = ingredient.ingredient().function_key(self.at.tag);
+        #[cfg(feature = "persistence")]
+        return ingredient.insert_memo_at(key, memo, &self.at.slot, MayPublish(()));
+        #[cfg(not(feature = "persistence"))]
+        ingredient.insert_memo(key.slot(), memo, &self.at.slot, MayPublish(()))
+    }
+}
 
 /// The slot of a query for one struct, with the key it is the slot of. Only opening a key makes one.
 pub struct Keyed<'db, C: Configuration> {
@@ -81,7 +129,7 @@ impl<'db, C: Inputs> Keyed<'db, C> {
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         zalsa_local: &'db DbLocal<C::DbView>,
         reentrant: Reentrancy,
-    ) -> ClaimResult<'db, Claim<'db, C>> {
+    ) -> Tried<'db, C> {
         match ingredient.ingredient().sync_table.try_claim(
             ingredient.zalsa(),
             zalsa_local,
@@ -89,9 +137,9 @@ impl<'db, C: Inputs> Keyed<'db, C> {
             self.slot.claim_cell(),
             reentrant,
         ) {
-            ClaimResult::Claimed(guard) => ClaimResult::Claimed(Claim { guard, at: self }),
-            ClaimResult::Running(running) => ClaimResult::Running(running),
-            ClaimResult::Cycle { inner } => ClaimResult::Cycle { inner },
+            ClaimResult::Claimed(guard) => Tried::Claimed(Claim { guard, at: self }),
+            ClaimResult::Running(running) => Tried::Running(running),
+            ClaimResult::Cycle { .. } => Tried::Cycle(InCycle { at: self }),
         }
     }
 }
@@ -161,8 +209,8 @@ impl<'db, C: Inputs> Claim<'db, C> {
     ) -> &'db Memo<C> {
         let key = self.guard.database_key_index();
         #[cfg(feature = "persistence")]
-        return ingredient.insert_memo_at(key, memo, &self.at.slot);
+        return ingredient.insert_memo_at(key, memo, &self.at.slot, MayPublish(()));
         #[cfg(not(feature = "persistence"))]
-        ingredient.insert_memo(key.slot(), memo, &self.at.slot)
+        ingredient.insert_memo(key.slot(), memo, &self.at.slot, MayPublish(()))
     }
 }

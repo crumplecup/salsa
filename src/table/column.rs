@@ -505,7 +505,7 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
     }
 
     /// Publish a memo at the guarded slot, and say the memo it displaced, which readers may still borrow.
-    pub(crate) fn publish<'db>(
+    pub(super) fn publish<'db>(
         &'db self,
         guard: &SlotGuard<'db, Sh>,
         memo: Box<M>,

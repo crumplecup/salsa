@@ -2,7 +2,7 @@ use crate::Database;
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
-use crate::function::claim::Keyed;
+use crate::function::claim::{Keyed, Tried};
 use crate::function::memo::{ErasedMemo, MemoHeader, Previous, Shown};
 use crate::function::sync::{ClaimGuard, ClaimResult};
 use crate::function::{IngredientImpl, Reentrancy};
@@ -241,12 +241,12 @@ where
         }
 
         let claim = match at.try_claim(bound, zalsa_local, Reentrancy::Deny) {
-            ClaimResult::Claimed(claim) => claim,
-            ClaimResult::Running(blocked_on) => {
+            Tried::Claimed(claim) => claim,
+            Tried::Running(blocked_on) => {
                 let _ = blocked_on.block_on(zalsa);
                 return None;
             }
-            ClaimResult::Cycle { .. } => {
+            Tried::Cycle(_) => {
                 return Some(maybe_changed_after_cold_cycle(
                     zalsa,
                     zalsa_local,

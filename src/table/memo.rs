@@ -187,6 +187,7 @@ impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
     pub(crate) fn publish(
         &self,
         memo: Box<M>,
+        _right: crate::function::MayPublish,
     ) -> (&'a M, Option<crate::table::column::Displaced<M>>) {
         self.column.publish(&self.guard, memo)
     }

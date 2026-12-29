@@ -37,6 +37,7 @@ mod accumulated;
 pub(crate) mod accumulator_graph;
 mod backdate;
 mod claim;
+pub(crate) use claim::MayPublish;
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
 mod cycle_strategy;
@@ -727,17 +728,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
             this.deleted_entries.push_owned(old_value.into_inner());
         }
     }
-    #[cfg(feature = "persistence")]
-    fn insert_memo(
-        self,
-        id: Id<crate::table::column::Many>,
-        memo: memo::Memo<C>,
-        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> &'db memo::Memo<C> {
-        self.insert_memo_at(DatabaseKeyIndex::of_function(self.index, id), memo, slot)
-    }
-
-    /// [`Self::insert_memo`] into the table of `id`, for a caller that has it already.
+    /// Publishes a memo in the table of `key`.
     ///
     /// Publishing is the same for every query but for the type of the memo, which only makes its
     /// allocation: see `publish_memo`.
@@ -748,6 +739,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         key: DatabaseKeyIndex<crate::zalsa::Function>,
         memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+        right: MayPublish,
     ) -> &'db memo::Memo<C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
@@ -761,6 +753,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
                 deleted: &this.deleted_entries,
                 layers: &this.layers,
             },
+            right,
         );
         if let memo::Replaced::ToLayers(replaced) = replaced {
             self.retain_replaced_in_layers(key.slot().erase(), replaced, zalsa.reading());
@@ -774,9 +767,11 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         id: Id<crate::table::column::Many>,
         memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+        right: MayPublish,
     ) -> &'db memo::Memo<C> {
         let this = self.ingredient();
-        let (memo, replaced) = self.insert_memo_into_table_for(id.erase(), Box::new(memo), slot);
+        let (memo, replaced) =
+            self.insert_memo_into_table_for(id.erase(), Box::new(memo), slot, right);
         if let Some(old_value) = replaced {
             this.deleted_entries.push_owned(old_value.into_inner());
         }

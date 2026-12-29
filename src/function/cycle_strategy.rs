@@ -98,14 +98,11 @@ impl<C: Configuration, R: Recovery<C>> CycleStrategy<C> for Recovers<R> {
 
 pub(crate) mod sealed {
     use super::{NoRecovery, Recovers, Recovery};
-    use crate::Id;
     use crate::active_query::CompletedQuery;
-    use crate::cycle::FunctionKey;
-    use crate::function::claim::Claim;
+    use crate::function::claim::{Claim, InCycle};
     use crate::function::memo::Previous;
     use crate::function::{Configuration, Inputs, Memo};
     use crate::ingredient_cache::Bound;
-    use crate::table::memo::TypedSlot;
     use crate::zalsa_local::DbLocal;
 
     /// What the code that runs a query does differently by how the query is in a cycle: each is a body of the strategy, and the one
@@ -126,9 +123,7 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             zalsa_local: &'db DbLocal<C::DbView>,
             db: &'db C::DbView,
-            id: Id<C::StructShape>,
-            key: FunctionKey,
-            slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+            cycle: InCycle<'db, C>,
         ) -> &'db Memo<C>
         where
             C: Inputs;
@@ -152,13 +147,12 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             zalsa_local: &'db DbLocal<C::DbView>,
             _db: &'db C::DbView,
-            _id: Id<C::StructShape>,
-            key: FunctionKey,
-            _slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+            cycle: InCycle<'db, C>,
         ) -> &'db Memo<C>
         where
             C: Inputs,
         {
+            let key = this.ingredient().function_key(cycle.tag());
             this.panic_on_cycle(zalsa_local, key)
         }
     }
@@ -181,14 +175,12 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             zalsa_local: &'db DbLocal<C::DbView>,
             db: &'db C::DbView,
-            id: Id<C::StructShape>,
-            key: FunctionKey,
-            slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+            cycle: InCycle<'db, C>,
         ) -> &'db Memo<C>
         where
             C: Inputs,
         {
-            this.recover_in_cycle::<R>(zalsa_local, db, id, key, slot)
+            this.recover_in_cycle::<R>(zalsa_local, db, cycle)
         }
     }
 }

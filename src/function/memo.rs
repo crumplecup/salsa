@@ -3,7 +3,7 @@ use crate::Database;
 use std::fmt::{Debug, Formatter};
 
 use crate::cycle::{CycleHeads, empty_cycle_heads};
-use crate::function::claim::Claim;
+use crate::function::claim::{Claim, MayPublish};
 #[cfg(feature = "persistence")]
 use crate::function::maybe_changed_after::ShallowUpdate;
 use crate::function::{Configuration, IngredientImpl};
@@ -29,6 +29,7 @@ impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         #[cfg_attr(not(feature = "persistence"), allow(unused_variables))] id: Id,
         memo: Box<Memo<C>>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+        right: MayPublish,
     ) -> (
         &'db Memo<C>,
         Option<super::delete::RetireOnDrop<'db, Memo<C>>>,
@@ -36,7 +37,7 @@ impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         let zalsa = self.zalsa();
         let this = self.ingredient();
         this.touched.touch();
-        let (new, old) = slot.publish(memo);
+        let (new, old) = slot.publish(memo, right);
         // The guard immediately queues the displaced allocation, including on unwinding.
         let old = old.map(|old| {
             let old = super::delete::SharedBox::displaced(old, zalsa);
@@ -302,6 +303,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     memo: Memo<C>,
     key: DatabaseKeyIndex,
     ingredient: Retention<'db, C::DbView, Memo<C>>,
+    right: MayPublish,
 ) -> (&'db Memo<C>, Replaced<Memo<C>>) {
     // Before the table holds it: what it owns is a member of the owners of its payload from the moment it can be read, and
     // the memo it displaces is each its own. Said here, where the memo is of its type, and not through the owner that has
@@ -311,7 +313,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     {
         ownership.attach(&zalsa.store.owner_index, key);
     }
-    let (new, displaced) = slot.publish(Box::new(memo));
+    let (new, displaced) = slot.publish(Box::new(memo), right);
     // What the publication displaced is a `Memo<C>`, as the column of the slot holds only memos of its query.
     let old = displaced.map(|displaced| super::delete::SharedBox::displaced(displaced, zalsa));
     let Retention {
@@ -1636,7 +1638,7 @@ mod publication_tests {
         }));
         let slot = TypedSlot::of_live(ingredient, crate::id::Tagged::tag(key));
         let (replacement, retired) =
-            ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot);
+            ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot, MayPublish::for_test());
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _retired = retired;
             panic!("interrupted before choosing a retention path");
@@ -1652,7 +1654,8 @@ mod publication_tests {
                 publishing,
             )
         }));
-        let (latest, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot);
+        let (latest, retired) =
+            ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot, MayPublish::for_test());
         drop(retired);
         assert_eq!(original, "original");
         assert_eq!(replacement.value(zalsa).unwrap(), "replacement");
