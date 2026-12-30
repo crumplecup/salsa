@@ -12,7 +12,9 @@ the operation that needs the guarantee takes it. Misuse is a compile error.
 - No new `unsafe`, no locks. No flag, check or refusal standing in for a type.
 - Inside the safe boundary (a hit, a walk of dependencies) instructions are neutral or better. At the boundary (admission, a miss, what
   takes `&mut`, restore) they may be spent, to buy guarantees and not runtime checks.
-- **Keep the token.** A proof established in one place is handed on, not spent and thrown away (see "Proofs are handed on").
+- **Exchange, never discard.** A proof that goes in comes out: either passed along as it is, or aggregated with others into a richer
+  proof or set of proofs, which the caller is handed. A function that consumes a proof and returns a bare value or a `bool` is a
+  defect (see "Proofs are handed on").
 - A breaking change is welcome when it gives the caller a proof to build on.
 
 Before each design, three answers are shown to the user and heard on:
@@ -123,7 +125,11 @@ attempt numbers, `settle_members`.
 
 ## Step 3: proofs are handed on
 
-The criterion (2026-12-29): a good breaking change exposes the proof to the caller, so that it can build on the guarantee. A token
+The exchange (2026-12-29): every function that takes proofs says which of them its result still carries. None is lost: each is in
+the result as itself or as part of a composite that implies it. The review question for a signature is "what went in, and where is each
+of those in what came out?"
+
+The criterion: a good breaking change exposes the proof to the caller, so that it can build on the guarantee. A token
 dropped before a result is handed back leaves the caller (jung above all) to establish it again. The same holds inside salsa, more so:
 a check that returns `bool` has established a fact and thrown it away, and the next layer trusts it or looks again.
 
