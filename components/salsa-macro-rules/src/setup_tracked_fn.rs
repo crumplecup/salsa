@@ -131,6 +131,13 @@ macro_rules! setup_tracked_fn {
                 }
 
                 #[inline(always)]
+                fn slot() -> $zalsa::SlotOf<$DB> {
+                    <$DB as $zalsa::StoresJar<$fn_name>>::slot_in(
+                        <<$fn_name as $zalsa::Jar<$DB>>::Ingredients as $zalsa::Headed<$DB>>::head_slot(),
+                    )
+                }
+
+                #[inline(always)]
                 fn unfinished(cells: &$zalsa::round::Cells<$DB>) -> &$zalsa::round::Made<Self> {
                     let jar = <$DB as $zalsa::StoresJar<$fn_name>>::unfinished_in(cells);
                     $zalsa::macro_if! {

@@ -1757,6 +1757,14 @@ pub trait StoresJar<J: Jar<Self>>: Database {
     where
         J::Ingredients: crate::storage_layout::IngredientSet<Self>;
 
+    /// The slot of the database that is the slot `local` of the ingredients of the jar: where the jar is in the database is a constant of
+    /// the type of the database, so what is of the jar has its place in the database without a number to look up.
+    fn slot_in(
+        local: <J::Ingredients as crate::storage_layout::IngredientSet<Self>>::Slot,
+    ) -> <Self::Jars as crate::storage_layout::Jars<Self>>::Slot
+    where
+        J::Ingredients: crate::storage_layout::IngredientSet<Self>;
+
     /// The cell that the ingredients of the jar have in the accumulated values of a memo.
     fn accumulated_in(
         cells: &<Self::Jars as crate::storage_layout::Jars<Self>>::Accumulated,

@@ -275,9 +275,13 @@ impl DbMacro {
 
         // The nest is balanced, so that finding the ingredient at an index takes as many steps as the logarithm of how many jars there are,
         // not as many as there are jars before it: `Pair<Pair<I0, I1>, Pair<I2, I3>>`. The jars are in order, so that the indices are.
-        let mut paths: Vec<TokenStream> = vec![quote!(); count];
+        let mut places = Places {
+            paths: vec![quote!(); count],
+            steps: vec![Vec::new(); count],
+        };
         let (tail, value) = if count > 0 {
-            let (tail, value) = balanced(&ing, &made, 0, quote!(), &mut paths, zalsa);
+            let (tail, value) =
+                balanced(&ing, &made, 0, (quote!(), Vec::new()), &mut places, zalsa);
             (Some(tail), Some(value))
         } else {
             (None, None)
@@ -303,13 +307,29 @@ impl DbMacro {
             let (j, i, f) = (&jar[k], &ing[k], &first[k]);
             // The projection of the jar: past the layout and the universal ingredients, then down the nest.
             let path = {
-                let down = &paths[k];
+                let down = &places.paths[k];
                 quote!(.0 .1 #down)
             };
             let path_mut = path.clone();
+            // The slot of the database that a slot of the jar is: the jar's place in the nest, which is the slot it is wrapped in, innermost
+            // step last, and the universal ingredients first of all.
+            let slot_in = {
+                let wrap = places.steps[k].iter().rev().map(|second| {
+                    if *second {
+                        quote!(let slot = #zalsa::Either::Second(slot);)
+                    } else {
+                        quote!(let slot = #zalsa::Either::First(slot);)
+                    }
+                });
+                quote! {
+                    let slot = local;
+                    #(#wrap)*
+                    #zalsa::Either::Second(slot)
+                }
+            };
             // The cells of the database are a nest of tuples with the shape of the ingredients, past the universal ones.
             let cells_path = {
-                let down = &paths[k];
+                let down = &places.paths[k];
                 quote!(.1 #down)
             };
             quote! {
@@ -324,6 +344,13 @@ impl DbMacro {
                     #[inline(always)]
                     fn jar_in_mut(jars: &mut #zalsa::Layout<Nest>) -> &mut #i {
                         &mut jars #path_mut
+                    }
+
+                    #[inline(always)]
+                    fn slot_in(
+                        local: <#i as #zalsa::IngredientSet<#db>>::Slot,
+                    ) -> <#zalsa::Layout<Nest> as #zalsa::Jars<#db>>::Slot {
+                        #slot_in
                     }
 
                     #[inline(always)]
@@ -430,33 +457,51 @@ impl DbMacro {
     }
 }
 
+/// Where each jar is in the nest of the ingredients: the projection of it from the root, and the steps down to it, which are `false` to go to
+/// the first of a pair and `true` to go to the second.
+struct Places {
+    paths: Vec<TokenStream>,
+    steps: Vec<Vec<bool>>,
+}
+
 /// The nest of the ingredients `ing[from..]` that are in `made[from..]`, balanced, with the type and the value of it, and in `paths` the
 /// projection of each ingredient (from the root of this nest, which is `prefix` from the root it is a part of).
 fn balanced(
     ing: &[syn::Ident],
     made: &[syn::Ident],
     from: usize,
-    prefix: TokenStream,
-    paths: &mut [TokenStream],
+    (prefix, way): (TokenStream, Vec<bool>),
+    places: &mut Places,
     zalsa: &syn::Ident,
 ) -> (TokenStream, TokenStream) {
     match ing.len() {
         1 => {
-            paths[from] = prefix;
+            places.paths[from] = prefix;
+            places.steps[from] = way;
             let (i, m) = (&ing[0], &made[0]);
             (quote!(#i), quote!(#m))
         }
         len => {
             let mid = len / 2;
             let (left_prefix, right_prefix) = (quote!(#prefix .0), quote!(#prefix .1));
-            let (left_ty, left) =
-                balanced(&ing[..mid], &made[..mid], from, left_prefix, paths, zalsa);
+            let mut left_way = way.clone();
+            left_way.push(false);
+            let mut right_way = way;
+            right_way.push(true);
+            let (left_ty, left) = balanced(
+                &ing[..mid],
+                &made[..mid],
+                from,
+                (left_prefix, left_way),
+                places,
+                zalsa,
+            );
             let (right_ty, right) = balanced(
                 &ing[mid..],
                 &made[mid..],
                 from + mid,
-                right_prefix,
-                paths,
+                (right_prefix, right_way),
+                places,
                 zalsa,
             );
             (

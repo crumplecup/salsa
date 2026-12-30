@@ -213,6 +213,9 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
     }
 }
 
+/// The slot of an ingredient of the database `Db`: one variant for each.
+pub type SlotOf<Db> = <<Db as HasJars>::Jars as Jars<Db>>::Slot;
+
 /// A set that has a first ingredient: the one at the jar's index.
 pub trait Headed<Db: Database>: IngredientSet<Db> {
     /// The type of the first ingredient.
@@ -223,6 +226,10 @@ pub trait Headed<Db: Database>: IngredientSet<Db> {
 
     /// The first ingredient, to change.
     fn head_mut(&mut self) -> &mut Self::Head;
+
+    /// The slot of the first ingredient in its set: a constant of the type of the set, so what makes a key of the first ingredient (which
+    /// has the type of the set) says where the ingredient is without a number to be checked.
+    fn head_slot() -> Self::Slot;
 }
 
 impl<Db: Database, I: Ingredient<Db>> Headed<Db> for I {
@@ -235,6 +242,8 @@ impl<Db: Database, I: Ingredient<Db>> Headed<Db> for I {
     fn head_mut(&mut self) -> &mut I {
         self
     }
+
+    fn head_slot() {}
 }
 
 impl<Db: Database, A: Headed<Db>, B: IngredientSet<Db>> Headed<Db> for Pair<A, B> {
@@ -246,6 +255,10 @@ impl<Db: Database, A: Headed<Db>, B: IngredientSet<Db>> Headed<Db> for Pair<A, B
 
     fn head_mut(&mut self) -> &mut A::Head {
         self.0.head_mut()
+    }
+
+    fn head_slot() -> Self::Slot {
+        Either::First(A::head_slot())
     }
 }
 

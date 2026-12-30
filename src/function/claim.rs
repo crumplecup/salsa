@@ -242,12 +242,10 @@ impl<'db, C: Inputs> InCycle<'db, C> {
     /// that the key is the head's is that it was found claimed further down this path, which is what makes an `InCycle`.
     pub(super) fn put_initial<'r>(
         &self,
-        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         round: &'r crate::round::Round<'_, C::DbView>,
         memo: Memo<C>,
     ) -> Unsettled<'r, C> {
-        let key = ingredient.ingredient().function_key(self.at.tag);
-        round.put::<C>(MayPut(()), key, self.at.tag, memo)
+        round.put::<C>(MayPut(()), self.at.tag, memo)
     }
 }
 
@@ -453,12 +451,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
     where
         C: Inputs,
     {
-        round.put::<C>(
-            unlost.into_put(),
-            self.guard.database_key_index(),
-            self.at.tag,
-            memo,
-        )
+        round.put::<C>(unlost.into_put(), self.at.tag, memo)
     }
 
     /// Publishes a memo and keeps the claim: a kept result, whose claim its holder drops.

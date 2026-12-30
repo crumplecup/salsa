@@ -186,6 +186,10 @@ pub trait Inputs: Configuration {
         tag: Id<Self::StructShape>,
     ) -> crate::table::column::SlotGuard<'_, Self::StructShape>;
 
+    /// Where this query is in the database: a constant of the type of the database and of the query, so what is made of a key of this
+    /// query (a memo put in a round) says which ingredient it is of without a number that someone has to check.
+    fn slot() -> crate::storage_layout::SlotOf<Self::DbView>;
+
     /// Where a round keeps the memos of this query, which the database's jars say.
     fn unfinished(cells: &crate::round::Cells<Self::DbView>) -> &crate::round::Made<Self>;
 
@@ -1014,7 +1018,7 @@ where
         from_lap: crate::round::Lap,
         into: &crate::round::Round<'_, C::DbView>,
     ) {
-        into.absorb::<C>(from, from_lap, |tag| self.function_key(tag));
+        into.absorb::<C>(from, from_lap);
     }
 
     fn settle(

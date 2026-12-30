@@ -683,15 +683,9 @@ fn deep_verify_edges<Db: Database>(
 #[cold]
 pub(super) fn settle_members<Db: Database>(published: &mut Published<'_, '_, Db>) {
     let zalsa = published.zalsa();
-    let mut done = Vec::new();
-    let keys: Vec<_> = published.round().keys().collect();
-    for key in keys {
-        let ingredient = key.ingredient_index();
-        if done.contains(&ingredient) {
-            continue;
-        }
-        done.push(ingredient);
-        zalsa.ingredient_at_function(ingredient).settle(published);
+    let slots: Vec<_> = published.round().slots().collect();
+    for slot in slots {
+        crate::at_slot::settle(zalsa, slot, published);
     }
 }
 

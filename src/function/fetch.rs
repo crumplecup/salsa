@@ -611,7 +611,6 @@ where
         );
         Ok(cycle
             .put_initial(
-                self,
                 round,
                 Memo::new(
                     Some(initial_value),

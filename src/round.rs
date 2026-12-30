@@ -66,8 +66,9 @@ pub struct Round<'p, Db: HasJars> {
     cells: OnceCell<Box<Cells<Db>>>,
     /// The lap the head's iteration is at.
     lap: std::cell::Cell<Lap>,
-    /// The key of each memo that was put, in the order it was put: what settling goes through.
-    keys: Unfinished<crate::cycle::FunctionKey>,
+    /// Where in the database each query that put a memo is, once, in the order it first put one: what settling goes through. It is what
+    /// the query says of itself (`Inputs::slot`) when it puts, so no number is looked up to find the ingredient again.
+    slots: Unfinished<crate::storage_layout::SlotOf<Db>>,
 }
 
 impl<'p, Db: HasJars> Round<'p, Db> {
@@ -78,7 +79,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
             parent,
             cells: OnceCell::new(),
             lap: std::cell::Cell::new(Lap(0)),
-            keys: Unfinished::default(),
+            slots: Unfinished::default(),
         }
     }
 
@@ -106,14 +107,13 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     pub(crate) fn put<C>(
         &self,
         _right: crate::function::MayPut,
-        key: crate::cycle::FunctionKey,
         tag: Id<C::StructShape>,
         memo: Memo<C>,
     ) -> Unsettled<'_, C>
     where
         C: crate::function::Inputs<DbView = Db>,
     {
-        self.keys.push(key);
+        self.note::<C>();
         let cells = self.cells.get_or_init(Default::default);
         Unsettled {
             memo: &C::unfinished(cells).push((tag, self.lap.get(), memo)).2,
@@ -124,12 +124,8 @@ impl<'p, Db: HasJars> Round<'p, Db> {
 
     /// Takes what was put in `from`, of the query of `C`, and puts it here: the round it ran under takes what a query that ended without
     /// converging made, in the order it was made. Which round holds what is the owners' business: whoever holds both has them.
-    pub(crate) fn absorb<C>(
-        &self,
-        from: &mut Cells<Db>,
-        from_lap: Lap,
-        key_of: impl Fn(Id<C::StructShape>) -> crate::cycle::FunctionKey,
-    ) where
+    pub(crate) fn absorb<C>(&self, from: &mut Cells<Db>, from_lap: Lap)
+    where
         C: crate::function::Inputs<DbView = Db>,
     {
         let cells = self.cells.get_or_init(Default::default);
@@ -138,7 +134,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
             if lap != from_lap {
                 continue;
             }
-            self.keys.push(key_of(tag));
+            self.note::<C>();
             C::unfinished(cells).push((tag, self.lap.get(), memo));
         }
     }
@@ -182,9 +178,25 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         self.cells.get().map(|cells| &**cells)
     }
 
-    /// The keys of what was put in it, in the order it was put: a key as often as it was put.
-    pub(crate) fn keys(&self) -> impl Iterator<Item = crate::cycle::FunctionKey> + '_ {
-        self.keys.iter().copied()
+    /// Where each query that put something in it is, once, in the order it first put something.
+    pub(crate) fn slots(&self) -> impl Iterator<Item = crate::storage_layout::SlotOf<Db>> + '_ {
+        self.slots.iter().copied()
+    }
+
+    /// That the query of `C` put something in it: its slot is kept once.
+    fn note<C>(&self)
+    where
+        C: crate::function::Inputs<DbView = Db>,
+    {
+        let slot = C::slot();
+        let index = <Db::Jars as Jars<Db>>::index_of(slot);
+        if !self
+            .slots
+            .iter()
+            .any(|noted| <Db::Jars as Jars<Db>>::index_of(*noted) == index)
+        {
+            self.slots.push(slot);
+        }
     }
 
     /// What was put in it, to take from, which only its owner does.
@@ -200,21 +212,13 @@ impl<Db: crate::Database> Round<'_, Db> {
         let Some(parent) = self.parent else {
             return;
         };
-        let keys: Vec<_> = self.keys.drain().collect();
+        let slots: Vec<_> = self.slots.drain().collect();
         let lap = self.lap.get();
         let Some(cells) = self.cells.get_mut() else {
             return;
         };
-        let mut done = Vec::new();
-        for key in keys {
-            let ingredient = key.ingredient_index();
-            if done.contains(&ingredient) {
-                continue;
-            }
-            done.push(ingredient);
-            zalsa
-                .ingredient_at_function(ingredient)
-                .absorb(cells, lap, parent);
+        for slot in slots {
+            crate::at_slot::absorb(zalsa, slot, cells, lap, parent);
         }
     }
 }

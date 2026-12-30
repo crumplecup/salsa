@@ -321,6 +321,7 @@ pub use statistics::{
     set_verifications, stale_by_cause,
 };
 pub use tracked_struct::dead_reads;
+mod at_slot;
 #[cfg(feature = "persistence")]
 pub mod container;
 mod debug_with;
@@ -547,8 +548,8 @@ pub mod plumbing {
     pub use crate::spill::NoSpill;
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::storage_layout::{
-        Construct, HasJars, Headed, IngredientSet, Jars, Layout, Pair, Universal, Wire, Wired,
-        Wires,
+        Construct, Either, HasJars, Headed, IngredientSet, Jars, Layout, Pair, SlotOf, Universal,
+        Wire, Wired, Wires,
     };
     pub use crate::table::column::{Many, One, Shape, SlotGuard};
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};
