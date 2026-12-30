@@ -463,8 +463,8 @@ pub use self::runtime::Runtime;
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::scratch::{HasScratch, Scratch};
 pub use self::session::{
-    Anyone, AttachError, Branded, By, Detached, Is, Made, Maker, Movement, NoQueryRunning, Query,
-    Seared, Session, Slotted, UnknownStruct, with_movement, with_query, with_session,
+    Anyone, AttachError, Branded, By, Detached, Is, Made, Maker, Movement, Query, Seared, Session,
+    Slotted, UnknownStruct, with_movement,
 };
 pub use self::storage::{Storage, StorageHandle};
 #[cfg(feature = "persistence")]

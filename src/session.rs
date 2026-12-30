@@ -3,7 +3,7 @@
 //! The database that is held for long, and handed to the threads that serve requests, is not
 //! branded: it is `'static` and moves wherever its owner sends it. A job opens a session on it, and
 //! for as long as the session is open the handles made in it are of it and no other, which the types
-//! say: `'b` is made fresh by [`with_session`] and is invariant, so a [`Branded`] of one session is not
+//! say: `'b` is made fresh by [`Outside::session`](crate::Outside::session) and is invariant, so a [`Branded`] of one session is not
 //! accepted by another, cannot be kept past the session, and cannot be sent to a thread that
 //! outlives it.
 //!
@@ -382,23 +382,6 @@ impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb> serde::Deserialize<'de> 
     }
 }
 
-/// Runs `job` with a session on `db`: the database is attached to the thread for as long.
-///
-/// What is given back is the result of the job, or the cancellation that ended it, and it is one or the
-/// other: `Ok` says no cancellation was raised on this thread while the job ran. That is so even when
-/// the job caught an unwind of its own and went on, because the cancellation is noted where it is raised,
-/// and not only where it is caught; a job that swallows one is given back as cancelled all the same.
-/// Whatever the job captured by mutable reference may be half-updated when this is `Err`, as after any
-/// caught unwind. A panic that is not a cancellation is not caught.
-///
-/// Cancellation is an unwind, so this cannot be had with `panic = "abort"`.
-pub fn with_session<'s, R, Db: Database>(
-    db: &'s Db,
-    job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
-) -> Result<R, Cancelled> {
-    open_session(db, job)
-}
-
 /// A session that the engine gives to a callback of the host, for the length of the call: where the callback is called is where the
 /// engine is, which may be in the frame of a query, so the callback is not left to open a session of its own (it has no token to).
 /// What it reads through this is read without being depended on, as in any session.
@@ -416,7 +399,7 @@ pub(crate) fn engine_session<'s, Db: Database, R>(
     })
 }
 
-/// What [`with_session`] and [`Outside::session`](crate::Outside::session) do, whatever they ask to be shown first.
+/// What [`Outside::session`](crate::Outside::session) does, whatever it is asked to show first.
 pub(crate) fn open_session<'s, R, Db: Database>(
     db: &'s Db,
     job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
@@ -442,7 +425,7 @@ pub(crate) fn open_session<'s, R, Db: Database>(
 /// A session inside a running query: it is the proof that one is running, which making a tracked struct
 /// needs, and has the identity of its own, so what is made in it is a key that cannot leave it.
 ///
-/// It is made by [`with_query`]. Everything a [`Session`] does it does, and it is the one that makes
+/// It is given to the body of a tracked function. Everything a [`Session`] does it does, and it is the one that makes
 /// tracked structs, which are made by the query that is running and no other.
 ///
 /// The fourth parameter says which tracked function is running, when the function says: `By<F>` for the function `F`, or `Anyone` for a
@@ -771,37 +754,7 @@ impl<T: ?Sized + std::fmt::Debug, R> std::fmt::Debug for Seared<'_, '_, T, R> {
     }
 }
 
-/// Runs `body`, which is the body of a tracked function, with the proof that it is one, and an identity
-/// of its own for the keys it makes: they are not given back, and what a query gives back is data, as
-/// a [`Detached`] handle is.
-///
-/// Unlike [`with_session`], this does not catch a cancellation, which is what a query does: it unwinds,
-/// to the boundary of the job that is running it.
-///
-/// # Errors
-///
-/// [`NoQueryRunning`] if no query is running on this thread, which is the one thing looked at here: what is
-/// asked of the [`Query`] after that is asked of the proof, and not of the stack of queries.
-pub fn with_query<'s, R, Db: Database>(
-    db: &'s Db,
-    body: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R,
-) -> Result<R, NoQueryRunning> {
-    crate::attach::attach_query(db, |zalsa, zalsa_local| {
-        let (running, _) = zalsa_local.active_query().ok_or(NoQueryRunning)?;
-        Ok(body(&Query {
-            session: Session {
-                db,
-                zalsa,
-                zalsa_local,
-                _brand: Brand(PhantomData),
-            },
-            running,
-            _by: PhantomData,
-        }))
-    })
-}
-
-/// [`with_query`] for the fetch that is running a query: it has the guard of the query's key, so the body is given the key as a [`Branded`],
+/// The body of a tracked function, for the fetch that is running a query: it has the guard of the query's key, so the body is given the key as a [`Branded`],
 /// and nothing is looked for, attached, or checked.
 #[inline(always)]
 pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, F, R>(
@@ -848,21 +801,6 @@ pub(crate) fn run_query_keyless<'s, Db: Database, F, R>(
     body(&Queries::new(db, zalsa, zalsa_local, running))
 }
 
-/// [`with_query`] was asked outside of a tracked function: no query is running on this thread, so there is nothing for a [`Query`] to be
-/// the proof of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NoQueryRunning;
-
-impl std::fmt::Display for NoQueryRunning {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "no query is running on this thread: a query's token is made inside a tracked function",
-        )
-    }
-}
-
-impl std::error::Error for NoQueryRunning {}
-
 /// A revision's worth of work, shared by the jobs that run for it: the conductor of its players.
 ///
 /// A session has an identity of its own, and what is found in one is not accepted by another. A
@@ -883,7 +821,7 @@ pub struct Movement<'s, 'b, Db: Database> {
 
 /// Runs `conductor` for a movement on the storage of `db`.
 ///
-/// What is given back is as for [`with_session`], and as much for the players: `Ok` says that neither
+/// What is given back is as for [`Outside::session`](crate::Outside::session), and as much for the players: `Ok` says that neither
 /// the conductor nor any player that ran in the movement was cancelled, whatever became of the results
 /// that the conductor was given of them.
 pub fn with_movement<'s, R, Db: Database>(
