@@ -379,7 +379,7 @@ where
     ) -> Result<&'db Memo<C>, Stopped> {
         let depth = zalsa_local.claims().depth();
         if depth == 0 {
-            zalsa_local.begin_attempt(self.zalsa().runtime());
+            zalsa_local.begin_attempt();
         }
         self.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa_local, id, depth)
     }
@@ -413,7 +413,7 @@ where
                 Err(_) if zalsa_local.claims().lost_above(depth) => {
                     if depth == 0 {
                         start_again(zalsa, zalsa_local);
-                        zalsa_local.begin_attempt(zalsa.runtime());
+                        zalsa_local.begin_attempt();
                     }
                     continue;
                 }
@@ -422,7 +422,7 @@ where
                     // What was made on the way is not final, so it is this attempt's, which is over.
                     Some(learnt) => {
                         start_again(zalsa, zalsa_local);
-                        zalsa_local.begin_again(zalsa.runtime(), learnt);
+                        zalsa_local.begin_again(learnt);
                     }
                     None => return Err(stopped),
                 },
@@ -530,9 +530,6 @@ where
             .filter(|memo| {
                 memo.header.verified_at.load() == zalsa.current_revision()
                     && memo.header.may_be_provisional()
-                    && memo
-                        .header
-                        .counts_for(zalsa, Some(round), zalsa_local.attempt())
             });
         if let Some(memo) = last_provisional_memo {
             let revisions = &memo.header.revisions;
@@ -615,7 +612,6 @@ where
                 revisions,
                 zalsa_local.publishing(zalsa),
             ),
-            zalsa_local,
         ))
     }
 }

@@ -128,14 +128,6 @@ impl Clone for CycleHead {
     }
 }
 
-/// Which read from outside every query a memo of a cycle was made for. A value that is not final is that read's alone: what one
-/// that failed, was cancelled or panicked left is nobody's, whatever iteration it says, and nothing has to be done to it.
-///
-/// The number is narrow enough to sit beside the iteration stamp. It comes round again after four billion attempts, and only a memo
-/// of the same revision left by the very same number would be taken for its own.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct Attempt(pub(crate) u32);
-
 /// A stamp combining the fixpoint iteration with the within-revision cancellation count.
 ///
 /// The lower byte stores the fixpoint iteration and the upper byte stores the number of global
@@ -583,13 +575,11 @@ pub enum ProvisionalStatus<'db> {
     Provisional {
         iteration: IterationStamp,
         verified_at: Revision,
-        attempt: Attempt,
         cycle_heads: &'db CycleHeads,
     },
     Final {
         iteration: IterationStamp,
         verified_at: Revision,
-        attempt: Attempt,
     },
 }
 

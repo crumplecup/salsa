@@ -245,7 +245,7 @@ where
 
         let depth = zalsa_local.claims().depth();
         if depth == 0 {
-            zalsa_local.begin_attempt(zalsa.runtime());
+            zalsa_local.begin_attempt();
         }
         let claim = match at.claim(bound, zalsa_local, Reentrancy::Deny) {
             Ok(Tried::Claimed(claim)) => claim,
@@ -501,14 +501,13 @@ impl<Db: crate::Database> MemoHeader<Db> {
             &self.revisions,
             verified_at,
             cycle_heads,
-        ) || (self.revisions.attempt(zalsa.reading()) == zalsa_local.attempt()
-            && validate_same_iteration(
-                zalsa,
-                zalsa_local,
-                database_key_index,
-                verified_at,
-                cycle_heads,
-            ))
+        ) || validate_same_iteration(
+            zalsa,
+            zalsa_local,
+            database_key_index,
+            verified_at,
+            cycle_heads,
+        )
     }
 
     /// VerifyResult::Unchanged if the memo's value and `changed_at` time is up-to-date in the
@@ -865,13 +864,7 @@ fn validate_provisional<'r, Db: Database>(
             ProvisionalStatus::Final {
                 iteration,
                 verified_at,
-                attempt,
             } => {
-                // The head must be the one that this memo's value was made under, not one that a later attempt came to.
-                if attempt != memo_revisions.attempt(zalsa.reading()) {
-                    return false;
-                }
-
                 // Only consider the cycle head if it is from the same revision as the memo
                 if verified_at != memo_verified_at {
                     return false;
@@ -952,18 +945,12 @@ fn validate_same_iteration<Db: Database>(
             ProvisionalStatus::Provisional {
                 iteration,
                 verified_at,
-                attempt,
                 ..
             }
             | ProvisionalStatus::Final {
                 iteration,
                 verified_at,
-                attempt,
-            } => {
-                attempt == zalsa_local.attempt()
-                    && verified_at == memo_verified_at
-                    && iteration == head.iteration.load()
-            }
+            } => verified_at == memo_verified_at && iteration == head.iteration.load(),
         }
     })
 }

@@ -2041,13 +2041,11 @@ impl<Db: crate::Database> memo::MemoHeader<Db> {
             ProvisionalStatus::Final {
                 iteration,
                 verified_at,
-                attempt: self.revisions.attempt(reading),
             }
         } else {
             ProvisionalStatus::Provisional {
                 iteration,
                 verified_at,
-                attempt: self.revisions.attempt(reading),
                 cycle_heads: self.cycle_heads(reading),
             }
         }

@@ -204,12 +204,8 @@ impl<'db, C: Inputs> InCycle<'db, C> {
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         round: &'r crate::round::Round<'_, C::DbView>,
         memo: Memo<C>,
-        zalsa_local: Local<'_, C::DbView>,
     ) -> &'r Memo<C> {
         let key = ingredient.ingredient().function_key(self.at.tag);
-        memo.header
-            .revisions
-            .stamp_attempt(zalsa_local.attempt(), ingredient.zalsa().reading());
         round.put::<C>(MayPut(()), key, self.at.tag, memo)
     }
 }
@@ -421,10 +417,6 @@ impl<'db, C: Inputs> Claim<'db, C> {
     where
         C: Inputs,
     {
-        memo.header.revisions.stamp_attempt(
-            self.guard.zalsa_local().attempt(),
-            self.guard.zalsa().reading(),
-        );
         round.put::<C>(
             unlost.into_put(),
             self.guard.database_key_index(),
@@ -453,10 +445,6 @@ impl<'db, C: Inputs> Claim<'db, C> {
         memo: Memo<C>,
     ) -> &'db Memo<C> {
         let key = self.guard.database_key_index();
-        memo.header.revisions.stamp_attempt(
-            self.guard.zalsa_local().attempt(),
-            ingredient.zalsa().reading(),
-        );
         #[cfg(feature = "persistence")]
         return ingredient.insert_memo_at(key, memo, &self.at.slot, right);
         #[cfg(not(feature = "persistence"))]

@@ -3,7 +3,7 @@ use crate::zalsa_local::Local;
 use indexmap::map::Entry;
 
 use crate::active_query::CompletedQuery;
-use crate::cycle::{CycleHeads, IterationStamp, ProvisionalStatus};
+use crate::cycle::{CycleHeads, IterationStamp};
 use crate::function::claim::{Alone, Claim, Ended, Ending, Unfinished, Unlost};
 #[cfg(feature = "persistence")]
 use crate::function::claim::{Keyed, Tried};
@@ -860,9 +860,7 @@ where
                 function_key,
                 cancellation_count,
                 old_memo.holds_value(),
-                claim.guard().zalsa_local().attempt(),
                 zalsa,
-                zalsa_local.round(),
             ) {
                 Some(previous_iteration) => {
                     if previous_iteration.reuse_as_provisional {
@@ -1397,37 +1395,12 @@ enum QueryExecutionOutcome<'db, Db: crate::Database> {
 }
 
 impl<Db: crate::Database> MemoHeader<Db> {
-    /// Whether a memo of a cycle that is not final may still be gone on from: this attempt made it, or the attempt that made it
-    /// came to an end, which the final head it left says. A run that did not reach a member of its cycle in the last round leaves
-    /// such a memo, and what starts the cycle anew is offered its value. What a failed attempt left has no such head.
-    pub(super) fn counts_for<'r>(
-        &self,
-        zalsa: &Zalsa<Db>,
-        round: Option<&'r crate::round::Round<'r, Db>>,
-        attempt: crate::cycle::Attempt,
-    ) -> bool {
-        let reading = zalsa.reading();
-        let made_by = self.revisions.attempt(reading);
-        made_by == attempt
-            || self.cycle_heads(reading).iter().any(|head| {
-                let key = head.database_key_index;
-                matches!(
-                    zalsa
-                        .ingredient_at(key.ingredient_index().erase())
-                        .provisional_status(key.key_index(), round),
-                    Some(ProvisionalStatus::Final { attempt, .. }) if attempt == made_by
-                )
-            })
-    }
-
-    fn previous_iteration<'r>(
+    fn previous_iteration(
         &self,
         database_key_index: crate::cycle::FunctionKey,
         cancellation_count: u8,
         has_value: bool,
-        attempt: crate::cycle::Attempt,
         zalsa: &Zalsa<Db>,
-        round: Option<&'r crate::round::Round<'r, Db>>,
     ) -> Option<PreviousIteration> {
         let reading = zalsa.reading();
         if self.revisions.iteration(reading).cancellation_count() != cancellation_count {
@@ -1446,11 +1419,6 @@ impl<Db: crate::Database> MemoHeader<Db> {
         if !has_value {
             return None;
         }
-        // What a failed attempt left unfinished is nobody's.
-        if self.may_be_provisional() && !self.counts_for(zalsa, round, attempt) {
-            return None;
-        }
-
         Some(PreviousIteration {
             iteration: self.revisions.iteration(reading),
             // Only use the last provisional memo if it was a cycle head in the last iteration. This is to

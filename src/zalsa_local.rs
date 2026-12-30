@@ -49,9 +49,6 @@ pub struct ZalsaLocal {
     /// The queries that this handle has claimed. Empty between reads.
     claims: RefCell<crate::function::HandleClaims>,
 
-    /// The read from outside every query that this handle is computing for.
-    attempt: std::cell::Cell<crate::cycle::Attempt>,
-
     /// Whether that read has learnt anything about its cycles, which all but none ever do.
     taught: std::cell::Cell<bool>,
 
@@ -145,7 +142,6 @@ impl ZalsaLocal {
             query_stack: RefCell::new(QueryStack::default()),
             why: std::cell::Cell::new(None),
             claims: RefCell::default(),
-            attempt: Default::default(),
             taught: Default::default(),
             lessons: RefCell::default(),
             learnt: Default::default(),
@@ -379,15 +375,9 @@ impl ZalsaLocal {
             .unwrap_or(false)
     }
 
-    #[inline]
-    pub(crate) fn attempt(&self) -> crate::cycle::Attempt {
-        self.attempt.get()
-    }
-
     /// A read from outside every query sets out to compute: what an earlier one left that is not final is nobody's.
     #[inline]
-    pub(crate) fn begin_attempt(&self, runtime: &crate::runtime::Runtime) {
-        self.attempt.set(runtime.new_attempt());
+    pub(crate) fn begin_attempt(&self) {
         if self.taught.replace(false) {
             self.lessons.borrow_mut().clear();
             self.learnt.set(None);
@@ -400,9 +390,7 @@ impl ZalsaLocal {
     }
 
     /// The same read sets out again, knowing what it has learnt. Only having learnt something is a reason to.
-    pub(crate) fn begin_again(&self, runtime: &crate::runtime::Runtime, _learnt: Learnt) {
-        self.attempt.set(runtime.new_attempt());
-    }
+    pub(crate) fn begin_again(&self, _learnt: Learnt) {}
 
     /// A cycle closed on `closing`, which cannot start, and `head` on the path to here can: it is to be entered first. Nothing is
     /// learnt if that was known already, and going back would find the same.
@@ -1178,7 +1166,6 @@ impl<Db: Database> QueryRevisionsExtra<Db> {
                 tracked_struct_ids,
                 iteration: iteration.into(),
                 cycle_converged: false,
-                attempt: Default::default(),
             })
         };
 
@@ -1251,10 +1238,6 @@ pub(crate) struct QueryRevisionsExtraInner<Db: crate::storage_layout::HasJars> {
     #[cfg_attr(feature = "persistence", serde(skip))]
     cycle_converged: bool,
 
-    /// The attempt that the memo was published by, where it is of a cycle: see [`crate::cycle::Attempt`].
-    #[cfg_attr(feature = "persistence", serde(skip))]
-    attempt: std::sync::atomic::AtomicU32,
-
     // Append optional persistence fields so older sequence encodings still deserialize.
     #[cfg(feature = "accumulator")]
     #[cfg_attr(
@@ -1290,7 +1273,6 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
             cycle_heads: empty_cycle_heads().clone(),
             iteration: IterationStamp::default().into(),
             cycle_converged: false,
-            attempt: Default::default(),
         }
     }
 
@@ -1311,10 +1293,6 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
             cycle_heads: self.cycle_heads.clone(),
             iteration: self.iteration.load().into(),
             cycle_converged: self.cycle_converged,
-            attempt: self
-                .attempt
-                .load(std::sync::atomic::Ordering::Relaxed)
-                .into(),
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             contributors: self.contributors.clone(),
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -1334,7 +1312,6 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
             cycle_heads,
             iteration: _,
             cycle_converged: _,
-            attempt: _,
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             contributors,
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -1522,29 +1499,6 @@ impl<Db: Database> QueryRevisions<Db> {
         reading: crate::reading::Reading<'a, Db>,
     ) -> &'a CycleHeads {
         QueryRevisionsExtraInner::cycle_heads_of(self.extra(reading))
-    }
-
-    /// The attempt that published these, where they are of a cycle.
-    pub(crate) fn attempt(
-        &self,
-        reading: crate::reading::Reading<'_, Db>,
-    ) -> crate::cycle::Attempt {
-        crate::cycle::Attempt(self.extra(reading).map_or(0, |extra| {
-            extra.attempt.load(std::sync::atomic::Ordering::Relaxed)
-        }))
-    }
-
-    /// Stamps the attempt that publishes these, before they are published. Only what has something of a cycle has a place for it.
-    pub(crate) fn stamp_attempt(
-        &self,
-        attempt: crate::cycle::Attempt,
-        reading: crate::reading::Reading<'_, Db>,
-    ) {
-        if let Some(extra) = self.extra(reading) {
-            extra
-                .attempt
-                .store(attempt.0, std::sync::atomic::Ordering::Relaxed);
-        }
     }
 
     pub(crate) fn cycle_converged(&self, reading: crate::reading::Reading<'_, Db>) -> bool {
