@@ -132,9 +132,8 @@ fn guarded<'me, Db: Database>(
     key: ClaimKey,
     cell: &'me ClaimCell,
 ) -> ClaimResult<ClaimGuard<'me, Db>> {
-    let (mark, keep) = match claimed {
-        Claimed::Taken(mark) => (mark, false),
-        Claimed::Again(mark) => (mark, true),
+    let mark = match claimed {
+        Claimed::Taken(mark) | Claimed::Again(mark) => mark,
         Claimed::OnPath => return ClaimResult::Cycle,
     };
     ClaimResult::Claimed(ClaimGuard {
@@ -143,11 +142,10 @@ fn guarded<'me, Db: Database>(
         key,
         cell,
         mark: Some(mark),
-        keep,
     })
 }
 
-/// A claim, held. Dropping it gives it up, or leaves it for the head of its cycle ([`Self::keep_for_head`]).
+/// A claim, held. Dropping it gives it up; only [`Self::leave_for_head`] leaves it for the head of its cycle.
 #[must_use]
 pub struct ClaimGuard<'me, Db: Database> {
     zalsa: &'me Zalsa<Db>,
@@ -157,8 +155,6 @@ pub struct ClaimGuard<'me, Db: Database> {
     cell: &'me ClaimCell,
     /// There until the guard is done with the claim.
     mark: Option<Mark>,
-    /// The claim is a cycle member's, which the head gives up with its own.
-    keep: bool,
 }
 
 impl<'me, Db: Database> ClaimGuard<'me, Db> {
@@ -186,30 +182,29 @@ impl<'me, Db: Database> ClaimGuard<'me, Db> {
             .is_some_and(|mark| self.zalsa_local.claims().holds(mark))
     }
 
-    pub(crate) fn keep_for_head(&mut self) {
-        self.keep = true;
-    }
-
-    /// For a query that runs as the head of a cycle, or may: its claim is given up when it is done, whatever it was before.
-    pub(crate) fn give_up_when_done(&mut self) {
-        self.keep = false;
+    /// Is done with the claim for a cycle's member: it stays held, off the path, for the head to give up with its own. No other
+    /// task claims it meanwhile, so a cycle's claims stay with one task.
+    #[inline(always)]
+    pub(crate) fn leave_for_head(mut self) {
+        self.end(true, false);
+        std::mem::forget(self);
     }
 
     /// Is done with the claim on the way that goes right: nothing is left for the drop, which is for the other ways, to ask.
     #[inline(always)]
     pub(crate) fn done(mut self) {
-        self.end(false);
+        self.end(false, false);
         std::mem::forget(self);
     }
 
     #[inline(always)]
-    fn end(&mut self, panicked: bool) {
+    fn end(&mut self, keep: bool, panicked: bool) {
         let Some(mark) = self.mark.take() else {
             return;
         };
         let zalsa = self.zalsa;
         let mut claims = self.zalsa_local.claims();
-        if self.keep && !panicked {
+        if keep && !panicked {
             claims.keep(mark);
         } else {
             zalsa.runtime().custody().release(
@@ -227,7 +222,7 @@ impl<Db: Database> Drop for ClaimGuard<'_, Db> {
     fn drop(&mut self) {
         // A panic that is not a cancellation's is passed on to whoever waits.
         let panicked = thread::panicking() && !self.zalsa_local.should_trigger_local_cancellation();
-        self.end(panicked);
+        self.end(false, panicked);
     }
 }
 

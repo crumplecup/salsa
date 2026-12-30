@@ -780,7 +780,7 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
         claim: &mut Claim<'db, C>,
-    ) -> RunResult<'db, C, Alone> {
+    ) -> RunResult<'db, C, Alone<'db, C::DbView>> {
         let function_key = claim.guard().database_key_index();
         let zalsa = self.zalsa();
         let zalsa_local = claim.guard().zalsa_local();
@@ -802,10 +802,9 @@ where
         let (new_value, unlost) = Unlost::after_run(new_value, zalsa_local)?;
 
         // What it read says whether what it made is final or a cycle's.
-        let ended = if active_query.has_cycle_heads() {
-            Alone::Unfinished(Unfinished::of_cycle())
-        } else {
-            Alone::Final
+        let ended = match Unfinished::of(zalsa_local).filter(|_| active_query.has_cycle_heads()) {
+            Some(unfinished) => Alone::Unfinished(unfinished),
+            None => Alone::Final,
         };
 
         // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
@@ -826,7 +825,6 @@ where
     ) -> RunResult<'db, C, Ended<'db, C::DbView>> {
         let _cancellation_guard =
             DisableLocalCancellationGuard::new(claim.guard().zalsa_local().local());
-        claim.guard_mut().give_up_when_done();
 
         let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
@@ -955,7 +953,7 @@ where
                             new_value,
                             completed_query,
                             unlost,
-                            Finish::Unfinished(Unfinished::of_cycle()),
+                            Finish::of_cycle(zalsa_local),
                         ));
                     }
                     QueryExecutionOutcome::CycleHead {
@@ -1069,7 +1067,7 @@ where
                         new_value,
                         completed_query,
                         unlost,
-                        Finish::Unfinished(Unfinished::of_cycle()),
+                        Finish::of_cycle(zalsa_local),
                     ));
                 }
             }
@@ -1348,10 +1346,17 @@ impl<'db, Db: Database> Converged<'db, Db> {
 pub(crate) struct Agreed(());
 
 /// What a run that may head a cycle came to, before it is said as what publishing takes: the head that converged still has its round.
-enum Finish {
+enum Finish<'db, Db: Database> {
     Final,
-    Unfinished(Unfinished),
+    Unfinished(Unfinished<'db, Db>),
     Agreed(Agreed),
+}
+
+impl<'db, Db: Database> Finish<'db, Db> {
+    /// A member of an outer cycle's, or a head that an outer one drives: what it made goes in the round of the query it runs under.
+    fn of_cycle(zalsa_local: Local<'db, Db>) -> Self {
+        Unfinished::of(zalsa_local).map_or(Self::Final, Self::Unfinished)
+    }
 }
 
 /// What a turn of a cycle head's iteration comes to.
@@ -1693,9 +1698,6 @@ fn complete_cycle_participant<'db, 'r, Db: Database>(
     cycle_heads: CycleHeads,
     iteration: IterationStamp,
 ) -> CompletedQuery<'db, Db> {
-    // For as long as this query participates in any cycle, its claim is kept for the head to give up. No other task claims it
-    // meanwhile, so a cycle's claims stay with one task.
-    claim_guard.keep_for_head();
     let zalsa = claim_guard.zalsa();
 
     let database_key_index = active_query.database_key_index;
@@ -1764,9 +1766,6 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
         completed_query
             .revisions
             .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
-
-        // Its claim is the outer head's to give up.
-        claim_guard.keep_for_head();
 
         return (completed_query, Turn::Nested);
     }

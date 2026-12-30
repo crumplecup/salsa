@@ -81,22 +81,25 @@ pub trait Ending<'db, C: Configuration> {
 /// The proof that what a run made is not final: it read a value that a cycle's iteration has not settled, so it is the cycle's, and goes
 /// in the round that the query runs under, where nothing but what runs under the round can read it. Only a completion that sets the
 /// cycle heads of its memo makes one.
-pub struct Unfinished(());
+pub struct Unfinished<'db, Db: crate::Database> {
+    round: &'db crate::round::Round<'db, Db>,
+}
 
-impl Unfinished {
-    /// Of a run that read what is unsettled: what it made is the cycle's.
-    pub(super) fn of_cycle() -> Self {
-        Self(())
+impl<'db, Db: crate::Database> Unfinished<'db, Db> {
+    /// Of a run that read what is unsettled, under a round to put what it made in: what it made is the cycle's. There is no round to
+    /// put it in if nothing iterates below the read, and then nothing of a cycle's was read.
+    pub(super) fn of(local: Local<'db, Db>) -> Option<Self> {
+        local.round().map(|round| Self { round })
     }
 }
 
 /// What a run that heads no cycle made: a result, or a result that is a cycle's because it read what the cycle has not settled.
-pub enum Alone {
+pub enum Alone<'db, Db: crate::Database> {
     Final,
-    Unfinished(Unfinished),
+    Unfinished(Unfinished<'db, Db>),
 }
 
-impl<'db, C: Configuration> Ending<'db, C> for Alone {
+impl<'db, C: Configuration> Ending<'db, C> for Alone<'db, C::DbView> {
     #[inline(always)]
     fn publish(
         self,
@@ -110,7 +113,7 @@ impl<'db, C: Configuration> Ending<'db, C> for Alone {
     {
         match self {
             Alone::Final => claim.publish(unlost, ingredient, memo),
-            Alone::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, ingredient, memo),
+            Alone::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, memo),
         }
     }
 }
@@ -118,7 +121,7 @@ impl<'db, C: Configuration> Ending<'db, C> for Alone {
 /// What a run that may head a cycle made: a result, the cycle's, or the head that converged, which says so.
 pub enum Ended<'db, Db: crate::Database> {
     Final,
-    Unfinished(Unfinished),
+    Unfinished(Unfinished<'db, Db>),
     Converged(Converged<'db, Db>),
 }
 
@@ -136,7 +139,7 @@ impl<'db, C: Configuration> Ending<'db, C> for Ended<'db, C::DbView> {
     {
         match self {
             Ended::Final => claim.publish(unlost, ingredient, memo),
-            Ended::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, ingredient, memo),
+            Ended::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, memo),
             Ended::Converged(converged) => claim.publish_cycle(unlost, converged, ingredient, memo),
         }
     }
@@ -392,16 +395,11 @@ impl<'db, C: Inputs> Claim<'db, C> {
     fn hand_up(
         self,
         unlost: Unlost,
-        _unfinished: Unfinished,
-        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        unfinished: Unfinished<'db, C::DbView>,
         memo: Memo<C>,
     ) -> &'db Memo<C> {
-        let Some(round) = self.guard.zalsa_local().round() else {
-            // Nothing is iterating below this read, so what it read is not a cycle's after all.
-            return self.publish(unlost, ingredient, memo);
-        };
-        let put = self.put(unlost, round, memo);
-        self.guard.done();
+        let put = self.put(unlost, unfinished.round, memo);
+        self.guard.leave_for_head();
         put
     }
 

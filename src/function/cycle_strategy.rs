@@ -133,7 +133,7 @@ pub(crate) mod sealed {
     }
 
     impl<C: Configuration> Dispatch<C> for NoRecovery {
-        type Ending<'db> = Alone;
+        type Ending<'db> = Alone<'db, C::DbView>;
 
         #[inline(always)]
         fn run<'db>(
