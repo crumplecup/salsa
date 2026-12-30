@@ -165,7 +165,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
     }
 
-    pub(crate) fn memo(&self, _input: Id) -> Option<crate::function::ErasedMemo<'z, Db>> {
+    pub(crate) fn memo(&self, _input: Id) -> Option<crate::function::MemoRef<'z, Db>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>,
@@ -174,7 +174,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
-                = Option<crate::function::ErasedMemo<'a, Db>>
+                = Option<crate::function::MemoRef<'a, Db>>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -187,7 +187,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                <Option<crate::function::ErasedMemo<'a, Db>> as Absent>::absent()
+                <Option<crate::function::MemoRef<'a, Db>> as Absent>::absent()
             }
         }
         match self.slot {
@@ -200,7 +200,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<crate::function::ErasedMemo<'z, Db>> as Absent>::absent(),
+            None => <Option<crate::function::MemoRef<'z, Db>> as Absent>::absent(),
         }
     }
 
@@ -1511,7 +1511,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         &self,
         _inspection: crate::zalsa::IngredientInspection<'z, Db>,
         _input: Id,
-    ) -> Option<crate::function::ErasedMemo<'z, Db>> {
+    ) -> Option<crate::function::MemoRef<'z, Db>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
@@ -1520,7 +1520,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a>
-                = Option<crate::function::ErasedMemo<'a, Db>>
+                = Option<crate::function::MemoRef<'a, Db>>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -1533,7 +1533,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                <Option<crate::function::ErasedMemo<'a, Db>> as Absent>::absent()
+                <Option<crate::function::MemoRef<'a, Db>> as Absent>::absent()
             }
         }
         match self.slot {
@@ -1546,7 +1546,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<crate::function::ErasedMemo<'z, Db>> as Absent>::absent(),
+            None => <Option<crate::function::MemoRef<'z, Db>> as Absent>::absent(),
         }
     }
 

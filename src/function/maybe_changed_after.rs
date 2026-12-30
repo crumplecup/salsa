@@ -4,7 +4,7 @@ use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::cycle::CycleRecoveryStrategy;
 use crate::function::claim::{Keyed, Published, Tried};
 use crate::function::custody::Stop;
-use crate::function::memo::{ErasedMemo, MemoHeader, Previous, Shown};
+use crate::function::memo::{MemoHeader, MemoRef, Previous, Shown};
 use crate::function::sync::ClaimGuard;
 use crate::function::{Fetched, IngredientImpl, Reentrancy, start_again};
 use crate::ingredient_cache::Bound;
@@ -151,7 +151,7 @@ where
             );
 
             // Check if we have a verified version: this is the hot path.
-            let Some(memo) = at.slot().get().map(ErasedMemo::of) else {
+            let Some(memo) = at.slot().get().map(MemoRef::of) else {
                 // No memo? Assume has changed.
                 return VerifyResult::changed();
             };
@@ -198,7 +198,7 @@ where
         fn verify<'db, Db: Database>(
             db: &'db Db,
             claim_guard: &ClaimGuard<'db, Db>,
-            old_memo: Option<ErasedMemo<'db, Db>>,
+            old_memo: Option<MemoRef<'db, Db>>,
             database_key_index: DatabaseKeyIndex,
             zalsa: &'db Zalsa<Db>,
             revision: Revision,
@@ -263,7 +263,7 @@ where
         match verify(
             db,
             claim.guard(),
-            at.slot().get().map(ErasedMemo::of),
+            at.slot().get().map(MemoRef::of),
             database_key_index.erase(),
             zalsa,
             revision,

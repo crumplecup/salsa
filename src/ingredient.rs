@@ -227,7 +227,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &'db self,
         _zalsa: &'db Zalsa<Db>,
         _input: Id<Self::Key>,
-    ) -> Option<crate::function::ErasedMemo<'db, Db>> {
+    ) -> Option<crate::function::MemoRef<'db, Db>> {
         None
     }
 
@@ -293,7 +293,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &'db self,
         _inspection: crate::zalsa::IngredientInspection<'db, Db>,
         _input: Id<Self::Key>,
-    ) -> Option<crate::function::ErasedMemo<'db, Db>> {
+    ) -> Option<crate::function::MemoRef<'db, Db>> {
         None
     }
 

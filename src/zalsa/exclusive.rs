@@ -7,9 +7,9 @@
 use crate::Database;
 use crate::Id;
 #[cfg(feature = "persistence")]
-use crate::function::ErasedMemo;
-#[cfg(feature = "persistence")]
 use crate::function::MemoHeader;
+#[cfg(feature = "persistence")]
+use crate::function::MemoRef;
 #[cfg(feature = "persistence")]
 use crate::table::memo::Memo;
 #[cfg(feature = "persistence")]
@@ -267,7 +267,7 @@ impl<'a, Db: Database> Inspected<'a, Db> {
 
     #[cfg(feature = "persistence")]
     #[inline]
-    pub(crate) fn inspected_memo(&self, id: Id) -> Option<ErasedMemo<'a, Db>> {
+    pub(crate) fn inspected_memo(&self, id: Id) -> Option<MemoRef<'a, Db>> {
         self.ingredient.inspected_memo(self.inspection, id)
     }
 
@@ -463,7 +463,7 @@ impl<'db, Db: Database> MemoReader<'db, Db> {
         }
     }
 
-    pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'db, Db>> {
+    pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<MemoRef<'db, Db>> {
         match self.mode {
             MemoReadMode::Snapshot(inspection) => inspection.get(key),
             #[cfg(feature = "persistence")]
@@ -571,7 +571,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage, Db>> {
+    pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<MemoRef<'storage, Db>> {
         self.memo_slot_of(key)?;
         let function = self.ingredient(key.ingredient_index());
         function.inspected_memo(key.key_index())
@@ -618,7 +618,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     pub(crate) fn for_each_memo(
         &self,
         query: IngredientIndex,
-        mut each: impl FnMut(Id, ErasedMemo<'storage, Db>),
+        mut each: impl FnMut(Id, MemoRef<'storage, Db>),
     ) {
         let function = self.ingredient(query);
         if !function.is_function() {
@@ -683,7 +683,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub struct ExclusiveMemo<'guard, Db: Database> {
-    memo: ErasedMemo<'guard, Db>,
+    memo: MemoRef<'guard, Db>,
     /// The storage is borrowed for as long as the memo is, and nothing else runs: its pools can be read.
     reading: crate::reading::Reading<'guard, Db>,
 }

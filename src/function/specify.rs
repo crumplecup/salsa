@@ -5,7 +5,7 @@ use crate::active_query::CompletedQuery;
 use crate::cycle::CycleHeads;
 use crate::function::IngredientImpl;
 use crate::function::claim::{Ending, Keyed, Placed, Tried};
-use crate::function::memo::{ErasedMemo, Memo, MemoHeader, Previous, Shown};
+use crate::function::memo::{Memo, MemoHeader, MemoRef, Previous, Shown};
 use crate::function::sync::Reentrancy;
 use crate::ingredient_cache::Bound;
 use crate::runtime::Stamp;
@@ -223,7 +223,7 @@ pub(super) fn validate_specified_value<Db: Database>(
     zalsa: &Zalsa<Db>,
     executor: DatabaseKeyIndex,
     database_key_index: DatabaseKeyIndex,
-    memo: Option<ErasedMemo<'_, Db>>,
+    memo: Option<MemoRef<'_, Db>>,
 ) {
     let Some(memo) = memo else {
         return;

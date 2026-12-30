@@ -226,7 +226,7 @@ impl<'db, C: super::Inputs> Previous<'db, C> {
 ///
 /// # Layout
 ///
-/// [`ErasedMemo`] retains a pointer to the base address of the `Memo` allocation, with spatial
+/// [`MemoRef`] retains a pointer to the base address of the `Memo` allocation, with spatial
 /// provenance covering the entire allocation, so that it can recover the typed memo. Placing
 /// `header` at offset zero also lets it access [`MemoHeader`] with a direct pointer cast. The C
 /// representation makes that offset stable.
@@ -235,7 +235,7 @@ impl<'db, C: super::Inputs> Previous<'db, C> {
 pub struct Memo<C: Configuration> {
     /// Configuration-independent state used to validate and manage this memo.
     ///
-    /// Must be at offset zero for [`ErasedMemo::header`].
+    /// Must be at offset zero for [`MemoRef::header`].
     pub(super) header: MemoHeader<C::DbView>,
 
     /// The result of the query, if we decide to memoize it.
@@ -279,7 +279,7 @@ pub(super) type SpillOf<C> =
     <<C as Configuration>::DbView as crate::storage_layout::HasJars>::Spill;
 
 /// A shared handle to a [`Memo`] that does not say its query: the header, which every memo has, and the memo as what every memo is.
-pub struct ErasedMemo<'db, Db: crate::Database> {
+pub struct MemoRef<'db, Db: crate::Database> {
     header: &'db MemoHeader<Db>,
     /// Whether the memo holds a value, as it did when the handle was made.
     has_value: bool,
@@ -437,28 +437,28 @@ impl<Db: crate::Database> MemoHeader<Db> {
 /// The memo of a key as what runs under a round finds it, with where: in a round, which is a cycle's iteration that has not settled, or
 /// in the slot, which is settled.
 pub enum Found<'db, Db: crate::Database> {
-    Settled(ErasedMemo<'db, Db>),
-    Unsettled(ErasedMemo<'db, Db>),
+    Settled(MemoRef<'db, Db>),
+    Unsettled(MemoRef<'db, Db>),
 }
 
 impl<'db, Db: crate::Database> Found<'db, Db> {
     #[inline(always)]
-    pub(crate) fn memo(self) -> ErasedMemo<'db, Db> {
+    pub(crate) fn memo(self) -> MemoRef<'db, Db> {
         match self {
             Self::Settled(memo) | Self::Unsettled(memo) => memo,
         }
     }
 }
 
-impl<Db: crate::Database> Clone for ErasedMemo<'_, Db> {
+impl<Db: crate::Database> Clone for MemoRef<'_, Db> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<Db: crate::Database> Copy for ErasedMemo<'_, Db> {}
+impl<Db: crate::Database> Copy for MemoRef<'_, Db> {}
 
-impl<'memo, Db: crate::Database> ErasedMemo<'memo, Db> {
+impl<'memo, Db: crate::Database> MemoRef<'memo, Db> {
     /// The handle of a memo.
     #[inline(always)]
     pub(crate) fn of<C: Configuration<DbView = Db>>(memo: &'memo Memo<C>) -> Self {
@@ -1708,7 +1708,7 @@ mod _memory_usage {
     use std::any::TypeId;
     use std::num::NonZeroUsize;
 
-    // Required by `ErasedMemo::header`.
+    // Required by `MemoRef::header`.
     const _: () = assert!(std::mem::offset_of!(super::Memo<DummyConfiguration>, header) == 0);
     const _: () = assert!(
         std::mem::offset_of!(super::Memo<DummyConfiguration>, value)
@@ -1729,7 +1729,7 @@ mod _memory_usage {
     const _: [(); std::mem::size_of::<super::Memo<DummyConfiguration>>()] =
         [(); std::mem::size_of::<[usize; 5]>()];
     const _: [(); std::mem::size_of::<
-        super::ErasedMemo<'static, <DummyConfiguration as super::Configuration>::DbView>,
+        super::MemoRef<'static, <DummyConfiguration as super::Configuration>::DbView>,
     >()] = [(); std::mem::size_of::<[usize; 2]>()];
 
     struct DummyStruct;

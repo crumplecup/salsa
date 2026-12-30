@@ -1,8 +1,8 @@
 pub(crate) use maybe_changed_after::VerifyResult;
-pub(crate) use memo::ErasedMemo;
 pub(crate) use memo::Found;
 #[cfg(feature = "persistence")]
 pub(crate) use memo::MemoHeader;
+pub(crate) use memo::MemoRef;
 #[cfg(feature = "persistence")]
 pub(crate) use memo::Shown;
 pub(crate) use sync::{ClaimGuard, Custody, HandleClaims, Reentrancy, SyncTable, start_again};
@@ -300,12 +300,12 @@ pub(crate) struct CertifyView<'db, Db: crate::Database> {
     /// Whether no input of the memo's durability has changed since it was verified: valid as a shallow verification finds it, with
     /// nothing read and nothing to mark. Not said of a memo that is provisional or in a cycle.
     pub(crate) valid_by_durability: bool,
-    memo: ErasedMemo<'db, Db>,
+    memo: MemoRef<'db, Db>,
 }
 
 #[cfg(feature = "persistence")]
 impl<'db, Db: crate::Database> CertifyView<'db, Db> {
-    pub(crate) fn new(memo: ErasedMemo<'db, Db>, zalsa: &'db Zalsa<Db>) -> Self {
+    pub(crate) fn new(memo: MemoRef<'db, Db>, zalsa: &'db Zalsa<Db>) -> Self {
         let header = memo.header();
         // A memo that is provisional, or was part of a cycle, is not shown unchanged by what it read.
         let settled = header.revisions.cycle_heads(zalsa.reading()).is_empty();
@@ -1007,8 +1007,8 @@ where
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
         input: Id<Self::Key>,
-    ) -> Option<ErasedMemo<'db, C::DbView>> {
-        self.memo_of(zalsa, input).map(ErasedMemo::of)
+    ) -> Option<MemoRef<'db, C::DbView>> {
+        self.memo_of(zalsa, input).map(MemoRef::of)
     }
 
     fn absorb(
@@ -1040,7 +1040,7 @@ where
     ) -> Option<Found<'db, C::DbView>> {
         round
             .and_then(|round| round.chain().find_map(|round| round.newest::<C>(input)))
-            .map(|unsettled| Found::Unsettled(ErasedMemo::of(unsettled.memo())))
+            .map(|unsettled| Found::Unsettled(MemoRef::of(unsettled.memo())))
             .or_else(|| self.memo(zalsa, input).map(Found::Settled))
     }
 
@@ -1076,7 +1076,7 @@ where
             zalsa,
             executor,
             database_key_index,
-            memo_slot.and_then(|slot| slot.get()).map(ErasedMemo::of),
+            memo_slot.and_then(|slot| slot.get()).map(MemoRef::of),
         );
     }
 
@@ -1085,9 +1085,8 @@ where
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
         input: Id<Self::Key>,
-    ) -> Option<ErasedMemo<'db, C::DbView>> {
-        self.inspected_memo_of(inspection, input)
-            .map(ErasedMemo::of)
+    ) -> Option<MemoRef<'db, C::DbView>> {
+        self.inspected_memo_of(inspection, input).map(MemoRef::of)
     }
 
     #[cfg(feature = "persistence")]
