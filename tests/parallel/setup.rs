@@ -89,22 +89,30 @@ macro_rules! knobs {
         }
     }
 
-    impl Default for Knobs {
-        fn default() -> Self {
+    impl Knobs {
+        pub(crate) fn open() -> (Self, salsa::Outside<Self>) {
             let signal = <$crate::sync::Arc<$crate::signal::Signal>>::default();
             let signal_on_will_block = $crate::sync::Arc::new($crate::sync::atomic::AtomicUsize::new(0));
             let signal_on_did_cancel = $crate::sync::Arc::new($crate::sync::atomic::AtomicUsize::new(0));
 
-            Self {
-                storage: salsa::Storage::new($crate::setup::Signals {
-                    signal: signal.clone(),
-                    on_will_block: signal_on_will_block.clone(),
-                    on_did_cancel: signal_on_did_cancel.clone(),
-                }),
+            let (storage, outside) = salsa::Storage::open_with($crate::setup::Signals {
+                signal: signal.clone(),
+                on_will_block: signal_on_will_block.clone(),
+                on_did_cancel: signal_on_did_cancel.clone(),
+            });
+            let db = Self {
+                storage,
                 signal,
                 signal_on_will_block,
                 signal_on_did_cancel,
-            }
+            };
+            (db, outside)
+        }
+    }
+
+    impl Default for Knobs {
+        fn default() -> Self {
+            Self::open().0
         }
     }
 

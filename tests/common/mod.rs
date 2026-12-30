@@ -113,10 +113,24 @@ macro_rules! logger_database {
     (jars($($jars:tt)*)) => {
     /// Database that provides logging but does not log salsa event.
     #[salsa::db(jars($($jars)*))]
-    #[derive(Clone, Default)]
+    #[derive(Clone)]
     pub(crate) struct LoggerDatabase {
         storage: salsa::Storage<Self>,
         logger: $crate::common::Logger,
+    }
+
+    impl LoggerDatabase {
+        pub(crate) fn open() -> (Self, salsa::Outside<Self>) {
+            let logger = $crate::common::Logger::default();
+            let (storage, outside) = salsa::Storage::open();
+            (Self { storage, logger }, outside)
+        }
+    }
+
+    impl Default for LoggerDatabase {
+        fn default() -> Self {
+            Self::open().0
+        }
     }
 
     impl $crate::common::HasLogger for LoggerDatabase {
@@ -140,13 +154,17 @@ macro_rules! event_logger_database {
         logger: $crate::common::Logger,
     }
 
+    impl EventLoggerDatabase {
+        pub(crate) fn open() -> (Self, salsa::Outside<Self>) {
+            let logger = $crate::common::Logger::default();
+            let (storage, outside) = salsa::Storage::open_with($crate::common::LogEvents(logger.clone()));
+            (Self { storage, logger }, outside)
+        }
+    }
+
     impl Default for EventLoggerDatabase {
         fn default() -> Self {
-            let logger = $crate::common::Logger::default();
-            Self {
-                storage: salsa::Storage::new($crate::common::LogEvents(logger.clone())),
-                logger,
-            }
+            Self::open().0
         }
     }
 
@@ -170,13 +188,17 @@ macro_rules! discard_logger_database {
         logger: $crate::common::Logger,
     }
 
+    impl DiscardLoggerDatabase {
+        pub(crate) fn open() -> (Self, salsa::Outside<Self>) {
+            let logger = $crate::common::Logger::default();
+            let (storage, outside) = salsa::Storage::open_with($crate::common::LogDiscards(logger.clone()));
+            (Self { storage, logger }, outside)
+        }
+    }
+
     impl Default for DiscardLoggerDatabase {
         fn default() -> Self {
-            let logger = $crate::common::Logger::default();
-            Self {
-                storage: salsa::Storage::new($crate::common::LogDiscards(logger.clone())),
-                logger,
-            }
+            Self::open().0
         }
     }
 
@@ -200,15 +222,20 @@ macro_rules! execute_validate_logger_database {
         logger: $crate::common::Logger,
     }
 
-    impl Default for ExecuteValidateLoggerDatabase {
-        fn default() -> Self {
+    impl ExecuteValidateLoggerDatabase {
+        pub(crate) fn open() -> (Self, salsa::Outside<Self>) {
             let logger = $crate::common::Logger::default();
-            Self {
-                storage: salsa::Storage::new($crate::common::LogExecutions(logger.clone())),
-                logger,
-            }
+            let (storage, outside) = salsa::Storage::open_with($crate::common::LogExecutions(logger.clone()));
+            (Self { storage, logger }, outside)
         }
     }
+
+    impl Default for ExecuteValidateLoggerDatabase {
+        fn default() -> Self {
+            Self::open().0
+        }
+    }
+
     impl salsa::Database for ExecuteValidateLoggerDatabase {}
 
     impl $crate::common::HasLogger for ExecuteValidateLoggerDatabase {
@@ -232,7 +259,7 @@ impl<Db: HasValue + Database> ValueDatabase for Db {}
 macro_rules! value_database {
     (jars($($jars:tt)*)) => {
     #[salsa::db(jars($($jars)*))]
-    #[derive(Clone, Default)]
+    #[derive(Clone)]
     pub(crate) struct DatabaseWithValue {
         storage: salsa::Storage<Self>,
         value: u32,
@@ -247,11 +274,19 @@ macro_rules! value_database {
     impl salsa::Database for DatabaseWithValue {}
 
     impl DatabaseWithValue {
+        pub(crate) fn open(value: u32) -> (Self, salsa::Outside<Self>) {
+            let (storage, outside) = salsa::Storage::open();
+            (Self { storage, value }, outside)
+        }
+
         pub fn new(value: u32) -> Self {
-            Self {
-                storage: Default::default(),
-                value,
-            }
+            Self::open(value).0
+        }
+    }
+
+    impl Default for DatabaseWithValue {
+        fn default() -> Self {
+            Self::new(0)
         }
     }
 
