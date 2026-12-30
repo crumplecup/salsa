@@ -39,6 +39,17 @@ value with no read refused has lost nothing, and only a wait with no run to spea
 Leftover claims are released where a loss is acted on, not guarded against on every miss. What is left over the lock's cost is
 the handle's list behind a `RefCell`: exclusive access to it needs reads that take `&mut Query`.
 
+Three more, which came of checking before the first sleep, and were facts left unsaid:
+
+- That a release will wake a waiter is now the type of what it sleeps with (`sleeping::Marked`): the lock guard itself, made only
+  where the word is seen marked and its holder's. Nothing else reaches the condition variable.
+- A wait asks whether claims were taken in it, not whether a loss is on record from before.
+- A panicking release tells those who wait and frees the words under one lock (`Freeing`), so none is found free untold.
+
+The last two are still run-time facts, each with a test that fails without it. `prototypes/iterate/guarantees.rs` (not
+committed) says step B's in types: a run that ends early saves nothing, a walk starts over only on something new, only settled
+values can be saved.
+
 The integration tests do not run under shuttle on this branch: each schedule makes a storage, and a process has one
 (`83e15bda`).
 

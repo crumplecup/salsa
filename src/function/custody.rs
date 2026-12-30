@@ -16,7 +16,52 @@
 use std::num::NonZeroU32;
 
 use crate::sync::atomic::{AtomicU64, Ordering};
-use crate::sync::{Condvar, Mutex, MutexGuard};
+use crate::sync::{Mutex, MutexGuard};
+
+use self::sleeping::Bed;
+
+/// Sleeping on a word, which can be done only by one who has just seen that it will be woken.
+mod sleeping {
+    use super::WAITED;
+    use crate::sync::atomic::{AtomicU64, Ordering};
+    use crate::sync::{Condvar, MutexGuard};
+    use std::num::NonZeroU32;
+
+    /// The lock, held, with the word seen under it to be `holder`'s still and marked: a release will wake. It is the guard
+    /// itself, so the sight cannot be kept without what keeps it true, and one sleep uses it up.
+    ///
+    /// The owner alone would not say it: a word can be given up, which wakes and takes the mark off, and claimed again by the
+    /// same task before the waiter looks.
+    pub(super) struct Marked<'a, T>(MutexGuard<'a, T>);
+
+    impl<'a, T> Marked<'a, T> {
+        /// The guard back, where there is nothing to sleep on.
+        pub(super) fn see(
+            guard: MutexGuard<'a, T>,
+            word: &AtomicU64,
+            holder: NonZeroU32,
+        ) -> Result<Self, MutexGuard<'a, T>> {
+            match word.load(Ordering::Acquire) == (u64::from(holder.get()) | WAITED) {
+                true => Ok(Self(guard)),
+                false => Err(guard),
+            }
+        }
+    }
+
+    /// What tasks sleep on. Nothing else reaches it.
+    #[derive(Default)]
+    pub(super) struct Bed(Condvar);
+
+    impl Bed {
+        pub(super) fn sleep<'a, T>(&self, marked: Marked<'a, T>) -> MutexGuard<'a, T> {
+            self.0.wait(marked.0)
+        }
+
+        pub(super) fn wake_all(&self) {
+            self.0.notify_all();
+        }
+    }
+}
 
 /// Set on a word that a task waits for, so that giving it up wakes. The rest of the word is the owner's number.
 const WAITED: u64 = 1 << 63;
@@ -53,6 +98,45 @@ struct Held<K> {
     key: K,
     taking: u64,
     kept: Kept,
+}
+
+/// The words that a handle gives up together, and then those who wait for them woken.
+///
+/// Where the handle panicked, whoever waits is told before the word is free, so it is the lock they look under that is held
+/// meanwhile: a waiter cannot find the word free and not yet have been told why.
+struct Freeing<'c, K> {
+    custody: &'c Custody<K>,
+    telling: Option<MutexGuard<'c, Vec<Parked<K>>>>,
+    waited: bool,
+}
+
+impl<'c, K: Copy + PartialEq> Freeing<'c, K> {
+    fn begin(custody: &'c Custody<K>, panicked: bool) -> Self {
+        Self {
+            custody,
+            telling: panicked.then(|| custody.parked.lock()),
+            waited: false,
+        }
+    }
+
+    fn free(&mut self, key: K, word: &AtomicU64) {
+        if let Some(parked) = &mut self.telling {
+            for waiter in parked.iter_mut() {
+                waiter.panicked |= waiter.on == key;
+            }
+        }
+        self.waited |= word.swap(0, Ordering::Release) & WAITED != 0;
+    }
+}
+
+impl<K> Drop for Freeing<'_, K> {
+    fn drop(&mut self) {
+        // The lock is let go before it is taken again to wake.
+        self.telling = None;
+        if self.waited {
+            self.custody.wake();
+        }
+    }
 }
 
 /// The claims of one handle, in the order they were taken.
@@ -116,20 +200,31 @@ struct Parked<K> {
     task: NonZeroU32,
     on: K,
     claims: Claims<K>,
+    /// Claims were taken from the task in this wait. A loss from before, not yet acted on, is in the claims and not here.
+    robbed: bool,
     panicked: bool,
 }
 
 /// Where the tasks of one storage meet: the ones that wait.
 pub(crate) struct Custody<K> {
     parked: Mutex<Vec<Parked<K>>>,
-    changed: Condvar,
+    changed: Bed,
+}
+
+impl<K> Custody<K> {
+    #[cold]
+    fn wake(&self) {
+        // A waiter marks the word and parks without letting go of the lock between, so once the lock is had it hears this.
+        drop(self.parked.lock());
+        self.changed.wake_all();
+    }
 }
 
 impl<K> Default for Custody<K> {
     fn default() -> Self {
         Self {
             parked: Mutex::new(Vec::new()),
-            changed: Condvar::default(),
+            changed: Bed::default(),
         }
     }
 }
@@ -283,12 +378,12 @@ impl<K: Copy + PartialEq> Custody<K> {
             if task < holder
                 && let Some(mark) = Self::take(claims, task, &mut parked, holder, key, &word_of)
             {
-                self.changed.notify_all();
+                self.changed.wake_all();
                 return Ok(Claimed::Taken(mark));
             }
             // To wait is all that is left, and a task that waits keeps nothing that an elder is waiting for.
             if Self::give(claims, task, &mut parked, &word_of) {
-                self.changed.notify_all();
+                self.changed.wake_all();
                 return Err(Stop::Lost);
             }
             if word
@@ -313,7 +408,7 @@ impl<K: Copy + PartialEq> Custody<K> {
                         }
                         !given
                     });
-                    self.changed.notify_all();
+                    self.changed.wake_all();
                 }
                 return woken;
             }
@@ -346,6 +441,7 @@ impl<K: Copy + PartialEq> Custody<K> {
             first.get_or_insert(mark);
         }
         loser.claims.lost_from = Some(loser.claims.lost_from.map_or(at, |from| from.min(at)));
+        loser.robbed = true;
         first
     }
 
@@ -395,22 +491,23 @@ impl<K: Copy + PartialEq> Custody<K> {
             task,
             on: key,
             claims: std::mem::take(claims),
+            robbed: false,
             panicked: false,
         });
         loop {
-            parked = self.changed.wait(parked);
             let Some(at) = parked.iter().position(|parked| parked.task == task) else {
                 // Only the task itself takes its entry out, so it is there.
                 return (parked, Some(Err(Stop::Lost)));
             };
-            let lost = parked[at].claims.lost_from.is_some();
-            // It sleeps on only while a release would still wake it: the same owner, and the word still marked. The owner alone
-            // does not say that, as the word may have been given up and claimed again by the same task since.
-            if !lost
-                && !parked[at].panicked
-                && word.load(Ordering::Acquire) == (u64::from(holder.get()) | WAITED)
-            {
-                continue;
+            let lost = parked[at].robbed;
+            if !lost && !parked[at].panicked {
+                match sleeping::Marked::see(parked, word, holder) {
+                    Ok(marked) => {
+                        parked = self.changed.sleep(marked);
+                        continue;
+                    }
+                    Err(unmarked) => parked = unmarked,
+                }
             }
             let woken = parked.swap_remove(at);
             *claims = woken.claims;
@@ -479,8 +576,7 @@ impl<K: Copy + PartialEq> Custody<K> {
             return false;
         };
         let own = claims.held[at].key;
-        let mut waited = false;
-        let mut released = Vec::new();
+        let mut freeing = Freeing::begin(self, panicked);
         let count = if mark.alone {
             1
         } else {
@@ -492,13 +588,9 @@ impl<K: Copy + PartialEq> Custody<K> {
                 false => word_of(held.key),
             };
             if let Some(word) = word {
-                waited |= word.swap(0, Ordering::Release) & WAITED != 0;
-            }
-            if panicked {
-                released.push(held.key);
+                freeing.free(held.key, word);
             }
         }
-        self.after_release(waited, &released);
         true
     }
 
@@ -509,35 +601,12 @@ impl<K: Copy + PartialEq> Custody<K> {
         panicked: bool,
         word_of: impl Fn(K) -> Option<&'w AtomicU64>,
     ) {
-        let mut waited = false;
-        let mut released = Vec::new();
+        let mut freeing = Freeing::begin(self, panicked);
         for held in claims.held.drain(..).rev() {
             if let Some(word) = word_of(held.key) {
-                waited |= word.swap(0, Ordering::Release) & WAITED != 0;
-            }
-            if panicked {
-                released.push(held.key);
+                freeing.free(held.key, word);
             }
         }
-        self.after_release(waited, &released);
-    }
-
-    fn after_release(&self, waited: bool, panicked: &[K]) {
-        if !panicked.is_empty() {
-            for waiter in self.parked.lock().iter_mut() {
-                waiter.panicked |= panicked.contains(&waiter.on);
-            }
-        }
-        if waited {
-            self.wake();
-        }
-    }
-
-    #[cold]
-    fn wake(&self) {
-        // A waiter marks the word and parks without letting go of the lock between, so once the lock is had it hears this.
-        drop(self.parked.lock());
-        self.changed.notify_all();
     }
 }
 
@@ -784,6 +853,51 @@ mod tests {
         });
     }
 
+    /// A loss is on record until the read that acts on it, and a wait in between is not cut short by it.
+    #[test]
+    fn a_loss_not_yet_acted_on_does_not_end_the_next_wait() {
+        let (w, custody) = (words::<3>(), Custody::default());
+        let mut third = Task::new(&custody, &w, 1);
+        let mut elder = Task::new(&custody, &w, 2);
+        let mut younger = Task::new(&custody, &w, 3);
+        let held_by_third = third.claim(2).unwrap();
+        younger.claim(0).unwrap();
+        thread::scope(|scope| {
+            let loser = scope.spawn(|| (younger.claim(2).err(), younger));
+            until_waiting(&custody, 1);
+            let taken = elder.claim(0).unwrap();
+            let (lost, mut younger) = loser.join().unwrap();
+            assert_eq!(lost, Some(Stop::Lost));
+            // The record stands, and it waits for the elder's word all the same.
+            let waiter = scope.spawn(move || younger.claim(0).is_ok());
+            until_waiting(&custody, 1);
+            assert!(elder.release(0, taken));
+            assert!(waiter.join().unwrap());
+        });
+        assert!(third.release(2, held_by_third));
+    }
+
+    /// A waiter looks under the lock, so a word that a panic frees must not come free while the lock is held elsewhere:
+    /// it could be found free by a waiter that has not been told.
+    #[test]
+    fn a_panic_frees_no_word_before_those_who_wait_can_be_told() {
+        let (w, custody) = (words::<1>(), Custody::default());
+        let mut task = Task::new(&custody, &w, 1);
+        let mark = task.claim(0).unwrap();
+        thread::scope(|scope| {
+            let parked = custody.parked.lock();
+            let releaser = scope
+                .spawn(|| custody.release(&mut task.claims, mark, &w[0], true, |key| w.get(key)));
+            for _ in 0..10_000 {
+                thread::yield_now();
+            }
+            assert_eq!(held_by(&w[0]), 1);
+            drop(parked);
+            assert!(releaser.join().unwrap());
+        });
+        assert_eq!(held_by(&w[0]), 0);
+    }
+
     #[test]
     fn a_task_that_panics_tells_who_waits() {
         let (w, custody) = (words::<1>(), Custody::default());
@@ -826,7 +940,7 @@ mod tests {
             {
                 let _parked = custody.parked.lock();
                 w[0].store(u64::from(elder.age.get()), Ordering::Release);
-                custody.changed.notify_all();
+                custody.changed.wake_all();
             }
             // The waiter marks it again. Without that the release below would wake no one.
             for _ in 0..1_000_000 {
