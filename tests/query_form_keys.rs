@@ -72,7 +72,7 @@ fn a_query_with_several_keys_is_given_them_branded_and_depends_on_what_it_reads(
     assert_eq!(run(&db), 60);
     assert_eq!(ADDED.load(Ordering::SeqCst), 1);
 
-    N::set_value(a.to_db(&db), &mut db).to(5);
+    N::set_value(a, &mut db).to(5);
     assert_eq!(run(&db), 100);
     assert_eq!(ADDED.load(Ordering::SeqCst), 2);
 }

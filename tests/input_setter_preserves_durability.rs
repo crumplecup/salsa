@@ -38,8 +38,7 @@ fn execute() {
                 .new_in(session);
             session.detach(input.key())
         })
-        .unwrap()
-        .to_db(&db);
+        .unwrap();
 
     // Change the field value. It should preserve high durability.
     MyInput::set_required_field(input, &mut db).to(false);

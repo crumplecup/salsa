@@ -56,7 +56,7 @@ fn read<'db, 'b>(
 fn event_panic_does_not_leave_database_cancelled() {
     let mut db = TestDatabase::default();
     let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 1).key()).to_db(&db)
+        session.detach(Input::new_in(session, 1).key())
     })
     .unwrap();
 
@@ -64,7 +64,7 @@ fn event_panic_does_not_leave_database_cancelled() {
     assert!(result.is_err());
 
     let read = salsa::with_session(&db, |session| {
-        read::in_session(session, session.adopt(input).unwrap()).unwrap()
+        read::in_session(session, session.attach(input).unwrap()).unwrap()
     })
     .unwrap();
     assert_eq!(read, 1);

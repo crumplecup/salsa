@@ -56,10 +56,9 @@ fn debug() {
         let input = salsa::with_session(db, |session| {
             session.detach(MyInput::new_in(session, 3, 4).key())
         })
-        .unwrap()
-        .to_db(db);
+        .unwrap();
         let actual = format!("{input:?}");
-        let expected = expect!["MyInput { [salsa id]: Id(0) }"];
+        let expected = expect!["Detached(Id(0))"];
         expected.assert_eq(&actual);
     });
 }

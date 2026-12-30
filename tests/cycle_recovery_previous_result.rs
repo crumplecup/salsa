@@ -187,23 +187,21 @@ fn check_recovery_retains_inputs(read_previous_in_recovery: bool) {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(Input::new_in(session, 1, 666, read_previous_in_recovery).key())
-                .to_db(&db)
+            session.detach(Input::new_in(session, 1, 666, read_previous_in_recovery).key())
         })
         .unwrap();
 
     // Warm from u, then enter the old cycle from w through a.
     outside
         .session(&db, |session| {
-            u::in_session(session, session.adopt(input).unwrap()).unwrap();
+            u::in_session(session, session.attach(input).unwrap()).unwrap();
         })
         .unwrap();
     Input::set_phase(input, &mut db).to(3);
     let a = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
         outside
             .session(db, |session| {
-                a::in_session(session, session.adopt(input).unwrap())
+                a::in_session(session, session.attach(input).unwrap())
                     .unwrap()
                     .map(|literal| {
                         Literal::value_in(

@@ -85,12 +85,11 @@ fn cycle_memoized() {
         .session(&db, |session| {
             session.detach(MyInput::new_in(session, 2).key())
         })
-        .unwrap()
-        .to_db(&db);
+        .unwrap();
     let mut run = |db: &TestDb| {
         outside
             .session(db, |session| {
-                memoized::in_session(session, session.adopt(input).unwrap()).unwrap()
+                memoized::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

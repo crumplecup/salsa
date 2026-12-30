@@ -82,15 +82,13 @@ fn test_leaked_inputs_ignored() {
 
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(MyInput::new_in(session, 10, 20).key())
-                .to_db(&db)
+            session.detach(MyInput::new_in(session, 10, 20).key())
         })
         .unwrap();
     let mut run = |db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
-                function::in_session(session, session.adopt(input).unwrap()).unwrap()
+                function::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

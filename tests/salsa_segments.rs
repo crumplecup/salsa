@@ -196,9 +196,7 @@ fn a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date() {
         |saved: Saved| {
             let mut restored = restore(&saved);
             let source = salsa::with_session(&restored, |session| {
-                session
-                    .detach(Source::get_in(session).unwrap().key())
-                    .to_db(&restored)
+                session.detach(Source::get_in(session).unwrap().key())
             })
             .unwrap();
             Source::set_value(source, &mut restored).to(2);

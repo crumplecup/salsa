@@ -88,15 +88,13 @@ fn execute() {
 
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(MyInput::new_in(session, true).key())
-                .to_db(&db)
+            session.detach(MyInput::new_in(session, true).key())
         })
         .unwrap();
     let mut run = |db: &ExecuteValidateLoggerDatabase| {
         outside
             .session(db, |session| {
-                the_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+                the_fn::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

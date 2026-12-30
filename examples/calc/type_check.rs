@@ -163,9 +163,7 @@ fn check_string(
 
     // Create the source program
     let source_program = salsa::with_session(&db, |session| {
-        session
-            .detach(SourceProgram::new_in(session, source_text.to_string()).key())
-            .to_db(&db)
+        session.detach(SourceProgram::new_in(session, source_text.to_string()).key())
     })
     .unwrap();
 

@@ -68,12 +68,12 @@ fn producer<'db, 'b>(
 fn bad_equality_cannot_expose_unvalidated_interned_data() {
     let mut db = TestDb::default();
     let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 0).key()).to_db(&db)
+        session.detach(Input::new_in(session, 0).key())
     })
     .unwrap();
     let consumed = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            consumer::in_session(session, session.adopt(input).unwrap()).unwrap()
+            consumer::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
     };
@@ -92,7 +92,7 @@ fn bad_equality_cannot_expose_unvalidated_interned_data() {
     // The producer now interns B instead of A, but the wrappers compare equal.
     Input::set_value(input, &mut db).to(1);
     let b = salsa::with_session(&db, |session| {
-        producer::in_session(session, session.adopt(input).unwrap())
+        producer::in_session(session, session.attach(input).unwrap())
             .unwrap()
             .value
     })

@@ -38,16 +38,14 @@ fn a_handle_of_a_struct_is_held_across_sessions() {
     let (db, mut outside) = Db::open();
     let name = outside
         .session(&db, |session| {
-            session
-                .detach(Name::new_in(session, "salsa").key())
-                .to_db(&db)
+            session.detach(Name::new_in(session, "salsa").key())
         })
         .unwrap();
     // `name` borrows the database, and the next session only borrows it too.
     let asked = |outside: &mut salsa::Outside<Db>| {
         outside
             .session(&db, |session| {
-                length::in_session(session, session.adopt(name).unwrap()).unwrap()
+                length::in_session(session, session.attach(name).unwrap()).unwrap()
             })
             .unwrap()
     };

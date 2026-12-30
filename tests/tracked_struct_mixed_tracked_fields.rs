@@ -116,15 +116,13 @@ fn execute() {
 
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(MyInput::new_in(session, 1, 1).key())
-                .to_db(&db)
+            session.detach(MyInput::new_in(session, 1, 1).key())
         })
         .unwrap();
     let mut run = |db: &TestDb| {
         outside
             .session(db, |session| {
-                accumulate::in_session(session, session.adopt(input).unwrap()).unwrap()
+                accumulate::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

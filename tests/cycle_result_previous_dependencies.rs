@@ -51,15 +51,13 @@ fn fallback_discards_previous_result_dependencies() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(Input::new_in(session, 0, 666).key())
-                .to_db(&db)
+            session.detach(Input::new_in(session, 0, 666).key())
         })
         .unwrap();
     let mut run = |db: &LoggerDatabase| {
         outside
             .session(db, |session| {
-                let input = session.adopt(input).unwrap();
+                let input = session.attach(input).unwrap();
                 (
                     choose::in_session(session, input).unwrap(),
                     value::in_session(session, input).unwrap(),

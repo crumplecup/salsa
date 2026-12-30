@@ -93,13 +93,13 @@ fn basic() {
     // Creates 3 tracked structs
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 3).key()).to_db(&db)
+            session.detach(MyInput::new_in(session, 3).key())
         })
         .unwrap();
     let mut run = |db: &DiscardLoggerDatabase| {
         outside
             .session(db, |session| {
-                final_result::in_session(session, session.adopt(input).unwrap()).unwrap()
+                final_result::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

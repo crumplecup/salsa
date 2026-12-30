@@ -120,7 +120,7 @@ fn initializer_can_return_tracked_structs_from_a_query() {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 0).key()).to_db(&db)
+            session.detach(Input::new_in(session, 0).key())
         })
         .unwrap();
     // The item and what is specified of it, as of the revision the query ran in.
@@ -128,7 +128,7 @@ fn initializer_can_return_tracked_structs_from_a_query() {
         outside
             .session(db, |session| {
                 let first =
-                    cycle_with_helper::in_session(session, session.adopt(input).unwrap()).unwrap();
+                    cycle_with_helper::in_session(session, session.attach(input).unwrap()).unwrap();
                 let item = session.attach::<Item<'static>>(first).unwrap();
                 let value = Item::value_in(session.slotted(item), session);
                 (

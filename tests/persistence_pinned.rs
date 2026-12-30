@@ -91,13 +91,11 @@ fn churn_and_read(outside: &mut salsa::Outside<Db>, db: &mut Db, parent: u64, ot
                         .adopt_id::<Parent<'static>>(salsa::Id::from_bits(parent))
                         .unwrap(),
                 ),
-                session
-                    .detach(
-                        session
-                            .adopt_id::<Input>(salsa::Id::from_bits(other))
-                            .unwrap(),
-                    )
-                    .to_db(db),
+                session.detach(
+                    session
+                        .adopt_id::<Input>(salsa::Id::from_bits(other))
+                        .unwrap(),
+                ),
             )
         })
         .unwrap();
@@ -105,7 +103,7 @@ fn churn_and_read(outside: &mut salsa::Outside<Db>, db: &mut Db, parent: u64, ot
         Input::set_value(other, db).to(step);
         outside
             .session(db, |session| {
-                churn::in_session(session, session.adopt(other).unwrap()).unwrap();
+                churn::in_session(session, session.attach(other).unwrap()).unwrap();
             })
             .unwrap();
         if step % 4 != 0 {
@@ -136,7 +134,7 @@ fn made() -> (Db, u64, u64) {
         .unwrap();
     let parent = outside
         .session(&db, |session| {
-            make::in_session(session, session.adopt(input.to_db(&db)).unwrap()).unwrap()
+            make::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap();
     (db, parent.id().as_bits(), other.id().as_bits())

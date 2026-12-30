@@ -56,13 +56,11 @@ impl Database for Db {}
 fn made(count: usize) -> Db {
     let db = Db::default();
     let seed = salsa::with_session(&db, |session| {
-        session
-            .detach(Seed::new_in(session, count).key())
-            .to_db(&db)
+        session.detach(Seed::new_in(session, count).key())
     })
     .unwrap();
     salsa::with_session(&db, |session| {
-        black_box(intern_names::in_session(session, session.adopt(seed).unwrap()).unwrap());
+        black_box(intern_names::in_session(session, session.attach(seed).unwrap()).unwrap());
     })
     .unwrap();
     db

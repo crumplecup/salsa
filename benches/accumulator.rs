@@ -89,11 +89,7 @@ fn accumulator(bencher: divan::Bencher) {
             let expected_diagnostics = expressions / 10;
             let inputs = salsa::with_session(&db, |session| {
                 (0..INPUTS)
-                    .map(|_| {
-                        session
-                            .detach(Input::new_in(session, black_box(expressions)).key())
-                            .to_db(&db)
-                    })
+                    .map(|_| session.detach(Input::new_in(session, black_box(expressions)).key()))
                     .collect::<Vec<_>>()
             })
             .unwrap();
@@ -102,7 +98,7 @@ fn accumulator(bencher: divan::Bencher) {
             for input in inputs.iter().copied() {
                 salsa::with_session(black_box(&db), |session| {
                     let result =
-                        root::in_session(session, session.adopt(black_box(input)).unwrap())
+                        root::in_session(session, session.attach(black_box(input)).unwrap())
                             .unwrap();
                     assert!(!black_box(result).is_empty());
                 })
@@ -116,7 +112,7 @@ fn accumulator(bencher: divan::Bencher) {
             // query itself.
             for input in inputs.iter().copied() {
                 salsa::with_session(black_box(&*db), |session| {
-                    let input = session.adopt(black_box(input)).unwrap();
+                    let input = session.attach(black_box(input)).unwrap();
                     let diagnostics =
                         root::accumulated_in::<Diagnostic, _>(session, input).unwrap();
                     assert_eq!(black_box(diagnostics).len(), *expected_diagnostics);

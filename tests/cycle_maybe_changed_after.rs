@@ -103,20 +103,18 @@ fn first_iteration_input_only() {
 
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(
-                    Input::builder(4, 5)
-                        .durability(Durability::MEDIUM)
-                        .new_in(session)
-                        .key(),
-                )
-                .to_db(&db)
+            session.detach(
+                Input::builder(4, 5)
+                    .durability(Durability::MEDIUM)
+                    .new_in(session)
+                    .key(),
+            )
         })
         .unwrap();
     let mut run = |db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
-                query_a::in_session(session, session.adopt(input).unwrap()).unwrap()
+                query_a::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };
@@ -313,21 +311,19 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
 
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(
-                    Input::builder(3, 5)
-                        .max_durability(Durability::HIGH)
-                        .value_durability(Durability::LOW)
-                        .new_in(session)
-                        .key(),
-                )
-                .to_db(&db)
+            session.detach(
+                Input::builder(3, 5)
+                    .max_durability(Durability::HIGH)
+                    .value_durability(Durability::LOW)
+                    .new_in(session)
+                    .key(),
+            )
         })
         .unwrap();
     let mut run = |db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
-                entry::in_session(session, session.adopt(input).unwrap()).unwrap()
+                entry::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

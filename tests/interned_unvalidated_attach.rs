@@ -45,12 +45,12 @@ impl Needs for GcDb {}
 fn an_unretained_interned_handle_is_refused_until_what_made_it_is_read() {
     let mut db = GcDb::default();
     let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 0).key()).to_db(&db)
+        session.detach(Input::new_in(session, 0).key())
     })
     .unwrap();
     let make = |db: &GcDb| {
         salsa::with_session(db, |session| {
-            intern_value::in_session(session, session.adopt(input).unwrap()).unwrap()
+            intern_value::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
     };

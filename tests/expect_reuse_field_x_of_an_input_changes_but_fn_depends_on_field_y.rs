@@ -58,20 +58,18 @@ fn execute() {
 
     let mut db = LoggerDatabase::default();
     let input = salsa::with_session(&db, |session| {
-        session
-            .detach(MyInput::new_in(session, 22, 33).key())
-            .to_db(&db)
+        session.detach(MyInput::new_in(session, 22, 33).key())
     })
     .unwrap();
     let x = |db: &LoggerDatabase| {
         salsa::with_session(db, |session| {
-            result_depends_on_x::in_session(session, session.adopt(input).unwrap()).unwrap()
+            result_depends_on_x::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
     };
     let y = |db: &LoggerDatabase| {
         salsa::with_session(db, |session| {
-            result_depends_on_y::in_session(session, session.adopt(input).unwrap()).unwrap()
+            result_depends_on_y::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
     };

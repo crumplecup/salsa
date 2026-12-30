@@ -60,13 +60,13 @@ fn execute() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
+            session.detach(MyInput::new_in(session, 1).key())
         })
         .unwrap();
     let mut run = |db: &TestDb| {
         outside
             .session(db, |session| {
-                tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+                tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

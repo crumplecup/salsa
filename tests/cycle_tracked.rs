@@ -190,16 +190,14 @@ fn main() {
     let mut db = EventLoggerDatabase::default();
 
     let input = salsa::with_session(&db, |session| {
-        session
-            .detach(GraphInput::new_in(session, false, 0).key())
-            .to_db(&db)
+        session.detach(GraphInput::new_in(session, false, 0).key())
     })
     .unwrap();
 
     // The graph, and the cost from `c` to the start, as of the revision that is current.
     let cost_of_c = |db: &EventLoggerDatabase| {
         salsa::with_session(db, |session| {
-            let graph = create_graph::in_session(session, session.adopt(input).unwrap()).unwrap();
+            let graph = create_graph::in_session(session, session.attach(input).unwrap()).unwrap();
             let c = graph.find_node(session, "c").unwrap();
             cost_to_start::in_session(session, session.attach::<Node<'static>>(c).unwrap()).unwrap()
         })
@@ -342,16 +340,14 @@ fn test_cycle_with_fixpoint_structs() {
 
     // Create an input that will trigger the cyclic behavior.
     let input = salsa::with_session(&db, |session| {
-        session
-            .detach(GraphInput::new_in(session, false, 1).key())
-            .to_db(&db)
+        session.detach(GraphInput::new_in(session, false, 1).key())
     })
     .unwrap();
 
     // The names of the nodes that the query makes.
     let names = |db: &EventLoggerDatabase| {
         salsa::with_session(db, |session| {
-            create_tracked_in_cycle::in_session(session, session.adopt(input).unwrap())
+            create_tracked_in_cycle::in_session(session, session.attach(input).unwrap())
                 .unwrap()
                 .into_iter()
                 .map(|node| {

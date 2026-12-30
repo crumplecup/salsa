@@ -69,15 +69,15 @@ fn execute() {
             let input = MyInput::new_in(session, "foo".to_string()).key();
             let t0 = create_tracked_list::in_session(session, input).unwrap();
             let t1 = create_tracked_list::in_session(session, input).unwrap();
-            (t0.to_db(&db), t1.to_db(&db))
+            (t0, t1)
         })
         .unwrap();
     // Printing needs the database attached.
     db.attach(|_| {
         expect_test::expect![[r#"
-            MyTracked {
-                [salsa id]: Id(81),
-            }
+            Detached(
+                Id(81),
+            )
         "#]]
         .assert_debug_eq(&t0);
     });

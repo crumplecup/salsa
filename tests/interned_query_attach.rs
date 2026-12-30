@@ -77,19 +77,19 @@ fn a_result_made_from_an_attached_link_is_made_again_when_its_slot_is_reused() {
     let mut db = GcDb::default();
     let (made, other) = salsa::with_session(&db, |session| {
         (
-            session.detach(Input::new_in(session, 7).key()).to_db(&db),
-            session.detach(Input::new_in(session, 0).key()).to_db(&db),
+            session.detach(Input::new_in(session, 7).key()),
+            session.detach(Input::new_in(session, 0).key()),
         )
     })
     .unwrap();
     let link = salsa::with_session(&db, |session| {
-        make_link::in_session(session, session.adopt(made).unwrap()).unwrap()
+        make_link::in_session(session, session.attach(made).unwrap()).unwrap()
     })
     .unwrap();
     *LINK.lock().unwrap() = Some(link);
     let read = |db: &GcDb| {
         salsa::with_session(db, |session| {
-            read_link::in_session(session, session.adopt(other).unwrap()).unwrap()
+            read_link::in_session(session, session.attach(other).unwrap()).unwrap()
         })
         .unwrap()
     };
@@ -102,7 +102,7 @@ fn a_result_made_from_an_attached_link_is_made_again_when_its_slot_is_reused() {
     assert_eq!(read(&db), Some(7));
     assert_eq!(RUNS.load(Ordering::SeqCst), runs, "nothing it read changed");
     salsa::with_session(&db, |session| {
-        make_link::in_session(session, session.adopt(made).unwrap()).unwrap();
+        make_link::in_session(session, session.attach(made).unwrap()).unwrap();
     })
     .unwrap();
 
@@ -111,7 +111,7 @@ fn a_result_made_from_an_attached_link_is_made_again_when_its_slot_is_reused() {
     for value in 9..30 {
         Input::set_value(made, &mut db).to(value);
         salsa::with_session(&db, |session| {
-            make_link::in_session(session, session.adopt(made).unwrap()).unwrap();
+            make_link::in_session(session, session.attach(made).unwrap()).unwrap();
         })
         .unwrap();
     }

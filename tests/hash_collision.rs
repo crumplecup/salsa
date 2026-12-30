@@ -60,12 +60,11 @@ fn hello() {
         .session(&db, |session| {
             session.detach(Bool::new_in(session, false).key())
         })
-        .unwrap()
-        .to_db(&db);
+        .unwrap();
     let run = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
         outside
             .session(db, |session| {
-                hello::in_session(session, session.adopt(input).unwrap()).unwrap()
+                hello::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

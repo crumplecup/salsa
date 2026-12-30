@@ -60,13 +60,13 @@ fn a_function_written_for_a_query_is_called_as_any_is_and_is_run_with_the_proof(
     let (mut db, mut outside) = TestDb::open();
     let cell = outside
         .session(&db, |session| {
-            session.detach(Cell::new_in(session, 4).key()).to_db(&db)
+            session.detach(Cell::new_in(session, 4).key())
         })
         .unwrap();
     let mut many_doubles_of = |db: &TestDb| {
         outside
             .session(db, |session| {
-                many_doubles::in_session(session, session.adopt(cell).unwrap()).unwrap()
+                many_doubles::in_session(session, session.attach(cell).unwrap()).unwrap()
             })
             .unwrap()
     };

@@ -110,15 +110,13 @@ fn specify_over_derived_memo<'db, 'b>(
 fn specify_discards_tracked_outputs_of_derived_memo() {
     let mut db = EventDatabase::default();
     let input = salsa::with_session(&db, |session| {
-        session
-            .detach(Input::new_in(session, false).key())
-            .to_db(&db)
+        session.detach(Input::new_in(session, false).key())
     })
     .unwrap();
     let value = |db: &EventDatabase| {
         salsa::with_session(db, |session| {
             let child =
-                specify_over_derived_memo::in_session(session, session.adopt(input).unwrap())
+                specify_over_derived_memo::in_session(session, session.attach(input).unwrap())
                     .unwrap();
             let child = session.slotted(session.attach::<Child<'static>>(child).unwrap());
             Child::value_in(child, session)

@@ -101,14 +101,14 @@ fn held_links_are_retained_whatever_is_reused_around_them() {
     let mut db = TestDb::default();
     let (input, other) = salsa::with_session(&db, |session| {
         (
-            session.detach(Input::new_in(session, 0).key()).to_db(&db),
-            session.detach(Input::new_in(session, 0).key()).to_db(&db),
+            session.detach(Input::new_in(session, 0).key()),
+            session.detach(Input::new_in(session, 0).key()),
         )
     })
     .unwrap();
     let ask = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            let input = session.adopt(input).unwrap();
+            let input = session.attach(input).unwrap();
             (
                 consumer::in_session(session, input).unwrap(),
                 caller::in_session(session, input).unwrap(),
@@ -118,7 +118,7 @@ fn held_links_are_retained_whatever_is_reused_around_them() {
     };
     let churn = |db: &TestDb| {
         salsa::with_session(db, |session| {
-            churn::in_session(session, session.adopt(other).unwrap()).unwrap();
+            churn::in_session(session, session.attach(other).unwrap()).unwrap();
         })
         .unwrap();
     };

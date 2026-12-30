@@ -44,12 +44,11 @@ fn cycle_result_dependencies_are_recorded() {
         .session(&db, |session| {
             session.detach(Input::new_in(session, 123).key())
         })
-        .unwrap()
-        .to_db(&db);
+        .unwrap();
     let mut run = |db: &TestDb| {
         outside
             .session(db, |session| {
-                has_cycle::in_session(session, session.adopt(input).unwrap()).unwrap()
+                has_cycle::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

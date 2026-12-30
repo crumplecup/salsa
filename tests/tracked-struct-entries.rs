@@ -47,14 +47,12 @@ mod deleted {
     fn deleted_tracked_structs_are_not_enumerated() {
         let mut db = TestDb::default();
         let input = salsa::with_session(&db, |session| {
-            session
-                .detach(Input::new_in(session, true).key())
-                .to_db(&db)
+            session.detach(Input::new_in(session, true).key())
         })
         .unwrap();
         let maybe_entity_of = |db: &TestDb| {
             salsa::with_session(db, |session| {
-                maybe_entity::in_session(session, session.adopt(input).unwrap()).unwrap()
+                maybe_entity::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
         };
@@ -120,13 +118,13 @@ mod stale {
     fn stale_tracked_structs_remain_enumerated() {
         let mut db = TestDb::default();
         let input = salsa::with_session(&db, |session| {
-            session.detach(Input::new_in(session, 1).key()).to_db(&db)
+            session.detach(Input::new_in(session, 1).key())
         })
         .unwrap();
         let made = |db: &TestDb| {
             salsa::with_session(db, |session| {
                 let entity =
-                    make_entity::in_session(session, session.adopt(input).unwrap()).unwrap();
+                    make_entity::in_session(session, session.attach(input).unwrap()).unwrap();
                 let entity = session.slotted(session.attach::<Entity<'static>>(entity).unwrap());
                 Entity::value_in(entity, session)
             })

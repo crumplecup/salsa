@@ -71,14 +71,14 @@ fn execute() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
+            session.detach(MyInput::new_in(session, 1).key())
         })
         .unwrap();
     let mut joined = |db: &TestDb| {
         outside
             .session(db, |session| {
                 let tracked =
-                    query_tracked::in_session(session, session.adopt(input).unwrap()).unwrap();
+                    query_tracked::in_session(session, session.attach(input).unwrap()).unwrap();
                 join::in_session(session, tracked, "world".to_string()).unwrap()
             })
             .unwrap()

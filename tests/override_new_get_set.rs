@@ -85,13 +85,13 @@ fn execute() {
                 "tracked".len()
             );
 
-            session.detach(input.key()).to_db(&db)
+            session.detach(input.key())
         })
         .unwrap();
     MyInput::set_text(input, &mut db).to("changed".to_string());
     outside
         .session(&db, |session| {
-            let input = session.slotted(session.adopt(input).unwrap());
+            let input = session.slotted(session.attach(input).unwrap());
             assert_eq!(MyInput::text_in(input, session), "changed");
         })
         .unwrap();

@@ -204,9 +204,7 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
             let (mut restored, mut outside) = restore(&first);
             let source = outside
                 .session(&restored, |session| {
-                    session
-                        .detach(Source::get_in(session).unwrap().key())
-                        .to_db(&restored)
+                    session.detach(Source::get_in(session).unwrap().key())
                 })
                 .unwrap();
             Source::set_value(source, &mut restored).to(2);

@@ -70,15 +70,13 @@ fn deleted_tracked_structs_are_not_persisted() {
 
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(Input::new_in(session, true).key())
-                .to_db(&db)
+            session.detach(Input::new_in(session, true).key())
         })
         .unwrap();
     let mut is_some = |db: &TestDb| {
         outside
             .session(db, |session| {
-                maybe_entity::in_session(session, session.adopt(input).unwrap())
+                maybe_entity::in_session(session, session.attach(input).unwrap())
                     .unwrap()
                     .is_some()
             })

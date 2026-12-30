@@ -186,18 +186,19 @@ fn identity_parameter_does_not_prevent_reclamation() {
 
     let mut db = GcDb::default();
     let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 0).key()).to_db(&db)
+        session.detach(Input::new_in(session, 0).key())
     })
     .unwrap();
     let first = salsa::with_session(&db, |session| {
-        intern_value::in_session(session, session.adopt(input).unwrap()).unwrap()
+        intern_value::in_session(session, session.attach(input).unwrap()).unwrap()
     })
     .unwrap();
     let mut reused = false;
     for value in 1..10 {
         Input::set_value(input, &mut db).to(value);
         salsa::with_session(&db, |session| {
-            let current = intern_value::in_session(session, session.adopt(input).unwrap()).unwrap();
+            let current =
+                intern_value::in_session(session, session.attach(input).unwrap()).unwrap();
             if current.id().index() == first.id().index() {
                 assert_ne!(current, first, "reuse must advance the generation");
                 reused = true;

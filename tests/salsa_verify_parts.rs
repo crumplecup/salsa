@@ -103,7 +103,7 @@ fn executions_after_a_restore(
             let (mut db, mut outside) = Db::open();
             let source = outside
                 .session(&db, |session| {
-                    session.detach(Source::new_in(session, 1).key()).to_db(&db)
+                    session.detach(Source::new_in(session, 1).key())
                 })
                 .unwrap();
             // The first of the three keys has a memo when the first part runs, or only when the second does.

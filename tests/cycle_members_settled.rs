@@ -40,19 +40,19 @@ fn member<'db, 'b>(
 fn a_member_that_nothing_read_again_is_verified_and_not_run() {
     let mut db = ExecuteValidateLoggerDatabase::default();
     let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 2).key()).to_db(&db)
+        session.detach(Input::new_in(session, 2).key())
     })
     .unwrap();
 
     let ask_head = |db: &ExecuteValidateLoggerDatabase| {
         salsa::with_session(db, |session| {
-            head::in_session(session, session.adopt(input).unwrap()).unwrap()
+            head::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
     };
     let ask_member = |db: &ExecuteValidateLoggerDatabase| {
         salsa::with_session(db, |session| {
-            member::in_session(session, session.adopt(input).unwrap()).unwrap()
+            member::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
     };

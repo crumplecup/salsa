@@ -65,13 +65,13 @@ fn the_test() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 1).key()).to_db(&db)
+            session.detach(Input::new_in(session, 1).key())
         })
         .unwrap();
     let mut run = |db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
-                entry::in_session(session, session.adopt(input).unwrap()).unwrap()
+                entry::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

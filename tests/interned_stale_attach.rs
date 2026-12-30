@@ -58,12 +58,12 @@ fn reclaimed_interned_handle_is_rejected() {
     let (mut db, mut outside) = GcDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 0).key()).to_db(&db)
+            session.detach(Input::new_in(session, 0).key())
         })
         .unwrap();
     let first = outside
         .session(&db, |session| {
-            intern_value::in_session(session, session.adopt(input).unwrap()).unwrap()
+            intern_value::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap();
     let mut reused = false;
@@ -72,7 +72,7 @@ fn reclaimed_interned_handle_is_rejected() {
         outside
             .session(&db, |session| {
                 let current =
-                    intern_value::in_session(session, session.adopt(input).unwrap()).unwrap();
+                    intern_value::in_session(session, session.attach(input).unwrap()).unwrap();
                 reused |= first.id().index() == current.id().index();
                 let slot = session.slotted(session.attach(current).unwrap());
                 assert_eq!(Value::value_in(slot, session).0, value);

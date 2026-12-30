@@ -77,12 +77,11 @@ fn a_query_that_runs_again_replaces_what_it_accumulated_by_the_token() {
             assert_eq!(accumulated(session, input), [0, 1]);
             session.detach(input)
         })
-        .unwrap()
-        .to_db(&db);
+        .unwrap();
     MyInput::set_count(input, &mut db).to(1);
     outside
         .session(&db, |session| {
-            assert_eq!(accumulated(session, session.adopt(input).unwrap()), [0]);
+            assert_eq!(accumulated(session, session.attach(input).unwrap()), [0]);
         })
         .unwrap();
 }

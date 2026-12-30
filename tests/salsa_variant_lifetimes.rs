@@ -69,9 +69,7 @@ fn a_codec_panic_preserves_retained_variants_for_the_next_attempt() {
     let (mut db, mut outside) = TestDb::open();
     let setting = outside
         .session(&db, |session| {
-            session
-                .detach(Setting::new_in(session, Value(1)).key())
-                .to_db(&db)
+            session.detach(Setting::new_in(session, Value(1)).key())
         })
         .unwrap();
     assert_eq!(answered(&mut outside, &db), "1");

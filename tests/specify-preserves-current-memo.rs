@@ -123,9 +123,7 @@ fn specify_preserves_current_derived_memo() {
     let (mut db, mut outside) = DiscardLoggerDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(Input::new_in(session, false).key())
-                .to_db(&db)
+            session.detach(Input::new_in(session, false).key())
         })
         .unwrap();
     // The values of what the query returned and what it stored.
@@ -133,7 +131,7 @@ fn specify_preserves_current_derived_memo() {
         outside
             .session(db, |session| {
                 let (returned, stored) =
-                    specify_over_derived_memo::in_session(session, session.adopt(input).unwrap())
+                    specify_over_derived_memo::in_session(session, session.attach(input).unwrap())
                         .unwrap();
                 (value_of(session, returned), value_of(session, stored))
             })
@@ -159,9 +157,7 @@ fn unconditional_specify_retains_output_ownership() {
     let (mut db, mut outside) = DiscardLoggerDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(AssignInput::new_in(session, 0).key())
-                .to_db(&db)
+            session.detach(AssignInput::new_in(session, 0).key())
         })
         .unwrap();
     // Whether what `overridable` reads for the owner is the child that was specified.
@@ -169,7 +165,7 @@ fn unconditional_specify_retains_output_ownership() {
         outside
             .session(db, |session| {
                 let (owner, child) =
-                    assign_before_later_input::in_session(session, session.adopt(input).unwrap())
+                    assign_before_later_input::in_session(session, session.attach(input).unwrap())
                         .unwrap();
                 let owner = session.attach::<Owner<'static>>(owner).unwrap();
                 overridable::in_session(session, owner).unwrap() == child

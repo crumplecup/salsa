@@ -104,13 +104,13 @@ fn a_link_made_by_a_tracked_method_is_opened_from_a_read_of_the_method() {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 3).key()).to_db(&db)
+            session.detach(Input::new_in(session, 3).key())
         })
         .unwrap();
     let mut ask = |db: &TestDb| {
         outside
             .session(db, |session| {
-                use_the_method::in_session(session, session.adopt(input).unwrap()).unwrap()
+                use_the_method::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };
@@ -126,13 +126,13 @@ fn a_link_opened_from_a_read_of_its_maker_follows_the_maker() {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 5).key()).to_db(&db)
+            session.detach(Input::new_in(session, 5).key())
         })
         .unwrap();
     let mut ask = |db: &TestDb| {
         outside
             .session(db, |session| {
-                use_it::in_session(session, session.adopt(input).unwrap()).unwrap()
+                use_it::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

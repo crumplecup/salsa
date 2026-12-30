@@ -92,15 +92,15 @@ fn a_link_in_a_field_names_a_slot_that_is_not_reused() {
     let (input, other) = outside
         .session(&db, |session| {
             (
-                session.detach(Input::new_in(session, 7).key()).to_db(&db),
-                session.detach(Input::new_in(session, 0).key()).to_db(&db),
+                session.detach(Input::new_in(session, 7).key()),
+                session.detach(Input::new_in(session, 0).key()),
             )
         })
         .unwrap();
     // The parent is made once; what keeps it is this handle, and nothing verifies `make` again.
     let parent = outside
         .session(&db, |session| {
-            make::in_session(session, session.adopt(input).unwrap()).unwrap()
+            make::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap();
 
@@ -108,7 +108,7 @@ fn a_link_in_a_field_names_a_slot_that_is_not_reused() {
         Input::set_value(other, &mut db).to(step);
         outside
             .session(&db, |session| {
-                churn::in_session(session, session.adopt(other).unwrap()).unwrap();
+                churn::in_session(session, session.attach(other).unwrap()).unwrap();
             })
             .unwrap();
         if step % 4 != 0 {

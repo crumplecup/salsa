@@ -91,14 +91,14 @@ fn a_pin_is_given_back_when_its_parent_is_reused() {
     let (input, other) = outside
         .session(&db, |session| {
             (
-                session.detach(Input::new_in(session, 7).key()).to_db(&db),
-                session.detach(Input::new_in(session, 0).key()).to_db(&db),
+                session.detach(Input::new_in(session, 7).key()),
+                session.detach(Input::new_in(session, 0).key()),
             )
         })
         .unwrap();
     let (child, _parent) = outside
         .session(&db, |session| {
-            make::in_session(session, session.adopt(input).unwrap()).unwrap()
+            make::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap();
 
@@ -107,7 +107,7 @@ fn a_pin_is_given_back_when_its_parent_is_reused() {
         Input::set_value(other, &mut db).to(step);
         outside
             .session(&db, |session| {
-                churn::in_session(session, session.adopt(other).unwrap()).unwrap();
+                churn::in_session(session, session.attach(other).unwrap()).unwrap();
             })
             .unwrap();
         let attached = outside

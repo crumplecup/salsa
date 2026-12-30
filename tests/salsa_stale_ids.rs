@@ -155,9 +155,7 @@ fn restored_after(slot: Slot, saved: &str) -> (Option<usize>, usize, bool) {
     let listed = modules!(&restored, thief)[0].id();
     let source = outside
         .session(&restored, |session| {
-            session
-                .detach(Source::get_in(session).unwrap().key())
-                .to_db(&restored)
+            session.detach(Source::get_in(session).unwrap().key())
         })
         .unwrap();
     Source::set_value(source, &mut restored).to(2);
