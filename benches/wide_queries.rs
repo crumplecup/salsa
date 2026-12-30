@@ -291,7 +291,7 @@ fn verified(types: usize) {
         })
         .unwrap();
         let expected = run_all(&db, &cells, types);
-        other.set_value(&mut db).to(1);
+        Other::set_value(other, &mut db).to(1);
         (db, cells, expected)
     };
     let (db, cells, expected) = &mut state;
@@ -672,7 +672,7 @@ fn nested(types: usize) {
         let cells = cells(&db);
         let config = new_config(&db, types);
         let expected = run_parents(&db, &cells);
-        config.set_stamp(&mut db).to(1);
+        Config::set_stamp(config, &mut db).to(1);
         (db, cells, expected)
     };
     let (db, cells, expected) = &mut state;
@@ -739,7 +739,7 @@ fn change_cells(db: &mut TestDb, cells: &[Cell]) {
     })
     .unwrap();
     for (&cell, value) in cells.iter().zip(values) {
-        cell.set_value(db).to(value + 1000);
+        Cell::set_value(cell, db).to(value + 1000);
     }
 }
 

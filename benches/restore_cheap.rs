@@ -283,7 +283,7 @@ fn edit(db: &mut TestDb, changed: usize) -> usize {
     .unwrap();
     let mut edited = 0;
     for (leaf, value) in leaves {
-        leaf.set_value(db).to(value + 1_000_000);
+        Node::set_value(leaf, db).to(value + 1_000_000);
         edited += 1;
     }
     edited

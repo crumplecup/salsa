@@ -108,7 +108,7 @@ fn warm(db: &TestDb, cells: &[Cell]) -> usize {
 fn rerun(db: &mut TestDb, cells: Cells, rounds: usize, mode: Mode) -> usize {
     let mut sum = 0;
     for r in 0..rounds {
-        cells.set_round(db).to(r + 1);
+        Cells::set_round(cells, db).to(r + 1);
         sum += salsa::with_session(&*db, |session| {
             let cells = session.adopt(cells).unwrap();
             match mode {

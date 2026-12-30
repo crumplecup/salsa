@@ -134,7 +134,7 @@ fn initial_value_is_validated_before_its_consumer() {
         .unwrap();
 
     // The initial payload stays unchanged; only its consumer is invalidated.
-    input.set_revision(&mut db).to(1);
+    Input::set_revision(input, &mut db).to(1);
     assert_eq!(
         outside
             .session(&db, |session| {
@@ -155,7 +155,7 @@ fn initial_value_changes_invalidate_other_cycle_heads() {
         })
         .unwrap();
 
-    input.set_value(&mut db).to(9);
+    Input::set_value(input, &mut db).to(9);
     assert_eq!(
         outside
             .session(&db, |session| {

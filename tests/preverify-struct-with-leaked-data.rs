@@ -107,7 +107,7 @@ fn test_leaked_inputs_ignored() {
 
     // Modify field2 so that `function` is seen to have changed --
     // but only *after* the tracked struct is created.
-    input.set_field2(&mut db).to(30);
+    MyInput::set_field2(input, &mut db).to(30);
 
     // Also modify the thread-local counter
     COUNTER.with(|c| c.set(100));

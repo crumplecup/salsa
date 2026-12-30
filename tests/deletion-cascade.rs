@@ -135,7 +135,7 @@ fn basic() {
     // * the struct's field
     // * the `copy_field` result
 
-    input.set_field(&mut db).to(2);
+    MyInput::set_field(input, &mut db).to(2);
     assert_eq!(run(&db), 2);
     db.assert_logs(expect![[r#"
         [

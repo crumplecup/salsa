@@ -77,7 +77,7 @@ fn a_memo_is_shared_by_the_sessions_of_a_database() {
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
 
     // After a write the next session finds the query stale.
-    cell.set_value(&mut db).to(11);
+    Cell::set_value(cell, &mut db).to(11);
     for _ in 0..2 {
         salsa::with_session(&db, |session| {
             let cell = session.adopt(cell).unwrap();
@@ -126,7 +126,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
     .unwrap();
 
     // A write is seen by the next session.
-    cell.set_value(&mut db).to(11);
+    Cell::set_value(cell, &mut db).to(11);
     salsa::with_session(&db, |session| {
         let slot = session.adopt_slot(cell).unwrap();
         assert_eq!(slot.field(session, 0).0, 11);
@@ -150,7 +150,7 @@ fn an_input_made_in_a_session_is_of_it_and_is_not_adopted() {
 
     // What was made in a session is an input like any other, which is written and read.
     let cell = new_cell(&db, 1, "one");
-    cell.set_value(&mut db).to(2);
+    Cell::set_value(cell, &mut db).to(2);
     let value = salsa::with_session(&db, |session| {
         *Cell::value_in(session.adopt_slot(cell).unwrap(), session)
     })
@@ -185,7 +185,7 @@ fn a_query_of_several_arguments_is_interned_in_the_session_and_is_the_same_query
     }
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
 
-    cell.set_value(&mut db).to(20);
+    Cell::set_value(cell, &mut db).to(20);
     salsa::with_session(&db, |session| {
         let cell = session.adopt(cell).unwrap();
         assert_eq!(offset::in_session(session, cell, 1).unwrap(), 21);

@@ -160,7 +160,7 @@ fn restored_after(slot: Slot, saved: &str) -> (Option<usize>, usize, bool) {
                 .to_db(&restored)
         })
         .unwrap();
-    source.set_value(&mut restored).to(2);
+    Source::set_value(source, &mut restored).to(2);
     assert!(modules!(&restored, thief).is_empty());
     let others = matches!(slot, Slot::ReusedByAnother).then(|| {
         let taken = modules!(&restored, other)[0].id();

@@ -117,7 +117,7 @@ macro_rules! after_the_child_is_gone {
             assert_eq!(ask(&db), Some(5));
 
             // The query that made the child runs again and does not make it: the child is gone.
-            input.set_value(&mut db).to(0);
+            Input::set_value(input, &mut db).to(0);
             salsa::with_session(&db, |session| {
                 assert_eq!(
                     make::in_session(session, session.adopt(input).unwrap()).unwrap(),

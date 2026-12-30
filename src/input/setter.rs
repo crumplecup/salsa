@@ -1,7 +1,36 @@
 use std::marker::PhantomData;
 
+use crate::id::Tagged;
 use crate::input::{Configuration, IngredientImpl};
-use crate::{Durability, Runtime};
+use crate::salsa_struct::SalsaStructInDb;
+use crate::{Detached, Durability, Id, Runtime};
+
+/// The tag of an input's struct.
+type InputTag<C> = Id<<<C as Configuration>::Struct as Tagged>::Kind>;
+
+/// What names the input to be set, `S`, of the database `Is`: the key that a session detached, which says so.
+pub trait SetterKey<S: Tagged, Is> {
+    /// The tag of the slot it names.
+    fn setter_tag(self) -> Id<S::Kind>;
+}
+
+impl<S, Is, B> SetterKey<S, Is> for Detached<S, Is, B>
+where
+    S: SalsaStructInDb + Tagged<Kind = <S as SalsaStructInDb>::Shape>,
+{
+    #[inline]
+    fn setter_tag(self) -> Id<S::Kind> {
+        self.tag()
+    }
+}
+
+/// The plain struct, which does not say what database it is of. It goes when the last caller that sets through one does.
+impl<S: Tagged, Is> SetterKey<S, Is> for S {
+    #[inline]
+    fn setter_tag(self) -> Id<S::Kind> {
+        self.tag()
+    }
+}
 
 /// Setter for a field of an input.
 pub trait Setter: Sized {
@@ -24,7 +53,7 @@ pub trait Setter: Sized {
 #[must_use]
 pub struct SetterImpl<'setter, C: Configuration, S, F> {
     runtime: &'setter mut Runtime,
-    id: C::Struct,
+    id: InputTag<C>,
     ingredient: &'setter mut IngredientImpl<C>,
     durability: Option<Durability>,
     field_index: usize,
@@ -39,7 +68,7 @@ where
 {
     pub fn new(
         runtime: &'setter mut Runtime,
-        id: C::Struct,
+        id: InputTag<C>,
         field_index: usize,
         ingredient: &'setter mut IngredientImpl<C>,
         setter: S,

@@ -277,7 +277,7 @@ fn never_change_input_cannot_be_mutated() {
     let mut db = LoggerDatabase::default();
     let input = never_change_input(&db, 10);
 
-    input.set_value(&mut db).to(20);
+    MyInput::set_value(input, &mut db).to(20);
 }
 
 #[test]
@@ -346,8 +346,7 @@ fn becoming_never_change_preserves_recreated_outputs() {
 
     assert_eq!(read_output(&db, make()), (10, 11));
 
-    input
-        .set_value(&mut db)
+    MyInput::set_value(input, &mut db)
         .with_durability(Durability::NEVER_CHANGE)
         .to(10);
 

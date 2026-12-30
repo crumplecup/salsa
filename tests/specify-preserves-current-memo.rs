@@ -143,7 +143,7 @@ fn specify_preserves_current_derived_memo() {
     assert_eq!(run(&db), (11, 11));
     db.assert_logs(expect!["[]"]);
 
-    input.set_specify(&mut db).to(true);
+    Input::set_specify(input, &mut db).to(true);
 
     assert_eq!(run(&db), (99, 11));
     db.assert_logs(expect!["[]"]);
@@ -182,7 +182,7 @@ fn unconditional_specify_retains_output_ownership() {
     // Validation marks `overridable` current before discovering that `later` changed.
     // Re-execution must be able to call `specify` unconditionally without replacing the memo,
     // while still recording that `assign_before_later_input` owns the specified output.
-    input.set_later(&mut db).to(1);
+    AssignInput::set_later(input, &mut db).to(1);
     assert!(specified(&db));
 
     // If the no-op `specify` above failed to re-record its output, validating the outer query

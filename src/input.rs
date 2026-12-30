@@ -224,13 +224,12 @@ impl<C: Configuration> IngredientImpl<C> {
     pub fn set_field<R>(
         &mut self,
         runtime: &mut Runtime,
-        id: C::Struct,
+        tag: Id<<C::Struct as crate::id::Tagged>::Kind>,
         field_index: usize,
         durability: Option<Durability>,
         setter: impl FnOnce(&mut C::Fields) -> R,
     ) -> R {
         self.touched.touch();
-        let tag = crate::id::Tagged::tag(id);
         let id: Id = tag.erase();
         self.dirty.mark(id.as_bits());
 
@@ -277,6 +276,20 @@ impl<C: Configuration> IngredientImpl<C> {
             .index()
             .and_then(|id| self.pages.get_tagged(id))
             .map(|(tag, _)| crate::id::FromMinted::from_minted(tag))
+    }
+
+    /// The singleton, if it was made, as the key that says which database it is of: that of the storage it was found in.
+    pub fn singleton_of<Db: Database + crate::Identity>(
+        &self,
+        _storage: &crate::zalsa::Zalsa<Db>,
+    ) -> Option<crate::Detached<C::Struct, Db::Is>>
+    where
+        C: Configuration<Singleton = Singleton>,
+        C::Struct:
+            crate::salsa_struct::SalsaStructInDb<Shape = <C::Struct as crate::id::Tagged>::Kind>,
+    {
+        self.get_singleton_input()
+            .map(|key| crate::Detached::of_id(crate::id::Tagged::tag(key)))
     }
 
     /// Finds the slot of `id` and the ingredient it belongs to, for a session to keep.

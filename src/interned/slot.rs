@@ -175,7 +175,7 @@ mod tests {
             let mut db = TestDb::default();
             let source = new_source(&db, "first");
             let id = interned(&db, source).id();
-            source.set_text(&mut db).to("second".into());
+            Source::set_text(source, &mut db).to("second".into());
             let writer = db.clone();
             let slot = ValidatedSlot::new(Symbol::ingredient_bound(db.zalsa()), id).unwrap();
             let borrowed = &slot.fields().0.0;
@@ -194,7 +194,7 @@ mod tests {
             let mut db = TestDb::default();
             let source = new_source(&db, "first");
             let old = interned(&db, source).id();
-            source.set_text(&mut db).to("second".into());
+            Source::set_text(source, &mut db).to("second".into());
             let new = interned(&db, source).id();
             assert_eq!(new, old.next_generation().unwrap());
             let ingredient = Symbol::ingredient_bound(db.zalsa());
@@ -240,10 +240,10 @@ mod tests {
             let mut db = TestDb::default();
             let source = new_source(&db, "first");
             let old = interned(&db, source).id();
-            source.set_text(&mut db).to("second".into());
+            Source::set_text(source, &mut db).to("second".into());
             let current = interned(&db, source).id();
             assert_eq!(current, old.next_generation().unwrap());
-            source.set_text(&mut db).to("third".into());
+            Source::set_text(source, &mut db).to("third".into());
             let writer = db.clone();
 
             let fields = {

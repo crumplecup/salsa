@@ -87,7 +87,7 @@ fn deleted_tracked_structs_are_not_persisted() {
 
     assert!(is_some(&db));
 
-    input.set_enabled(&mut db).to(false);
+    Input::set_enabled(input, &mut db).to(false);
     assert!(!is_some(&db));
 
     let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();

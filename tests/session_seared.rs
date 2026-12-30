@@ -105,7 +105,7 @@ fn a_query_depends_on_a_value_that_it_read_and_held() {
 
     // The dependency was recorded, so a change runs it again: a value that it had held without reading
     // would leave this at what it was.
-    cell.set_value(&mut db).to(5);
+    Cell::set_value(cell, &mut db).to(5);
     assert_eq!(ask!(&db, many_doubles, cell), 10_000);
 }
 
@@ -169,7 +169,7 @@ fn a_query_depends_on_a_method_it_read() {
     let cell = cell(&mut outside, &db, 2);
     assert_eq!(ask!(&db, many_triples, cell), 1400);
 
-    cell.set_value(&mut db).to(3);
+    Cell::set_value(cell, &mut db).to(3);
     assert_eq!(ask!(&db, many_triples, cell), 100 * (9 + 12));
 }
 

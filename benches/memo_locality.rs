@@ -202,7 +202,7 @@ fn passes(db: &mut TestDb, rows: usize) {
     })
     .unwrap();
     for version in 1..=PASSES {
-        unrelated.set_version(db).to(version);
+        Unrelated::set_version(unrelated, db).to(version);
         black_box(read_rows(db, rows));
     }
 }

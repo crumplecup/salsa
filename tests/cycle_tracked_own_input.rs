@@ -162,9 +162,7 @@ fn main() {
             (class_node, type_param_node)
         })
         .unwrap();
-    class_node
-        .set_type_params(&mut db)
-        .to(Some(type_param_node));
+    ClassNode::set_type_params(class_node, &mut db).to(Some(type_param_node));
 
     let ty = outside
         .session(&db, |session| {

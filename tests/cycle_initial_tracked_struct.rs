@@ -143,7 +143,7 @@ fn initializer_can_return_tracked_structs_from_a_query() {
     let (first_id, value, specified) = read(&db);
     assert_eq!((value, specified), (42, 0));
 
-    input.set_revision(&mut db).to(1);
+    Input::set_revision(input, &mut db).to(1);
     let (second_id, value, specified) = read(&db);
     assert_eq!(second_id, first_id);
     assert_eq!((value, specified), (42, 1));

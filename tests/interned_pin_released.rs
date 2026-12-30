@@ -104,7 +104,7 @@ fn a_pin_is_given_back_when_its_parent_is_reused() {
 
     let mut gone_at = None;
     for step in 1..60u32 {
-        other.set_value(&mut db).to(step);
+        Input::set_value(other, &mut db).to(step);
         outside
             .session(&db, |session| {
                 churn::in_session(session, session.adopt(other).unwrap()).unwrap();

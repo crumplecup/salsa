@@ -113,7 +113,7 @@ fn accumulated_values_not_lost_after_partial_reuse() {
 
     // Mutate l1; l0 is unchanged so compute(l0) / compute_single(l0) should be reused.
     // Reused memos must still report their accumulated values so callers don't skip them.
-    l1.set_value(&mut db).to(11);
+    List::set_value(l1, &mut db).to(11);
     expect![[r#"
         [
             Integers(

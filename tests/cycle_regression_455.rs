@@ -95,6 +95,6 @@ fn cycle_memoized() {
             .unwrap()
     };
     assert_eq!(run(&db), 10);
-    input.set_field(&mut db).to(3);
+    MyInput::set_field(input, &mut db).to(3);
     assert_eq!(run(&db), 9);
 }

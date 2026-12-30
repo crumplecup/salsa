@@ -694,7 +694,7 @@ fn full_restore_replaces_populated_state_only_after_success() {
                     .to_db(&db)
             })
             .unwrap();
-        setting.set_value(&mut db).to(100);
+        Setting::set_value(setting, &mut db).to(100);
         assert_eq!(read!(&db), 101);
         pristine.restore(&mut db).unwrap();
         assert_eq!(read!(&db), 42);

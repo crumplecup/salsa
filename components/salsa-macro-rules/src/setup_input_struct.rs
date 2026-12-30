@@ -343,7 +343,10 @@ macro_rules! setup_input_struct {
 
                 $(
                     #[must_use]
-                    $field_setter_vis fn $field_setter_id<'db, $Db>(self, db: &'db mut $Db) -> impl salsa::Setter<FieldTy = $field_ty>
+                    $field_setter_vis fn $field_setter_id<'db, $Db>(
+                        key: impl $zalsa::input::SetterKey<Self, <$Db as ::salsa::Identity>::Is>,
+                        db: &'db mut $Db,
+                    ) -> impl salsa::Setter<FieldTy = $field_ty>
                     where
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     {
@@ -351,7 +354,7 @@ macro_rules! setup_input_struct {
                         let (ingredient, revision) = $Configuration::ingredient_mut(zalsa);
                         $zalsa::input::SetterImpl::new(
                             revision,
-                            self,
+                            $zalsa::input::SetterKey::<Self, <$Db as ::salsa::Identity>::Is>::setter_tag(key),
                             $field_index,
                             ingredient,
                             |fields, f| ::std::mem::replace(&mut fields.$field_index, f),
@@ -360,12 +363,12 @@ macro_rules! setup_input_struct {
                 )*
 
                 $zalsa::macro_if! { $is_singleton =>
-                    pub fn try_get<$Db>(db: &$Db) -> Option<Self>
+                    pub fn try_get<$Db>(db: &$Db) -> Option<salsa::Detached<Self, <$Db as ::salsa::Identity>::Is>>
                     where
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     {
                         let zalsa = db.zalsa();
-                        $Configuration::ingredient_(zalsa).get_singleton_input()
+                        $Configuration::ingredient_(zalsa).singleton_of(zalsa)
                     }
 
                     /// The singleton in a session, if it was made: found live there, so what is read of it is read with no look.
@@ -374,7 +377,7 @@ macro_rules! setup_input_struct {
                     where
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     {
-                        let found = Self::try_get(session.db())?;
+                        let found = $Configuration::ingredient_(session.db().zalsa()).get_singleton_input()?;
                         session.adopt_slot(found).ok()
                     }
 

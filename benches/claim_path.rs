@@ -56,7 +56,7 @@ fn root<'db, 'b>(
 fn rerun(db: &mut TestDb, round: Round, cells: &[Cell], rounds: usize) -> usize {
     let mut sum = 0;
     for r in 0..rounds {
-        round.set_value(db).to(r + 1);
+        Round::set_value(round, db).to(r + 1);
         sum += salsa::with_session(&*db, |session| {
             let round = session.adopt(round).unwrap();
             let mut sum = 0;

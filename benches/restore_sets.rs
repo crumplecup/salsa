@@ -271,7 +271,7 @@ fn main() {
             let path = copy_of(&file());
             let (saved, mut db) = restored(&path);
             let nodes = nodes_of(&db);
-            node_at(&db, 1).set_value(&mut db).to(1);
+            Node::set_value(node_at(&db, 1), &mut db).to(1);
             each(&db, nodes, WIDE, |session, nodes, own| {
                 wide::in_session(session, nodes, own).unwrap();
             });
@@ -313,7 +313,7 @@ fn resave(file: &Path, edit: bool) {
     let (saved, mut db) = restored(&path);
     let nodes = nodes_of(&db);
     if edit {
-        node_at(&db, NODES + 17).set_value(&mut db).to(5);
+        Node::set_value(node_at(&db, NODES + 17), &mut db).to(5);
     }
     each(&db, nodes, MEMOS, |session, nodes, own| {
         member::in_session(session, nodes, own).unwrap();

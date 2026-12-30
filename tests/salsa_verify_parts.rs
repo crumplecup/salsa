@@ -123,7 +123,7 @@ fn executions_after_a_restore(
             for n in early {
                 saved(&mut outside, &db, *n);
             }
-            source.set_value(&mut db).to(2);
+            Source::set_value(source, &mut db).to(2);
             salsa::PersistenceExt::verify_persisted_memos_part(&db, 1, 2);
             for n in late {
                 saved(&mut outside, &db, *n);

@@ -116,7 +116,7 @@ fn fetch_cached(db: &TestDb, cells: &[Cell], rounds: usize) -> usize {
 fn fetch_nested(db: &mut TestDb, round: Round, cells: Cells, rounds: usize) -> usize {
     let mut sum = 0;
     for r in 0..rounds {
-        round.set_value(db).to(r + 1);
+        Round::set_value(round, db).to(r + 1);
         sum += salsa::with_session(&*db, |session| {
             nested::in_session(
                 session,

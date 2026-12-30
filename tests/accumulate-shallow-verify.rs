@@ -76,7 +76,7 @@ fn shallow_verification_preserves_accumulated_values() {
     };
     assert_eq!(values(&db), [10, 1]);
 
-    head.set_value(&mut db).to(11);
+    List::set_value(head, &mut db).to(11);
     salsa::with_session(&db, |session| {
         compute_single::in_session(session, session.adopt(tail).unwrap()).unwrap();
     })

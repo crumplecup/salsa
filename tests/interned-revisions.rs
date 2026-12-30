@@ -182,15 +182,15 @@ fn panic_during_reuse_does_not_orphan_slot() {
     let input = make!(&db, Input, 0);
 
     let first_id = ask!(&db, intern_panicking, input);
-    input.set_field1(&mut db).to(1);
+    Input::set_field1(input, &mut db).to(1);
     let second_id = ask!(&db, intern_panicking, input);
     assert_eq!(second_id, first_id.next_generation().unwrap());
 
-    input.set_field1(&mut db).to(2);
+    Input::set_field1(input, &mut db).to(2);
     let result = catch_unwind(AssertUnwindSafe(|| ask!(&db, intern_panicking, input)));
     assert!(result.is_err());
 
-    input.set_field1(&mut db).to(3);
+    Input::set_field1(input, &mut db).to(3);
     let recovered_id = ask!(&db, intern_panicking, input);
     assert_eq!(recovered_id, second_id.next_generation().unwrap());
 }
@@ -234,7 +234,7 @@ fn test_intern_new() {
     assert_eq!(first_field!(&db, Interned, result_in_rev_1), 0);
 
     // Modify the input to force a new value to be created.
-    input.set_field1(&mut db).to(1);
+    Input::set_field1(input, &mut db).to(1);
 
     let result_in_rev_2 = ask!(&db, function, input);
     assert_eq!(first_field!(&db, Interned, result_in_rev_2), 1);
@@ -294,7 +294,7 @@ fn test_reintern() {
     assert_eq!(first_field!(&db, Interned, result_in_rev_1), 0);
 
     // Modify the input to force the value to be re-interned.
-    input.set_field1(&mut db).to(1);
+    Input::set_field1(input, &mut db).to(1);
 
     let result_in_rev_2 = ask!(&db, function, input);
     db.assert_logs(expect![[r#"
@@ -342,7 +342,7 @@ fn test_durability() {
 
     // Modify the input to bump the revision without re-interning the value, as there
     // is no read dependency.
-    input.set_field1(&mut db).to(1);
+    Input::set_field1(input, &mut db).to(1);
 
     let result_in_rev_2 = ask!(&db, function, input);
     assert_eq!(first_field!(&db, Interned, result_in_rev_2), 0);
@@ -591,14 +591,14 @@ fn test_revisions_above_inline_capacity() {
     assert_eq!(result.id().generation(), 0);
 
     for i in 1..4 {
-        input.set_field1(&mut db).to(i);
+        Input::set_field1(input, &mut db).to(i);
 
         let result = ask!(&db, function, input);
         assert_eq!(first_field!(&db, SpilledInterned, result), i);
         assert_eq!(result.id().generation(), 0);
     }
 
-    input.set_field1(&mut db).to(4);
+    Input::set_field1(input, &mut db).to(4);
     let result = ask!(&db, function, input);
     assert_eq!(first_field!(&db, SpilledInterned, result), 4);
     assert_eq!(result.id().generation(), 1);
@@ -646,7 +646,7 @@ fn test_immortal() {
     //
     // No values should ever be reused with `revisions = usize::MAX`.
     for i in 1..if cfg!(miri) { 50 } else { 1000 } {
-        input.set_field1(&mut db).to(i);
+        Input::set_field1(input, &mut db).to(i);
         let result = ask!(&db, function, input);
         assert_eq!(first_field!(&db, Immortal, result), i);
         assert_eq!(result.id().generation(), 0);
@@ -696,7 +696,7 @@ fn test_reuse() {
     // The slot will not be reused for the first few revisions, but after
     // that we should not allocate any more slots.
     for i in 1..10 {
-        input.set_field1(&mut db).to(i);
+        Input::set_field1(input, &mut db).to(i);
 
         let result = ask!(&db, function, input);
         assert_eq!(first_field!(&db, Interned, result), i);
@@ -831,7 +831,7 @@ fn reuse_discards_memos_for_old_generation() {
 
     let mut reused = false;
     for value in 1..10 {
-        input.set_field1(&mut db).to(value);
+        Input::set_field1(input, &mut db).to(value);
         if ask!(&db, intern, input).id().index() == first_id.index() {
             reused = true;
             break;
@@ -1036,18 +1036,18 @@ fn test_reuse_interned_input() {
     assert_eq!(result, 0);
 
     // Create and use I1 in a number of revisions, marking I0 as stale.
-    input.set_field1(&mut db).to(1);
+    Input::set_field1(input, &mut db).to(1);
     for _ in 0..10 {
         let interned = ask!(&db, create_interned, input);
         let result = ask_kept!(&db, use_interned, Interned, interned);
         assert_eq!(result, 1);
 
         // Trigger a new revision.
-        input.set_field1(&mut db).to(1);
+        Input::set_field1(input, &mut db).to(1);
     }
 
     // Create I2, reusing the stale slot of I0.
-    input.set_field1(&mut db).to(2);
+    Input::set_field1(input, &mut db).to(2);
     let interned = ask!(&db, create_interned, input);
 
     // Use I2. The function should not be memoized with the value of I0, despite I2 and I0
@@ -1151,18 +1151,18 @@ fn test_reuse_multiple_interned_input() {
     assert_eq!(result, 0);
 
     // Create and use I1 in a number of revisions, marking I0 as stale.
-    input.set_field1(&mut db).to(1);
+    Input::set_field1(input, &mut db).to(1);
     for _ in 0..10 {
         let interned = ask!(&db, create_interned, input);
         let result = ask_kept!(&db, use_interned, Interned, interned);
         assert_eq!(result, 1);
 
         // Trigger a new revision.
-        input.set_field1(&mut db).to(1);
+        Input::set_field1(input, &mut db).to(1);
     }
 
     // Create I2, reusing the stale slot of I0.
-    input.set_field1(&mut db).to(2);
+    Input::set_field1(input, &mut db).to(2);
     let interned = ask!(&db, create_interned, input);
 
     let i2_id = interned.id();

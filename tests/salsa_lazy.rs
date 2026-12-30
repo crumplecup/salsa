@@ -225,9 +225,7 @@ fn an_edit_reaches_a_value_that_was_never_decoded() {
         |saved: String| {
             let (mut restored, mut outside) = restore(&saved);
             let before = EXECUTED.load(Ordering::SeqCst);
-            source(&mut outside, &restored)
-                .set_value(&mut restored)
-                .to(2);
+            Source::set_value(source(&mut outside, &restored), &mut restored).to(2);
             assert_eq!(
                 read(&mut outside, &restored, 3)[1],
                 "1:2",
@@ -278,9 +276,7 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
             assert_eq!(ENCODED.load(Ordering::SeqCst), encoded);
             assert_eq!(again, saved);
 
-            source(&mut outside, &restored)
-                .set_value(&mut restored)
-                .to(2);
+            Source::set_value(source(&mut outside, &restored), &mut restored).to(2);
             assert_eq!(read(&mut outside, &restored, 3)[1], "1:2");
             assert_eq!(EXECUTED.load(Ordering::SeqCst) - executed, 3);
         },

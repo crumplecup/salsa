@@ -96,7 +96,7 @@ fn displaced_memo() -> (TestDb, Input) {
     run(&db);
 
     // Verification forms a temporary cycle that displaces the producer's memo.
-    input.set_enabled(&mut db).to(true);
+    Input::set_enabled(input, &mut db).to(true);
     salsa::with_session(&db, |session| {
         let input = session.adopt(input).unwrap();
         consumer::in_session(session, input).unwrap();

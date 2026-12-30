@@ -246,9 +246,7 @@ fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again
 
             // Restored, the source written, and every memo asked for: the one that reads the source runs again, and the rest are verified.
             let (mut restored, mut outside) = restore(&first);
-            source_of(&mut outside, &restored)
-                .set_value(&mut restored)
-                .to(2);
+            Source::set_value(source_of(&mut outside, &restored), &mut restored).to(2);
             read_all(&mut outside, &restored);
             salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
             save(restored)
@@ -326,9 +324,7 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
                 let plan = plan_of(&Ordered(entries.0.into_iter().skip(2).collect()));
                 let index = segment.index;
                 let (mut restored, mut outside) = restore(&first);
-                source_of(&mut outside, &restored)
-                    .set_value(&mut restored)
-                    .to(2);
+                Source::set_value(source_of(&mut outside, &restored), &mut restored).to(2);
                 read_all(&mut outside, &restored);
                 salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
                 save(restored);

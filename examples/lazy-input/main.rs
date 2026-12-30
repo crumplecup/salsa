@@ -111,7 +111,7 @@ fn reload(
     })
     .unwrap();
     if changed {
-        file.to_db(db).set_contents(db).to(contents);
+        File::set_contents(file.to_db(db), db).to(contents);
     }
     Ok(())
 }

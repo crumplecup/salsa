@@ -130,7 +130,7 @@ fn the_test() {
 
             f(&db, input);
 
-            input.set_value(&mut db).to(1);
+            Input::set_value(input, &mut db).to(1);
 
             *shared = Some((db.clone(), input));
 

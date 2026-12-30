@@ -622,7 +622,7 @@ fn tracked_output_selection_uses_the_current_producers_after_an_edit() {
     let previous = [original.id(), original_child.id()];
     assert_eq!(db.tracked_output_keys(&[context.as_id()]).len(), 3);
 
-    context.set_name(&mut db).to(8);
+    ModuleContext::set_name(context, &mut db).to(8);
     let changed = context_module_of(&db, context);
     let changed_child = child_module_of(&db, changed);
     assert_eq!(module_payload_byte(&db, changed_child), 9);
@@ -1023,7 +1023,7 @@ fn module_identity_survives_owner_recomputation_in_cold_and_restored_databases()
         if restored {
             // A restored memo still has encoded bytes after dropping its decoded value. An
             // input edit forces execution instead of merely decoding that value again.
-            inputs.set_local(&mut db).to(4);
+            MapInputs::set_local(inputs, &mut db).to(4);
         }
         assert_eq!(maps_module(&db, inputs).id().as_bits(), module);
         assert_eq!(remembered_module_of(&db, inputs).id().as_bits(), module);
@@ -1082,7 +1082,7 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
                     EXTERNAL_READS.load(Ordering::SeqCst),
                     LOCAL_READS.load(Ordering::SeqCst),
                 );
-                inputs.set_local(&mut db).to(4);
+                MapInputs::set_local(inputs, &mut db).to(4);
                 assert_eq!(external_consumer_of(&db, inputs), 2);
                 assert_eq!(local_consumer_of(&db, inputs), 4);
                 assert_eq!(OWNERS.load(Ordering::SeqCst), before.0 + 1);
@@ -1094,7 +1094,7 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
                     EXTERNAL_READS.load(Ordering::SeqCst),
                     LOCAL_READS.load(Ordering::SeqCst),
                 );
-                inputs.set_external(&mut db).to(5);
+                MapInputs::set_external(inputs, &mut db).to(5);
                 assert_eq!(external_consumer_of(&db, inputs), 5);
                 assert_eq!(local_consumer_of(&db, inputs), 4);
                 assert_eq!(EXTERNAL_READS.load(Ordering::SeqCst), before.0 + 1);

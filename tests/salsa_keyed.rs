@@ -244,8 +244,7 @@ fn reader_of_twice_after_adding_tests(whole: bool) -> Vec<String> {
     assert!(contains_of(&db, held, "twice", whole));
     let _ = RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()));
 
-    held.set_names(&mut db)
-        .to(vec!["twice".to_owned(), "tests".to_owned()]);
+    Held::set_names(held, &mut db).to(vec!["twice".to_owned(), "tests".to_owned()]);
     salsa::keyed::touch(&db, name_id(&db, "tests"));
     assert!(contains_of(&db, held, "twice", whole));
     RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()))
@@ -303,7 +302,7 @@ fn when_what_changed_is_not_known_in_one_scope_only_the_readers_of_that_scope_ru
 fn what_is_read_without_a_dependency_says_the_durability_of_what_it_read() {
     let mut db = Db::default();
     let held = new_held(&db, vec![]);
-    held.set_names(&mut db)
+    Held::set_names(held, &mut db)
         .with_durability(Durability::HIGH)
         .to(vec!["a".to_owned()]);
     let durability_of = |db: &Db, held: Held| {

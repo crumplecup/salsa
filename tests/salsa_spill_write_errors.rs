@@ -679,7 +679,7 @@ fn spill_inspection_does_not_revive_idle_keys_or_release_a_reused_generation() {
     let first = reusable_of(&fixture.db, fixture.inputs[0]);
     let first_id = first.id();
     reusable_seen(&fixture.db, first);
-    fixture.inputs[0].set_value(&mut fixture.db).to(2);
+    Input::set_value(fixture.inputs[0], &mut fixture.db).to(2);
     assert_eq!(fixture.db.try_spill_persisted().unwrap().written, 3);
     // Re-interning also checks that memo mutation preserved the hash map/LRU
     // pointers. Taking `&mut` to the whole slot here used to invalidate them.
@@ -737,7 +737,7 @@ fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
     let key = produced_of(&fixture.db, input);
     assert_eq!(produced_seen(&fixture.db, key).value, 1);
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 3);
-    input.set_value(&mut fixture.db).to(20);
+    Input::set_value(input, &mut fixture.db).to(20);
     // Spill the old memo before its creator has updated this tracked key.
     assert_eq!(
         fixture

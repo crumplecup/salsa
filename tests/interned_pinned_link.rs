@@ -105,7 +105,7 @@ fn a_link_in_a_field_names_a_slot_that_is_not_reused() {
         .unwrap();
 
     for step in 1..40u32 {
-        other.set_value(&mut db).to(step);
+        Input::set_value(other, &mut db).to(step);
         outside
             .session(&db, |session| {
                 churn::in_session(session, session.adopt(other).unwrap()).unwrap();

@@ -106,14 +106,14 @@ fn one_entity() {
 
     // Intermediate result is the same, so final result does
     // not need to be recomputed:
-    input.set_field(&mut db).to(23);
+    MyInput::set_field(input, &mut db).to(23);
     assert_eq!(result(&mut outside, &db, input), 22);
     db.assert_logs(expect![[r#"
         [
             "intermediate_result(MyInput { [salsa id]: Id(0), field: 23 })",
         ]"#]]);
 
-    input.set_field(&mut db).to(24);
+    MyInput::set_field(input, &mut db).to(24);
     assert_eq!(result(&mut outside, &db, input), 24);
     db.assert_logs(expect![[r#"
         [
@@ -139,7 +139,7 @@ fn red_herring() {
     // This will trigger a new revision in the database
     // but shouldn't actually invalidate our existing ones.
     let input2 = new_input(&mut outside, &db, 44);
-    input2.set_field(&mut db).to(66);
+    MyInput::set_field(input2, &mut db).to(66);
 
     // Re-run the query on the original input. Nothing re-executes!
     assert_eq!(result(&mut outside, &db, input), 22);

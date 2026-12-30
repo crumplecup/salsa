@@ -41,7 +41,7 @@ fn main() {
         tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap().to_db(&db)
     })
     .unwrap();
-    input.set_field(&mut db).to(24);
+    MyInput::set_field(input, &mut db).to(24);
     // tracked comes from prior revision
     salsa::with_session(&db, |session| {
         MyTracked::field_in(session.slotted(session.adopt(tracked).unwrap()), session)

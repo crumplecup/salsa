@@ -246,7 +246,7 @@ fn edit(db: &mut TestDb, changed: usize) -> usize {
     .unwrap();
     let mut edited = 0;
     for (cell, value) in cells {
-        cell.set_value(db).to(value + 1_000_000);
+        Cell::set_value(cell, db).to(value + 1_000_000);
         edited += 1;
     }
     edited

@@ -679,7 +679,7 @@ fn partial_query() {
             "WillCheckCancellation",
         ]"#]]);
 
-            input.set_field(&mut db).to(1);
+            MyInput::set_field(input, &mut db).to(1);
 
             let result = ask!(&db, query, input);
             assert_eq!(result, 2);

@@ -1473,7 +1473,7 @@ mod field_inspection_tests {
             let missing = crate::Id::from_bits(u64::from(u32::MAX));
             assert!(ingredient.struct_fields_changed_after(missing, before));
         }
-        setting.set_value(&mut db).to(20);
+        Setting::set_value(setting, &mut db).to(20);
         assert_eq!(made(&db, setting).id(), id);
         let memos = db.zalsa_mut_for_inspection().exclusive_memos();
         let inspection = memos.inspection();

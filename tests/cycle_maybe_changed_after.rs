@@ -126,7 +126,7 @@ fn first_iteration_input_only() {
     }
 
     {
-        input.set_value(&mut db).to(3);
+        Input::set_value(input, &mut db).to(3);
 
         assert_eq!(run(&db), 6);
     }
@@ -339,7 +339,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     db.synthetic_write(Durability::MEDIUM);
 
     {
-        input.set_value(&mut db).to(4);
+        Input::set_value(input, &mut db).to(4);
         assert_eq!(run(&db), 8);
     }
 }

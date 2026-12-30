@@ -226,7 +226,7 @@ fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_r
                 // An input that nothing reads is changed, so there is a new revision and no memo's value changes: each memo that is
                 // read is verified in it, and says what it said.
                 let unrelated = make!(&db, Node, 0);
-                unrelated.set_value(&mut db).to(5);
+                Node::set_value(unrelated, &mut db).to(5);
                 read_all(&db, &nodes);
                 let verified = save(&mut db, b"", Some(&file), &path(&directory, 4)).unwrap();
                 eprintln!(
@@ -466,7 +466,7 @@ fn unread_memos_are_not_written_again(test: &str, high: bool) {
             // through the memos, and saved again.
             let (directory, members, unrelated) = carried.unwrap();
             let (file, mut db) = restored(&directory.join("1.saved"));
-            handles(&db, &[unrelated])[0].set_value(&mut db).to(5);
+            Node::set_value(handles(&db, &[unrelated])[0], &mut db).to(5);
             let stats = save(&mut db, b"", Some(&file), &directory.join("2.saved")).unwrap();
             assert!(
                 amount_written(&stats) < 100_000,
@@ -543,7 +543,7 @@ fn certifying_memos_looks_at_each_edge_of_the_sets_once_and_not_once_for_each_se
         |(directory, path, unrelated)| {
             let (_, mut db) = restored(&path);
             let unrelated = handles(&db, &[unrelated])[0];
-            unrelated.set_value(&mut db).to(5);
+            Node::set_value(unrelated, &mut db).to(5);
             let report = salsa::Database::certify_unchanged_memos(&mut db);
             assert_eq!(report.certified as usize, MEMBERS, "{report:?}");
             // Each node of the group is looked at once, as is each node of its own, and not once for each set that has it.
@@ -588,7 +588,7 @@ fn a_save_after_an_edit_says_where_its_time_went() {
         |(directory, paths, members)| {
             let (file, mut db) = restored(&paths[0]);
             let members = handles(&db, &members);
-            members[17].set_value(&mut db).to(5);
+            Node::set_value(members[17], &mut db).to(5);
             read_all(&db, &members);
             let stats = save(&mut db, b"", Some(&file), &paths[1]).unwrap();
             let p = &stats.phases;

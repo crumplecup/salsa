@@ -116,7 +116,7 @@ fn panic_during_memo_cleanup_leaves_slot_reusable() {
     let (old_payload, _) = shared_payload_of(&db, old);
     assert_eq!(old_payload.strong_count(), 2);
 
-    input.set_value(&mut db).to(1);
+    Input::set_value(input, &mut db).to(1);
     assert!(catch_unwind(AssertUnwindSafe(|| intern_of(&db, input))).is_err());
     assert_eq!(old_payload.strong_count(), 0);
 
@@ -142,7 +142,7 @@ fn assert_unpublished_during_cleanup(non_reusable: bool) {
     let old = intern_of(&db, input);
     let old_id = old.id();
     payload_of(&db, old);
-    input.set_value(&mut db).to(1);
+    Input::set_value(input, &mut db).to(1);
 
     let writer_db = db.clone();
     let writer = std::thread::spawn(move || {

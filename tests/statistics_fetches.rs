@@ -115,7 +115,7 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
     assert_eq!(counts().hits, 5);
 
     // A write makes the memo out of date, so the next fetch is cold and runs the query again.
-    cell.set_value(&mut db).to(4);
+    Cell::set_value(cell, &mut db).to(4);
     assert_eq!(ask!(&db, double, cell), 8);
     assert_eq!(
         counts(),

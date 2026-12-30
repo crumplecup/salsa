@@ -403,7 +403,7 @@ fn a_shared_graph_is_restored((saved, expected): (String, Vec<usize>)) {
 
     // ...and when the input changes, every one that reached it through the chain and the
     // cycle is computed again: the flattened edges cover what the queries between read.
-    singleton!(&restored, Source).set_value(&mut restored).to(2);
+    Source::set_value(singleton!(&restored, Source), &mut restored).to(2);
     let changed: Vec<usize> = (0..PERSISTED)
         .map(|k| ask!(&restored, persisted, new_key(&restored, k)))
         .collect();
@@ -488,7 +488,7 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
             assert_eq!(EXECUTED_WORKSPACE.load(Ordering::SeqCst), workspace);
 
             // The workspace's input changes: only what read it is computed again.
-            singleton!(&restored, Source).set_value(&mut restored).to(2);
+            Source::set_value(singleton!(&restored, Source), &mut restored).to(2);
             let key = new_key(&restored, 0);
             assert_eq!(ask!(&restored, reads_both, key), 12);
             assert_eq!(ask!(&restored, reads_workspace, key), 2);
@@ -496,9 +496,7 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
             assert_eq!(EXECUTED_WORKSPACE.load(Ordering::SeqCst), workspace + 1);
 
             // The library's input changes: what read it is computed again, whichever of its inputs.
-            singleton!(&restored, Library)
-                .set_value(&mut restored)
-                .to(20);
+            Library::set_value(singleton!(&restored, Library), &mut restored).to(20);
             let key = new_key(&restored, 0);
             assert_eq!(ask!(&restored, reads_both, key), 22);
             assert_eq!(EXECUTED_BOTH.load(Ordering::SeqCst), both + 2);
@@ -584,7 +582,7 @@ fn save_with_a_stale_key(scenario: Scenario) -> String {
     assert_eq!(ask!(&db, reads_keyed_by_plain), 8);
 
     for step in 1..=4 {
-        unrelated.set_value(&mut db).to(step);
+        Unrelated::set_value(unrelated, &mut db).to(step);
     }
 
     // Saving looks at the memo of the query behind the interned key, which was last interned
@@ -693,7 +691,7 @@ fn outer_is_saved(before: BeforeSaving) -> String {
 
     // The switch flips; `middle` is asked on its own and now depends on the other side. Its
     // answer is the same, so `outer` is as valid as it was, but nothing has verified it since.
-    singleton!(&db, Switch).set_value(&mut db).to(1);
+    Switch::set_value(singleton!(&db, Switch), &mut db).to(1);
     assert_eq!(ask!(&db, middle), 1);
     match before {
         BeforeSaving::SomethingToCatch => {}
@@ -789,9 +787,7 @@ fn verify_restored(test: &str, pages: usize, readers: usize) {
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("deserializing: {error}"));
-            singleton!(&restored, Unrelated)
-                .set_value(&mut restored)
-                .to(1);
+            Unrelated::set_value(singleton!(&restored, Unrelated), &mut restored).to(1);
             let executed = EXECUTED_READERS.load(Ordering::SeqCst);
             let started = std::time::Instant::now();
             for n in 0..readers {
@@ -1202,26 +1198,25 @@ fn after(
                 match change {
                     Change::InTheFirstGroup => {
                         let cell = fixture.cells[0][CELLS / 2];
-                        cell.set_value(restored).to(900_000 + step);
+                        Cell::set_value(cell, restored).to(900_000 + step);
                     }
                     Change::InTheSecondGroup => {
                         let cell = fixture.cells[1][CELLS / 3];
-                        cell.set_value(restored).to(800_000 + step);
+                        Cell::set_value(cell, restored).to(800_000 + step);
                     }
                     Change::InTheCommonCells => {
                         let cell = fixture.cells[0][COMMON / 2];
-                        cell.set_value(restored).to(600_000 + step);
+                        Cell::set_value(cell, restored).to(600_000 + step);
                     }
                     Change::InTheLibrary => {
-                        singleton!(&*restored, Library)
-                            .set_value(restored)
+                        Library::set_value(singleton!(&*restored, Library), restored)
                             .to(700_000 + step);
                     }
                     Change::NothingToSee => {
                         make!(&*restored, Cell, 7);
                     }
                     Change::InAnUnreadCell => {
-                        fixture.unread.set_value(restored).to(8_000 + step);
+                        Cell::set_value(fixture.unread, restored).to(8_000 + step);
                     }
                 }
                 let actual = fixture.ask_all(restored);
@@ -1368,7 +1363,7 @@ fn a_set_is_checked_once_for_all_the_memos_that_share_it_in_a_revision() {
             // After a change, every memo has to be verified: each refers to its group's set, and the two
             // sets are checked once each between all the memos, and a change inside one is found.
             let cell = fixture.cells[0][CELLS / 2];
-            cell.set_value(restored).to(424_242);
+            Cell::set_value(cell, restored).to(424_242);
             let before = salsa::set_verifications();
             fixture.ask_all(restored);
             let (references, checks) = set_work_since(before);
@@ -1525,13 +1520,13 @@ fn verified_after(change: Change, parts: usize, how: How) -> ([u64; 5], usize) {
     match change {
         Change::InTheFirstGroup => {
             let cell = fixture.cells[0][CELLS / 2];
-            cell.set_value(&mut db).to(31_337);
+            Cell::set_value(cell, &mut db).to(31_337);
         }
         Change::NothingToSee => {
             make!(&db, Cell, 7);
         }
         Change::InAnUnreadCell => {
-            fixture.unread.set_value(&mut db).to(31_338);
+            Cell::set_value(fixture.unread, &mut db).to(31_338);
         }
         other => panic!("{other:?} is not one this test makes"),
     }
@@ -1781,7 +1776,7 @@ fn sized_after(test: &str, cutoff: Cutoff, format: Format, trips: Trips, edit: E
             ask_sizes(restored, fixture);
             let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
             let cell = fixture.cells[0][CELLS / 2];
-            cell.set_value(restored).to(match edit {
+            Cell::set_value(cell, restored).to(match edit {
                 Edit::LeavesTheShape => 7,
                 Edit::ChangesTheShape => LARGE + 1,
             });
@@ -1866,7 +1861,7 @@ fn sized_after_an_edit_to_the_second_group(test: &str, asked: Asked, format: For
             ask_sizes(restored, fixture);
             let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
             let cell = fixture.cells[1][CELLS / 2];
-            cell.set_value(restored).to(7);
+            Cell::set_value(cell, restored).to(7);
             ask_sizes(restored, fixture);
             SIZED_EXECUTIONS.load(Ordering::SeqCst) - before
         },
@@ -1989,7 +1984,7 @@ fn read_through_a_struct_after(test: &str, cutoff: Cutoff, format: Format, edit:
             ask(restored, fixture);
             let before = READ_THROUGH_A_STRUCT.load(Ordering::SeqCst);
             let cell = fixture.cells[0][CELLS / 2];
-            cell.set_value(restored).to(match edit {
+            Cell::set_value(cell, restored).to(match edit {
                 Edit::LeavesTheShape => 7,
                 Edit::ChangesTheShape => LARGE + 1,
             });
@@ -2051,7 +2046,7 @@ fn sized_after_a_restore(test: &str) -> Option<usize> {
         |restored, fixture, _| {
             let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
             let cell = fixture.cells[0][CELLS / 2];
-            cell.set_value(restored).to(7);
+            Cell::set_value(cell, restored).to(7);
             let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 ask_sizes(restored, fixture);
             }));

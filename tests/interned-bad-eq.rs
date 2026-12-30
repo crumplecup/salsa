@@ -90,7 +90,7 @@ fn bad_equality_cannot_expose_unvalidated_interned_data() {
     let a_id = a.id();
 
     // The producer now interns B instead of A, but the wrappers compare equal.
-    input.set_value(&mut db).to(1);
+    Input::set_value(input, &mut db).to(1);
     let b = salsa::with_session(&db, |session| {
         producer::in_session(session, session.adopt(input).unwrap())
             .unwrap()

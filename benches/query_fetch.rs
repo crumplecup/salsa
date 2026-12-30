@@ -151,7 +151,7 @@ fn deep_verify_then_execute() {
         assert_eq!(black_box(old_expected), expected_sum());
 
         for (value, input) in inputs.iter().copied().enumerate() {
-            input.set_value(black_box(&mut db)).to(black_box(value * 2));
+            QueryInput::set_value(input, black_box(&mut db)).to(black_box(value * 2));
         }
 
         (db, inputs, expected_sum_doubled_values())

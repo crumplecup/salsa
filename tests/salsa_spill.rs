@@ -168,7 +168,7 @@ fn a_value_read_back_is_not_written_again_and_an_edit_still_reaches_a_spilled_me
     assert_eq!(store.puts.load(Ordering::SeqCst), KEYS, "written once each");
 
     let before = EXECUTED.load(Ordering::SeqCst);
-    source_of(&db).set_value(&mut db).to(2);
+    Source::set_value(source_of(&db), &mut db).to(2);
     let value = described_of(&db, 3);
     assert_eq!(value, "3:2", "the edit reached the spilled memo");
     assert_eq!(

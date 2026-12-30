@@ -1,3 +1,5 @@
+use salsa::Setter;
+
 mod a {
     #[salsa::input]
     pub struct MyInput {
@@ -22,5 +24,5 @@ fn main() {
     })
     .unwrap();
 
-    input.set_field(&mut db).to(23);
+    a::MyInput::set_field(input, &mut db).to(23);
 }

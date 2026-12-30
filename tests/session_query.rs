@@ -137,7 +137,7 @@ fn a_struct_that_its_maker_stopped_making_is_not_opened_by_what_read_it() {
     let cell = cell(&mut outside, &db, 2);
     assert_eq!(ask!(&db, read_node_if_even, cell), Some(2));
     for value in [3, 4, 5, 6, 8, 9] {
-        cell.set_value(&mut db).to(value);
+        Cell::set_value(cell, &mut db).to(value);
         let expected = u32::is_multiple_of(value, 2).then_some(value);
         assert_eq!(ask!(&db, read_node_if_even, cell), expected, "{value}");
     }
@@ -148,7 +148,7 @@ fn a_handle_in_a_value_that_the_query_read_is_opened_with_no_check() {
     let (mut db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 5);
     assert_eq!(ask!(&db, read_node_held, cell), 105);
-    cell.set_value(&mut db).to(8);
+    Cell::set_value(cell, &mut db).to(8);
     assert_eq!(ask!(&db, read_node_held, cell), 108);
 }
 
@@ -177,7 +177,7 @@ fn a_query_that_reads_what_another_made_is_run_again_when_its_input_changes() {
     assert_eq!(ask!(&db, read_node, cell), 105);
     assert_eq!(MADE.load(Ordering::SeqCst), 1, "the second read is cached");
 
-    cell.set_value(&mut db).to(7);
+    Cell::set_value(cell, &mut db).to(7);
     assert_eq!(ask!(&db, read_node, cell), 107);
     assert_eq!(MADE.load(Ordering::SeqCst), 2);
 }

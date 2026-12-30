@@ -85,7 +85,7 @@ fn execute() {
 
     run(&mut outside, &db, input);
 
-    input.set_field(&mut db).to(0);
+    MyInput::set_field(input, &mut db).to(0);
 
     run(&mut outside, &db, input);
 }
@@ -149,7 +149,7 @@ fn dependent_query() {
 
     assert_eq!(with(&db), 1);
 
-    input.set_field(&mut db).to(0);
+    MyInput::set_field(input, &mut db).to(0);
 
     // We now re-run the query that creates the tracked struct.
     //
@@ -157,6 +157,6 @@ fn dependent_query() {
     // but practically it has been re-created due to generational ids.
     assert_eq!(with(&db), 0);
 
-    input.set_field(&mut db).to(2);
+    MyInput::set_field(input, &mut db).to(2);
     assert_eq!(with(&db), 2);
 }

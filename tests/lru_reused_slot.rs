@@ -76,7 +76,7 @@ fn lru_does_not_evict_live_value_through_stale_generation() {
 
     // Each change replaces the node; the third reuses the first node's slot.
     for value in 1..=3 {
-        input.set_field(&mut db).to(value);
+        MyInput::set_field(input, &mut db).to(value);
         assert_eq!(run(&mut outside, &db, input), value);
     }
     db.clear_logs();

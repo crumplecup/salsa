@@ -118,16 +118,16 @@ fn db_field_branch_can_trip_backdate_assertion() {
     assert_eq!(branch(&mut outside, &db, a, b), 0);
 
     // R2: force the memo to have a recent changed_at.
-    a.set_field(&mut db).to(1);
+    MyInput::set_field(a, &mut db).to(1);
     assert_eq!(branch(&mut outside, &db, a, b), 1);
 
     // R3: return to 0 (still depending on `a`).
-    a.set_field(&mut db).to(0);
+    MyInput::set_field(a, &mut db).to(0);
     assert_eq!(branch(&mut outside, &db, a, b), 0);
 
     // R4/R5: switch branch via untracked db field, and force re-execution by changing `a`.
     // New execution returns 0 (equal) but depends only on older `b`, triggering the backdate check.
     db.set_extra(1);
-    a.set_field(&mut db).to(1);
+    MyInput::set_field(a, &mut db).to(1);
     let _ = branch(&mut outside, &db, a, b);
 }

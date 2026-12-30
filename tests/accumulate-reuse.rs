@@ -86,7 +86,7 @@ fn test1() {
     // but we should not have to re-execute `compute` for `l2`.
     // The only input for `compute(l1)` is the accumulated values from `l1`,
     // which have not changed.
-    l1.set_value(&mut db).to(2);
+    List::set_value(l1, &mut db).to(2);
     assert_eq!(run(&db), 2);
     db.assert_logs(expect![[r#"
         [

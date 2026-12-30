@@ -258,7 +258,7 @@ fn replacement_releases_deferred_allocations_at_the_exclusive_boundary() {
     let _fixture = FIXTURE.lock().unwrap();
     let (mut db, root, source, key) = fixture();
     let old = seen!(&db, transient, key).alive;
-    source.set_value(&mut db).to(8);
+    Source::set_value(source, &mut db).to(8);
     let current = seen!(&db, transient, key).alive;
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
     assert_eq!(
@@ -392,7 +392,7 @@ fn unavailable_failed_and_panicking_spills_preserve_payloads_and_retry_links() {
     assert_eq!(salsa::retire_owned_values(&mut db, &[root]).released, 1);
     assert_eq!(alive.strong_count(), 0);
     salsa::activate_owner_roots(&mut db, &[root]);
-    source.set_value(&mut db).to(255);
+    Source::set_value(source, &mut db).to(255);
     let failed = seen!(&db, persisted, key).alive;
     assert_eq!(salsa::retire_owned_values(&mut db, &[root]).retained, 1);
     assert_eq!(failed.strong_count(), 1);
@@ -472,14 +472,14 @@ fn cycles_lru_panics_and_cancellation_leave_only_current_resident_links() {
     );
     salsa::activate_owner_roots(&mut db, &[root]);
     for value in [0, 1] {
-        source.set_value(&mut db).to(value);
+        Source::set_value(source, &mut db).to(value);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             seen!(&db, interruptible, key)
         }));
         assert!(result.is_err());
         assert_eq!(salsa::owner_index_stats(&mut db).memberships, 0);
     }
-    source.set_value(&mut db).to(7);
+    Source::set_value(source, &mut db).to(7);
     seen!(&db, interruptible, key);
     for offset in 0..10 {
         salsa::with_session(&db, |session| {
@@ -601,7 +601,7 @@ fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
     let mut markers = Vec::new();
     let mut reused = false;
     for revision in 0..5 {
-        source.set_value(&mut db).to(revision);
+        Source::set_value(source, &mut db).to(revision);
         // Inspecting idle memo keys must not keep their interned slots alive this revision.
         db.memo_keys(&["reused_payload"]);
         salsa::with_session(&db, |session| {

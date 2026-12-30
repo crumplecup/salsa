@@ -68,7 +68,7 @@ fn reclaimed_interned_handle_is_rejected() {
         .unwrap();
     let mut reused = false;
     for value in 1..10 {
-        input.set_value(&mut db).to(value);
+        Input::set_value(input, &mut db).to(value);
         outside
             .session(&db, |session| {
                 let current =

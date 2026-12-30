@@ -167,11 +167,11 @@ fn replacement_detaches_the_previous_owner_set() {
     run!(&db, first, arguments_id(&db, source, 1));
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 2);
     // Only the resolver reads this field: its reads must invalidate the memo normally.
-    source.set_owners(&mut db).to(vec![right.as_id()]);
+    Source::set_owners(source, &mut db).to(vec![right.as_id()]);
     run!(&db, first, arguments_id(&db, source, 1));
     let stats = salsa::owner_index_stats(&mut db);
     assert_eq!((stats.buckets, stats.memberships), (1, 1));
-    source.set_owners(&mut db).to(vec![]);
+    Source::set_owners(source, &mut db).to(vec![]);
     run!(&db, first, arguments_id(&db, source, 1));
     let stats = salsa::owner_index_stats(&mut db);
     assert_eq!(

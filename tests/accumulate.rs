@@ -200,7 +200,7 @@ fn change_a_from_2_to_0() {
         ]"#]]);
 
     // Change to `a = 0`, which means `push_logs` does not call `push_a_logs` at all
-    input.set_field_a(&mut db).to(0);
+    MyInput::set_field_a(input, &mut db).to(0);
     let logs = logs_of(&db, input);
     expect![[r#"
         [
@@ -255,7 +255,7 @@ fn change_a_from_2_to_1() {
         ]"#]]);
 
     // Change to `a = 1`, which means `push_logs` does not call `push_a_logs` at all
-    input.set_field_a(&mut db).to(1);
+    MyInput::set_field_a(input, &mut db).to(1);
     let logs = logs_of(&db, input);
     expect![[r#"
         [
@@ -304,7 +304,7 @@ fn get_a_logs_after_changing_b() {
 
     // Changing `b` does not cause `push_a_logs` to re-execute
     // and we still get the same result
-    input.set_field_b(&mut db).to(5);
+    MyInput::set_field_b(input, &mut db).to(5);
     let logs = a_logs(&db, input);
     expect![[r#"
         [

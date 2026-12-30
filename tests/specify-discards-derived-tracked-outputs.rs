@@ -130,7 +130,7 @@ fn specify_discards_tracked_outputs_of_derived_memo() {
     assert_eq!(db.will_discard.load(Ordering::Relaxed), 0);
     assert_eq!(db.did_discard.load(Ordering::Relaxed), 0);
 
-    input.set_specify(&mut db).to(true);
+    Input::set_specify(input, &mut db).to(true);
 
     assert_eq!(value(&db), 99);
     assert_eq!(db.will_discard.load(Ordering::Relaxed), 1);

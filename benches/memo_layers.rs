@@ -56,9 +56,9 @@ fn flip_by_running_again(keys: usize) {
     let (db, setting, items) = &mut state;
     timed(|| {
         let reported = REPORTED.load(Ordering::Relaxed);
-        setting.set_value(db).to(FLIPPED);
+        Setting::set_value(*setting, db).to(FLIPPED);
         assert_eq!(read_all(db, items), expected(items.len(), FLIPPED));
-        setting.set_value(db).to(BASE);
+        Setting::set_value(*setting, db).to(BASE);
         assert_eq!(read_all(db, items), expected(items.len(), BASE));
         assert_eq!(REPORTED.load(Ordering::Relaxed), reported + 2 * items.len());
     });
@@ -101,10 +101,10 @@ fn flip_by_swapping_layer(keys: usize) {
     let (db, setting, items, layer) = &mut state;
     timed(|| {
         let reported = REPORTED.load(Ordering::Relaxed);
-        setting.set_value(db).to(FLIPPED);
+        Setting::set_value(*setting, db).to(FLIPPED);
         let base = swap(db, layer.take().unwrap());
         assert_eq!(read_all(db, items), expected(items.len(), FLIPPED));
-        setting.set_value(db).to(BASE);
+        Setting::set_value(*setting, db).to(BASE);
         *layer = Some(swap(db, base));
         assert_eq!(read_all(db, items), expected(items.len(), BASE));
         assert_eq!(REPORTED.load(Ordering::Relaxed), reported);
@@ -190,9 +190,9 @@ fn expected(keys: usize, setting: usize) -> usize {
 
 fn record_flip(db: &mut TestDb, setting: Setting, items: &[Item]) -> MemoLayer<TestDb> {
     salsa::Database::record_memo_layer(db);
-    setting.set_value(db).to(FLIPPED);
+    Setting::set_value(setting, db).to(FLIPPED);
     assert_eq!(read_all(db, items), expected(items.len(), FLIPPED));
-    setting.set_value(db).to(BASE);
+    Setting::set_value(setting, db).to(BASE);
     salsa::Database::end_memo_layer(db)
 }
 

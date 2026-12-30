@@ -59,7 +59,7 @@ fn invoke() {
     let x = run(&mut outside, &db, input);
     assert_eq!(x, 5);
 
-    input.set_number(&mut db).to(-5);
+    Input::set_number(input, &mut db).to(-5);
 
     // Derived should re-execute even the result of `abs_float` is the same.
     let x = run(&mut outside, &db, input);

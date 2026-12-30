@@ -71,8 +71,13 @@ Then, in order:
 4. A compile-fail test: a query body has nothing to open a session with.
 5. Book, doc comments and examples.
 
-**Undecided, and best decided before more callers are rewritten:** `to_db` drops a proof on the path these callers take (step 3, first
-row).
+**Decided with it (2026-12-29): `Detached::to_db` goes.** It checks nothing and drops which database a key is of. Callers keep the
+`Detached`, which borrows nothing, and `attach` it, which looks up only whether the struct is still there.
+
+- Done: setters are associated functions, `MyInput::set_field(key, &mut db)`, and take a `Detached`; singletons' `try_get` returns one.
+  A setter still accepts a plain struct (`SetterKey for S`) for the callers that hold one.
+- Next: callers come off `to_db` (318 calls in 200 files at `05b88693`) and `adopt` becomes `attach` where the key is detached.
+- Then: delete `to_db` and `SetterKey for S`. The setter's proof holds from there.
 
 How a batch is made (tools in `prototypes/migrate/outside/`, untracked):
 
@@ -140,7 +145,8 @@ Outside, to the caller (**candidates from reading signatures; each to be confirm
 
 | Where the proof is dropped | What is lost | What the caller does instead |
 |---|---|---|
-| `Detached<S, Db>::to_db(&db)` | Which database the key is of: the result is a plain `S<'db>` | `adopt` looks it up again and can fail |
+| `Detached<S, Db>::to_db(&db)` | Which database the key is of: the result is a plain `S<'db>` | `adopt` looks it up again and can fail (being removed, step 1) |
+| Cycle callbacks' input arguments | Which database a plain input struct is of | `query.adopt` looks it up again |
 | Cycle callbacks' `last_provisional_value: &V` | That it is unsettled | Nothing can tell (step 2 proposes the type) |
 | The rest of the public surface | **Not audited** | |
 

@@ -565,17 +565,17 @@ fn persisted_reuse_is_independent_of_accumulator_instrumentation() {
                 // The production read refreshes the changed children. Their
                 // scalar results backdate; observing new diagnostics must not
                 // execute their cached caller or the forwarding query.
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 db.executed.lock().unwrap().clear();
                 read(db, outputs, &[0]);
                 assert_executed(db, &["leaf_0", "leaf_1"]);
 
-                singleton!(db, Order).set_reversed(db).to(true);
+                Order::set_reversed(singleton!(db, Order), db).to(true);
                 db.executed.lock().unwrap().clear();
                 read(db, outputs, &[0]);
                 assert_executed(db, &["root", "forwarding"]);
                 for (bits, expected) in [(0, vec![]), (2, vec![1]), (3, vec![1, 0])] {
-                    singleton!(db, State).set_bits(db).to(bits);
+                    State::set_bits(singleton!(db, State), db).to(bits);
                     db.executed.lock().unwrap().clear();
                     read(db, outputs, &expected);
                     assert_executed(db, &["leaf_0", "leaf_1"]);
@@ -701,7 +701,7 @@ fn native_payloads_reuse_without_persisting_return_values() {
             // contributions in its original slot, so the DAG emits it once.
             if (2..6).contains(&n) {
                 let bits = changes[n - 2];
-                singleton!(db, State).set_bits(db).to(bits);
+                State::set_bits(singleton!(db, State), db).to(bits);
                 db.executed.lock().unwrap().clear();
                 read_native(db, expected(bits));
                 assert_executed(
@@ -715,7 +715,7 @@ fn native_payloads_reuse_without_persisting_return_values() {
                 );
             }
             if n == 6 {
-                singleton!(db, Order).set_reversed(db).to(true);
+                Order::set_reversed(singleton!(db, Order), db).to(true);
                 db.executed.lock().unwrap().clear();
                 read_native(db, &[20, 30]);
                 assert_executed(db, &["native_root"]);
@@ -741,17 +741,17 @@ fn retained_native_contributors_reuse_across_restarts() {
                 make!(db, Order, false);
                 read_native(db, expected);
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, Order).set_reversed(db).to(true);
+                Order::set_reversed(singleton!(db, Order), db).to(true);
                 read_native(db, expected);
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, Order).set_reversed(db).to(false);
+                Order::set_reversed(singleton!(db, Order), db).to(false);
                 let _layer = salsa::Database::end_memo_layer(db);
             }
             // Resave the retained variant unread as well as after publication.
             1 => assert_executed(db, &[]),
             2 => {
                 assert_executed(db, &[]);
-                singleton!(db, Order).set_reversed(db).to(true);
+                Order::set_reversed(singleton!(db, Order), db).to(true);
                 read_native(db, expected);
                 assert_executed(db, &[]);
             }
@@ -812,15 +812,15 @@ fn retained_native_payloads_reuse_after_input_changes() {
                 make!(db, Order, false);
                 read_native_changing(db, 0, &[]);
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 read_native_changing(db, 1, &[20, 30]);
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, State).set_bits(db).to(0);
+                State::set_bits(singleton!(db, State), db).to(0);
                 let _layer = salsa::Database::end_memo_layer(db);
                 read_native_changing(db, 0, &[]);
             }
             if n == middle {
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 db.executed.lock().unwrap().clear();
                 read_native_changing(db, 1, &[20, 30]);
                 assert_executed(db, &[]);
@@ -925,7 +925,7 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
                 }
                 2 | 4 => {
                     let bits = if n == 2 { other } else { initially };
-                    singleton!(db, State).set_bits(db).to(bits);
+                    State::set_bits(singleton!(db, State), db).to(bits);
                 }
                 _ => {
                     let bits = if n == 3 { other } else { initially };
@@ -1025,7 +1025,7 @@ fn native_persisted_output_owners_preserve_snapshot_reuse() {
             }
             // The next change is written once the unchanged read is made.
             if n % 2 == 0 && n < 8 {
-                singleton!(db, State).set_bits(db).to(changes[n / 2 - 1]);
+                State::set_bits(singleton!(db, State), db).to(changes[n / 2 - 1]);
             }
         });
     });
@@ -1103,7 +1103,7 @@ fn native_tracked_arguments_preserve_snapshot_reuse() {
             }
             // The next change is written once the unchanged read is made.
             if n % 2 == 0 && n < 8 {
-                singleton!(db, State).set_bits(db).to(changes[n / 2 - 1]);
+                State::set_bits(singleton!(db, State), db).to(changes[n / 2 - 1]);
             }
         });
     });
@@ -1154,16 +1154,16 @@ fn retained_native_output_contributors_preserve_snapshot_reuse() {
                 make!(db, Order, false);
                 read_native_output_variant(db, mode, false, 0);
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, Order).set_reversed(db).to(true);
+                Order::set_reversed(singleton!(db, Order), db).to(true);
                 read_native_output_variant(db, mode, true, 0);
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, Order).set_reversed(db).to(false);
+                Order::set_reversed(singleton!(db, Order), db).to(false);
                 let _layer = salsa::Database::end_memo_layer(db);
                 read_native_output_variant(db, mode, false, 0);
             }
             1 => {}
             2 => {
-                singleton!(db, Order).set_reversed(db).to(true);
+                Order::set_reversed(singleton!(db, Order), db).to(true);
                 db.executed.lock().unwrap().clear();
                 read_native_output_variant(db, mode, true, 0);
                 assert_executed(db, &[]);
@@ -1172,7 +1172,7 @@ fn retained_native_output_contributors_preserve_snapshot_reuse() {
                 read_native_output_variant(db, mode, true, 0);
                 assert_executed(db, &[]);
                 // The reused graph still observes changed fields in later revisions.
-                singleton!(db, State).set_bits(db).to(2);
+                State::set_bits(singleton!(db, State), db).to(2);
                 read_native_output_variant(db, mode, true, 2);
             }
         });
@@ -1220,20 +1220,20 @@ fn live_native_payload_variants_do_not_require_a_disk_codec() {
     read_transient(&db, 0);
     for _ in 0..2 {
         salsa::Database::record_memo_layer(&mut db);
-        singleton!(&db, State).set_bits(&mut db).to(1);
+        State::set_bits(singleton!(&db, State), &mut db).to(1);
         read_transient(&db, 1);
         salsa::PersistenceExt::keep_variants(&db);
-        singleton!(&db, State).set_bits(&mut db).to(0);
+        State::set_bits(singleton!(&db, State), &mut db).to(0);
         let _layer = salsa::Database::end_memo_layer(&mut db);
         read_transient(&db, 0);
-        singleton!(&db, State).set_bits(&mut db).to(1);
+        State::set_bits(singleton!(&db, State), &mut db).to(1);
         db.executed.lock().unwrap().clear();
         read_transient(&db, 1);
         assert_executed(&db, &[]);
         // Header reuse never publishes an arbitrary native return value.
         ask!(&db, transient_producer);
         assert_executed(&db, &["transient_producer"]);
-        singleton!(&db, State).set_bits(&mut db).to(0);
+        State::set_bits(singleton!(&db, State), &mut db).to(0);
         read_transient(&db, 0);
     }
 }
@@ -1271,13 +1271,13 @@ fn live_native_payload_variants_do_not_require_an_argument_codec() {
     make!(&db, State, 0);
     assert_eq!(ask!(&db, transient_key_root), 0);
     salsa::Database::record_memo_layer(&mut db);
-    singleton!(&db, State).set_bits(&mut db).to(1);
+    State::set_bits(singleton!(&db, State), &mut db).to(1);
     assert_eq!(ask!(&db, transient_key_root), 1);
     salsa::PersistenceExt::keep_variants(&db);
-    singleton!(&db, State).set_bits(&mut db).to(0);
+    State::set_bits(singleton!(&db, State), &mut db).to(0);
     let _layer = salsa::Database::end_memo_layer(&mut db);
     assert_eq!(ask!(&db, transient_key_root), 0);
-    singleton!(&db, State).set_bits(&mut db).to(1);
+    State::set_bits(singleton!(&db, State), &mut db).to(1);
     db.executed.lock().unwrap().clear();
     assert_eq!(ask!(&db, transient_key_root), 1);
     #[cfg(feature = "accumulator")]
@@ -1303,21 +1303,21 @@ fn native_argument_variants_reject_reused_slots_and_restart() {
                 let original = transient_key_of(db, 7).id();
                 assert_eq!(ask!(db, transient_key_root), 0);
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 assert_eq!(ask!(db, transient_key_root), 1);
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, State).set_bits(db).to(0);
+                State::set_bits(singleton!(db, State), db).to(0);
                 let _layer = salsa::Database::end_memo_layer(db);
                 assert_eq!(ask!(db, transient_key_root), 0);
                 if !restart {
                     for n in 10..30 {
-                        singleton!(db, State).set_bits(db).to(n);
+                        State::set_bits(singleton!(db, State), db).to(n);
                         transient_key_of(db, n);
                     }
                     assert_ne!(transient_key_of(db, 7).id(), original);
                 }
             } else {
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 db.executed.lock().unwrap().clear();
                 assert_eq!(ask!(db, transient_key_root), 1);
                 #[cfg(feature = "accumulator")]
@@ -1377,16 +1377,16 @@ fn retained_diagnostics_reuse_despite_changed_unobserved_fields() {
                 salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(db);
                 read_output_only(db, 0);
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 read_output_only(db, 1);
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, State).set_bits(db).to(0);
+                State::set_bits(singleton!(db, State), db).to(0);
                 let _layer = salsa::Database::end_memo_layer(db);
                 read_output_only(db, 0);
-                singleton!(db, State).set_bits(db).to(2);
+                State::set_bits(singleton!(db, State), db).to(2);
                 read_output_only(db, 2);
             } else {
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 db.executed.lock().unwrap().clear();
                 read_output_only(db, 1);
                 assert_executed(db, &[]);
@@ -1402,17 +1402,17 @@ fn native_output_variants_reuse_equal_fields_with_new_revision_stamps() {
     salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
     read_output_only(&db, 0);
     salsa::Database::record_memo_layer(&mut db);
-    singleton!(&db, State).set_bits(&mut db).to(1);
+    State::set_bits(singleton!(&db, State), &mut db).to(1);
     read_output_only(&db, 1);
     salsa::PersistenceExt::keep_variants(&db);
-    singleton!(&db, State).set_bits(&mut db).to(0);
+    State::set_bits(singleton!(&db, State), &mut db).to(0);
     let _layer = salsa::Database::end_memo_layer(&mut db);
     read_output_only(&db, 0);
     for bits in [2, 3] {
-        singleton!(&db, State).set_bits(&mut db).to(bits);
+        State::set_bits(singleton!(&db, State), &mut db).to(bits);
         read_output_only(&db, bits);
     }
-    singleton!(&db, State).set_bits(&mut db).to(1);
+    State::set_bits(singleton!(&db, State), &mut db).to(1);
     db.executed.lock().unwrap().clear();
     read_output_only(&db, 1);
     assert_executed(&db, &[]);
@@ -1428,21 +1428,21 @@ fn native_output_variants_reuse_equal_fields_after_restart() {
                 salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(db);
                 read_output_only(db, 0);
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 read_output_only(db, 1);
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, State).set_bits(db).to(0);
+                State::set_bits(singleton!(db, State), db).to(0);
                 let _layer = salsa::Database::end_memo_layer(db);
                 read_output_only(db, 0);
                 for bits in [2, 3] {
-                    singleton!(db, State).set_bits(db).to(bits);
+                    State::set_bits(singleton!(db, State), db).to(bits);
                     read_output_only(db, bits);
                 }
             }
             // Re-saving an unread variant must retain the guards as well.
             1 => {}
             2 => {
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 read_output_only(db, 1);
                 assert_executed(db, &[]);
             }
@@ -1495,13 +1495,13 @@ fn damaged_creator_guards_preserve_independent_diagnostics() {
                 );
                 read_output_only(&db, 0);
                 salsa::Database::record_memo_layer(&mut db);
-                singleton!(&db, State).set_bits(&mut db).to(1);
+                State::set_bits(singleton!(&db, State), &mut db).to(1);
                 read_output_only(&db, 1);
                 salsa::PersistenceExt::keep_variants(&db);
-                singleton!(&db, State).set_bits(&mut db).to(0);
+                State::set_bits(singleton!(&db, State), &mut db).to(0);
                 let _layer = salsa::Database::end_memo_layer(&mut db);
                 read_output_only(&db, 0);
-                singleton!(&db, State).set_bits(&mut db).to(3);
+                State::set_bits(singleton!(&db, State), &mut db).to(3);
                 read_output_only(&db, 3);
 
                 let text =
@@ -1541,7 +1541,7 @@ fn damaged_creator_guards_preserve_independent_diagnostics() {
                     &mut serde_json::Deserializer::from_str(&text),
                 )
                 .unwrap();
-                singleton!(&restored, State).set_bits(&mut restored).to(1);
+                State::set_bits(singleton!(&restored, State), &mut restored).to(1);
                 read_output_only(&restored, 1);
                 assert_executed(&restored, &[]);
                 // The historical diagnostics did not validate the creator's scalar memo.
@@ -1584,15 +1584,15 @@ fn tracing_rejected_output_variants_does_not_refresh_stale_fields() {
         salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
         assert_eq!(ask!(&db, native_output_with_reader_root), 0);
         salsa::Database::record_memo_layer(&mut db);
-        singleton!(&db, State).set_bits(&mut db).to(1);
+        State::set_bits(singleton!(&db, State), &mut db).to(1);
         assert_eq!(ask!(&db, native_output_with_reader_root), 1);
         salsa::PersistenceExt::keep_variants(&db);
-        singleton!(&db, State).set_bits(&mut db).to(0);
+        State::set_bits(singleton!(&db, State), &mut db).to(0);
         let _layer = salsa::Database::end_memo_layer(&mut db);
         assert_eq!(ask!(&db, native_output_with_reader_root), 0);
-        singleton!(&db, State).set_bits(&mut db).to(2);
+        State::set_bits(singleton!(&db, State), &mut db).to(2);
         assert_eq!(ask!(&db, native_output_with_reader_root), 2);
-        singleton!(&db, State).set_bits(&mut db).to(1);
+        State::set_bits(singleton!(&db, State), &mut db).to(1);
         db.executed.lock().unwrap().clear();
         assert_eq!(ask!(&db, native_output_with_reader_root), 1);
         #[cfg(feature = "accumulator")]
@@ -1636,16 +1636,16 @@ fn retained_descendant_diagnostics_do_not_require_live_fields() {
                 salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(db);
                 assert_eq!(ask!(db, native_output_with_reader_root), 0);
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 assert_eq!(ask!(db, native_output_with_reader_root), 1);
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, State).set_bits(db).to(0);
+                State::set_bits(singleton!(db, State), db).to(0);
                 let _layer = salsa::Database::end_memo_layer(db);
                 assert_eq!(ask!(db, native_output_with_reader_root), 0);
-                singleton!(db, State).set_bits(db).to(2);
+                State::set_bits(singleton!(db, State), db).to(2);
                 assert_eq!(ask!(db, native_output_with_reader_root), 2);
             } else {
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 assert_eq!(ask!(db, native_output_with_reader_root), 1);
                 #[cfg(feature = "accumulator")]
                 assert_eq!(
@@ -1792,22 +1792,22 @@ fn changed_historical_diagnostics_preserve_scalar_parent_reuse() {
                 make!(db, Order, false);
                 assert!(!ask!(db, historical_value_parent));
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, State).set_bits(db).to(1);
-                singleton!(db, Order).set_reversed(db).to(true);
+                State::set_bits(singleton!(db, State), db).to(1);
+                Order::set_reversed(singleton!(db, Order), db).to(true);
                 assert!(ask!(db, historical_value_parent));
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, State).set_bits(db).to(0);
-                singleton!(db, Order).set_reversed(db).to(false);
+                State::set_bits(singleton!(db, State), db).to(0);
+                Order::set_reversed(singleton!(db, Order), db).to(false);
                 let _layer = salsa::Database::end_memo_layer(db);
                 assert!(!ask!(db, historical_value_parent));
-                singleton!(db, State).set_bits(db).to(2);
+                State::set_bits(singleton!(db, State), db).to(2);
                 assert!(!ask!(db, historical_value_parent));
             }
             // First adopt the exact historical graph. Its scalar dependency on the
             // equal-valued child must survive adoption and another restart.
             if adopt_first && n == 1 {
-                singleton!(db, State).set_bits(db).to(1);
-                singleton!(db, Order).set_reversed(db).to(true);
+                State::set_bits(singleton!(db, State), db).to(1);
+                Order::set_reversed(singleton!(db, Order), db).to(true);
                 db.executed.lock().unwrap().clear();
                 assert!(ask!(db, historical_value_parent));
                 #[cfg(feature = "accumulator")]
@@ -1826,9 +1826,9 @@ fn changed_historical_diagnostics_preserve_scalar_parent_reuse() {
                 );
             }
             if n + 1 == stages {
-                singleton!(db, State).set_bits(db).to(3);
+                State::set_bits(singleton!(db, State), db).to(3);
                 if !adopt_first {
-                    singleton!(db, Order).set_reversed(db).to(true);
+                    Order::set_reversed(singleton!(db, Order), db).to(true);
                 }
                 db.executed.lock().unwrap().clear();
                 assert!(ask!(db, historical_value_parent));
@@ -1881,19 +1881,19 @@ fn historical_diagnostics_survive_replaced_outputs_and_shared_descendants() {
                 make!(db, State, 0);
                 assert_eq!(ask!(db, historical_root), 0);
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 assert_eq!(ask!(db, historical_root), 1);
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, State).set_bits(db).to(0);
+                State::set_bits(singleton!(db, State), db).to(0);
                 let _layer = salsa::Database::end_memo_layer(db);
                 assert_eq!(ask!(db, historical_root), 0);
-                singleton!(db, State).set_bits(db).to(2);
+                State::set_bits(singleton!(db, State), db).to(2);
                 assert_eq!(ask!(db, historical_root), 2);
             }
             if n < 2 {
                 return;
             }
-            singleton!(db, State).set_bits(db).to(1);
+            State::set_bits(singleton!(db, State), db).to(1);
             db.executed.lock().unwrap().clear();
             #[cfg(feature = "accumulator")]
             {
@@ -1928,7 +1928,7 @@ fn historical_diagnostics_survive_replaced_outputs_and_shared_descendants() {
                 assert_executed(db, &["historical_creator", "historical_root"]);
             }
             // Invalidating external reads must invalidate the historical graph too.
-            singleton!(db, State).set_bits(db).to(4);
+            State::set_bits(singleton!(db, State), db).to(4);
             assert_eq!(ask!(db, historical_root), 4);
             #[cfg(feature = "accumulator")]
             assert_eq!(
@@ -1953,23 +1953,23 @@ fn retained_snapshots_can_be_captured_by_new_callers() {
                 make!(db, State, 0);
                 ask!(db, historical_root);
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 ask!(db, historical_root);
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, State).set_bits(db).to(0);
+                State::set_bits(singleton!(db, State), db).to(0);
                 let _layer = salsa::Database::end_memo_layer(db);
                 ask!(db, historical_root);
-                singleton!(db, State).set_bits(db).to(2);
+                State::set_bits(singleton!(db, State), db).to(2);
                 ask!(db, historical_root);
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 assert_eq!(ask!(db, historical_wrapper), 1);
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, State).set_bits(db).to(2);
+                State::set_bits(singleton!(db, State), db).to(2);
                 let _layer = salsa::Database::end_memo_layer(db);
                 ask!(db, historical_root);
             } else {
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 assert_eq!(ask!(db, historical_wrapper), 1);
                 #[cfg(feature = "accumulator")]
                 assert_eq!(
@@ -2019,16 +2019,16 @@ fn historical_diagnostics_without_codecs_reuse_live_and_replay_after_restart() {
                 make!(db, State, 0);
                 ask!(db, historical_transient_root);
                 salsa::Database::record_memo_layer(db);
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 ask!(db, historical_transient_root);
                 salsa::PersistenceExt::keep_variants(db);
-                singleton!(db, State).set_bits(db).to(0);
+                State::set_bits(singleton!(db, State), db).to(0);
                 let _layer = salsa::Database::end_memo_layer(db);
                 ask!(db, historical_transient_root);
-                singleton!(db, State).set_bits(db).to(2);
+                State::set_bits(singleton!(db, State), db).to(2);
                 ask!(db, historical_transient_root);
             } else {
-                singleton!(db, State).set_bits(db).to(1);
+                State::set_bits(singleton!(db, State), db).to(1);
                 db.executed.lock().unwrap().clear();
                 assert_eq!(ask!(db, historical_transient_root), 1);
                 #[cfg(feature = "accumulator")]

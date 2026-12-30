@@ -42,8 +42,7 @@ fn the_test() {
         .unwrap();
     let (input, interned) = (input.to_db(&db), interned.to_db(&db));
     // Trigger a new revision.
-    input
-        .set_field(&mut db)
+    Input::set_field(input, &mut db)
         .with_durability(Durability::HIGH)
         .to(123456);
     // Read the interned value

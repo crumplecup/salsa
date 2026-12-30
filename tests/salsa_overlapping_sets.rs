@@ -219,7 +219,7 @@ fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
         "what_overlapping_sets_share_is_looked_at_once_in_a_revision",
         |mut restored, fixture| {
             // A write that nothing reads is a new revision: every memo is verified through its set, and none finds anything changed.
-            fixture.unread.set_value(&mut restored).to(6);
+            Cell::set_value(fixture.unread, &mut restored).to(6);
             let before = salsa::set_verifications();
             fixture.ask_all(&restored);
             let now = salsa::set_verifications();
@@ -255,7 +255,7 @@ fn what_is_known_of_a_list_is_stepped_over_and_not_walked() {
     after_a_round_trip(
         "what_is_known_of_a_list_is_stepped_over_and_not_walked",
         |mut restored, fixture| {
-            fixture.unread.set_value(&mut restored).to(6);
+            Cell::set_value(fixture.unread, &mut restored).to(6);
             let before = salsa::set_positions_scanned();
             fixture.ask_all(&restored);
             let scanned = salsa::set_positions_scanned() - before;

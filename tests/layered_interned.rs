@@ -195,7 +195,7 @@ fn identity_parameter_does_not_prevent_reclamation() {
     .unwrap();
     let mut reused = false;
     for value in 1..10 {
-        input.set_value(&mut db).to(value);
+        Input::set_value(input, &mut db).to(value);
         salsa::with_session(&db, |session| {
             let current = intern_value::in_session(session, session.adopt(input).unwrap()).unwrap();
             if current.id().index() == first.id().index() {

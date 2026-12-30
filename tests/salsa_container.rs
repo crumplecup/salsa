@@ -196,7 +196,7 @@ fn a_save_after_a_change_writes_what_changed_and_copies_the_rest() {
             let file = SavedFile::open(&directory.join("1.saved")).unwrap();
             let mut db = restored(&file);
             let node = nodes(&db)[NODES / 2];
-            node.set_value(&mut db).to(7);
+            Node::set_value(node, &mut db).to(7);
             assert_eq!(answers(&db), want);
             let stats = save(&mut db, b"", Some(&file), &directory.join("2.saved")).unwrap();
             assert!(
@@ -388,7 +388,7 @@ impl Generations {
             let file = SavedFile::open(&path).unwrap();
             let mut db = restored(&file);
             let node = nodes(&db)[stage * 7];
-            node.set_value(&mut db).to(1_000 + stage);
+            Node::set_value(node, &mut db).to(1_000 + stage);
             want[stage * 7] = (1_000 + stage) * 2;
             assert_eq!(answers(&db), want, "generation {stage}");
             this.made
@@ -487,7 +487,7 @@ fn a_save_that_did_not_finish_leaves_the_state_before_it() {
                 let after = SavedFile::open(&path).unwrap();
                 let mut db = restored(&after);
                 let node = nodes(&db)[21];
-                node.set_value(&mut db).to(77);
+                Node::set_value(node, &mut db).to(77);
                 let made = save(&mut db, b"", Some(&after), &path).unwrap();
                 assert_eq!(made.mode, SaveMode::Appended);
                 assert_eq!(
@@ -539,7 +539,7 @@ fn a_file_with_much_of_it_dead_is_written_whole_again() {
             let mut db = restored(&file);
             // Every node changes, so what each save writes of the memos is a file's worth, and what it leaves is dead.
             for (n, node) in nodes(&db).into_iter().enumerate() {
-                node.set_value(&mut db).to(n + stage);
+                Node::set_value(node, &mut db).to(n + stage);
             }
             answers(&db);
             let made = save(&mut db, b"", Some(&file), &path).unwrap();

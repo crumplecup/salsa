@@ -1,17 +1,17 @@
 error[E0624]: associated function `field_in` is private
-  --> tests/compile-fail/get-set-on-private-input-field.rs:20:21
+  --> tests/compile-fail/get-set-on-private-input-field.rs:22:21
    |
- 2 |     #[salsa::input]
+ 4 |     #[salsa::input]
    |     --------------- private associated function defined here
 ...
-20 |         a::MyInput::field_in(input, session);
+22 |         a::MyInput::field_in(input, session);
    |                     ^^^^^^^^ private associated function
 
-error[E0624]: method `set_field` is private
-  --> tests/compile-fail/get-set-on-private-input-field.rs:25:11
+error[E0624]: associated function `set_field` is private
+  --> tests/compile-fail/get-set-on-private-input-field.rs:27:17
    |
- 2 |     #[salsa::input]
-   |     --------------- private method defined here
+ 4 |     #[salsa::input]
+   |     --------------- private associated function defined here
 ...
-25 |     input.set_field(&mut db).to(23);
-   |           ^^^^^^^^^ private method
+27 |     a::MyInput::set_field(input, &mut db).to(23);
+   |                 ^^^^^^^^^ private associated function

@@ -614,7 +614,7 @@ pub mod plumbing {
 
     pub mod input {
         pub use crate::input::input_field::FieldIngredientImpl;
-        pub use crate::input::setter::SetterImpl;
+        pub use crate::input::setter::{SetterImpl, SetterKey};
         pub use crate::input::singleton::{NotSingleton, Singleton};
         pub use crate::input::{
             Configuration, HasBuilder, IngredientImpl, JarImpl, Resolved, Struct, Value,

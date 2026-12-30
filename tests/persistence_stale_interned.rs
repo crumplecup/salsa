@@ -139,7 +139,7 @@ fn serialize_through_stale_nonpersistent_key() {
 
             let input = reseat(&mut outside, &restored, input);
             assert_eq!(ask!(&restored, outer, input), 1);
-            input.set_value(&mut restored).to(2);
+            Input::set_value(input, &mut restored).to(2);
             assert_eq!(ask!(&restored, outer, input), 2);
         },
     );
@@ -172,7 +172,7 @@ fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_m
             // The flattened set is unordered: its query is verified before its interned
             // key edge. A new revision has made the key's validation idle, not invalid.
             assert_eq!(ask!(&db, flattened_value, input), 1);
-            input.set_value(&mut db).to(2);
+            Input::set_value(input, &mut db).to(2);
             assert_eq!(ask!(&db, flattened_value, input), 2);
         },
     );

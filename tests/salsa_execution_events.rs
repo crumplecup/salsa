@@ -139,7 +139,7 @@ fn a_query_says_who_asked_for_it_and_what_it_started() {
 
     // The input changes, and both run again. Verifying `outer` runs `inner` first, on its own, so neither
     // started the other this time, and both say that they ran again.
-    cell.set_value(&mut db).to(2);
+    Cell::set_value(cell, &mut db).to(2);
     let said = said_by_running(&db, cell);
     assert_eq!(said.len(), 2, "{said:?}");
     assert_eq!(

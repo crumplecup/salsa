@@ -70,6 +70,6 @@ fn hello() {
             .unwrap()
     };
     run(&mut outside, &db);
-    input.set_value(&mut db).to(true);
+    Bool::set_value(input, &mut db).to(true);
     run(&mut outside, &db);
 }

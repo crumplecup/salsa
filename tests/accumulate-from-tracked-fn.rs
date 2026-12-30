@@ -101,7 +101,7 @@ fn test1() {
     "#]]
     .assert_debug_eq(&accumulated(&db));
 
-    l0.set_value(&mut db).to(2);
+    List::set_value(l0, &mut db).to(2);
     expect![[r#"
         [
             Integers(

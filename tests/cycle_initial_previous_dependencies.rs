@@ -97,8 +97,8 @@ fn initial_value_retains_previous_result_dependencies() {
             assert_eq!(run_choose(&mut outside, &db, input), 1);
             assert_eq!(run_value(&mut outside, &db, input), 666);
 
-            input.set_initial(&mut db).to(1);
-            input.set_payload(&mut db).to(444);
+            Input::set_initial(input, &mut db).to(1);
+            Input::set_payload(input, &mut db).to(444);
 
             // `choose` drops its read of `value`, but still returns 1. Backdating it
             // must not hide changes to inputs used by `value`'s previous result.

@@ -322,7 +322,7 @@ fn restored_with_edit(saved: &[u8]) -> TestDb {
         Sheet::cells_in(Sheet::get_in(session).unwrap(), session)[0]
     })
     .unwrap();
-    cell.set_value(&mut db).to(usize::MAX);
+    Cell::set_value(cell, &mut db).to(usize::MAX);
     db
 }
 

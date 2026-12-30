@@ -102,7 +102,7 @@ fn churn_and_read(outside: &mut salsa::Outside<Db>, db: &mut Db, parent: u64, ot
         })
         .unwrap();
     for step in 1..40u32 {
-        other.set_value(db).to(step);
+        Input::set_value(other, db).to(step);
         outside
             .session(db, |session| {
                 churn::in_session(session, session.adopt(other).unwrap()).unwrap();

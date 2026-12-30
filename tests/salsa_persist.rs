@@ -317,7 +317,7 @@ fn an_edit_after_a_restore_is_saved_and_restored() {
                     All::nodes_in(All::get_in(session).unwrap(), session)[NODES / 2]
                 })
                 .unwrap();
-            node.set_value(&mut db).to(1_000_001);
+            Node::set_value(node, &mut db).to(1_000_001);
             assert_eq!(answers(&mut outside, &db), want);
             save(&mut db, b"", Some(&file), &directory.join("2.saved")).unwrap();
             directory

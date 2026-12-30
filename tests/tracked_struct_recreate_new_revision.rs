@@ -73,9 +73,9 @@ fn execute() {
 
     assert!(run(&db).is_some());
 
-    input.set_field(&mut db).to(0);
+    MyInput::set_field(input, &mut db).to(0);
     assert_eq!(run(&db), None);
 
-    input.set_field(&mut db).to(1);
+    MyInput::set_field(input, &mut db).to(1);
     assert!(run(&db).is_some());
 }

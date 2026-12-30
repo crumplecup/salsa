@@ -22,5 +22,5 @@ fn main() {
         session.detach(input.key()).to_db(&db)
     })
     .unwrap();
-    input.set_field(22);
+    MyInput::set_field(input, 22);
 }

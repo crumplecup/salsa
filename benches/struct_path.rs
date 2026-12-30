@@ -266,7 +266,7 @@ fn intern_hit_far(db: &TestDb, rounds: usize) -> usize {
 fn lru_bump(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
-        seed.set_value(db).to(round + 1);
+        Seed::set_value(seed, db).to(round + 1);
         sum += salsa::with_session(&*db, |session| {
             let mut sum = 0;
             for name in make_names::in_session(session, session.adopt(seed).unwrap()).unwrap() {
@@ -286,7 +286,7 @@ fn lru_bump(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
 fn held_rounds(db: &mut TestDb, trigger: Seed, seed: Seed, held: bool, rounds: usize) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
-        trigger.set_value(db).to(round + 1);
+        Seed::set_value(trigger, db).to(round + 1);
         sum += salsa::with_session(&*db, |session| {
             read_links::in_session(
                 session,
@@ -307,14 +307,14 @@ fn held_rounds(db: &mut TestDb, trigger: Seed, seed: Seed, held: bool, rounds: u
 fn discard(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     let mut sum = 0;
     for _ in 0..rounds {
-        seed.set_value(db).to(0);
+        Seed::set_value(seed, db).to(0);
         sum += salsa::with_session(&*db, |session| {
             make_some::in_session(session, session.adopt(seed).unwrap())
                 .unwrap()
                 .len()
         })
         .unwrap();
-        seed.set_value(db).to(COUNT);
+        Seed::set_value(seed, db).to(COUNT);
         sum += salsa::with_session(&*db, |session| {
             let mut sum = 0;
             for made in make_some::in_session(session, session.adopt(seed).unwrap()).unwrap() {
@@ -335,7 +335,7 @@ fn discard(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
 fn rerun(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
-        seed.set_value(db).to(round + 1);
+        Seed::set_value(seed, db).to(round + 1);
         sum += salsa::with_session(&*db, |session| {
             let mut sum = 0;
             for made in make::in_session(session, session.adopt(seed).unwrap()).unwrap() {

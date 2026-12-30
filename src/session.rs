@@ -249,6 +249,11 @@ impl<D: SalsaStructInDb, Db, B> Detached<D, Db, B> {
     pub fn id(self) -> Id {
         self.id.erase()
     }
+
+    #[inline]
+    pub(crate) fn tag(self) -> Id<D::Shape> {
+        self.id
+    }
 }
 
 impl<D: Detachable, Is, B> Detached<D, Is, B> {

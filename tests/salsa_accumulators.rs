@@ -235,7 +235,7 @@ fn certification_propagates_diagnostic_changes_through_backdated_values() {
     let mut db = new_db(0);
     assert!(diagnostics(&db).is_empty());
     for bits in [3, 1, 0, 2] {
-        state_of(&db).set_diagnostics(&mut db).to(bits);
+        State::set_diagnostics(state_of(&db), &mut db).to(bits);
         // Both values backdate. Certification may spare their callers, but must
         // refresh the callers' accumulator summaries before marking them current.
         assert_eq!(run_leaf(&db, 0), 0);
@@ -269,9 +269,9 @@ fn restore_reconstructs_diagnostics_in_native_order_without_duplicates() {
             );
             assert_eq!(run_root(&db), 0); // A plain value read must also restore side outputs.
             assert_eq!(diagnostics(&db), [0, 1]);
-            state_of(&db).set_reversed(&mut db).to(true);
+            State::set_reversed(state_of(&db), &mut db).to(true);
             assert_eq!(diagnostics(&db), [1, 0]);
-            state_of(&db).set_diagnostics(&mut db).to(0);
+            State::set_diagnostics(state_of(&db), &mut db).to(0);
             assert!(diagnostics(&db).is_empty());
         },
     );
@@ -288,7 +288,7 @@ fn an_initially_empty_flattened_graph_can_later_produce_diagnostics() {
         },
         |mut db| {
             assert!(diagnostics(&db).is_empty());
-            state_of(&db).set_diagnostics(&mut db).to(3);
+            State::set_diagnostics(state_of(&db), &mut db).to(3);
             // The children backdate after diagnostics appear. A flattened set of value
             // dependencies cannot replace the original contributor links, even if it
             // held no diagnostics at save time.
@@ -312,7 +312,7 @@ fn empty_accumulators_with_a_persisted_query_graph_reuse_their_values() {
         |mut db| {
             assert_eq!(run_direct(&db), 0);
             assert!(db.executed.lock().unwrap().is_empty());
-            state_of(&db).set_diagnostics(&mut db).to(1);
+            State::set_diagnostics(state_of(&db), &mut db).to(1);
             run_leaf(&db, 0);
             let report = db.certify_unchanged_memos();
             assert!(report.certified >= 1, "{report:?}");
@@ -325,7 +325,7 @@ fn empty_accumulators_with_a_persisted_query_graph_reuse_their_values() {
 fn closure_verification_refreshes_diagnostics_without_executing_callers() {
     let mut db = new_db(0);
     assert!(diagnostics(&db).is_empty());
-    state_of(&db).set_diagnostics(&mut db).to(3);
+    State::set_diagnostics(state_of(&db), &mut db).to(3);
     run_leaf(&db, 0);
     run_leaf(&db, 1);
     db.executed.lock().unwrap().clear();
@@ -339,17 +339,17 @@ fn empty_variant_cannot_hide_later_contributions_behind_an_equal_child_value() {
     let mut db = new_db(1);
     assert_eq!(direct_diagnostics(&db).len(), 1);
     salsa::Database::record_memo_layer(&mut db);
-    state_of(&db).set_diagnostics(&mut db).to(0);
+    State::set_diagnostics(state_of(&db), &mut db).to(0);
     assert!(direct_diagnostics(&db).is_empty());
     salsa::PersistenceExt::keep_variants(&db);
-    state_of(&db).set_diagnostics(&mut db).to(1);
+    State::set_diagnostics(state_of(&db), &mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
     // The child still returns zero, but its diagnostic stream has changed.
     // A value fingerprint cannot stand in for that child's contributor link.
     assert_eq!(direct_diagnostics(&db).len(), 1);
-    state_of(&db).set_diagnostics(&mut db).to(0);
+    State::set_diagnostics(state_of(&db), &mut db).to(0);
     assert!(direct_diagnostics(&db).is_empty());
-    state_of(&db).set_diagnostics(&mut db).to(1);
+    State::set_diagnostics(state_of(&db), &mut db).to(1);
     assert_eq!(direct_diagnostics(&db).len(), 1);
 }
 
@@ -416,10 +416,10 @@ fn changing_a_branch_retires_its_contributions_after_restore() {
         },
         |mut db| {
             assert_eq!(collected(&db), [0, 1]);
-            state_of(&db).set_reversed(&mut db).to(true);
+            State::set_reversed(state_of(&db), &mut db).to(true);
             db.certify_unchanged_memos();
             assert_eq!(collected(&db), [1]);
-            state_of(&db).set_reversed(&mut db).to(false);
+            State::set_reversed(state_of(&db), &mut db).to(false);
             assert_eq!(collected(&db), [0, 1]);
         },
     );

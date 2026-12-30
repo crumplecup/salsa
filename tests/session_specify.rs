@@ -107,9 +107,9 @@ fn a_specified_value_follows_the_input_across_revisions() {
     let input = input(&db, 5);
     assert_eq!(field_and_extra(&db, made(&db, input)).1, 2222);
 
-    input.set_field(&mut db).to(0);
+    MyInput::set_field(input, &mut db).to(0);
     assert_eq!(field_and_extra(&db, made(&db, input)), (0, 0));
 
-    input.set_field(&mut db).to(9);
+    MyInput::set_field(input, &mut db).to(9);
     assert_eq!(field_and_extra(&db, made(&db, input)), (18, 2222));
 }

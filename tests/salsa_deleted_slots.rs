@@ -98,7 +98,7 @@ fn saved_and_restored(test: &str, values: &[usize]) -> (Vec<u64>, Vec<u64>) {
             let source = new_source(&mut outside, &db, values[0]);
             ids(&mut outside, &db);
             for value in &values[1..] {
-                source.set_value(&mut db).to(*value);
+                Source::set_value(source, &mut db).to(*value);
                 ids(&mut outside, &db);
             }
             let before = ids(&mut outside, &db);
@@ -147,7 +147,7 @@ fn the_live_structs_of_a_database_are_listed_with_the_ids_they_have() {
     let source = new_source(&mut outside, &db, 1);
     ids(&mut outside, &db);
     for value in [2, 1] {
-        source.set_value(&mut db).to(value);
+        Source::set_value(source, &mut db).to(value);
         ids(&mut outside, &db);
     }
     let mut made = ids(&mut outside, &db);

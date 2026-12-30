@@ -56,7 +56,7 @@ fn noting<'db, 'b>(
 fn accumulate_rerun(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
-        seed.set_value(db).to(round + 1);
+        Seed::set_value(seed, db).to(round + 1);
         sum += salsa::with_session(&*db, |session| {
             let seed = session.adopt(seed).unwrap();
             let mut sum = 0;

@@ -201,7 +201,7 @@ fn a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date() {
                     .to_db(&restored)
             })
             .unwrap();
-            source.set_value(&mut restored).to(2);
+            Source::set_value(source, &mut restored).to(2);
             let executed = EXECUTED.load(Ordering::SeqCst);
             assert_eq!(derived_of(&restored, 3), "3:2");
             assert!(EXECUTED.load(Ordering::SeqCst) > executed, "it ran again");

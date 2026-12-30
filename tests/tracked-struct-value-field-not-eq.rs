@@ -87,6 +87,6 @@ fn execute() {
 
     run(&db);
 
-    input.set_field(&mut db).to(false);
+    MyInput::set_field(input, &mut db).to(false);
     run(&db);
 }

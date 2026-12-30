@@ -77,7 +77,7 @@ fn top<'db, 'b>(
 fn verify_rounds(db: &mut TestDb, tick: Tick, cells: Cells, rounds: usize) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
-        tick.set_value(db).to(round + 1);
+        Tick::set_value(tick, db).to(round + 1);
         sum += salsa::with_session(black_box(&*db), |session| {
             top::in_session(session, session.adopt(black_box(cells)).unwrap()).unwrap()
         })

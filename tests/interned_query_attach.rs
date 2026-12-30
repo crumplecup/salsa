@@ -98,7 +98,7 @@ fn a_result_made_from_an_attached_link_is_made_again_when_its_slot_is_reused() {
 
     // A revision that does not touch what the query read, in which the query is read before another value is interned: verifying it
     // retains the slot of the link, so the slot is not reused, and the query does not run.
-    made.set_value(&mut db).to(8);
+    Input::set_value(made, &mut db).to(8);
     assert_eq!(read(&db), Some(7));
     assert_eq!(RUNS.load(Ordering::SeqCst), runs, "nothing it read changed");
     salsa::with_session(&db, |session| {
@@ -109,7 +109,7 @@ fn a_result_made_from_an_attached_link_is_made_again_when_its_slot_is_reused() {
     // Revisions in which another value is interned and the query is not read: the slot of the link is reused, and what the query made
     // of it is not there.
     for value in 9..30 {
-        made.set_value(&mut db).to(value);
+        Input::set_value(made, &mut db).to(value);
         salsa::with_session(&db, |session| {
             make_link::in_session(session, session.adopt(made).unwrap()).unwrap();
         })

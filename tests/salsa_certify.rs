@@ -280,8 +280,8 @@ macro_rules! database_and_subject {
                     .to_db(&self.db)
             })
             .unwrap();
-            library
-                .set_value(&mut self.db)
+            Library::set_value(library, &mut self.db)
+
                 .with_durability(Durability::HIGH)
                 .to(value);
         }
@@ -320,7 +320,7 @@ macro_rules! database_and_subject {
         }
 
         fn write(&mut self, cell: usize, value: usize) {
-            self.cells[cell % CELLS].set_value(&mut self.db).to(value);
+            Cell::set_value(self.cells[cell % CELLS], &mut self.db).to(value);
         }
 
         fn touch(&mut self, key: usize) {
