@@ -387,7 +387,15 @@ is its own step, with instruction counts for the hit path before and after.
   are cells: **a panic unwinds through the queries** (cancellation is one), and today a `Drop` guard pops each frame with the shared
   access. With `&mut` threaded, nothing under the guard can be borrowed while it exists, so unwinding is repaired where it is caught (the
   session boundary resets the state), not by each guard; and what `with_attached_local` reads for a diagnostic, with no database in hand,
-  has to be read through the same token. It is a step of its own that reaches every read and every tracked function's signature
+  has to be read through the same token. **Measured (2026-12-30, a throwaway worktree): making `Local` non-`Copy`, holding
+  `&'r mut DbLocal`, is 32 errors in the first wave, not hundreds**: 24 of `zalsa_local` used after it was passed by value (`fetch.rs` 11,
+  `execute.rs` 7, `session.rs`, `lesson.rs`, `specify.rs`, `maybe_changed_after.rs`: each is a call that takes it by value and then goes on,
+  so becomes a reborrow), and the structural ones, which are the design points: `ClaimGuard` holds a `Local` and hands copies out
+  (`sync.rs`), `Session`'s accessors do the same (`session.rs`, three), and `attach.rs` moves one out while it is borrowed. The second wave
+  (lifetimes of what is lent out of `self`, the guards) is not counted. So the order is: **(1)** a claim does not hold the handle: a read
+  owns the claims above the depth it began at and gives them up where it exits, with the unwinding repaired at the session boundary
+  (`session.rs` catches at three places); **(2)** `Local` is `&mut`, the 24 calls reborrow; **(3)** the cells go one row at a time, each
+  to the owner the table names. It is a step of its own that reaches every read and every tracked function's signature
   (`&Query` becomes `&mut Query`, a mechanical change in tests and in jung): to be designed from this table, one row at a time.
 - **Per-query code that does not use the query's types.** The rule, found with `lesson.rs`: code that does not use a query's types is not
   a method of its ingredient. Measured at `9aa8eae1` (eviction bench, release, `nm -S`; three queries in it): `execute` 9.8 KB in
