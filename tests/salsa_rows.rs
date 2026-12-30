@@ -163,6 +163,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// The directory of a test: every process of the test finds it by the name.
@@ -172,42 +179,46 @@ fn directory(test: &str) -> PathBuf {
     directory
 }
 
-fn live() -> Db {
-    let db = Db::default();
-    salsa::with_session(&db, |session| {
-        let nodes = (0..NODES as u32)
-            .map(|n| session.detach(Node::new_in(session, n).key()))
-            .collect();
-        All::new_in(session, nodes);
-    })
-    .unwrap();
-    db
+fn live() -> (Db, salsa::Outside<Db>) {
+    let (db, mut outside) = Db::open();
+    outside
+        .session(&db, |session| {
+            let nodes = (0..NODES as u32)
+                .map(|n| session.detach(Node::new_in(session, n).key()))
+                .collect();
+            All::new_in(session, nodes);
+        })
+        .unwrap();
+    (db, outside)
 }
 
-fn answers(db: &Db) -> Vec<Tree> {
-    salsa::with_session(db, |session| {
-        All::nodes_in(All::get_in(session).unwrap(), session)
-            .iter()
-            .map(|&node| shape::in_session(session, session.attach(node).unwrap()).unwrap())
-            .collect()
-    })
-    .unwrap()
+fn answers(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<Tree> {
+    outside
+        .session(db, |session| {
+            All::nodes_in(All::get_in(session).unwrap(), session)
+                .iter()
+                .map(|&node| shape::in_session(session, session.attach(node).unwrap()).unwrap())
+                .collect()
+        })
+        .unwrap()
 }
 
 /// The nodes, as the database holds them.
-fn nodes(db: &Db) -> Vec<salsa::Detached<Node, Db>> {
-    salsa::with_session(db, |session| {
-        All::nodes_in(All::get_in(session).unwrap(), session).clone()
-    })
-    .unwrap()
+fn nodes(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<salsa::Detached<Node, Db>> {
+    outside
+        .session(db, |session| {
+            All::nodes_in(All::get_in(session).unwrap(), session).clone()
+        })
+        .unwrap()
 }
 
 /// What `shape` gives for the node.
-fn shape_of(db: &Db, node: salsa::Detached<Node, Db>) -> Tree {
-    salsa::with_session(db, |session| {
-        shape::in_session(session, session.attach(node).unwrap()).unwrap()
-    })
-    .unwrap()
+fn shape_of(outside: &mut salsa::Outside<Db>, db: &Db, node: salsa::Detached<Node, Db>) -> Tree {
+    outside
+        .session(db, |session| {
+            shape::in_session(session, session.attach(node).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 fn expected() -> Vec<Tree> {
@@ -221,10 +232,10 @@ fn expected() -> Vec<Tree> {
         .collect()
 }
 
-fn restored(file: &SavedFile) -> Db {
-    let mut db = Db::default();
+fn restored(file: &SavedFile) -> (Db, salsa::Outside<Db>) {
+    let (mut db, outside) = Db::open();
     file.restore(&mut db, &|_| true).expect("the file restores");
-    db
+    (db, outside)
 }
 
 /// What a value takes where it is written in full: what the file would be without rows.
@@ -255,8 +266,8 @@ fn values_that_share_parts_are_saved_as_rows_and_restore_as_they_were() {
         || {
             let directory = directory("round_trip");
             let path = directory.join("db.saved");
-            let mut db = live();
-            assert_eq!(answers(&db), expected());
+            let (mut db, mut outside) = live();
+            assert_eq!(answers(&mut outside, &db), expected());
             let stats = save(&mut db, b"", None, &path).expect("the database saves");
             assert!(
                 stats
@@ -277,8 +288,8 @@ fn values_that_share_parts_are_saved_as_rows_and_restore_as_they_were() {
         |(directory, path)| {
             let file = SavedFile::open(&path).expect("the file opens");
             let ran = RAN.load(Ordering::Relaxed);
-            let db = restored(&file);
-            assert_eq!(answers(&db), expected());
+            let (db, mut outside) = restored(&file);
+            assert_eq!(answers(&mut outside, &db), expected());
             assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
             std::fs::remove_dir_all(directory).ok();
         },
@@ -293,21 +304,21 @@ fn a_save_of_what_nothing_changed_writes_no_rows_and_keeps_the_table() {
     // The first process saves; the second restores that and saves again; the third restores that.
     process::across_restarts::<()>(TEST, 3, |stage, _| match stage {
         0 => {
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             let written = save(&mut db, b"", None, &first).unwrap();
             assert!(rows_bytes(&written) > 0);
         }
         1 => {
             let file = SavedFile::open(&first).unwrap();
-            let mut db = restored(&file);
-            assert_eq!(answers(&db), expected());
+            let (mut db, mut outside) = restored(&file);
+            assert_eq!(answers(&mut outside, &db), expected());
             let stats = save(&mut db, b"", Some(&file), &second).unwrap();
             assert_eq!(rows_bytes(&stats), 0, "no row is new: {stats:?}");
         }
         _ => {
-            let db = restored(&SavedFile::open(&second).unwrap());
-            assert_eq!(answers(&db), expected());
+            let (db, mut outside) = restored(&SavedFile::open(&second).unwrap());
+            assert_eq!(answers(&mut outside, &db), expected());
         }
     });
     std::fs::remove_dir_all(directory).ok();
@@ -330,18 +341,18 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
     // What the rows of the first save came to, carried to the process that compares what an edit adds with it.
     process::across_restarts::<u64>(TEST, 4, |stage, written| match stage {
         0 => {
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             rows_bytes(&save(&mut db, b"", None, &first).unwrap())
         }
         1 => {
             let written = written.unwrap();
             let file = SavedFile::open(&first).unwrap();
-            let mut db = restored(&file);
-            let node = nodes(&db)[NODES / 2];
+            let (mut db, mut outside) = restored(&file);
+            let node = nodes(&mut outside, &db)[NODES / 2];
             // A value no other has, so its subtree is a row that is new.
             Node::set_value(node, &mut db).to(1_000_000);
-            assert_eq!(answers(&db), want);
+            assert_eq!(answers(&mut outside, &db), want);
             let stats = save(&mut db, b"", Some(&file), &second).unwrap();
             let new_rows = rows_bytes(&stats);
             assert!(
@@ -354,18 +365,18 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
             // What was not edited names rows of the file it was restored from, which the file after has as they were.
             let again = SavedFile::open(&second).unwrap();
             let mut want = want.clone();
-            let mut db = restored(&again);
-            assert_eq!(answers(&db), want);
+            let (mut db, mut outside) = restored(&again);
+            assert_eq!(answers(&mut outside, &db), want);
             assert_eq!(RAN.load(Ordering::Relaxed), 0, "nothing ran again");
 
             // And a save after it, which has rows of three saves, restores as well.
-            let node = nodes(&db)[3];
+            let node = nodes(&mut outside, &db)[3];
             Node::set_value(node, &mut db).to(2_000_000);
             want[3] = Tree::Pair(Arc::new((
                 grow(5, 2_000_000 % SHAPES as u32),
                 Tree::Leaf(2_000_000),
             )));
-            assert_eq!(answers(&db), want);
+            assert_eq!(answers(&mut outside, &db), want);
             save(&mut db, b"", Some(&again), &third).unwrap();
             written.unwrap()
         }
@@ -376,7 +387,8 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
                 Tree::Leaf(2_000_000),
             )));
             let last = SavedFile::open(&third).unwrap();
-            assert_eq!(answers(&restored(&last)), want);
+            let (db, mut outside) = restored(&last);
+            assert_eq!(answers(&mut outside, &db), want);
             written.unwrap()
         }
     });
@@ -389,8 +401,8 @@ fn what_is_saved_twice_is_the_same_bytes() {
     let directory = directory("same");
     // Each save is of a storage of its own, so of a process of its own.
     process::each(TEST, &["1.saved", "2.saved"], |name| {
-        let mut db = live();
-        answers(&db);
+        let (mut db, mut outside) = live();
+        answers(&mut outside, &db);
         save(&mut db, b"", None, &directory.join(name)).unwrap();
     });
     assert_eq!(
@@ -408,24 +420,25 @@ fn memos_that_are_decoded_on_many_threads_at_once_read_the_same_rows() {
         || {
             let directory = directory("threads");
             let path = directory.join("db.saved");
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             save(&mut db, b"", None, &path).unwrap();
 
             (directory, path)
         },
         |(directory, path)| {
             let file = SavedFile::open(&path).unwrap();
-            let db = restored(&file);
+            let (db, mut outside) = restored(&file);
             let want = expected();
             std::thread::scope(|scope| {
                 for thread in 0..6 {
                     let db = db.clone();
+                    let mut outside = outside.another();
                     let want = &want;
                     scope.spawn(move || {
-                        let nodes = nodes(&db);
+                        let nodes = nodes(&mut outside, &db);
                         for (at, node) in nodes.iter().enumerate().skip(thread).step_by(6) {
-                            assert_eq!(shape_of(&db, *node), want[at], "node {at}");
+                            assert_eq!(shape_of(&mut outside, &db, *node), want[at], "node {at}");
                         }
                     });
                 }
@@ -465,15 +478,15 @@ fn a_save_with_rows_turned_off_writes_the_values_in_full_and_restores_as_any_oth
     // One save with rows and one without, each of a storage of its own; then the one without is restored.
     process::across_restarts::<u64>(TEST, 3, |stage, _| match stage {
         0 => {
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             save(&mut db, b"", None, &with).unwrap();
             0
         }
         1 => {
             rows::set_writing(false);
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             let stats = save(&mut db, b"", None, &without);
             rows::set_writing(true);
             let stats = stats.unwrap();
@@ -486,10 +499,8 @@ fn a_save_with_rows_turned_off_writes_the_values_in_full_and_restores_as_any_oth
             0
         }
         _ => {
-            assert_eq!(
-                answers(&restored(&SavedFile::open(&without).unwrap())),
-                expected()
-            );
+            let (db, mut outside) = restored(&SavedFile::open(&without).unwrap());
+            assert_eq!(answers(&mut outside, &db), expected());
             0
         }
     });
@@ -501,8 +512,8 @@ fn a_save_with_rows_turned_off_writes_the_values_in_full_and_restores_as_any_oth
 #[test]
 fn what_a_save_decided_of_the_parts_it_met_is_found_in_the_save_and_gone_with_it() {
     let directory = directory("decided");
-    let mut db = live();
-    assert_eq!(answers(&db), expected());
+    let (mut db, mut outside) = live();
+    assert_eq!(answers(&mut outside, &db), expected());
 
     let (met, undecided) = (
         MET.load(Ordering::Relaxed),

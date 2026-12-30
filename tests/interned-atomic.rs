@@ -64,103 +64,123 @@ fn reuse_publishes_durability_after_memo_cleanup() {
 }
 
 /// A new input of the value.
-fn new_input(db: &TestDb, value: u32) -> salsa::Detached<Input, TestDb> {
-    salsa::with_session(db, |session| {
-        session.detach(Input::new_in(session, value).key())
-    })
-    .unwrap()
+fn new_input(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    value: u32,
+) -> salsa::Detached<Input, TestDb> {
+    outside
+        .session(db, |session| {
+            session.detach(Input::new_in(session, value).key())
+        })
+        .unwrap()
 }
 
 /// What `intern` gives for the input.
 fn intern_of(
+    outside: &mut salsa::Outside<TestDb>,
     db: &TestDb,
     input: salsa::Detached<Input, TestDb>,
 ) -> salsa::Detached<Value<'static>, TestDb> {
-    salsa::with_session(db, |session| {
-        intern::in_session(session, session.attach(input).unwrap()).unwrap()
-    })
-    .unwrap()
+    outside
+        .session(db, |session| {
+            intern::in_session(session, session.attach(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 /// What `payload` gives for the value, and nothing else is read.
-fn payload_of(db: &TestDb, value: salsa::Detached<Value<'static>, TestDb>) {
-    salsa::with_session(db, |session| {
-        payload::in_session(session, session.attach::<Value<'static>>(value).unwrap()).unwrap();
-    })
-    .unwrap();
+fn payload_of(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    value: salsa::Detached<Value<'static>, TestDb>,
+) {
+    outside
+        .session(db, |session| {
+            payload::in_session(session, session.attach::<Value<'static>>(value).unwrap()).unwrap();
+        })
+        .unwrap();
 }
 
 /// What `shared_payload` gives for the value, as a handle that does not keep it alive.
 fn shared_payload_of(
+    outside: &mut salsa::Outside<TestDb>,
     db: &TestDb,
     value: salsa::Detached<Value<'static>, TestDb>,
 ) -> (std::sync::Weak<str>, String) {
-    salsa::with_session(db, |session| {
-        let payload =
-            shared_payload::in_session(session, session.attach::<Value<'static>>(value).unwrap())
-                .unwrap();
-        (Arc::downgrade(payload), payload.to_string())
-    })
-    .unwrap()
+    outside
+        .session(db, |session| {
+            let payload = shared_payload::in_session(
+                session,
+                session.attach::<Value<'static>>(value).unwrap(),
+            )
+            .unwrap();
+            (Arc::downgrade(payload), payload.to_string())
+        })
+        .unwrap()
 }
 
 #[test]
 fn panic_during_memo_cleanup_leaves_slot_reusable() {
     let panic_once = AtomicBool::new(true);
-    let mut db = database(OnDiscard::PanicOnce(panic_once));
-    let input = new_input(&db, 0);
-    let old = intern_of(&db, input);
+    let (mut db, mut outside) = database(OnDiscard::PanicOnce(panic_once));
+    let input = new_input(&mut outside, &db, 0);
+    let old = intern_of(&mut outside, &db, input);
     let old_id = old.id();
 
     // Both memos own the same payload. Whichever callback panics first,
     // unwinding must also drop the memo that hasn't been visited.
-    let (old_payload, _) = shared_payload_of(&db, old);
+    let (old_payload, _) = shared_payload_of(&mut outside, &db, old);
     assert_eq!(old_payload.strong_count(), 2);
 
     Input::set_value(input, &mut db).to(1);
-    assert!(catch_unwind(AssertUnwindSafe(|| intern_of(&db, input))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| intern_of(&mut outside, &db, input))).is_err());
     assert_eq!(old_payload.strong_count(), 0);
 
-    let replacement = intern_of(&db, input);
+    let replacement = intern_of(&mut outside, &db, input);
     assert_eq!(replacement.id(), old_id.next_generation().unwrap());
-    let value = salsa::with_session(&db, |session| {
-        let value = session.slotted(session.attach::<Value<'static>>(replacement).unwrap());
-        Value::value_in(value, session)
-    })
-    .unwrap();
+    let value = outside
+        .session(&db, |session| {
+            let value = session.slotted(session.attach::<Value<'static>>(replacement).unwrap());
+            Value::value_in(value, session)
+        })
+        .unwrap();
     assert_eq!(value, SameShard(1));
-    assert_eq!(shared_payload_of(&db, replacement).1, "1");
+    assert_eq!(shared_payload_of(&mut outside, &db, replacement).1, "1");
 }
 
 fn assert_unpublished_during_cleanup(non_reusable: bool) {
     let (entered_send, entered_receive) = bounded(1);
     let (resume_send, resume_receive) = bounded::<()>(0);
-    let mut db = database(OnDiscard::Gate {
+    let (mut db, mut outside) = database(OnDiscard::Gate {
         entered: entered_send,
         resume: resume_receive,
     });
-    let input = new_input(&db, 0);
-    let old = intern_of(&db, input);
+    let input = new_input(&mut outside, &db, 0);
+    let old = intern_of(&mut outside, &db, input);
     let old_id = old.id();
-    payload_of(&db, old);
+    payload_of(&mut outside, &db, old);
     Input::set_value(input, &mut db).to(1);
 
     let writer_db = db.clone();
+    let mut writer_outside = outside.another();
     let writer = std::thread::spawn(move || {
         let replacement = if non_reusable {
             // Values interned outside queries are non-reusable.
-            salsa::with_session(&writer_db, |session| {
-                session.detach(Value::new_in(session, SameShard(1)).key())
-            })
-            .unwrap()
+            writer_outside
+                .session(&writer_db, |session| {
+                    session.detach(Value::new_in(session, SameShard(1)).key())
+                })
+                .unwrap()
         } else {
-            intern_of(&writer_db, input)
+            intern_of(&mut writer_outside, &writer_db, input)
         };
-        let value = salsa::with_session(&writer_db, |session| {
-            let value = session.slotted(session.attach::<Value<'static>>(replacement).unwrap());
-            Value::value_in(value, session)
-        })
-        .unwrap();
+        let value = writer_outside
+            .session(&writer_db, |session| {
+                let value = session.slotted(session.attach::<Value<'static>>(replacement).unwrap());
+                Value::value_in(value, session)
+            })
+            .unwrap();
         assert_eq!(value, SameShard(1));
         replacement.id()
     });
@@ -169,12 +189,13 @@ fn assert_unpublished_during_cleanup(non_reusable: bool) {
         .expect("writer did not reach memo cleanup");
 
     let reader_db = db.clone();
+    let mut reader_outside = outside.another();
     let (send, receive) = bounded(1);
     let reader = std::thread::spawn(move || {
         // A stale ID returned by a cached query without validating its producer is not let in: the slot is not
         // published until its old memos are cleared.
         let attached = catch_unwind(AssertUnwindSafe(|| {
-            salsa::with_session(&reader_db, |session| {
+            reader_outside.session(&reader_db, |session| {
                 session.attach::<Value<'static>>(old).is_ok()
             })
         }));
@@ -227,10 +248,9 @@ impl<Db> salsa::EventSink<Db> for OnDiscard {
     }
 }
 
-fn database(on_discard: OnDiscard) -> TestDb {
-    TestDb {
-        storage: salsa::Storage::new(on_discard),
-    }
+fn database(on_discard: OnDiscard) -> (TestDb, salsa::Outside<TestDb>) {
+    let (storage, outside) = salsa::Storage::open_with(on_discard);
+    (TestDb { storage }, outside)
 }
 
 #[salsa::tracked(returns(copy))]

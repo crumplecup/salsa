@@ -44,9 +44,9 @@ static DECODES: AtomicUsize = AtomicUsize::new(0);
 
 /// A new input, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+    ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
@@ -55,28 +55,31 @@ macro_rules! make {
 
 /// What a query that gives a `Payload` says for the arguments that have the id: how it is held, and what it holds.
 macro_rules! seen {
-    ($db:expr, $query:ident, $key:expr) => {{
+    ($outside:ident, $db:expr, $query:ident, $key:expr) => {{
         let db: &Db = &*$db;
-        salsa::with_session(db, |session| {
-            let payload =
-                $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap()).unwrap();
-            Seen {
-                alive: Arc::downgrade(&payload.alive),
-                bytes: payload.bytes.clone(),
-            }
-        })
-        .unwrap()
+        $outside
+            .session(db, |session| {
+                let payload =
+                    $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap())
+                        .unwrap();
+                Seen {
+                    alive: Arc::downgrade(&payload.alive),
+                    bytes: payload.bytes.clone(),
+                }
+            })
+            .unwrap()
     }};
 }
 
 /// What a query that gives a small value says for the arguments that have the id.
 macro_rules! value {
-    ($db:expr, $query:ident, $key:expr) => {{
+    ($outside:ident, $db:expr, $query:ident, $key:expr) => {{
         let db: &Db = &*$db;
-        salsa::with_session(db, |session| {
-            $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap()).unwrap()
-        })
-        .unwrap()
+        $outside
+            .session(db, |session| {
+                $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap()).unwrap()
+            })
+            .unwrap()
     }};
 }
 
@@ -103,6 +106,13 @@ struct Arguments<'db> {
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
+}
+
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl Database for Db {}
@@ -178,18 +188,15 @@ fn volatile<'db, 'b>(
 }
 
 /// What owns the source of the arguments that have the id.
-fn owners_of_source(db: &Db, id: Id) -> Vec<Id> {
-    salsa::with_session(db, |session| {
-        let arguments = session.adopt_id::<Arguments>(id).unwrap();
-        let source = source_of(session, arguments);
-        Source::owners_in(source, session).clone()
-    })
-    .unwrap()
+fn owners_of_source(session: &salsa::Session<'_, '_, Db>, id: Id) -> Vec<Id> {
+    let arguments = session.adopt_id::<Arguments>(id).unwrap();
+    let source = source_of(session, arguments);
+    Source::owners_in(source, session).clone()
 }
 
 fn owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
     CLASSIFICATIONS.fetch_add(1, Ordering::SeqCst);
-    QueryOwnership::owned(owners_of_source(session.db(), id))
+    QueryOwnership::owned(owners_of_source(session, id))
 }
 
 fn register(db: &mut Db) {
@@ -199,31 +206,33 @@ fn register(db: &mut Db) {
 }
 
 /// The id of the arguments for the source and the offset.
-fn arguments_id(db: &Db, source: Source, offset: u8) -> Id {
-    salsa::with_session(db, |session| {
-        Arguments::new_in(session, source, offset).key().id()
-    })
-    .unwrap()
+fn arguments_id(outside: &mut salsa::Outside<Db>, db: &Db, source: Source, offset: u8) -> Id {
+    outside
+        .session(db, |session| {
+            Arguments::new_in(session, source, offset).key().id()
+        })
+        .unwrap()
 }
 
 /// The id of the arguments for the source and the offset, which `persisted` has been asked for.
-fn persisted_id(db: &Db, source: Source, offset: u8) -> Id {
-    salsa::with_session(db, |session| {
-        let key = Arguments::new_in(session, source, offset).key();
-        persisted::in_session(session, key).unwrap();
-        key.id()
-    })
-    .unwrap()
+fn persisted_id(outside: &mut salsa::Outside<Db>, db: &Db, source: Source, offset: u8) -> Id {
+    outside
+        .session(db, |session| {
+            let key = Arguments::new_in(session, source, offset).key();
+            persisted::in_session(session, key).unwrap();
+            key.id()
+        })
+        .unwrap()
 }
 
-fn fixture() -> (Db, Id, Source, Id) {
-    let mut db = Db::default();
+fn fixture() -> (Db, Id, Source, Id, salsa::Outside<Db>) {
+    let (mut db, mut outside) = Db::open();
     register(&mut db);
-    let root = make!(&db, Source, vec![], 0).as_id();
+    let root = make!(outside, &db, Source, vec![], 0).as_id();
     salsa::activate_owner_roots(&mut db, &[root]);
-    let source = make!(&db, Source, vec![root], 7);
-    let key = arguments_id(&db, source, 0);
-    (db, root, source, key)
+    let source = make!(outside, &db, Source, vec![root], 7);
+    let key = arguments_id(&mut outside, &db, source, 0);
+    (db, root, source, key, outside)
 }
 
 #[derive(Default)]
@@ -256,10 +265,10 @@ impl Drop for Reset {
 #[test]
 fn replacement_releases_deferred_allocations_at_the_exclusive_boundary() {
     let _fixture = FIXTURE.lock().unwrap();
-    let (mut db, root, source, key) = fixture();
-    let old = seen!(&db, transient, key).alive;
+    let (mut db, root, source, key, mut outside) = fixture();
+    let old = seen!(outside, &db, transient, key).alive;
     Source::set_value(source, &mut db).to(8);
-    let current = seen!(&db, transient, key).alive;
+    let current = seen!(outside, &db, transient, key).alive;
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
     assert_eq!(
         old.strong_count(),
@@ -294,8 +303,8 @@ fn spill_fetch_and_restore_track_encoded_and_decoded_ram_without_reclassificatio
             let _reset = Reset;
             let store = Arc::new(Store::default());
             common::set_spill_store(Some(store));
-            let (mut db, root, _, key) = fixture();
-            let original = seen!(&db, persisted, key).alive;
+            let (mut db, root, _, key, mut outside) = fixture();
+            let original = seen!(outside, &db, persisted, key).alive;
             let before = (
                 EXECUTIONS.load(Ordering::SeqCst),
                 CLASSIFICATIONS.load(Ordering::SeqCst),
@@ -306,7 +315,7 @@ fn spill_fetch_and_restore_track_encoded_and_decoded_ram_without_reclassificatio
             assert_eq!(original.strong_count(), 0);
             assert_eq!(salsa::owner_index_stats(&mut db).memberships, 0);
             salsa::activate_owner_roots(&mut db, &[root]);
-            assert_eq!(seen!(&db, persisted, key).bytes, vec![7; 4096]);
+            assert_eq!(seen!(outside, &db, persisted, key).bytes, vec![7; 4096]);
             assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
             assert_eq!(
                 (
@@ -323,7 +332,7 @@ fn spill_fetch_and_restore_track_encoded_and_decoded_ram_without_reclassificatio
             let _fixture = FIXTURE.lock().unwrap();
             let _reset = Reset;
             common::set_spill_store(Some(Arc::new(Store::default())));
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut rmp_serde::Deserializer::new(encoded.as_slice()),
@@ -350,7 +359,10 @@ fn spill_fetch_and_restore_track_encoded_and_decoded_ram_without_reclassificatio
             );
             assert_eq!(salsa::owner_index_stats(&mut restored).capacity, 0);
             salsa::activate_owner_roots(&mut restored, &[root]);
-            assert_eq!(seen!(&restored, persisted, key).bytes, vec![7; 4096]);
+            assert_eq!(
+                seen!(outside, &restored, persisted, key).bytes,
+                vec![7; 4096]
+            );
             assert_eq!(salsa::owner_index_stats(&mut restored).memberships, 1);
             assert_eq!(
                 (
@@ -368,8 +380,8 @@ fn unavailable_failed_and_panicking_spills_preserve_payloads_and_retry_links() {
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = Reset;
     common::set_spill_store(None);
-    let (mut db, root, source, key) = fixture();
-    let alive = seen!(&db, persisted, key).alive;
+    let (mut db, root, source, key, mut outside) = fixture();
+    let alive = seen!(outside, &db, persisted, key).alive;
     assert_eq!(salsa::retire_owned_values(&mut db, &[root]).retained, 1);
     assert_eq!(alive.strong_count(), 1);
     let store = Arc::new(Store::default());
@@ -393,7 +405,7 @@ fn unavailable_failed_and_panicking_spills_preserve_payloads_and_retry_links() {
     assert_eq!(alive.strong_count(), 0);
     salsa::activate_owner_roots(&mut db, &[root]);
     Source::set_value(source, &mut db).to(255);
-    let failed = seen!(&db, persisted, key).alive;
+    let failed = seen!(outside, &db, persisted, key).alive;
     assert_eq!(salsa::retire_owned_values(&mut db, &[root]).retained, 1);
     assert_eq!(failed.strong_count(), 1);
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
@@ -402,9 +414,9 @@ fn unavailable_failed_and_panicking_spills_preserve_payloads_and_retry_links() {
 #[test]
 fn non_recomputable_origins_remain_indexed_and_explicit_drop_detaches_eligible_memos() {
     let _fixture = FIXTURE.lock().unwrap();
-    let (mut db, root, _, key) = fixture();
-    let protected = seen!(&db, volatile, key).alive;
-    seen!(&db, transient, key);
+    let (mut db, root, _, key, mut outside) = fixture();
+    let protected = seen!(outside, &db, volatile, key).alive;
+    seen!(outside, &db, transient, key);
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 2);
     db.drop_regenerable_values();
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
@@ -459,11 +471,11 @@ fn interruptible<'db, 'b>(
 #[test]
 fn cycles_lru_panics_and_cancellation_leave_only_current_resident_links() {
     let _fixture = FIXTURE.lock().unwrap();
-    let (mut db, root, source, key) = fixture();
+    let (mut db, root, source, key, mut outside) = fixture();
     salsa::register_query_ownership::<cycle, Db>(&mut db, owners).unwrap();
     salsa::register_query_ownership::<limited, Db>(&mut db, owners).unwrap();
     salsa::register_query_ownership::<interruptible, Db>(&mut db, owners).unwrap();
-    assert_eq!(value!(&db, cycle, key), 7);
+    assert_eq!(value!(outside, &db, cycle, key), 7);
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
     let report = salsa::retire_owned_values(&mut db, &[root]);
     assert_eq!(
@@ -474,18 +486,20 @@ fn cycles_lru_panics_and_cancellation_leave_only_current_resident_links() {
     for value in [0, 1] {
         Source::set_value(source, &mut db).to(value);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            seen!(&db, interruptible, key)
+            seen!(outside, &db, interruptible, key)
         }));
         assert!(result.is_err());
         assert_eq!(salsa::owner_index_stats(&mut db).memberships, 0);
     }
     Source::set_value(source, &mut db).to(7);
-    seen!(&db, interruptible, key);
+    seen!(outside, &db, interruptible, key);
     for offset in 0..10 {
-        salsa::with_session(&db, |session| {
-            limited::in_session(session, Arguments::new_in(session, source, offset).key()).unwrap();
-        })
-        .unwrap();
+        outside
+            .session(&db, |session| {
+                limited::in_session(session, Arguments::new_in(session, source, offset).key())
+                    .unwrap();
+            })
+            .unwrap();
     }
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 11);
     db.trigger_lru_eviction();
@@ -501,20 +515,21 @@ fn cycles_lru_panics_and_cancellation_leave_only_current_resident_links() {
 #[test]
 fn parallel_publication_has_one_link_per_exact_memo() {
     let _fixture = FIXTURE.lock().unwrap();
-    let (mut db, root, source, _) = fixture();
-    let handles: Vec<_> = (0..4).map(|_| db.clone()).collect();
+    let (mut db, root, source, _, mut outside) = fixture();
+    let handles: Vec<_> = (0..4).map(|_| (db.clone(), outside.another())).collect();
     std::thread::scope(|scope| {
-        for handle in handles {
+        for (handle, mut outside) in handles {
             scope.spawn(move || {
                 for offset in 0..16 {
-                    salsa::with_session(&handle, |session| {
-                        transient::in_session(
-                            session,
-                            Arguments::new_in(session, source, offset).key(),
-                        )
+                    outside
+                        .session(&handle, |session| {
+                            transient::in_session(
+                                session,
+                                Arguments::new_in(session, source, offset).key(),
+                            )
+                            .unwrap();
+                        })
                         .unwrap();
-                    })
-                    .unwrap();
                 }
             });
         }
@@ -534,8 +549,8 @@ fn decoder_panic_does_not_attach_a_disk_only_memo() {
     let _reset = Reset;
     let store = Arc::new(Store::default());
     common::set_spill_store(Some(store.clone()));
-    let (mut db, root, _, key) = fixture();
-    seen!(&db, persisted, key);
+    let (mut db, root, _, key, mut outside) = fixture();
+    seen!(outside, &db, persisted, key);
     assert_eq!(salsa::retire_owned_values(&mut db, &[root]).released, 1);
     salsa::activate_owner_roots(&mut db, &[root]);
     let original = store.bytes.lock().unwrap().clone();
@@ -543,12 +558,14 @@ fn decoder_panic_does_not_attach_a_disk_only_memo() {
         bytes.clear();
     }
     assert!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| seen!(&db, persisted, key)))
-            .is_err()
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| seen!(
+            outside, &db, persisted, key
+        )))
+        .is_err()
     );
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 0);
     *store.bytes.lock().unwrap() = original;
-    assert_eq!(seen!(&db, persisted, key).bytes, vec![7; 4096]);
+    assert_eq!(seen!(outside, &db, persisted, key).bytes, vec![7; 4096]);
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
 }
 
@@ -595,7 +612,7 @@ fn reused_owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership
 #[test]
 fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
     let _fixture = FIXTURE.lock().unwrap();
-    let (mut db, root, source, _) = fixture();
+    let (mut db, root, source, _, mut outside) = fixture();
     salsa::register_query_ownership::<reused_payload, Db>(&mut db, reused_owners).unwrap();
     let mut markers = Vec::new();
     let mut reused = false;
@@ -603,17 +620,18 @@ fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
         Source::set_value(source, &mut db).to(revision);
         // Inspecting idle memo keys must not keep their interned slots alive this revision.
         db.memo_keys(&["reused_payload"]);
-        salsa::with_session(&db, |session| {
-            let source = session.adopt(source).unwrap();
-            for key in keys::in_session(session, source).unwrap() {
-                reused |= key.id().generation() > 0;
-                let key = session.attach::<Reusable<'static>>(*key).unwrap();
-                markers.push(Arc::downgrade(
-                    &reused_payload::in_session(session, key).unwrap().alive,
-                ));
-            }
-        })
-        .unwrap();
+        outside
+            .session(&db, |session| {
+                let source = session.adopt(source).unwrap();
+                for key in keys::in_session(session, source).unwrap() {
+                    reused |= key.id().generation() > 0;
+                    let key = session.attach::<Reusable<'static>>(*key).unwrap();
+                    markers.push(Arc::downgrade(
+                        &reused_payload::in_session(session, key).unwrap().alive,
+                    ));
+                }
+            })
+            .unwrap();
     }
     assert!(reused, "fixture must exercise real slot reclamation");
     let live = markers
@@ -672,14 +690,15 @@ fn assigned_owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnersh
 #[test]
 fn assigned_values_refuse_retirement_without_changing_revision() {
     let _fixture = FIXTURE.lock().unwrap();
-    let (mut db, root, source, _) = fixture();
+    let (mut db, root, source, _, mut outside) = fixture();
     salsa::register_query_ownership::<assigned, Db>(&mut db, assigned_owners).unwrap();
-    let alive = salsa::with_session(&db, |session| {
-        let key = assign::in_session(session, session.adopt(source).unwrap()).unwrap();
-        let key = session.attach::<Assigned<'static>>(key).unwrap();
-        Arc::downgrade(&assigned::in_session(session, key).unwrap().alive)
-    })
-    .unwrap();
+    let alive = outside
+        .session(&db, |session| {
+            let key = assign::in_session(session, session.adopt(source).unwrap()).unwrap();
+            let key = session.attach::<Assigned<'static>>(key).unwrap();
+            Arc::downgrade(&assigned::in_session(session, key).unwrap().alive)
+        })
+        .unwrap();
     let revision = db.zalsa().current_revision();
     let report = salsa::retire_owned_values(&mut db, &[root]);
     assert_eq!(
@@ -700,7 +719,7 @@ fn incompatible_snapshot_versions_fail_before_loading_memos() {
     // stamps as they were, which is no longer written or read.
     process::each(TEST, &["[0]", "[1]", "[6]", "{\"format\":6}"], |&encoded| {
         let _fixture = FIXTURE.lock().unwrap();
-        let mut db = Db::default();
+        let (mut db, _outside) = Db::open();
         let error = salsa::PersistenceExt::deserialize(
             &mut db,
             &mut serde_json::Deserializer::from_str(encoded),
@@ -735,13 +754,14 @@ fn cancellable<'db, 'b>(
 #[test]
 fn retirement_cancels_an_inflight_query_before_mutating_storage() {
     let _fixture = FIXTURE.lock().unwrap();
-    let (mut db, root, _, key) = fixture();
+    let (mut db, root, _, key, mut outside) = fixture();
     salsa::register_query_ownership::<cancellable, Db>(&mut db, owners).unwrap();
     let (started, wait) = std::sync::mpsc::sync_channel(1);
     *STARTED.lock().unwrap() = Some(started);
     let other = db.clone();
+    let mut worker_outside = outside.another();
     let worker = std::thread::spawn(move || {
-        salsa::with_session(&other, |session| {
+        worker_outside.session(&other, |session| {
             cancellable::in_session(session, session.adopt_id::<Arguments>(key).unwrap())
                 .map(|_| ())
         })
@@ -755,7 +775,7 @@ fn retirement_cancels_an_inflight_query_before_mutating_storage() {
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 0);
     assert_eq!(db.zalsa().current_revision(), revision);
     salsa::activate_owner_roots(&mut db, &[root]);
-    assert_eq!(seen!(&db, cancellable, key).bytes, vec![7; 4096]);
+    assert_eq!(seen!(outside, &db, cancellable, key).bytes, vec![7; 4096]);
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
     assert_eq!(salsa::retire_owned_values(&mut db, &[root]).released, 1);
 }
@@ -775,9 +795,9 @@ fn fallback(_query: &salsa::Query<'_, '_, impl Needs>, _id: Id, _arguments: Argu
 #[test]
 fn immediate_cycle_fallback_has_one_current_membership() {
     let _fixture = FIXTURE.lock().unwrap();
-    let (mut db, root, _, key) = fixture();
+    let (mut db, root, _, key, mut outside) = fixture();
     salsa::register_query_ownership::<immediate_fallback, Db>(&mut db, owners).unwrap();
-    assert_eq!(value!(&db, immediate_fallback, key), 0);
+    assert_eq!(value!(outside, &db, immediate_fallback, key), 0);
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
     assert_eq!(salsa::retire_owned_values(&mut db, &[root]).released, 1);
     assert_eq!(salsa::owner_index_stats(&mut db).capacity, 0);
@@ -801,23 +821,23 @@ fn restored_encoded_population_retires_by_owner_without_decoding_or_scanning_nei
         process::across_restart(
             TEST,
             || {
-                let mut db = Db::default();
+                let (mut db, mut outside) = Db::open();
                 register(&mut db);
                 let roots: Vec<_> = (0..contexts)
-                    .map(|_| make!(&db, Source, vec![], 0).as_id())
+                    .map(|_| make!(outside, &db, Source, vec![], 0).as_id())
                     .collect();
                 salsa::activate_owner_roots(&mut db, &roots);
                 let local_keys: Vec<_> = roots
                     .iter()
                     .enumerate()
                     .map(|(index, &root)| {
-                        let source = make!(&db, Source, vec![root], index as u8);
-                        persisted_id(&db, source, 0)
+                        let source = make!(outside, &db, Source, vec![root], index as u8);
+                        persisted_id(&mut outside, &db, source, 0)
                     })
                     .collect();
-                let source = make!(&db, Source, vec![], 23);
+                let source = make!(outside, &db, Source, vec![], 23);
                 let shared_keys: Vec<_> = (0..shared_count)
-                    .map(|offset| persisted_id(&db, source, offset as u8))
+                    .map(|offset| persisted_id(&mut outside, &db, source, offset as u8))
                     .collect();
                 let saved =
                     rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
@@ -829,7 +849,7 @@ fn restored_encoded_population_retires_by_owner_without_decoding_or_scanning_nei
                     EXECUTIONS.load(Ordering::SeqCst),
                     CLASSIFICATIONS.load(Ordering::SeqCst),
                 );
-                let mut restored = Db::default();
+                let (mut restored, mut outside) = Db::open();
                 salsa::PersistenceExt::deserialize(
                     &mut restored,
                     &mut rmp_serde::Deserializer::new(saved.as_slice()),
@@ -869,13 +889,13 @@ fn restored_encoded_population_retires_by_owner_without_decoding_or_scanning_nei
                 for (index, &key) in local_keys.iter().enumerate() {
                     salsa::activate_owner_roots(&mut restored, &roots[index..index + 1]);
                     assert_eq!(
-                        seen!(&restored, persisted, key).bytes,
+                        seen!(outside, &restored, persisted, key).bytes,
                         vec![index as u8; 4096]
                     );
                 }
                 for (offset, &key) in shared_keys.iter().enumerate() {
                     assert_eq!(
-                        seen!(&restored, persisted, key).bytes,
+                        seen!(outside, &restored, persisted, key).bytes,
                         vec![23 + offset as u8; 4096]
                     );
                 }

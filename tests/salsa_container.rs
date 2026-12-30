@@ -49,6 +49,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// An empty directory for the test, which the test's other processes find by the path that is carried to them.
@@ -59,45 +66,48 @@ fn directory(test: &str) -> PathBuf {
     directory
 }
 
-fn live() -> Db {
-    let db = Db::default();
-    salsa::with_session(&db, |session| {
-        let nodes = (0..NODES)
-            .map(|n| session.detach(Node::new_in(session, n).key()))
-            .collect();
-        All::new_in(session, nodes);
-    })
-    .unwrap();
-    db
+fn live() -> (Db, salsa::Outside<Db>) {
+    let (db, mut outside) = Db::open();
+    outside
+        .session(&db, |session| {
+            let nodes = (0..NODES)
+                .map(|n| session.detach(Node::new_in(session, n).key()))
+                .collect();
+            All::new_in(session, nodes);
+        })
+        .unwrap();
+    (db, outside)
 }
 
 /// Every node, in the order that they were made.
-fn nodes(db: &Db) -> Vec<salsa::Detached<Node, Db>> {
-    salsa::with_session(db, |session| {
-        All::nodes_in(All::get_in(session).unwrap(), session).clone()
-    })
-    .unwrap()
+fn nodes(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<salsa::Detached<Node, Db>> {
+    outside
+        .session(db, |session| {
+            All::nodes_in(All::get_in(session).unwrap(), session).clone()
+        })
+        .unwrap()
 }
 
 /// What every node says, and so that everything is read.
-fn answers(db: &Db) -> Vec<usize> {
-    salsa::with_session(db, |session| {
-        All::nodes_in(All::get_in(session).unwrap(), session)
-            .iter()
-            .map(|&node| double::in_session(session, session.attach(node).unwrap()).unwrap())
-            .collect()
-    })
-    .unwrap()
+fn answers(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<usize> {
+    outside
+        .session(db, |session| {
+            All::nodes_in(All::get_in(session).unwrap(), session)
+                .iter()
+                .map(|&node| double::in_session(session, session.attach(node).unwrap()).unwrap())
+                .collect()
+        })
+        .unwrap()
 }
 
 fn expected() -> Vec<usize> {
     (0..NODES).map(|n| n * 2).collect()
 }
 
-fn restored(file: &SavedFile) -> Db {
-    let mut db = Db::default();
+fn restored(file: &SavedFile) -> (Db, salsa::Outside<Db>) {
+    let (mut db, outside) = Db::open();
     file.restore(&mut db, &|_| true).expect("the file restores");
-    db
+    (db, outside)
 }
 
 #[test]
@@ -108,8 +118,8 @@ fn a_restored_database_answers_as_it_was_saved_and_runs_nothing() {
         || {
             let directory = directory("round_trip");
             let path = directory.join("db.saved");
-            let mut db = live();
-            assert_eq!(answers(&db), expected());
+            let (mut db, mut outside) = live();
+            assert_eq!(answers(&mut outside, &db), expected());
             let stats = save(&mut db, b"the host", None, &path).expect("the database saves");
             assert!(stats.chunks > 2, "the memos are cut into chunks: {stats:?}");
             assert_eq!(stats.chunks_reused, 0);
@@ -118,8 +128,8 @@ fn a_restored_database_answers_as_it_was_saved_and_runs_nothing() {
         |directory| {
             let file = SavedFile::open(&directory.join("db.saved")).expect("the file opens");
             assert_eq!(file.host().unwrap(), b"the host");
-            let restored = restored(&file);
-            assert_eq!(answers(&restored), expected());
+            let (restored, mut outside) = restored(&file);
+            assert_eq!(answers(&mut outside, &restored), expected());
             assert_eq!(RAN.load(Ordering::Relaxed), 0, "nothing ran again");
             std::fs::remove_dir_all(directory).ok();
         },
@@ -133,16 +143,16 @@ fn a_save_after_a_restore_copies_what_nothing_changed() {
     process::across_restarts::<(PathBuf, u64)>(TEST, 3, |stage, carried| match stage {
         0 => {
             let directory = directory("reuse");
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             let written = save(&mut db, b"", None, &directory.join("1.saved")).unwrap();
             (directory, written.bytes)
         }
         1 => {
             let (directory, written) = carried.unwrap();
             let file = SavedFile::open(&directory.join("1.saved")).unwrap();
-            let mut db = restored(&file);
-            assert_eq!(answers(&db), expected());
+            let (mut db, mut outside) = restored(&file);
+            assert_eq!(answers(&mut outside, &db), expected());
             let ran = RAN.load(Ordering::Relaxed);
             assert_eq!(ran, 0, "the restore ran nothing");
             let stats = save(&mut db, b"", Some(&file), &directory.join("2.saved")).unwrap();
@@ -159,8 +169,8 @@ fn a_save_after_a_restore_copies_what_nothing_changed() {
             let (directory, written) = carried.unwrap();
             let (second, third) = (directory.join("2.saved"), directory.join("3.saved"));
             let again = SavedFile::open(&second).unwrap();
-            let mut db = restored(&again);
-            assert_eq!(answers(&db), expected());
+            let (mut db, mut outside) = restored(&again);
+            assert_eq!(answers(&mut outside, &db), expected());
             assert_eq!(RAN.load(Ordering::Relaxed), 0);
             let cloned = save(&mut db, b"", Some(&again), &third).unwrap();
             // A save to another path is the last file cloned and written onto: it has all that the last had, and what is written is the
@@ -186,18 +196,18 @@ fn a_save_after_a_change_writes_what_changed_and_copies_the_rest() {
     process::across_restarts::<PathBuf>(TEST, 3, |stage, carried| match stage {
         0 => {
             let directory = directory("change");
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             save(&mut db, b"", None, &directory.join("1.saved")).unwrap();
             directory
         }
         1 => {
             let directory = carried.unwrap();
             let file = SavedFile::open(&directory.join("1.saved")).unwrap();
-            let mut db = restored(&file);
-            let node = nodes(&db)[NODES / 2];
+            let (mut db, mut outside) = restored(&file);
+            let node = nodes(&mut outside, &db)[NODES / 2];
             Node::set_value(node, &mut db).to(7);
-            assert_eq!(answers(&db), want);
+            assert_eq!(answers(&mut outside, &db), want);
             let stats = save(&mut db, b"", Some(&file), &directory.join("2.saved")).unwrap();
             assert!(
                 stats.chunks_reused > 0,
@@ -211,8 +221,8 @@ fn a_save_after_a_change_writes_what_changed_and_copies_the_rest() {
         }
         _ => {
             let directory = carried.unwrap();
-            let db = restored(&SavedFile::open(&directory.join("2.saved")).unwrap());
-            assert_eq!(answers(&db), want);
+            let (db, mut outside) = restored(&SavedFile::open(&directory.join("2.saved")).unwrap());
+            assert_eq!(answers(&mut outside, &db), want);
             assert_eq!(RAN.load(Ordering::Relaxed), 0, "nothing ran again");
             std::fs::remove_dir_all(&directory).ok();
             directory
@@ -227,14 +237,14 @@ fn a_chunk_that_is_not_restored_is_run_again_when_it_is_read() {
         TEST,
         || {
             let directory = directory("skip");
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             save(&mut db, b"", None, &directory.join("db.saved")).unwrap();
             directory
         },
         |directory| {
             let file = SavedFile::open(&directory.join("db.saved")).unwrap();
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             let stats = file
                 .restore(&mut db, &|chunk| {
                     assert!(chunk.skippable, "{chunk:?}");
@@ -253,7 +263,7 @@ fn a_chunk_that_is_not_restored_is_run_again_when_it_is_read() {
                 .map(|chunk| chunk.entries)
                 .sum();
 
-            assert_eq!(answers(&db), expected());
+            assert_eq!(answers(&mut outside, &db), expected());
             assert_eq!(
                 RAN.load(Ordering::Relaxed),
                 skipped_memos as usize,
@@ -268,8 +278,8 @@ fn a_chunk_that_is_not_restored_is_run_again_when_it_is_read() {
 fn a_file_that_is_not_whole_is_refused() {
     let directory = directory("damaged");
     let path = directory.join("db.saved");
-    let mut db = live();
-    answers(&db);
+    let (mut db, mut outside) = live();
+    answers(&mut outside, &db);
     save(&mut db, b"", None, &path).unwrap();
     let bytes = std::fs::read(&path).unwrap();
 
@@ -299,8 +309,8 @@ fn a_database_is_saved_over_the_file_it_was_restored_from() {
     process::across_restarts::<PathBuf>(TEST, 3, |stage, carried| match stage {
         0 => {
             let directory = directory("over");
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             save(&mut db, b"first", None, &directory.join("db.saved")).unwrap();
             directory
         }
@@ -308,16 +318,17 @@ fn a_database_is_saved_over_the_file_it_was_restored_from() {
             let directory = carried.unwrap();
             let path = directory.join("db.saved");
             let file = SavedFile::open(&path).unwrap();
-            let mut db = restored(&file);
-            answers(&db);
+            let (mut db, mut outside) = restored(&file);
+            answers(&mut outside, &db);
             save(&mut db, b"second", Some(&file), &path).unwrap();
             assert_eq!(SavedFile::open(&path).unwrap().host().unwrap(), b"second");
             directory
         }
         _ => {
             let directory = carried.unwrap();
-            let db = restored(&SavedFile::open(&directory.join("db.saved")).unwrap());
-            assert_eq!(answers(&db), expected());
+            let (db, mut outside) =
+                restored(&SavedFile::open(&directory.join("db.saved")).unwrap());
+            assert_eq!(answers(&mut outside, &db), expected());
             // Nothing is left beside it: not what was written, and not the file that was replaced.
             let mut names: Vec<_> = std::fs::read_dir(&directory)
                 .unwrap()
@@ -380,17 +391,17 @@ impl Generations {
         });
         let path = this.path();
         if stage == 0 {
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             this.made
                 .push(Made::of(&save(&mut db, b"", None, &path).unwrap()));
         } else {
             let file = SavedFile::open(&path).unwrap();
-            let mut db = restored(&file);
-            let node = nodes(&db)[stage * 7];
+            let (mut db, mut outside) = restored(&file);
+            let node = nodes(&mut outside, &db)[stage * 7];
             Node::set_value(node, &mut db).to(1_000 + stage);
             want[stage * 7] = (1_000 + stage) * 2;
-            assert_eq!(answers(&db), want, "generation {stage}");
+            assert_eq!(answers(&mut outside, &db), want, "generation {stage}");
             this.made
                 .push(Made::of(&save(&mut db, b"", Some(&file), &path).unwrap()));
         }
@@ -432,12 +443,12 @@ fn a_save_onto_the_file_it_was_restored_from_writes_only_what_changed() {
             );
         }
         // What is read from it is the last save, and nothing runs for it.
-        let db = restored(&SavedFile::open(&this.path()).unwrap());
+        let (db, mut outside) = restored(&SavedFile::open(&this.path()).unwrap());
         let mut want = expected();
         for generation in 1..=3 {
             want[generation * 7] = (1_000 + generation) * 2;
         }
-        assert_eq!(answers(&db), want);
+        assert_eq!(answers(&mut outside, &db), want);
         assert_eq!(RAN.load(Ordering::Relaxed), 0, "nothing ran again");
         std::fs::remove_dir_all(&this.directory).ok();
         this
@@ -471,7 +482,8 @@ fn a_save_that_did_not_finish_leaves_the_state_before_it() {
                 let cut = sizes[1] + (sizes[2] - sizes[1]) * 3 / 4;
                 std::fs::write(&path, &bytes[..cut]).unwrap();
                 let before = SavedFile::open(&path).expect("the save before is found");
-                assert_eq!(answers(&restored(&before)), want_before);
+                let (db, mut outside) = restored(&before);
+                assert_eq!(answers(&mut outside, &db), want_before);
             }
             4 => {
                 // Or it is whole and has bytes after it that nothing wrote.
@@ -480,13 +492,14 @@ fn a_save_that_did_not_finish_leaves_the_state_before_it() {
                 std::fs::write(&path, &with_garbage).unwrap();
                 let after =
                     SavedFile::open(&path).expect("the save is found before what follows it");
-                assert_eq!(answers(&restored(&after)), want);
+                let (db, mut outside) = restored(&after);
+                assert_eq!(answers(&mut outside, &db), want);
             }
             5 => {
                 // A save onto it cuts what follows the last whole save off, and is whole.
                 let after = SavedFile::open(&path).unwrap();
-                let mut db = restored(&after);
-                let node = nodes(&db)[21];
+                let (mut db, mut outside) = restored(&after);
+                let node = nodes(&mut outside, &db)[21];
                 Node::set_value(node, &mut db).to(77);
                 let made = save(&mut db, b"", Some(&after), &path).unwrap();
                 assert_eq!(made.mode, SaveMode::Appended);
@@ -499,7 +512,8 @@ fn a_save_that_did_not_finish_leaves_the_state_before_it() {
             _ => {
                 let mut want = want.clone();
                 want[21] = 154;
-                assert_eq!(answers(&restored(&SavedFile::open(&path).unwrap())), want);
+                let (db, mut outside) = restored(&SavedFile::open(&path).unwrap());
+                assert_eq!(answers(&mut outside, &db), want);
                 std::fs::remove_dir_all(&this.directory).ok();
             }
         }
@@ -522,8 +536,8 @@ fn a_file_with_much_of_it_dead_is_written_whole_again() {
     process::across_restarts::<Dead>(TEST, 8, |stage, carried| match stage {
         0 => {
             let directory = directory("dead");
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             let first = save(&mut db, b"", None, &directory.join("db.saved")).unwrap();
             Dead {
                 directory,
@@ -536,12 +550,12 @@ fn a_file_with_much_of_it_dead_is_written_whole_again() {
             let mut dead = carried.unwrap();
             let path = dead.directory.join("db.saved");
             let file = SavedFile::open(&path).unwrap();
-            let mut db = restored(&file);
+            let (mut db, mut outside) = restored(&file);
             // Every node changes, so what each save writes of the memos is a file's worth, and what it leaves is dead.
-            for (n, node) in nodes(&db).into_iter().enumerate() {
+            for (n, node) in nodes(&mut outside, &db).into_iter().enumerate() {
                 Node::set_value(node, &mut db).to(n + stage);
             }
-            answers(&db);
+            answers(&mut outside, &db);
             let made = save(&mut db, b"", Some(&file), &path).unwrap();
             dead.whole |= made.mode == SaveMode::Whole;
             dead.appended |= made.mode == SaveMode::Appended;
@@ -559,7 +573,8 @@ fn a_file_with_much_of_it_dead_is_written_whole_again() {
             assert!(dead.appended, "some save appended");
             let want: Vec<usize> = (0..NODES).map(|n| (n + 6) * 2).collect();
             let path = dead.directory.join("db.saved");
-            assert_eq!(answers(&restored(&SavedFile::open(&path).unwrap())), want);
+            let (db, mut outside) = restored(&SavedFile::open(&path).unwrap());
+            assert_eq!(answers(&mut outside, &db), want);
             std::fs::remove_dir_all(&dead.directory).ok();
             dead
         }
