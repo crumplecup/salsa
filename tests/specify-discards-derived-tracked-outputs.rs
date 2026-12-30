@@ -46,18 +46,22 @@ impl<Db> salsa::EventSink<Db> for Discards {
     }
 }
 
-impl Default for EventDatabase {
-    fn default() -> Self {
+impl EventDatabase {
+    fn open() -> (Self, salsa::Outside<Self>) {
         let will_discard = Arc::new(AtomicUsize::new(0));
         let did_discard = Arc::new(AtomicUsize::new(0));
-        Self {
-            storage: Storage::new(Discards {
-                will: Arc::clone(&will_discard),
-                did: Arc::clone(&did_discard),
-            }),
-            will_discard,
-            did_discard,
-        }
+        let (storage, outside) = Storage::open_with(Discards {
+            will: Arc::clone(&will_discard),
+            did: Arc::clone(&did_discard),
+        });
+        (
+            Self {
+                storage,
+                will_discard,
+                did_discard,
+            },
+            outside,
+        )
     }
 }
 
@@ -108,29 +112,31 @@ fn specify_over_derived_memo<'db, 'b>(
 
 #[test]
 fn specify_discards_tracked_outputs_of_derived_memo() {
-    let mut db = EventDatabase::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, false).key())
-    })
-    .unwrap();
-    let value = |db: &EventDatabase| {
-        salsa::with_session(db, |session| {
-            let child =
-                specify_over_derived_memo::in_session(session, session.attach(input).unwrap())
-                    .unwrap();
-            let child = session.slotted(session.attach::<Child<'static>>(child).unwrap());
-            Child::value_in(child, session)
+    let (mut db, mut outside) = EventDatabase::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, false).key())
         })
-        .unwrap()
+        .unwrap();
+    let value = |outside: &mut salsa::Outside<EventDatabase>, db: &EventDatabase| {
+        outside
+            .session(db, |session| {
+                let child =
+                    specify_over_derived_memo::in_session(session, session.attach(input).unwrap())
+                        .unwrap();
+                let child = session.slotted(session.attach::<Child<'static>>(child).unwrap());
+                Child::value_in(child, session)
+            })
+            .unwrap()
     };
 
-    assert_eq!(value(&db), 11);
+    assert_eq!(value(&mut outside, &db), 11);
     assert_eq!(db.will_discard.load(Ordering::Relaxed), 0);
     assert_eq!(db.did_discard.load(Ordering::Relaxed), 0);
 
     Input::set_specify(input, &mut db).to(true);
 
-    assert_eq!(value(&db), 99);
+    assert_eq!(value(&mut outside, &db), 99);
     assert_eq!(db.will_discard.load(Ordering::Relaxed), 1);
     assert_eq!(db.did_discard.load(Ordering::Relaxed), 1);
 }

@@ -28,11 +28,10 @@ impl<Db> salsa::EventSink<Db> for PanicOnCancel {
     }
 }
 
-impl Default for TestDatabase {
-    fn default() -> Self {
-        Self {
-            storage: Storage::new(PanicOnCancel(AtomicBool::new(false))),
-        }
+impl TestDatabase {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = Storage::open_with(PanicOnCancel(AtomicBool::new(false)));
+        (Self { storage }, outside)
     }
 }
 
@@ -54,18 +53,20 @@ fn read<'db, 'b>(
 
 #[test]
 fn event_panic_does_not_leave_database_cancelled() {
-    let mut db = TestDatabase::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 1).key())
-    })
-    .unwrap();
+    let (mut db, mut outside) = TestDatabase::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 1).key())
+        })
+        .unwrap();
 
     let result = catch_unwind(AssertUnwindSafe(|| Input::set_value(input, &mut db).to(2)));
     assert!(result.is_err());
 
-    let read = salsa::with_session(&db, |session| {
-        read::in_session(session, session.attach(input).unwrap()).unwrap()
-    })
-    .unwrap();
+    let read = outside
+        .session(&db, |session| {
+            read::in_session(session, session.attach(input).unwrap()).unwrap()
+        })
+        .unwrap();
     assert_eq!(read, 1);
 }

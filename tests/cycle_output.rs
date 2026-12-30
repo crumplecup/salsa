@@ -136,14 +136,18 @@ impl<Db> salsa::EventSink<Db> for Logs {
     }
 }
 
-impl Default for Database {
-    fn default() -> Self {
+impl Database {
+    fn open() -> (Self, salsa::Outside<Self>) {
         let logger = Logger::default();
-        Self {
-            storage: Storage::new(Logs(logger.clone())),
-            logger,
-            input: Default::default(),
-        }
+        let (storage, outside) = Storage::open_with(Logs(logger.clone()));
+        (
+            Self {
+                storage,
+                logger,
+                input: Default::default(),
+            },
+            outside,
+        )
     }
 }
 
@@ -161,61 +165,77 @@ impl salsa::Database for Database {}
 
 impl Db for Database {}
 
-fn stable_input(db: &Database) {
-    salsa::with_session(db, |session| {
-        StableInput::builder(())
-            .durability(salsa::Durability::HIGH)
-            .new_in(session);
-    })
-    .unwrap();
+fn stable_input(outside: &mut salsa::Outside<Database>, db: &Database) {
+    outside
+        .session(db, |session| {
+            StableInput::builder(())
+                .durability(salsa::Durability::HIGH)
+                .new_in(session);
+        })
+        .unwrap();
 }
 
-fn new_input(db: &Database, value: u32) -> salsa::Detached<InputValue, Database> {
-    salsa::with_session(db, |session| {
-        session.detach(InputValue::new_in(session, value).key())
-    })
-    .unwrap()
+fn new_input(
+    outside: &mut salsa::Outside<Database>,
+    db: &Database,
+    value: u32,
+) -> salsa::Detached<InputValue, Database> {
+    outside
+        .session(db, |session| {
+            session.detach(InputValue::new_in(session, value).key())
+        })
+        .unwrap()
 }
 
-fn run_b(db: &Database, input: salsa::Detached<InputValue, Database>) -> u32 {
-    salsa::with_session(db, |session| {
-        query_b::in_session(session, session.attach(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run_b(
+    outside: &mut salsa::Outside<Database>,
+    db: &Database,
+    input: salsa::Detached<InputValue, Database>,
+) -> u32 {
+    outside
+        .session(db, |session| {
+            query_b::in_session(session, session.attach(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
-fn run_c(db: &Database, input: salsa::Detached<InputValue, Database>) -> u32 {
-    salsa::with_session(db, |session| {
-        query_c::in_session(session, session.attach(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run_c(
+    outside: &mut salsa::Outside<Database>,
+    db: &Database,
+    input: salsa::Detached<InputValue, Database>,
+) -> u32 {
+    outside
+        .session(db, |session| {
+            query_c::in_session(session, session.attach(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[test_log::test]
 fn single_revision() {
-    let db = Database::default();
-    stable_input(&db);
-    let input = new_input(&db, 1);
+    let (db, mut outside) = Database::open();
+    stable_input(&mut outside, &db);
+    let input = new_input(&mut outside, &db, 1);
 
-    assert_eq!(run_b(&db, input), 3);
+    assert_eq!(run_b(&mut outside, &db, input), 3);
 }
 
 #[test_log::test]
 fn revalidate_no_changes() {
-    let mut db = Database::default();
-    stable_input(&db);
+    let (mut db, mut outside) = Database::open();
+    stable_input(&mut outside, &db);
 
-    let ab_input = new_input(&db, 1);
-    let c_input = new_input(&db, 10);
-    assert_eq!(run_c(&db, c_input), 10);
-    assert_eq!(run_b(&db, ab_input), 3);
+    let ab_input = new_input(&mut outside, &db, 1);
+    let c_input = new_input(&mut outside, &db, 10);
+    assert_eq!(run_c(&mut outside, &db, c_input), 10);
+    assert_eq!(run_b(&mut outside, &db, ab_input), 3);
 
     db.assert_logs_len(16);
 
     // trigger a new revision, but one that doesn't touch the query_a/query_b cycle
     InputValue::set_value(c_input, &mut db).to(20);
 
-    assert_eq!(run_b(&db, ab_input), 3);
+    assert_eq!(run_b(&mut outside, &db, ab_input), 3);
 
     db.assert_logs(expect![[r#"
         [
@@ -231,21 +251,21 @@ fn revalidate_no_changes() {
 
 #[test_log::test]
 fn revalidate_with_change_after_output_read() {
-    let mut db = Database::default();
-    stable_input(&db);
+    let (mut db, mut outside) = Database::open();
+    stable_input(&mut outside, &db);
 
-    let ab_input = new_input(&db, 1);
-    let d_input = new_input(&db, 10);
+    let ab_input = new_input(&mut outside, &db, 1);
+    let d_input = new_input(&mut outside, &db, 10);
     db.set_input(d_input);
 
-    assert_eq!(run_b(&db, ab_input), 3);
+    assert_eq!(run_b(&mut outside, &db, ab_input), 3);
 
     db.assert_logs_len(15);
 
     // trigger a new revision that changes the output of query_d
     InputValue::set_value(d_input, &mut db).to(20);
 
-    assert_eq!(run_b(&db, ab_input), 3);
+    assert_eq!(run_b(&mut outside, &db, ab_input), 3);
 
     db.assert_logs(expect![[r#"
         [
