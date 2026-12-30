@@ -53,8 +53,11 @@ values can be saved.
 **Step B, first part.** A value that is not final is its attempt's alone: a read from outside every query takes a number, a memo of
 a cycle is stamped with it where it is published, and only that attempt goes on from it, or a later one once the attempt has
 come to an end (a head it names is final and bears its number). So the poison of a panic and the abandonment of a stopped run are
-gone, and a later read computes afresh instead of being thrown at. Unsettled values are still in the slots: moving them out
-needs memos to move while they are borrowed, which the table cannot do without `unsafe`.
+gone, and a later read computes afresh instead of being thrown at. Unsettled values are still in the slots. **Not done, and said wrongly here before:** that moving
+them out needs `unsafe`. A column has no operation that moves a memo readers borrow, but one is a swap of two atomic pointers. An
+unsettled memo would be published in a second column, read only with the claim of its key, and moved to the first when its head
+converges. A slot would then hold only settled memos, and the flags and checks that tell them apart would go. It adds no `unsafe`
+block, and does add to what the column's existing ones rely on.
 
 **The rule that does not depend on the asker**, built. A cycle that closes on a query that cannot recover, with one on the path
 that can, is a lesson: enter that one first. The read from outside every query begins a new attempt that keeps the lesson, which
