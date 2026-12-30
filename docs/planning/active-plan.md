@@ -249,28 +249,32 @@ attempt numbers, `settle_members`.
     persistence, the field are gone; saved memos keep the field they always had, written as final.
   - A `specify` memo that read what is unsettled is published through the same `Alone` exchange as any run's result.
 
-  **Dropped exchanges that remain on this path.** Each is a proof that exists at one step and is thrown away, so the next step finds it
-  again by a lookup that can come up empty, and panics (`unreachable!`, `expect`, `panic!`) or falls back (to `Final`, which publishes a
-  memo with cycle heads to a slot) when it does. A probe that panicked in both fallbacks never fired in the cycle and parallel files;
-  that says the tests do not reach the state, not that the types do not allow it. Not an accepted gap: the work list.
-  1. **The read's proof is dropped at the read.** A read is given an `Unsettled` and records the heads in the frame (`ActiveQuery`,
-     lifetime-free, on a stack in `ZalsaLocal`), which cannot hold it; the end of the run asks `Local::round()` again (`Unfinished::of`,
-     an `Option`, with a `Final` fallback). *Chain:* every lookup of an unsettled memo goes through `Local`, which starts from the
-     reader's innermost round, and the `Unsettled` it makes carries that round (so do `hand_up` and `put_initial`'s results); the `Local`
-     of a run carries an evidence cell that the engine makes; the read boundary (`finish_read`) deposits the round of an `Unsettled` it was
-     given; the engine takes the evidence out at the end and builds `Alone` from it, so `Unfinished` is the evidence and `has_cycle_heads`
-     no longer decides. A member's result comes back through its reader as an `Unsettled`, so the deposit continues up to the head.
-     `specify` takes the same evidence (its `is_provisional` is a `bool`).
-  2. **The head's initial memo.** `put_initial` returns an `Unsettled` to a reader in user code and the head loop finds it again by
-     looking in its round (`unreachable!`). The outcome of detection should carry it.
-  3. **`Outer`.** A head that is nested or a participant hands its result to the round outside its own; the outer head is found by the
-     stack and the claims (`outer_cycle`), the round by `Unfinished::of`, and `try_complete_query` panics if a participant has none. A
-     head claimed by a verification walk, and not running, has no round: a run that depends on it publishes to a slot (the `Final`
-     fallback). The walk has to hand its runs a round, and `outer_cycle` has to return the proof, the key and its round together.
-  4. **Erasure.** `Ingredient::memo_in`/`absorb`/`settle` take and return `ErasedMemo` and `Cells<Db>`, and the heads and flatten walks
-     visit erased headers by `IngredientIndex` (`expect("cycle head memo must have been created ...")`); `Found` wraps `ErasedMemo`. The
-     walks should be generic over the query (`Unsettled<C>`), and only the heads cross the erased boundary.
-  5. Tracked structs, accumulated values and the persistence ownership/layers of an unfinished member have no cells in the round
+  **Dropped exchanges on this path: what is done and what is left.** Each is a proof that exists at one step and is thrown away, so the
+  next step finds it again by a lookup that can come up empty, and panics (`unreachable!`, `expect`, `panic!`) or falls back when it does.
+  A probe that never fires says the tests do not reach the state, not that the types do not allow it.
+  1. **Done: where a run is placed** (`Placed`, made from the run's `Local` as it starts): no `Unfinished::of` lookup, no `Option`.
+  2. **Done: where a query is.** `Inputs::slot` is a constant of the database and the query (`StoresJar::slot_in`, `Headed::head_slot`);
+     a round keeps the slot of each query that put in it (`Round::slots`), and settling and handing to the parent dispatch on it
+     (`at_slot`), with no number looked up and no `Absent`.
+  3. **Done: cycle heads.** A head is a `HeadKey` (slot and id), made only from a query that says where it is or from another head;
+     `CycleHeads<Db>` is typed by the database; the heads of a running frame wait in the handle by the frame's depth (`Waiting`, with
+     what it accumulated); the walks (`collect_all_cycle_heads`, the convergence check, the iteration update) dispatch on a head's
+     slot (`at_slot::memo_in`). The frame keeps only the heads a backtrace shows. A saved memo has no heads, so no number is read back.
+  4. **Done: `Ingredient::enter` is given the reader's `Local`.** It made its own, dropping the rounds lent down from the iterating
+     query, so a cycle that closed on a query below it had no round to put its value in and the read was refused
+     (`parallel/cycle_nested_deep_panic`). A refused cycle is an event now (`lesson::found`) that says which rounds the reader runs under.
+  5. **Left: the head's initial memo.** `put_initial` makes an `Unsettled` in user code deep below the head, and the head finds it again
+     by looking in its round (`unreachable!`). The head's body returns only its value; what is made below it comes back through the
+     round, whose cells are typed by query, so the proof needs a typed deposit that the head takes (the evidence the read left), not a
+     lookup by key.
+  6. **Left: `Outer`.** A head that is nested or a participant hands its result to the round outside its own (`outer_cycle` finds the
+     key by the stack and the claims; `try_complete_query` panics if a participant has none). A head claimed by a verification walk
+     and not running has no round: `collect_recursive` expects its memo in a round (`expect`), and a run that depends on it has the
+     `Final` fallback. The walk has to hand its runs a round, and `outer_cycle` has to return the proof (key and round together).
+  7. **Left: `Found` and `ErasedMemo`.** They are the memo's header, which is the part that does not depend on the query; with the head
+     typed by slot the arm can return the typed `Unsettled<C>` or `Settled<C>` where the walk needs the value, and the header where
+     it needs only the heads. Whatever stays should be named for what it is (a header view), not for what it forgets.
+  8. Tracked structs, accumulated values and the persistence ownership/layers of an unfinished member have no cells in the round
      (`complete_cycle_query` still asserts there are no accumulated values).
 
 - The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
