@@ -883,8 +883,7 @@ where
 
     type Accumulated = ();
 
-    type Unfinished =
-        crate::round::Unfinished<(Id<C::StructShape>, crate::round::Lap, memo::Memo<C>)>;
+    type Unfinished = crate::round::Made<C>;
 
     type Key = C::StructShape;
 

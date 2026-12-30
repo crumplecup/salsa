@@ -555,6 +555,7 @@ where
                     revisions
                 );
 
+                round.mark_hit(unsettled);
                 return Ok(unsettled.into());
             }
         }
@@ -612,16 +613,16 @@ where
                     .to_owned(),
             )));
         }
-        Ok(cycle
-            .put_initial(
-                round,
-                Memo::new(
-                    Some(initial_value),
-                    zalsa.current_revision(),
-                    revisions,
-                    zalsa_local.publishing(zalsa),
-                ),
-            )
-            .into())
+        let unsettled = cycle.put_initial(
+            round,
+            Memo::new(
+                Some(initial_value),
+                zalsa.current_revision(),
+                revisions,
+                zalsa_local.publishing(zalsa),
+            ),
+        );
+        round.mark_hit(unsettled);
+        Ok(unsettled.into())
     }
 }

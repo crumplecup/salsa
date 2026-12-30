@@ -289,13 +289,11 @@ attempt numbers, `settle_members`.
      holds its provisional memo. Tokens, each made by whoever is entitled to it:
      - `Iterating<'r, C>`, made only by `Round::of`; a `HeadKey` is made from one or from another head, so the walk goes from a head to
        its round by it, with no lookup that can miss (the `expect` in `collect_recursive`).
-     - `Hit<'r, C>`, which the head's round holds, typed by the query like its other cells, **written by the read of the head's own
-       memo and not only by the put of the initial one**: a body in iteration two reads the memo that exists and puts nothing, so a hit
-       recorded at the put would miss it. It is per lap, and what the head compares its new value with is the memo the body read.
-       It replaces `depends_on_self` (a bool from the walk) and the `unreachable!`.
-       **Open:** a run in lap two that reuses the memo of a nested head from lap one has heads that name the head without having read
-       it in this lap; whether that is a hit of this lap decides whether the head-ness is the hit or the hit together with the walk.
-       The cycle tests that nest heads (`cycle_nested*`, `parallel/cycle_nested_deep_panic`) are the oracle for it.
+     - **Done: `Hit<'r, C>`.** The round of the head records the lap its query was last read in by one that found it claimed
+       (`Round::mark_hit`, which takes the `Unsettled` the reader holds), and `Round::hit` gives the proof, with the memo that was read,
+       found where the reader found it (in the rounds the head runs under: a nested head's memo is in its parent's, from the lap before).
+       It replaces the walk's `depends_on_self` and the `unreachable!`: head-ness is the hit. The first try wrote the record on the memo's
+       entry and failed 20 nested-cycle tests, which is what the open case was: the memo that is read is not always in the head's own round.
      - `Outer`, made from an `Iterating` (the round of the head, which the run is under) and not from the owner's key.
 
 - The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
