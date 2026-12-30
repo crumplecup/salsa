@@ -496,13 +496,44 @@ impl ZalsaLocal {
         Some(f(query))
     }
 
-    /// Record a dependency on a fetched memo.
+    /// Records that the running query read a query's result that is final: it is no cycle's, so reading it makes the reader none.
     #[inline(always)]
-    pub(crate) fn report_tracked_read<Db: Database>(
+    pub(crate) fn report_settled_read<Db: Database>(
         &self,
         input: DatabaseKeyIndex,
         revisions: &QueryRevisions<Db>,
         reading: crate::reading::Reading<'_, Db>,
+    ) {
+        self.note_tracked_read(input, revisions);
+        self.with_active_query_mut(|query| {
+            if cfg!(feature = "accumulator") {
+                query.add_read(input, revisions, empty_cycle_heads(), reading);
+            } else {
+                query.add_read_simple(input, revisions.durability, revisions.changed_at);
+            }
+        });
+    }
+
+    /// Records that the running query read a result that a cycle's iteration has not settled: the reader is the cycle's, and depends on
+    /// every head that the result does.
+    #[inline(always)]
+    pub(crate) fn report_unsettled_read<Db: Database>(
+        &self,
+        input: DatabaseKeyIndex,
+        revisions: &QueryRevisions<Db>,
+        reading: crate::reading::Reading<'_, Db>,
+    ) {
+        self.note_tracked_read(input, revisions);
+        self.with_active_query_mut(|query| {
+            query.add_read(input, revisions, revisions.cycle_heads(reading), reading);
+        });
+    }
+
+    #[inline(always)]
+    fn note_tracked_read<Db: Database>(
+        &self,
+        input: DatabaseKeyIndex,
+        revisions: &QueryRevisions<Db>,
     ) {
         if self.not_recording() {
             // A query is read inside a scope that says it reads fields only. It is recorded: a read that is not
@@ -517,17 +548,6 @@ impl ZalsaLocal {
             revisions.durability,
             revisions.changed_at
         );
-
-        self.with_active_query_mut(|query| {
-            let cycle_heads = if revisions.may_be_provisional() {
-                revisions.cycle_heads(reading)
-            } else if cfg!(feature = "accumulator") {
-                empty_cycle_heads()
-            } else {
-                return query.add_read_simple(input, revisions.durability, revisions.changed_at);
-            };
-            query.add_read(input, revisions, cycle_heads, reading);
-        });
     }
 
     /// Register that the active query reads the given input.

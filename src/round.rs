@@ -17,6 +17,30 @@ pub type Cells<Db> = <<Db as HasJars>::Jars as Jars<Db>>::Unfinished;
 /// What a round keeps of the query of `C`: the memos it made, each with the key it is of.
 pub type Made<C> = Unfinished<(Id<<C as Configuration>::StructShape>, Memo<C>)>;
 
+/// A memo that a cycle's iteration made and has not settled. Only a round makes one, by putting a memo in it or by finding one there,
+/// so holding one is the proof that the memo is the cycle's and no slot's: a reader that is given one reads what is unsettled, and is
+/// itself the cycle's until the cycle settles.
+pub struct Unsettled<'a, C: crate::function::Inputs> {
+    memo: &'a Memo<C>,
+    round: std::marker::PhantomData<&'a Round<'a, C::DbView>>,
+}
+
+impl<C: crate::function::Inputs> Clone for Unsettled<'_, C> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: crate::function::Inputs> Copy for Unsettled<'_, C> {}
+
+impl<'a, C: crate::function::Inputs> Unsettled<'a, C> {
+    #[inline(always)]
+    pub(crate) fn memo(self) -> &'a Memo<C> {
+        self.memo
+    }
+}
+
 /// The round of a query that can recover from a cycle: what it, and what runs under it, have made and not settled. The query that
 /// iterates owns it, in its frame, and lends it to what runs under it (see [`Local`](crate::zalsa_local::Local)). Nothing is made of
 /// it until something is put in it, which only a cycle does.
@@ -58,13 +82,16 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         key: crate::cycle::FunctionKey,
         tag: Id<C::StructShape>,
         memo: Memo<C>,
-    ) -> &Memo<C>
+    ) -> Unsettled<'_, C>
     where
         C: crate::function::Inputs<DbView = Db>,
     {
         self.keys.push(key);
         let cells = self.cells.get_or_init(Default::default);
-        &C::unfinished(cells).push((tag, memo)).1
+        Unsettled {
+            memo: &C::unfinished(cells).push((tag, memo)).1,
+            round: std::marker::PhantomData,
+        }
     }
 
     /// Takes what was put in `from`, of the query of `C`, and puts it here: the round it ran under takes what a query that ended without
@@ -100,7 +127,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     }
 
     /// The latest memo of the struct `tag` that was put in this round.
-    pub(crate) fn newest<C>(&self, tag: Id<C::StructShape>) -> Option<&Memo<C>>
+    pub(crate) fn newest<C>(&self, tag: Id<C::StructShape>) -> Option<Unsettled<'_, C>>
     where
         C: crate::function::Inputs<DbView = Db>,
     {
@@ -109,7 +136,10 @@ impl<'p, Db: HasJars> Round<'p, Db> {
             .iter()
             .filter(|(at, _)| *at == tag)
             .last()
-            .map(|(_, memo)| memo)
+            .map(|(_, memo)| Unsettled {
+                memo,
+                round: std::marker::PhantomData,
+            })
     }
 
     /// What was put in it, if anything was.

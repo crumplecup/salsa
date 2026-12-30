@@ -6,7 +6,7 @@ use crate::function::claim::{Keyed, Published, Tried};
 use crate::function::custody::Stop;
 use crate::function::memo::{ErasedMemo, MemoHeader, Previous, Shown};
 use crate::function::sync::ClaimGuard;
-use crate::function::{IngredientImpl, Reentrancy, start_again};
+use crate::function::{Fetched, IngredientImpl, Reentrancy, start_again};
 use crate::ingredient_cache::Bound;
 use crate::zalsa_local::Local;
 use std::sync::atomic::Ordering;
@@ -296,11 +296,12 @@ where
                     return Some(VerifyResult::changed());
                 }
 
-                let memo = match bound.execute(db, claim, Some(previous)) {
-                    Ok(memo) => memo,
+                let fetched = match bound.execute(db, claim, Some(previous)) {
+                    Ok(fetched) => fetched,
                     // What runs it cannot be given a value, so it is taken as changed: whoever asked for it runs, and is told.
                     Err(_) => return Some(VerifyResult::changed()),
                 };
+                let memo = fetched.memo();
                 let changed_at = memo.header.revisions.changed_at;
 
                 // Always assume that a provisional value has changed.
@@ -309,7 +310,7 @@ where
                 // a provisional value has changed, we need to iterate the outer cycle, which cannot
                 // be done here.
                 Some(
-                    if changed_at > revision || memo.header.may_be_provisional() {
+                    if changed_at > revision || matches!(fetched, Fetched::Unsettled(_)) {
                         VerifyResult::changed()
                     } else {
                         VerifyResult::unchanged_for_memo(&memo.header.revisions, zalsa.reading())

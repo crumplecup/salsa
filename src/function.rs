@@ -39,6 +39,7 @@ mod backdate;
 mod claim;
 pub(crate) mod custody;
 pub(crate) use claim::{MayPublish, MayPut, Published};
+pub(crate) use fetched::{Fetched, Settled};
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
 mod cycle_strategy;
@@ -47,6 +48,7 @@ mod diff_outputs;
 mod eviction;
 mod execute;
 mod fetch;
+pub(crate) mod fetched;
 #[cfg(feature = "persistence")]
 mod keep;
 #[cfg(feature = "persistence")]
@@ -750,7 +752,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
-    ) -> &'db memo::Memo<C> {
+    ) -> Settled<'db, C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
         let (new, replaced) = memo::publish_typed::<C>(
@@ -778,7 +780,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
-    ) -> &'db memo::Memo<C> {
+    ) -> Settled<'db, C> {
         let this = self.ingredient();
         let (memo, replaced) =
             self.insert_memo_into_table_for(id.erase(), Box::new(memo), slot, right);
@@ -1031,7 +1033,7 @@ where
     ) -> Option<ErasedMemo<'db, C::DbView>> {
         round
             .and_then(|round| round.chain().find_map(|round| round.newest::<C>(input)))
-            .map(ErasedMemo::of)
+            .map(|unsettled| ErasedMemo::of(unsettled.memo()))
             .or_else(|| self.memo(zalsa, input))
     }
 
@@ -1049,6 +1051,7 @@ where
         let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
         Ok(Some(
             &Self::refresh_accumulated_memo(Bound::of_own(db, self), view, zalsa_local, key_index)?
+                .memo()
                 .header
                 .revisions,
         ))

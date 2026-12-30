@@ -100,7 +100,7 @@ pub(crate) mod sealed {
     use super::{NoRecovery, Recovers, Recovery};
     use crate::function::claim::{Alone, Claim, Ended, Ending, InCycle};
     use crate::function::memo::Previous;
-    use crate::function::{Configuration, Inputs, Memo};
+    use crate::function::{Configuration, Inputs};
     use crate::ingredient_cache::Bound;
 
     use crate::zalsa_local::Local;
@@ -127,7 +127,7 @@ pub(crate) mod sealed {
             zalsa_local: Local<'db, C::DbView>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
-        ) -> Result<&'db Memo<C>, crate::Stopped>
+        ) -> Result<crate::function::Fetched<'db, C>, crate::Stopped>
         where
             C: Inputs;
     }
@@ -153,7 +153,7 @@ pub(crate) mod sealed {
             zalsa_local: Local<'db, C::DbView>,
             _db: &'db C::DbView,
             cycle: InCycle<'db, C>,
-        ) -> Result<&'db Memo<C>, crate::Stopped>
+        ) -> Result<crate::function::Fetched<'db, C>, crate::Stopped>
         where
             C: Inputs,
         {
@@ -187,7 +187,7 @@ pub(crate) mod sealed {
             zalsa_local: Local<'db, C::DbView>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
-        ) -> Result<&'db Memo<C>, crate::Stopped>
+        ) -> Result<crate::function::Fetched<'db, C>, crate::Stopped>
         where
             C: Inputs,
         {

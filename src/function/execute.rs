@@ -4,14 +4,17 @@ use indexmap::map::Entry;
 
 use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, IterationStamp};
+#[cfg(feature = "persistence")]
+use crate::function::Settled;
 use crate::function::claim::{Alone, Claim, Ended, Ending, Unfinished, Unlost};
 #[cfg(feature = "persistence")]
 use crate::function::claim::{Keyed, Tried};
 use crate::function::memo::{Memo, MemoHeader, Previous};
-use crate::function::{ClaimGuard, IngredientImpl, Run};
+use crate::function::{ClaimGuard, Fetched, IngredientImpl, Run};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
 use crate::ingredient_cache::Bound;
 use crate::plumbing::ZalsaLocal;
+use crate::round::Unsettled;
 use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
@@ -526,7 +529,7 @@ where
         db: &'db C::DbView,
         claim: &Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
-    ) -> Option<&'db Memo<C>> {
+    ) -> Option<Settled<'db, C>> {
         if !bound
             .layers
             .has_variants
@@ -548,7 +551,7 @@ where
         claim: &Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
         needs_value: bool,
-    ) -> Option<&'db Memo<C>> {
+    ) -> Option<Settled<'db, C>> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         let id = claim.guard().database_key_index().slot();
         // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
@@ -677,7 +680,7 @@ where
         db: &'db C::DbView,
         mut claim: Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
-    ) -> Result<&'db Memo<C>, Stopped> {
+    ) -> Result<Fetched<'db, C>, Stopped> {
         let this = self.ingredient();
         let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
@@ -699,7 +702,7 @@ where
             if let Some(memo) =
                 IngredientImpl::matching_variant::<true>(self, db, &claim, opt_old_memo)
             {
-                return Ok(memo);
+                return Ok(memo.into());
             }
             // Looking for one verifies what it read, which may have waited: the run below speaks only for itself.
             if claim.unlost().is_none() {
@@ -970,12 +973,15 @@ where
                 // This is our first time around the loop; a provisional value must have been
                 // inserted into the memo table when the cycle was hit, so let's pull our
                 // initial provisional value from there.
-                let memo = round.newest::<C>(tag).unwrap_or_else(|| {
-                    unreachable!(
-                        "{database_key_index:#?} is a cycle head, \
+                let memo = round
+                    .newest::<C>(tag)
+                    .map(Unsettled::memo)
+                    .unwrap_or_else(|| {
+                        unreachable!(
+                            "{database_key_index:#?} is a cycle head, \
                                         but no provisional memo found"
-                    )
-                });
+                        )
+                    });
 
                 debug_assert!(memo.header.may_be_provisional());
                 memo
@@ -1084,7 +1090,7 @@ where
                 ),
             );
 
-            last_provisional_memo_opt = Some(new_memo);
+            last_provisional_memo_opt = Some(new_memo.memo());
 
             continue;
         };

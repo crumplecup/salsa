@@ -31,13 +31,15 @@ impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
     ) -> (
-        &'db Memo<C>,
+        super::Settled<'db, C>,
         Option<super::delete::RetireOnDrop<'db, Memo<C>>>,
     ) {
         let zalsa = self.zalsa();
         let this = self.ingredient();
         this.touched.touch();
         let (new, old) = slot.publish(memo, right);
+        // The slot holds it now: it is the slot's, and settled.
+        let settled = super::Settled::held(new);
         // The guard immediately queues the displaced allocation, including on unwinding.
         let old = old.map(|old| {
             let old = super::delete::SharedBox::displaced(old, zalsa);
@@ -55,7 +57,7 @@ impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         {
             ownership.attach(&zalsa.store.owner_index, this.database_key_index(id));
         }
-        (new, old)
+        (settled, old)
     }
 }
 
@@ -165,16 +167,16 @@ pub(super) enum Eviction {
 ///
 /// Only [`Previous::under`] makes one, and it takes a claim: the memo is of the claimed key and was read while the claim was held,
 /// not before it was taken, when another thread could still have replaced it.
-pub struct Previous<'db, C: Configuration>(&'db Memo<C>);
+pub struct Previous<'db, C: super::Inputs>(super::Fetched<'db, C>);
 
-impl<C: Configuration> Clone for Previous<'_, C> {
+impl<C: super::Inputs> Clone for Previous<'_, C> {
     #[inline(always)]
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<C: Configuration> Copy for Previous<'_, C> {}
+impl<C: super::Inputs> Copy for Previous<'_, C> {}
 
 impl<'db, C: super::Inputs> Previous<'db, C> {
     /// The memo of the claimed key as what runs under the claim's rounds sees it: the newest that an iteration of a cycle made and has
@@ -190,21 +192,33 @@ impl<'db, C: super::Inputs> Previous<'db, C> {
                     .chain()
                     .find_map(|round| round.newest::<C>(claim.tag()))
             })
-            .or_else(|| claim.slot().get())
+            .map(super::Fetched::Unsettled)
+            .or_else(|| {
+                claim
+                    .slot()
+                    .get()
+                    .map(|memo| super::Fetched::Settled(super::Settled::held(memo)))
+            })
             .map(Self)
     }
 }
 
-impl<'db, C: Configuration> Previous<'db, C> {
+impl<'db, C: super::Inputs> Previous<'db, C> {
     #[inline(always)]
     pub(super) fn memo(self) -> &'db Memo<C> {
+        self.0.memo()
+    }
+
+    /// Where it was found, which says what reading it makes of a reader.
+    #[inline(always)]
+    pub(super) fn fetched(self) -> super::Fetched<'db, C> {
         self.0
     }
 
     /// The value it held, to compare a new one with.
     #[inline(always)]
     pub(super) fn value(self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&'db C::Output> {
-        self.0.value(zalsa)
+        self.memo().value(zalsa)
     }
 }
 
@@ -317,7 +331,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     key: DatabaseKeyIndex,
     ingredient: Retention<'db, C::DbView, Memo<C>>,
     right: MayPublish,
-) -> (&'db Memo<C>, Replaced<Memo<C>>) {
+) -> (super::Settled<'db, C>, Replaced<Memo<C>>) {
     // Before the table holds it: what it owns is a member of the owners of its payload from the moment it can be read, and
     // the memo it displaces is each its own. Said here, where the memo is of its type, and not through the owner that has
     // forgotten it.
@@ -349,7 +363,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     } else {
         Replaced::ToLayers(old.map(|old| old.into_inner()))
     };
-    (new, replaced)
+    (super::Settled::held(new), replaced)
 }
 
 /// Whether `header` is the header of a current answer, which is then as recent as can be said.
@@ -392,31 +406,31 @@ pub(super) fn verified_and_read<Db: Database>(
     if !verify_header(zalsa, header, key) {
         return false;
     }
-    header.record_read_inline(zalsa_local, key, zalsa.reading());
+    header.record_settled_read(zalsa_local, key, zalsa.reading());
     true
 }
 
-#[cfg(feature = "persistence")]
 impl<Db: crate::Database> MemoHeader<Db> {
-    /// Records that the running query read this memo, for every query: see [`verified_header`].
-    #[inline(never)]
-    pub(super) fn record_read(
+    /// Records that the running query read this memo, which a slot holds: see [`verified_and_read`].
+    #[inline(always)]
+    pub(super) fn record_settled_read(
         &self,
         zalsa_local: &crate::zalsa_local::ZalsaLocal,
         key: DatabaseKeyIndex,
         reading: crate::reading::Reading<'_, Db>,
     ) {
-        self.record_read_inline(zalsa_local, key, reading);
+        zalsa_local.report_settled_read(key, &self.revisions, reading);
     }
 
+    /// Records that the running query read this memo, which a round holds: the reader is the cycle's.
     #[inline(always)]
-    fn record_read_inline(
+    pub(super) fn record_unsettled_read(
         &self,
         zalsa_local: &crate::zalsa_local::ZalsaLocal,
         key: DatabaseKeyIndex,
         reading: crate::reading::Reading<'_, Db>,
     ) {
-        zalsa_local.report_tracked_read(key, &self.revisions, reading);
+        zalsa_local.report_unsettled_read(key, &self.revisions, reading);
     }
 }
 
@@ -1669,7 +1683,10 @@ mod publication_tests {
         }));
         assert!(failure.is_err());
         assert_eq!(original, "original");
-        assert_eq!(replacement.value(zalsa).unwrap(), &"replacement".to_owned());
+        assert_eq!(
+            replacement.memo().value(zalsa).unwrap(),
+            &"replacement".to_owned()
+        );
         let memo = Box::new(zalsa.store.pools.publishing_once(|publishing| {
             Memo::new(
                 Some("latest".to_owned()),
@@ -1682,8 +1699,11 @@ mod publication_tests {
             ingredient.insert_memo_into_table_for(key.id(), memo, &slot, MayPublish::for_test());
         drop(retired);
         assert_eq!(original, "original");
-        assert_eq!(replacement.value(zalsa).unwrap(), &"replacement".to_owned());
-        assert_eq!(latest.value(zalsa).unwrap(), &"latest".to_owned());
+        assert_eq!(
+            replacement.memo().value(zalsa).unwrap(),
+            &"replacement".to_owned()
+        );
+        assert_eq!(latest.memo().value(zalsa).unwrap(), &"latest".to_owned());
     }
 }
 

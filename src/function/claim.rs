@@ -11,8 +11,9 @@ use crate::function::execute::Converged;
 use crate::function::maybe_changed_after::settle_members;
 use crate::function::memo::Memo;
 use crate::function::sync::{ClaimGuard, ClaimResult, Reentrancy};
-use crate::function::{Configuration, IngredientImpl, Inputs};
+use crate::function::{Configuration, Fetched, IngredientImpl, Inputs, Settled};
 use crate::ingredient_cache::Bound;
+use crate::round::Unsettled;
 use crate::table::memo::TypedSlot;
 use crate::zalsa_local::Local;
 use crate::{Id, Stopped};
@@ -73,7 +74,7 @@ pub trait Ending<'db, C: Configuration> {
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> &'db Memo<C>
+    ) -> Fetched<'db, C>
     where
         C: Inputs;
 }
@@ -107,13 +108,13 @@ impl<'db, C: Configuration> Ending<'db, C> for Alone<'db, C::DbView> {
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> &'db Memo<C>
+    ) -> Fetched<'db, C>
     where
         C: Inputs,
     {
         match self {
-            Alone::Final => claim.publish(unlost, ingredient, memo),
-            Alone::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, memo),
+            Alone::Final => claim.publish(unlost, ingredient, memo).into(),
+            Alone::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, memo).into(),
         }
     }
 }
@@ -133,14 +134,16 @@ impl<'db, C: Configuration> Ending<'db, C> for Ended<'db, C::DbView> {
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> &'db Memo<C>
+    ) -> Fetched<'db, C>
     where
         C: Inputs,
     {
         match self {
-            Ended::Final => claim.publish(unlost, ingredient, memo),
-            Ended::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, memo),
-            Ended::Converged(converged) => claim.publish_cycle(unlost, converged, ingredient, memo),
+            Ended::Final => claim.publish(unlost, ingredient, memo).into(),
+            Ended::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, memo).into(),
+            Ended::Converged(converged) => claim
+                .publish_cycle(unlost, converged, ingredient, memo)
+                .into(),
         }
     }
 }
@@ -207,7 +210,7 @@ impl<'db, C: Inputs> InCycle<'db, C> {
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         round: &'r crate::round::Round<'_, C::DbView>,
         memo: Memo<C>,
-    ) -> &'r Memo<C> {
+    ) -> Unsettled<'r, C> {
         let key = ingredient.ingredient().function_key(self.at.tag);
         round.put::<C>(MayPut(()), key, self.at.tag, memo)
     }
@@ -360,7 +363,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> &'db Memo<C> {
+    ) -> Settled<'db, C> {
         let published = self.insert(unlost.right(), ingredient, memo);
         self.guard.done();
         published
@@ -374,7 +377,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
         converged: Converged<'db, C::DbView>,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> &'db Memo<C>
+    ) -> Settled<'db, C>
     where
         C: Inputs,
     {
@@ -397,7 +400,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
         unlost: Unlost,
         unfinished: Unfinished<'db, C::DbView>,
         memo: Memo<C>,
-    ) -> &'db Memo<C> {
+    ) -> Unsettled<'db, C> {
         let put = self.put(unlost, unfinished.round, memo);
         self.guard.leave_for_head();
         put
@@ -411,7 +414,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
         unlost: Unlost,
         round: &'r crate::round::Round<'_, C::DbView>,
         memo: Memo<C>,
-    ) -> &'r Memo<C>
+    ) -> Unsettled<'r, C>
     where
         C: Inputs,
     {
@@ -431,7 +434,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> &'db Memo<C> {
+    ) -> Settled<'db, C> {
         self.insert(unlost.right(), ingredient, memo)
     }
 
@@ -441,7 +444,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
         right: MayPublish,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> &'db Memo<C> {
+    ) -> Settled<'db, C> {
         let key = self.guard.database_key_index();
         #[cfg(feature = "persistence")]
         return ingredient.insert_memo_at(key, memo, &self.at.slot, right);
