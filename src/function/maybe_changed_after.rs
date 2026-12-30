@@ -11,7 +11,7 @@ use crate::ingredient_cache::Bound;
 use crate::zalsa_local::Local;
 
 use crate::key::DatabaseKeyIndex;
-use crate::zalsa::{Zalsa, ZalsaDatabase};
+use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryEdgeKind, QueryEdges, QueryOriginRef, QueryRevisions};
 use crate::{Cancelled, Id, Revision};
 
@@ -122,11 +122,11 @@ where
     pub(super) fn maybe_changed_after<'db>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
+        zalsa_local: Local<'db, C::DbView>,
         id: Id,
         revision: Revision,
     ) -> VerifyResult {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
-        let (_, zalsa_local) = db.zalsas();
         // A walk that was cancelled verifies nothing: what asked is taken as changed, and is told when it asks to run.
         if zalsa.check_cancellation(&zalsa_local).is_some() {
             return VerifyResult::changed();
@@ -531,8 +531,14 @@ impl<Db: crate::Database> MemoHeader<Db> {
                     edges.len(),
                 );
 
-                let result =
-                    deep_verify_edges(db, &self.revisions, verified_at, edges, database_key_index);
+                let result = deep_verify_edges(
+                    db,
+                    claim_guard.zalsa_local(),
+                    &self.revisions,
+                    verified_at,
+                    edges,
+                    database_key_index,
+                );
 
                 crate::statistics::note_deep_outcome(
                     database_key_index.ingredient_index(),
@@ -581,6 +587,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
 fn deep_verify_edges<Db: Database>(
     db: &Db,
+    zalsa_local: Local<'_, Db>,
     #[allow(unused)] old_revisions: &QueryRevisions<Db>,
     old_verified_at: Revision,
     edges: QueryEdges<'_>,
@@ -623,7 +630,8 @@ fn deep_verify_edges<Db: Database>(
         match edge.kind() {
             QueryEdgeKind::Input => {
                 let dependency_index = edge.key();
-                let input_result = dependency_index.maybe_changed_after(db, old_verified_at);
+                let input_result =
+                    dependency_index.maybe_changed_after(db, zalsa_local, old_verified_at);
 
                 match input_result {
                     VerifyResult::Changed => {

@@ -380,6 +380,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     fn maybe_changed_after(
         &self,
         _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult {

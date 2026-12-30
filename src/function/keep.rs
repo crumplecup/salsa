@@ -420,6 +420,7 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
         Self::maybe_changed_after(
             Bound::of_own(database, self),
             database,
+            crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(database)),
             id,
             database.zalsa().current_revision(),
         );

@@ -771,6 +771,7 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
     fn maybe_changed_after(
         &self,
         _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
         _input: Id<Self::Key>,
         _revision: Revision,
     ) -> VerifyResult {

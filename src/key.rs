@@ -105,11 +105,12 @@ impl DatabaseKeyIndex {
     pub(crate) fn maybe_changed_after<Db: crate::Database>(
         &self,
         db: &Db,
+        zalsa_local: crate::zalsa_local::Local<'_, Db>,
         last_verified_at: crate::Revision,
     ) -> VerifyResult {
         db.zalsa()
             .ingredient_at(self.ingredient_index())
-            .maybe_changed_after(db, self.key_index(), last_verified_at)
+            .maybe_changed_after(db, zalsa_local, self.key_index(), last_verified_at)
     }
 
     /// Deletes the tracked struct that `executor` made and does not make any more.

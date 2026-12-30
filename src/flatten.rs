@@ -1730,7 +1730,11 @@ pub(crate) fn edge_unchanged<Db: Database>(
         return false;
     }
     matches!(
-        edge.key().maybe_changed_after(db, since),
+        edge.key().maybe_changed_after(
+            db,
+            crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(db)),
+            since
+        ),
         crate::function::VerifyResult::Unchanged { .. }
     )
 }
@@ -1895,7 +1899,11 @@ pub(crate) fn set_changed_after<Db: Database>(
             }
             if edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
                 && matches!(
-                    edge.key().maybe_changed_after(db, since),
+                    edge.key().maybe_changed_after(
+                        db,
+                        crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(db)),
+                        since
+                    ),
                     crate::function::VerifyResult::Changed
                 )
             {

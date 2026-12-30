@@ -195,7 +195,11 @@ impl AccumulatorGraph {
             .is_verified_at(zalsa.current_revision())
         {
             crate::function::maybe_changed_after::running_nothing(|| {
-                key.maybe_changed_after(db, zalsa.current_revision());
+                key.maybe_changed_after(
+                    db,
+                    crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(db)),
+                    zalsa.current_revision(),
+                );
             });
         }
         let header = function.memo(key.key_index())?.header();

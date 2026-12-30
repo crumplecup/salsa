@@ -1185,12 +1185,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn maybe_changed_after(
         &self,
         db: &Db,
+        zalsa_local: crate::zalsa_local::Local<'_, Db>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db,
+            zalsa_local: crate::zalsa_local::Local<'o, Db>,
             input: Id,
             revision: Revision,
             _o: Marker<'o, Db>,
@@ -1204,7 +1206,12 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.maybe_changed_after(self.db, self.input.of_kind(), self.revision)
+                ingredient.maybe_changed_after(
+                    self.db,
+                    self.zalsa_local,
+                    self.input.of_kind(),
+                    self.revision,
+                )
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1219,6 +1226,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     db,
+                    zalsa_local,
                     input,
                     revision,
                     _o: ::std::marker::PhantomData,

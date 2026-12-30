@@ -958,7 +958,13 @@ where
         Self::give_back_into_empty_slot(bound, view, typed.many());
         // Up to date first: verified, or run. Not fetched as a reader would fetch it: the one comparing holds its claim, and a fetch that runs a query which reads it
         // back is a cycle. A slot that is still empty has nothing to run from and is taken as changed.
-        Self::maybe_changed_after(bound, view, input, zalsa.current_revision());
+        Self::maybe_changed_after(
+            bound,
+            view,
+            crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(view)),
+            input,
+            zalsa.current_revision(),
+        );
         let memo = self.get_memo_from_table_for(zalsa, typed)?;
         // What could not be brought up to date (a capture runs nothing) holds no value to tell of.
         if !memo.header.is_verified_at(zalsa.current_revision()) {
@@ -987,10 +993,17 @@ where
     fn maybe_changed_after(
         &self,
         db: &C::DbView,
+        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult {
-        Self::maybe_changed_after(Bound::of_own(db, self), db, input.erase(), revision)
+        Self::maybe_changed_after(
+            Bound::of_own(db, self),
+            db,
+            zalsa_local,
+            input.erase(),
+            revision,
+        )
     }
 
     fn is_function(&self) -> bool {
@@ -1854,6 +1867,7 @@ where
             match Self::maybe_changed_after(
                 Bound::of_own(own, self),
                 db,
+                crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(db)),
                 entry.key_index(),
                 verified_at,
             ) {
@@ -1914,7 +1928,13 @@ where
             return;
         }
         let own = db;
-        Self::maybe_changed_after(Bound::of_own(own, self), db, input, verified_at);
+        Self::maybe_changed_after(
+            Bound::of_own(own, self),
+            db,
+            crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(db)),
+            input,
+            verified_at,
+        );
     }
     fn all_verified_now(&self, zalsa: &Zalsa<C::DbView>) -> bool {
         if !C::PERSIST {

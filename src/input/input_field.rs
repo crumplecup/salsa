@@ -126,6 +126,7 @@ where
     fn maybe_changed_after(
         &self,
         db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult {
