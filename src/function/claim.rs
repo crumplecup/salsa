@@ -14,11 +14,15 @@ use crate::function::sync::{ClaimGuard, ClaimResult, Reentrancy};
 use crate::function::{Configuration, IngredientImpl, Inputs};
 use crate::ingredient_cache::Bound;
 use crate::table::memo::TypedSlot;
-use crate::zalsa_local::DbLocal;
+use crate::zalsa_local::Local;
 use crate::{Id, Stopped};
 
 /// The right to publish a memo to a slot. Only this module makes one.
 pub(crate) struct MayPublish(());
+
+/// The right to put a memo in a round: the memo of an iteration of a cycle that has not converged. Only this module makes one, from the
+/// proof of the run that made the memo.
+pub(crate) struct MayPut(());
 
 // The one test that needs it is not run under shuttle.
 #[cfg(all(test, not(shuttle)))]
@@ -32,9 +36,10 @@ impl MayPublish {
 /// The head of a converged cycle is in its slot and final, and its claim, which the claims of its members go with, is borrowed
 /// still. Only [`Ending::publish`] makes one, after putting the head there: what judges members takes it, so members are neither
 /// judged against a provisional head nor once their claims are gone.
-pub(super) struct Published<'g, 'db, Db: crate::Database> {
+pub struct Published<'g, 'db, Db: crate::Database> {
     claim: &'g ClaimGuard<'db, Db>,
-    _converged: Converged,
+    /// What the cycle made and has not settled: its members, with what the head's rounds made on the way.
+    round: crate::round::Round<'db, Db>,
 }
 
 impl<'db, Db: crate::Database> Published<'_, 'db, Db> {
@@ -42,15 +47,27 @@ impl<'db, Db: crate::Database> Published<'_, 'db, Db> {
         self.claim.zalsa()
     }
 
-    pub(super) fn zalsa_local(&self) -> &'db DbLocal<Db> {
-        self.claim.zalsa_local()
+    /// What the cycle made and has not settled.
+    pub(crate) fn round(&self) -> &crate::round::Round<'db, Db> {
+        &self.round
+    }
+
+    /// What the cycle made and has not settled, to take from: settling it moves what is final into its slot.
+    pub(crate) fn round_mut(&mut self) -> &mut crate::round::Round<'db, Db> {
+        &mut self.round
+    }
+
+    /// The right to publish what the cycle's last round reached to its slot: the head is in its own, final, and its task holds the claims
+    /// of the members.
+    pub(crate) fn right(&self) -> MayPublish {
+        MayPublish(())
     }
 }
 
 /// What a run headed, which says how its memo is published. That a query which cannot recover heads nothing is in its type, so it
 /// has none of a cycle's publishing in it.
-pub trait Ending<C: Configuration> {
-    fn publish<'db>(
+pub trait Ending<'db, C: Configuration> {
+    fn publish(
         self,
         claim: Claim<'db, C>,
         unlost: Unlost,
@@ -61,29 +78,27 @@ pub trait Ending<C: Configuration> {
         C: Inputs;
 }
 
-/// A run that heads no cycle.
-pub struct Alone;
+/// The proof that what a run made is not final: it read a value that a cycle's iteration has not settled, so it is the cycle's, and goes
+/// in the round that the query runs under, where nothing but what runs under the round can read it. Only a completion that sets the
+/// cycle heads of its memo makes one.
+pub struct Unfinished(());
 
-impl<C: Configuration> Ending<C> for Alone {
-    #[inline(always)]
-    fn publish<'db>(
-        self,
-        claim: Claim<'db, C>,
-        unlost: Unlost,
-        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
-        memo: Memo<C>,
-    ) -> &'db Memo<C>
-    where
-        C: Inputs,
-    {
-        claim.publish(unlost, ingredient, memo)
+impl Unfinished {
+    /// Of a run that read what is unsettled: what it made is the cycle's.
+    pub(super) fn of_cycle() -> Self {
+        Self(())
     }
 }
 
-/// A run that may have headed a cycle, and says so if it is the one that converged.
-impl<C: Configuration> Ending<C> for Option<Converged> {
+/// What a run that heads no cycle made: a result, or a result that is a cycle's because it read what the cycle has not settled.
+pub enum Alone {
+    Final,
+    Unfinished(Unfinished),
+}
+
+impl<'db, C: Configuration> Ending<'db, C> for Alone {
     #[inline(always)]
-    fn publish<'db>(
+    fn publish(
         self,
         claim: Claim<'db, C>,
         unlost: Unlost,
@@ -94,8 +109,35 @@ impl<C: Configuration> Ending<C> for Option<Converged> {
         C: Inputs,
     {
         match self {
-            None => claim.publish(unlost, ingredient, memo),
-            Some(converged) => claim.publish_cycle(unlost, converged, ingredient, memo),
+            Alone::Final => claim.publish(unlost, ingredient, memo),
+            Alone::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, ingredient, memo),
+        }
+    }
+}
+
+/// What a run that may head a cycle made: a result, the cycle's, or the head that converged, which says so.
+pub enum Ended<'db, Db: crate::Database> {
+    Final,
+    Unfinished(Unfinished),
+    Converged(Converged<'db, Db>),
+}
+
+impl<'db, C: Configuration> Ending<'db, C> for Ended<'db, C::DbView> {
+    #[inline(always)]
+    fn publish(
+        self,
+        claim: Claim<'db, C>,
+        unlost: Unlost,
+        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        memo: Memo<C>,
+    ) -> &'db Memo<C>
+    where
+        C: Inputs,
+    {
+        match self {
+            Ended::Final => claim.publish(unlost, ingredient, memo),
+            Ended::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, ingredient, memo),
+            Ended::Converged(converged) => claim.publish_cycle(unlost, converged, ingredient, memo),
         }
     }
 }
@@ -115,11 +157,17 @@ impl Unlost {
         MayPublish(())
     }
 
+    /// The right to put what the run made in a round, when what it made is not final.
+    #[inline(always)]
+    fn into_put(self) -> MayPut {
+        MayPut(())
+    }
+
     /// Of a run of a query: what it handed in, if it did and no read of it was refused, which a body may have gone on from.
     #[inline(always)]
     pub(super) fn after_run<T, Db: crate::Database>(
         handed_in: Result<T, Stopped>,
-        zalsa_local: &DbLocal<Db>,
+        zalsa_local: Local<'_, Db>,
     ) -> Result<(T, Unlost), Stopped> {
         let refused = zalsa_local.take_stopped();
         match handed_in {
@@ -149,21 +197,20 @@ impl<'db, C: Configuration> InCycle<'db, C> {
 }
 
 impl<'db, C: Inputs> InCycle<'db, C> {
-    /// Publishes the value a cycle starts from, at the key that was found claimed.
-    pub(super) fn publish_initial(
+    /// Puts the value a cycle starts from in the round of the key that was found claimed: it is the head's, and in no slot. What proves
+    /// that the key is the head's is that it was found claimed further down this path, which is what makes an `InCycle`.
+    pub(super) fn put_initial<'r>(
         &self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        round: &'r crate::round::Round<'_, C::DbView>,
         memo: Memo<C>,
-        zalsa_local: &DbLocal<C::DbView>,
-    ) -> &'db Memo<C> {
+        zalsa_local: Local<'_, C::DbView>,
+    ) -> &'r Memo<C> {
         let key = ingredient.ingredient().function_key(self.at.tag);
         memo.header
             .revisions
             .stamp_attempt(zalsa_local.attempt(), ingredient.zalsa().reading());
-        #[cfg(feature = "persistence")]
-        return ingredient.insert_memo_at(key, memo, &self.at.slot, MayPublish(()));
-        #[cfg(not(feature = "persistence"))]
-        ingredient.insert_memo(key.slot(), memo, &self.at.slot, MayPublish(()))
+        round.put::<C>(MayPut(()), key, self.at.tag, memo)
     }
 }
 
@@ -231,7 +278,7 @@ impl<'db, C: Inputs> Keyed<'db, C> {
     pub(super) fn try_claim(
         self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         reentrant: Reentrancy,
     ) -> Option<Tried<'db, C>> {
         let claimed = ingredient.ingredient().sync_table.try_claim(
@@ -249,7 +296,7 @@ impl<'db, C: Inputs> Keyed<'db, C> {
     pub(super) fn claim(
         self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         reentrant: Reentrancy,
     ) -> Result<Tried<'db, C>, Stop> {
         let claimed = ingredient.ingredient().sync_table.claim(
@@ -325,21 +372,69 @@ impl<'db, C: Inputs> Claim<'db, C> {
     fn publish_cycle(
         self,
         unlost: Unlost,
-        converged: Converged,
+        converged: Converged<'db, C::DbView>,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> &'db Memo<C> {
+    ) -> &'db Memo<C>
+    where
+        C: Inputs,
+    {
+        let mut round = converged.into_round();
+        // What the head made on its way is superseded by the memo it publishes.
+        round.forget::<C>(self.at.tag);
         let head = self.insert(unlost.right(), ingredient, memo);
-        settle_members(Published {
+        settle_members(&mut Published {
             claim: &self.guard,
-            _converged: converged,
+            round,
         });
         self.guard.done();
         head
     }
 
-    /// Publishes a memo and keeps the claim: an iteration of a cycle, which the next replaces, or a kept result, whose claim
-    /// its holder drops.
+    /// Hands up what a run made that is a cycle's: it is put in the round the query runs under, and the claim is left for the head to give
+    /// up with its own. Spends the proof of the run, as publishing does.
+    fn hand_up(
+        self,
+        unlost: Unlost,
+        _unfinished: Unfinished,
+        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        memo: Memo<C>,
+    ) -> &'db Memo<C> {
+        let Some(round) = self.guard.zalsa_local().round() else {
+            // Nothing is iterating below this read, so what it read is not a cycle's after all.
+            return self.publish(unlost, ingredient, memo);
+        };
+        let put = self.put(unlost, round, memo);
+        self.guard.done();
+        put
+    }
+
+    /// Puts the memo of an iteration of a cycle in its round, which is where it is until the cycle converges: in no slot, so that nothing
+    /// reads it but what runs under the round. Spends the proof of its run, as publishing does.
+    #[inline(always)]
+    pub(super) fn put<'r>(
+        &self,
+        unlost: Unlost,
+        round: &'r crate::round::Round<'_, C::DbView>,
+        memo: Memo<C>,
+    ) -> &'r Memo<C>
+    where
+        C: Inputs,
+    {
+        memo.header.revisions.stamp_attempt(
+            self.guard.zalsa_local().attempt(),
+            self.guard.zalsa().reading(),
+        );
+        round.put::<C>(
+            unlost.into_put(),
+            self.guard.database_key_index(),
+            self.at.tag,
+            memo,
+        )
+    }
+
+    /// Publishes a memo and keeps the claim: a kept result, whose claim its holder drops.
+    #[cfg(feature = "persistence")]
     #[inline(always)]
     pub(super) fn publish_and_keep(
         &self,

@@ -130,6 +130,22 @@ macro_rules! setup_tracked_fn {
                     }
                 }
 
+                #[inline(always)]
+                fn unfinished(cells: &$zalsa::round::Cells<$DB>) -> &$zalsa::round::Made<Self> {
+                    let jar = <$DB as $zalsa::StoresJar<$fn_name>>::unfinished_in(cells);
+                    $zalsa::macro_if! {
+                        if $needs_interner { &jar.0 } else { jar }
+                    }
+                }
+
+                #[inline(always)]
+                fn unfinished_mut(cells: &mut $zalsa::round::Cells<$DB>) -> &mut $zalsa::round::Made<Self> {
+                    let jar = <$DB as $zalsa::StoresJar<$fn_name>>::unfinished_in_mut(cells);
+                    $zalsa::macro_if! {
+                        if $needs_interner { &mut jar.0 } else { jar }
+                    }
+                }
+
                 #[inline]
                 fn guard_of_live(zalsa: &$zalsa::Zalsa<$DB>, tag: $zalsa::Id<Self::StructShape>) -> $zalsa::SlotGuard<'_, Self::StructShape> {
                     $zalsa::macro_if! {

@@ -432,6 +432,8 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
 
     type Accumulated = ();
 
+    type Unfinished = ();
+
     type Key = crate::table::column::One<Value<C>>;
 
     #[cfg(feature = "persistence")]

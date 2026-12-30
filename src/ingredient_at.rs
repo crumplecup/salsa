@@ -284,32 +284,39 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
     }
 
-    pub(crate) fn provisional_status(
+    /// Puts what `from` holds of this ingredient in `into`.
+    pub(crate) fn absorb(
         &self,
-        _input: Id,
-    ) -> Option<crate::cycle::ProvisionalStatus<'z>> {
+        _from: &mut crate::round::Cells<Db>,
+        _into: &crate::round::Round<'_, Db>,
+    ) {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
+        struct Op<'o, 'p, Db: Database> {
             _zalsa: &'o Zalsa<Db>,
-            _input: Id,
+            _from: &'o mut crate::round::Cells<Db>,
+            _into: &'o crate::round::Round<'p, Db>,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p, Db: Database> Dispatch<Db> for Op<'o, 'p, Db> {
             type Out<'a>
-                = Option<crate::cycle::ProvisionalStatus<'a>>
+                = ()
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                ingredient.provisional_status(self._zalsa, self._input.of_kind())
+                ingredient.absorb(
+                    crate::ingredient::OwnZalsa::new(self._zalsa),
+                    self._from,
+                    self._into,
+                );
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                <Option<crate::cycle::ProvisionalStatus<'a>> as Absent>::absent()
+                <() as Absent>::absent()
             }
         }
         match self.slot {
@@ -318,12 +325,120 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
                 slot,
                 Op {
                     _zalsa: self.zalsa,
+                    _from,
+                    _into,
+                    _o: ::std::marker::PhantomData,
+                },
+            ),
+            None => <() as Absent>::absent(),
+        }
+    }
+
+    /// Settles what the round of a converged cycle holds of this ingredient.
+    pub(crate) fn settle(&self, _published: &mut crate::function::Published<'_, '_, Db>) {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, 'g, 'db, Db: Database> {
+            _zalsa: &'o Zalsa<Db>,
+            _published: &'o mut crate::function::Published<'g, 'db, Db>,
+            _o: Marker<'o, Db>,
+        }
+        impl<'o, 'g, 'db, Db: Database> Dispatch<Db> for Op<'o, 'g, 'db, Db> {
+            type Out<'a>
+                = ()
+            where
+                Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                ingredient.settle(
+                    crate::ingredient::OwnZalsa::new(self._zalsa),
+                    self._published,
+                );
+            }
+            fn absent<'a>(self) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                <() as Absent>::absent()
+            }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+                self.jars,
+                slot,
+                Op {
+                    _zalsa: self.zalsa,
+                    _published,
+                    _o: ::std::marker::PhantomData,
+                },
+            ),
+            None => <() as Absent>::absent(),
+        }
+    }
+
+    /// [`Self::memo`], as what runs under `round` sees it.
+    pub(crate) fn memo_in<'a>(
+        &self,
+        _input: Id,
+        _round: Option<&'a crate::round::Round<'a, Db>>,
+    ) -> Option<crate::function::ErasedMemo<'a, Db>>
+    where
+        'z: 'a,
+    {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, Db: Database> {
+            _zalsa: &'o Zalsa<Db>,
+            _round: Option<&'o crate::round::Round<'o, Db>>,
+            _input: Id,
+            _o: Marker<'o, Db>,
+        }
+        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+            type Out<'a>
+                = Option<crate::function::ErasedMemo<'a, Db>>
+            where
+                Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                ingredient.memo_in(self._zalsa, self._round, self._input.of_kind())
+            }
+            fn absent<'a>(self) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                <Option<crate::function::ErasedMemo<'a, Db>> as Absent>::absent()
+            }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+                self.jars,
+                slot,
+                Op {
+                    _zalsa: self.zalsa,
+                    _round,
                     _input,
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<crate::cycle::ProvisionalStatus<'z>> as Absent>::absent(),
+            None => <Option<crate::function::ErasedMemo<'a, Db>> as Absent>::absent(),
         }
+    }
+
+    /// The current provisional status of `input` as what runs under `round` sees it: a provisional value, a poisoned provisional memo, or
+    /// finalized and in which iteration. `None` if `input` has no memo.
+    pub(crate) fn provisional_status<'a>(
+        &self,
+        input: Id,
+        round: Option<&'a crate::round::Round<'a, Db>>,
+    ) -> Option<crate::cycle::ProvisionalStatus<'a>>
+    where
+        'z: 'a,
+    {
+        let reading = self.zalsa.reading();
+        self.memo_in(input, round)
+            .map(|memo| memo.header().provisional_status(reading))
     }
 
     pub(crate) fn delete_stale(&self, _executor: DatabaseKeyIndex, _stale_key: Id) -> bool {
@@ -369,6 +484,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
 
     pub(crate) fn flatten_cycle_head_dependencies(
         &self,
+        _round: Option<&crate::round::Round<'_, Db>>,
         _id: Id,
         _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -376,6 +492,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>,
+            _round: Option<&'o crate::round::Round<'o, Db>>,
             _id: Id,
             _flattened_input_outputs: &'o mut FxIndexSet<QueryEdge>,
             _seen: &'o mut FxHashSet<DatabaseKeyIndex>,
@@ -392,6 +509,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             {
                 ingredient.flatten_cycle_head_dependencies(
                     self._zalsa,
+                    self._round,
                     self._id.of_kind(),
                     self._flattened_input_outputs,
                     self._seen,
@@ -410,6 +528,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
                 slot,
                 Op {
                     _zalsa: self.zalsa,
+                    _round,
                     _id,
                     _flattened_input_outputs,
                     _seen,

@@ -55,11 +55,14 @@ pub trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
     /// Plumbing method: access both zalsa and zalsa-local at once.
     /// More efficient if you need both as it does only a single vtable dispatch.
     #[doc(hidden)]
-    fn zalsas(&self) -> (&Zalsa<Self>, &DbLocal<Self>)
+    fn zalsas(&self) -> (&Zalsa<Self>, crate::zalsa_local::Local<'_, Self>)
     where
         Self: Database,
     {
-        (self.zalsa(), self.zalsa_local())
+        (
+            self.zalsa(),
+            crate::zalsa_local::Local::of(self.zalsa_local()),
+        )
     }
 
     /// Plumbing method: Access the internal salsa methods.
@@ -1739,6 +1742,20 @@ pub trait StoresJar<J: Jar<Self>>: Database {
 
     /// The ingredients of the jar in `jars`, to change.
     fn jar_in_mut(jars: &mut Self::Jars) -> &mut J::Ingredients;
+
+    /// What a round keeps of the ingredients of the jar.
+    fn unfinished_in(
+        cells: &<Self::Jars as crate::storage_layout::Jars<Self>>::Unfinished,
+    ) -> &<J::Ingredients as crate::storage_layout::IngredientSet<Self>>::Unfinished
+    where
+        J::Ingredients: crate::storage_layout::IngredientSet<Self>;
+
+    /// What a round keeps of the ingredients of the jar, to take from.
+    fn unfinished_in_mut(
+        cells: &mut <Self::Jars as crate::storage_layout::Jars<Self>>::Unfinished,
+    ) -> &mut <J::Ingredients as crate::storage_layout::IngredientSet<Self>>::Unfinished
+    where
+        J::Ingredients: crate::storage_layout::IngredientSet<Self>;
 
     /// The cell that the ingredients of the jar have in the accumulated values of a memo.
     fn accumulated_in(

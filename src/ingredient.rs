@@ -96,6 +96,11 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     type Accumulated: crate::accumulated_cells::AccumulatedCells;
 
+    /// Where a round of a cycle's iteration keeps what this ingredient's query has made and not settled: `()` for an ingredient
+    /// that is not a query.
+    #[doc(hidden)]
+    type Unfinished: Default + 'static;
+
     /// The kind of the ids that name what this ingredient is asked about (the slot of a struct, the key of a query, an entry): the
     /// operations that take an id take an `Id<Self::Key>`, so what they do with it needs no look at what it names. The one place that
     /// an id that came from an edge or a saved state is let in as this kind is [`crate::ingredient_at::IngredientAt`], which found
@@ -224,6 +229,39 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         _input: Id<Self::Key>,
     ) -> Option<crate::function::ErasedMemo<'db, Db>> {
         None
+    }
+
+    /// Puts what `from` holds of this ingredient in `into`: a round that ended without converging gives what it made to the round it ran
+    /// under. Only a function has anything in a round.
+    #[doc(hidden)]
+    fn absorb(
+        &self,
+        _zalsa: OwnZalsa<'_, Db>,
+        _from: &mut crate::round::Cells<Db>,
+        _into: &crate::round::Round<'_, Db>,
+    ) {
+    }
+
+    /// Makes final and publishes what the round of a cycle that converged holds of this ingredient and its last round reached: the rest is
+    /// dropped with the round. Only a function has anything in a round.
+    #[doc(hidden)]
+    fn settle(
+        &self,
+        _zalsa: OwnZalsa<'_, Db>,
+        _published: &mut crate::function::Published<'_, '_, Db>,
+    ) {
+    }
+
+    /// [`Self::memo`], as what runs under `round` sees it: the memo of `input` that an iteration of a cycle made and has not settled, the
+    /// newest, in the innermost round that has one; and the one in the slot if no round has.
+    #[doc(hidden)]
+    fn memo_in<'db>(
+        &'db self,
+        zalsa: &'db Zalsa<Db>,
+        _round: Option<&'db crate::round::Round<'db, Db>>,
+        input: Id<Self::Key>,
+    ) -> Option<crate::function::ErasedMemo<'db, Db>> {
+        self.memo(zalsa, input)
     }
 
     /// The value specified for `output_key` is valid in the current revision, as the query `executor` that specified it was found green.
@@ -359,17 +397,6 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         Vec::new()
     }
 
-    /// Returns information about the current provisional status of `input`: a provisional value, a poisoned provisional memo, or finalized and
-    /// in which iteration. `None` if `input` doesn't exist.
-    #[doc(hidden)]
-    fn provisional_status<'db>(
-        &'db self,
-        _zalsa: &'db Zalsa<Db>,
-        _input: Id<Self::Key>,
-    ) -> Option<crate::cycle::ProvisionalStatus<'db>> {
-        None
-    }
-
     /// Invoked when `stale_key` was made by `executor` in a previous revision, but is NOT made in the current one: a tracked struct clears out
     /// the stale value so others cannot read it, and says it did. Nothing else is deleted that way (what a query specifies stays, stale, until
     /// it is read again), so for every other ingredient this is a no-op that the compiler sees.
@@ -412,6 +439,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn flatten_cycle_head_dependencies(
         &self,
         _zalsa: &Zalsa<Db>,
+        _round: Option<&crate::round::Round<'_, Db>>,
         _id: Id<Self::Key>,
         _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<DatabaseKeyIndex>,

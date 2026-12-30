@@ -221,6 +221,21 @@ attempt numbers, `settle_members`.
   is invariant in the zalsa lifetime, and every reader under a head has its own shorter `'db`, so the entry cannot hold `Keyed<'db>`
   or the claim; it holds the lifetime-free part the claim proves (the tag) and the memo, and settling opens the slot again from the
   allocator, which says `Gone` (typed) if the struct died, and a member whose struct is gone has no slot to settle into.
+- **Built, uncommitted (2026-12-30): B and C, with the old flags still in place.** Provisional memos live in rounds, not in slots. The
+  head of a cycle owns a `Round` (owner key, parent) and lends it down inside `Local`; the head's iteration memos, its initial memo
+  (`InCycle::put_initial`), and the memos of members and nested heads (`Ended::Unfinished`, `Alone::Unfinished`, `Claim::hand_up`) are
+  put there with a `MayPut` that only `Unlost` makes. `Previous::under` and `memo_in` look in the round chain before the slot, so the
+  status reads (`provisional_status`, `collect_all_cycle_heads`, flatten, `counts_for`, `validate_*`) see what runs under the round.
+  A round that ends without converging hands its entries to its parent (`hand_to_parent`, a typed `Ingredient::absorb`); a head that
+  converged carries its round in `Converged`, `publish_cycle` forgets the head's own entries, inserts the head, and `settle_members`
+  walks the round's own keys: each ingredient settles the newest entry of each key that the last round reached
+  (`validate_provisional`) into its slot through `Published::right`, and drops the rest with the round. `claims().members()` is no
+  longer read. Cycle tests: 83/83 with three tests restated (accepted change in `cycle_initial_previous_dependencies`; the two
+  `cycle_displaced_memo` tests, whose premise, a provisional memo displacing a slot's memo, can no longer happen).
+  **Left of step 2 (D):** delete `verified_final`, `ProvisionalStatus`, `validate_provisional` and `validate_same_iteration`, attempt
+  numbers, `keep_for_head`/`give_up_when_done`/`Kept::Member` (a member's claim is still handed to its head by the flag), and
+  `Unfinished::of_cycle()`'s free mint (an `Unfinished` should carry the round it was made under, so `hand_up` has no `None`
+  branch that publishes to a slot).
 - The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
   is green only when none of those logs changed, except the one accepted above.
 

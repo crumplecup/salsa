@@ -1,8 +1,8 @@
-//! An interned link whose dependency was lost when validation displaced its memo: its slot was not reused, but the producer no longer
-//! retains it in this revision, so attaching it is refused (`Unretained`) and not let in to be read.
-//! (That the consumer's cached memo has lost the dependency which would have run it again is another matter, which attaching a link
-//! cannot say.)
-
+//! A provisional memo made while a cycle is verified does not displace the memo of its key: it is the cycle's, in its round, and in no slot.
+//!
+//! The producer's memo used to be replaced in its slot by the provisional memo of a temporary cycle that verifying the consumer formed, and
+//! the interned value that the consumer kept was then retained by nothing, so attaching it was refused (`Unretained`). Now the producer's
+//! memo stays where it is, and retains the value, so attaching it is accepted: what is retained is what a memo in a slot says it is.
 use salsa::{Database, Setter};
 
 trait Needs:
@@ -50,30 +50,24 @@ struct Value<'db> {
 }
 
 #[test]
-fn displaced_memo_cannot_expose_unvalidated_interned_data() {
+fn a_provisional_memo_does_not_displace_the_memo_that_retains_interned_data() {
     let (db, input, mut outside) = displaced_memo();
     let value = run_consumer(&mut outside, &db, input).unwrap();
     outside
         .session(&db, |session| {
-            assert_eq!(
-                session.attach::<Value<'static>>(value).err(),
-                Some(salsa::AttachError::Unretained)
-            );
+            assert_eq!(session.attach::<Value<'static>>(value).err(), None);
         })
         .unwrap();
 }
 
 #[test]
-fn displaced_memo_cannot_expose_unvalidated_interned_memos() {
+fn a_provisional_memo_does_not_displace_the_memo_that_retains_interned_memos() {
     let (db, input, mut outside) = displaced_memo();
     let value = run_consumer(&mut outside, &db, input).unwrap();
-    // Borrowing a memo must have the key's slot retained, and a key that is not is refused where it is let in.
+    // Borrowing a memo must have the key's slot retained, which it is by the memo that stayed in the producer's slot.
     outside
         .session(&db, |session| {
-            assert_eq!(
-                session.attach::<Value<'static>>(value).err(),
-                Some(salsa::AttachError::Unretained)
-            );
+            assert_eq!(session.attach::<Value<'static>>(value).err(), None);
         })
         .unwrap();
 }
@@ -113,7 +107,7 @@ fn displaced_memo() -> (
     };
     run(&mut outside, &db);
 
-    // Verification forms a temporary cycle that displaces the producer's memo.
+    // Verification forms a temporary cycle, whose memos are in its round, and leaves the producer's where it is.
     Input::set_enabled(&mut outside, input, &mut db).to(true);
     outside
         .session(&db, |session| {
@@ -123,7 +117,7 @@ fn displaced_memo() -> (
         })
         .unwrap();
 
-    // The cached consumer retains a value that the producer no longer validates.
+    // The cached consumer retains a value that the producer's memo retains as well.
     db.synthetic_write(&mut outside, salsa::Durability::LOW);
 
     (db, input, outside)

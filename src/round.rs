@@ -1,0 +1,238 @@
+//! What a computation that has not converged holds: the memos that a cycle's iteration has made and not settled. They are in no
+//! slot, so no other task can read them, and they are gone with the round, however it ends.
+//!
+//! A memo is lent from where it was put for as long as the round is borrowed, which is no longer than the query body that reads
+//! it runs. Between two bodies the round is its owner's alone, which is when a memo can be taken out, to be moved into its slot.
+
+use std::cell::OnceCell;
+
+use crate::Id;
+use crate::function::Configuration;
+use crate::function::Memo;
+use crate::storage_layout::{HasJars, Jars};
+
+/// What a round keeps of the ingredients of `Db`.
+pub type Cells<Db> = <<Db as HasJars>::Jars as Jars<Db>>::Unfinished;
+
+/// What a round keeps of the query of `C`: the memos it made, each with the key it is of.
+pub type Made<C> = Unfinished<(Id<<C as Configuration>::StructShape>, Memo<C>)>;
+
+/// The round of a query that can recover from a cycle: what it, and what runs under it, have made and not settled. The query that
+/// iterates owns it, in its frame, and lends it to what runs under it (see [`Local`](crate::zalsa_local::Local)). Nothing is made of
+/// it until something is put in it, which only a cycle does.
+pub struct Round<'p, Db: HasJars> {
+    /// The query whose iteration this is.
+    owner: crate::cycle::FunctionKey,
+    /// The round of the query that this one runs under, if it runs under one.
+    parent: Option<&'p Round<'p, Db>>,
+    cells: OnceCell<Box<Cells<Db>>>,
+    /// The key of each memo that was put, in the order it was put: what settling goes through.
+    keys: Unfinished<crate::cycle::FunctionKey>,
+}
+
+impl<'p, Db: HasJars> Round<'p, Db> {
+    /// The round of `owner`, which runs under `parent`.
+    pub(crate) fn of(owner: crate::cycle::FunctionKey, parent: Option<&'p Round<'p, Db>>) -> Self {
+        Self {
+            owner,
+            parent,
+            cells: OnceCell::new(),
+            keys: Unfinished::default(),
+        }
+    }
+
+    /// The query whose iteration this is.
+    pub(crate) fn owner(&self) -> crate::cycle::FunctionKey {
+        self.owner
+    }
+
+    /// This round and those it runs under, innermost first.
+    pub(crate) fn chain(&self) -> impl Iterator<Item = &Round<'p, Db>> {
+        std::iter::successors(Some(self), |round| round.parent)
+    }
+
+    /// Puts a memo that is made and not settled: `key` is of the struct `tag` tags, which the claim of the query that made it says.
+    pub(crate) fn put<C>(
+        &self,
+        _right: crate::function::MayPut,
+        key: crate::cycle::FunctionKey,
+        tag: Id<C::StructShape>,
+        memo: Memo<C>,
+    ) -> &Memo<C>
+    where
+        C: crate::function::Inputs<DbView = Db>,
+    {
+        self.keys.push(key);
+        let cells = self.cells.get_or_init(Default::default);
+        &C::unfinished(cells).push((tag, memo)).1
+    }
+
+    /// Takes what was put in `from`, of the query of `C`, and puts it here: the round it ran under takes what a query that ended without
+    /// converging made, in the order it was made. Which round holds what is the owners' business: whoever holds both has them.
+    pub(crate) fn absorb<C>(
+        &self,
+        from: &mut Cells<Db>,
+        key_of: impl Fn(Id<C::StructShape>) -> crate::cycle::FunctionKey,
+    ) where
+        C: crate::function::Inputs<DbView = Db>,
+    {
+        let cells = self.cells.get_or_init(Default::default);
+        for (tag, memo) in C::unfinished_mut(from).drain() {
+            self.keys.push(key_of(tag));
+            C::unfinished(cells).push((tag, memo));
+        }
+    }
+
+    /// Takes out what was put in it of the query of `C` and of the struct `tag` tags: what the converged head of the cycle supersedes with
+    /// the memo it publishes.
+    pub(crate) fn forget<C>(&mut self, tag: Id<C::StructShape>)
+    where
+        C: crate::function::Inputs<DbView = Db>,
+    {
+        let Some(cells) = self.cells.get_mut() else {
+            return;
+        };
+        let made = C::unfinished_mut(cells);
+        let kept: Vec<_> = made.drain().filter(|(at, _)| *at != tag).collect();
+        for entry in kept {
+            made.push(entry);
+        }
+    }
+
+    /// The latest memo of the struct `tag` that was put in this round.
+    pub(crate) fn newest<C>(&self, tag: Id<C::StructShape>) -> Option<&Memo<C>>
+    where
+        C: crate::function::Inputs<DbView = Db>,
+    {
+        let cells = self.cells.get()?;
+        C::unfinished(cells)
+            .iter()
+            .filter(|(at, _)| *at == tag)
+            .last()
+            .map(|(_, memo)| memo)
+    }
+
+    /// What was put in it, if anything was.
+    #[inline]
+    pub(crate) fn cells(&self) -> Option<&Cells<Db>> {
+        self.cells.get().map(|cells| &**cells)
+    }
+
+    /// The keys of what was put in it, in the order it was put: a key as often as it was put.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = crate::cycle::FunctionKey> + '_ {
+        self.keys.iter().copied()
+    }
+
+    /// What was put in it, to take from, which only its owner does.
+    pub(crate) fn cells_mut(&mut self) -> Option<&mut Cells<Db>> {
+        self.cells.get_mut().map(|cells| &mut **cells)
+    }
+}
+
+impl<Db: crate::Database> Round<'_, Db> {
+    /// Gives what was put in it to the round it ran under, which is what a round does when its query ended without converging: what it made
+    /// is the cycle's still, and the head that drives the cycle settles it. With no round to give it to, it is dropped.
+    pub(crate) fn hand_to_parent(mut self, zalsa: &crate::zalsa::Zalsa<Db>) {
+        let Some(parent) = self.parent else {
+            return;
+        };
+        let keys: Vec<_> = self.keys.drain().collect();
+        let Some(cells) = self.cells.get_mut() else {
+            return;
+        };
+        let mut done = Vec::new();
+        for key in keys {
+            let ingredient = key.ingredient_index();
+            if done.contains(&ingredient) {
+                continue;
+            }
+            done.push(ingredient);
+            zalsa
+                .ingredient_at_function(ingredient)
+                .absorb(cells, parent);
+        }
+    }
+}
+
+/// What one kind of query has made in a round, in the order it was made: each written once, and the latest of a key counts.
+pub struct Unfinished<T>(OnceCell<Box<Link<T>>>);
+
+struct Link<T> {
+    made: T,
+    next: Unfinished<T>,
+}
+
+impl<T> Default for Unfinished<T> {
+    fn default() -> Self {
+        Self(OnceCell::new())
+    }
+}
+
+impl<T> Unfinished<T> {
+    /// Puts `made` after what is here, and lends it back.
+    pub(crate) fn push(&self, made: T) -> &T {
+        let mut end = self;
+        while let Some(link) = end.0.get() {
+            end = &link.next;
+        }
+        &end.0
+            .get_or_init(|| {
+                Box::new(Link {
+                    made,
+                    next: Self::default(),
+                })
+            })
+            .made
+    }
+
+    /// What is here, in the order it was put.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+        std::iter::successors(self.0.get(), |link| link.next.0.get()).map(|link| &link.made)
+    }
+
+    /// Takes out everything, in the order it was put.
+    pub(crate) fn drain(&mut self) -> impl Iterator<Item = T> + '_ {
+        let mut link = self.0.take();
+        std::iter::from_fn(move || {
+            let mut taken = link.take()?;
+            link = taken.next.0.take();
+            Some(taken.made)
+        })
+    }
+}
+
+/// A chain is taken apart a link at a time: one dropped by its own drop would recurse as deep as it is long.
+impl<T> Drop for Unfinished<T> {
+    fn drop(&mut self) {
+        self.drain().for_each(drop);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Unfinished;
+
+    #[test]
+    fn what_was_put_is_lent_while_more_is_put_and_taken_in_order() {
+        let mut made = Unfinished::default();
+        let first = made.push(1);
+        let second = made.push(2);
+        assert_eq!((*first, *second), (1, 2));
+        assert_eq!(made.iter().copied().collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(made.drain().collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(made.iter().count(), 0);
+    }
+
+    #[test]
+    fn a_long_chain_is_dropped_without_recursion() {
+        let mut made = Unfinished::default();
+        let mut end = &made;
+        // Put at the end that is kept, so that building it is not quadratic.
+        for at in 0..100_000u32 {
+            end.push(at);
+            end = &end.0.get().expect("just put").next;
+        }
+        assert_eq!(made.iter().count(), 100_000);
+        made.drain().for_each(drop);
+    }
+}

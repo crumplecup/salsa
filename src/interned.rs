@@ -1473,6 +1473,8 @@ where
 
     type Accumulated = ();
 
+    type Unfinished = ();
+
     type Key = crate::table::column::One<Value<C>>;
 
     #[cfg(feature = "persistence")]
@@ -1505,6 +1507,7 @@ where
     fn flatten_cycle_head_dependencies(
         &self,
         zalsa: &Zalsa<Db>,
+        _round: Option<&crate::round::Round<'_, Db>>,
         id: Id<Self::Key>,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,

@@ -8,13 +8,12 @@ use crate::function::memo::{ErasedMemo, MemoHeader, Previous, Shown};
 use crate::function::sync::ClaimGuard;
 use crate::function::{IngredientImpl, Reentrancy, start_again};
 use crate::ingredient_cache::Bound;
+use crate::zalsa_local::Local;
 use std::sync::atomic::Ordering;
 
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::{Zalsa, ZalsaDatabase};
-use crate::zalsa_local::{
-    DbLocal, QueryEdgeKind, QueryEdges, QueryOriginRef, QueryRevisions, ZalsaLocal,
-};
+use crate::zalsa_local::{QueryEdgeKind, QueryEdges, QueryOriginRef, QueryRevisions};
 use crate::{Cancelled, Id, Revision};
 
 /// Result of memo validation.
@@ -130,7 +129,7 @@ where
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         let (_, zalsa_local) = db.zalsas();
         // A walk that was cancelled verifies nothing: what asked is taken as changed, and is told when it asks to run.
-        if zalsa.check_cancellation(zalsa_local).is_some() {
+        if zalsa.check_cancellation(&zalsa_local).is_some() {
             return VerifyResult::changed();
         }
 
@@ -183,7 +182,7 @@ where
 
     fn maybe_changed_after_cold<'db>(
         bound: Bound<'db, Self, C::DbView>,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         db: &'db C::DbView,
         at: Keyed<'db, C>,
         revision: Revision,
@@ -471,7 +470,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     fn validate_may_be_provisional(
         &self,
         zalsa: &Zalsa<Db>,
-        zalsa_local: &ZalsaLocal,
+        zalsa_local: Local<'_, Db>,
         database_key_index: crate::cycle::FunctionKey,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> bool {
@@ -497,6 +496,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         let verified_at = self.verified_at.load();
         validate_provisional(
             zalsa,
+            zalsa_local.round(),
             database_key_index,
             &self.revisions,
             verified_at,
@@ -756,36 +756,89 @@ fn deep_verify_edges<Db: Database>(
     result
 }
 
-/// Makes final every member of the cycle that has just converged: those that the last round reached, which is what
-/// [`validate_provisional`] says of each.
+/// Makes final every member of the cycle that has just converged, and puts it in its slot: those that the last round reached, which is
+/// what [`validate_provisional`] says of each. What the round holds of the rest is dropped with it.
 #[cold]
-pub(super) fn settle_members<Db: Database>(published: Published<'_, '_, Db>) {
+pub(super) fn settle_members<Db: Database>(published: &mut Published<'_, '_, Db>) {
     let zalsa = published.zalsa();
-    let members: Vec<_> = published.zalsa_local().claims().members().collect();
-    for key in members {
-        let Some(memo) = zalsa
-            .ingredient_at_function(key.ingredient_index())
-            .memo(key.key_index())
-        else {
+    let mut done = Vec::new();
+    let keys: Vec<_> = published.round().keys().collect();
+    for key in keys {
+        let ingredient = key.ingredient_index();
+        if done.contains(&ingredient) {
+            continue;
+        }
+        done.push(ingredient);
+        zalsa.ingredient_at_function(ingredient).settle(published);
+    }
+}
+
+/// [`settle_members`], of the members that are of one query: those that the last round reached are published, the newest of each key.
+pub(super) fn settle_unfinished<'z, C: crate::function::Inputs>(
+    this: Bound<'z, IngredientImpl<C>, C::DbView>,
+    published: &mut Published<'_, '_, C::DbView>,
+) {
+    let zalsa = this.zalsa();
+    let ingredient = this.ingredient();
+    // Which of the keys the last round reached: judged with the round as it was iterated, which the heads of each are in.
+    let mut passing: Vec<Id<C::StructShape>> = Vec::new();
+    {
+        let round = published.round();
+        let Some(cells) = round.cells() else {
+            return;
+        };
+        let mut newest: crate::hash::FxIndexMap<Id<C::StructShape>, &crate::function::Memo<C>> =
+            Default::default();
+        for (tag, memo) in C::unfinished(cells).iter() {
+            newest.insert(*tag, memo);
+        }
+        for (tag, memo) in newest {
+            let header = &memo.header;
+            if !header.may_be_provisional()
+                || validate_provisional(
+                    zalsa,
+                    Some(round),
+                    ingredient.function_key(tag),
+                    &header.revisions,
+                    header.verified_at.load(),
+                    header.cycle_heads(zalsa.reading()),
+                )
+            {
+                passing.push(tag);
+            }
+        }
+    }
+    let mut rights: Vec<_> = passing.iter().map(|_| published.right()).collect();
+    let Some(cells) = published.round_mut().cells_mut() else {
+        return;
+    };
+    let entries: Vec<_> = C::unfinished_mut(cells).drain().collect();
+    let mut seen = crate::hash::FxHashSet::default();
+    // The latest of a key is the one that counts.
+    for (tag, memo) in entries.into_iter().rev() {
+        if !seen.insert(tag) || !passing.contains(&tag) {
+            continue;
+        }
+        let Some(right) = rights.pop() else {
+            return;
+        };
+        // A struct that is gone has no slot to settle into.
+        let Ok(keyed) = Keyed::open(this, tag) else {
             continue;
         };
-        let header = memo.header();
-        if header.may_be_provisional() {
-            validate_provisional(
-                zalsa,
-                key,
-                &header.revisions,
-                header.verified_at.load(),
-                header.cycle_heads(zalsa.reading()),
-            );
-        }
+        let key = ingredient.function_key(tag);
+        #[cfg(feature = "persistence")]
+        this.insert_memo_at(key, memo, keyed.slot(), right);
+        #[cfg(not(feature = "persistence"))]
+        this.insert_memo(key.slot(), memo, keyed.slot(), right);
     }
 }
 
 /// Check if this memo's cycle heads have all been finalized. If so, mark it verified final and
 /// return true, if not return false.
-fn validate_provisional<Db: Database>(
+fn validate_provisional<'r, Db: Database>(
     zalsa: &Zalsa<Db>,
+    round: Option<&'r crate::round::Round<'r, Db>>,
     database_key_index: crate::cycle::FunctionKey,
     memo_revisions: &QueryRevisions<Db>,
     memo_verified_at: Revision,
@@ -800,7 +853,7 @@ fn validate_provisional<Db: Database>(
     for cycle_head in cycle_heads {
         let Some(provisional_status) = zalsa
             .ingredient_at(cycle_head.database_key_index.ingredient_index().erase())
-            .provisional_status(cycle_head.database_key_index.key_index())
+            .provisional_status(cycle_head.database_key_index.key_index(), round)
         else {
             return false;
         };
@@ -848,7 +901,7 @@ fn validate_provisional<Db: Database>(
 /// runaway re-execution of the same queries within a fixpoint iteration.
 fn validate_same_iteration<Db: Database>(
     zalsa: &Zalsa<Db>,
-    zalsa_local: &ZalsaLocal,
+    zalsa_local: Local<'_, Db>,
     memo_database_key_index: crate::cycle::FunctionKey,
     memo_verified_at: Revision,
     cycle_heads: &CycleHeads,
@@ -893,7 +946,7 @@ fn validate_same_iteration<Db: Database>(
         }
 
         match function
-            .provisional_status(head_key_index)
+            .provisional_status(head_key_index, zalsa_local.round())
             .expect("cycle head memo to exist")
         {
             ProvisionalStatus::Provisional {

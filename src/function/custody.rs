@@ -256,14 +256,6 @@ impl<K: Copy + PartialEq> Claims<K> {
         self.lost_from.is_none() || self.at(mark).is_some()
     }
 
-    /// The members of cycles, whose claims their heads have yet to give up.
-    pub(crate) fn members(&self) -> impl Iterator<Item = K> + '_ {
-        self.held
-            .iter()
-            .filter(|held| held.kept == Kept::Member)
-            .map(|held| held.key)
-    }
-
     /// Whether the key is claimed by a computation that is on the path.
     pub(crate) fn is_on_path(&self, key: K) -> bool {
         self.held

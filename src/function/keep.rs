@@ -14,7 +14,7 @@ use crate::ingredient_cache::Bound;
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::ZalsaDatabase;
 use crate::zalsa::{IngredientIndex, Zalsa};
-use crate::zalsa_local::DbLocal;
+use crate::zalsa_local::Local;
 
 /// A memo as keeping sees it: its header, whether it holds a value or bytes, and the structs its value names.
 pub(super) trait KeptMemo {
@@ -46,7 +46,7 @@ pub(super) trait KeepSource<Db: Database> {
     fn try_claim<'db>(
         &'db self,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: &'db DbLocal<Db>,
+        zalsa_local: Local<'db, Db>,
         key: Id,
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<ClaimGuard<'db, Db>>>;
@@ -102,7 +102,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
         // alone prevents a concurrent reconstruction from writing them.
         let Some(ClaimResult::Claimed(capture_claim)) = source.try_claim(
             zalsa,
-            crate::zalsa::ZalsaDatabase::zalsa_local(database),
+            Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(database)),
             id,
             Reentrancy::Deny,
         ) else {
@@ -407,7 +407,7 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
     fn try_claim<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         key: Id,
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<ClaimGuard<'db, C::DbView>>> {

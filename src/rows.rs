@@ -718,6 +718,8 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
 
     type Accumulated = ();
 
+    type Unfinished = ();
+
     type Key = crate::table::column::Erased;
 
     #[cfg(feature = "persistence")]
@@ -744,6 +746,7 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
     fn flatten_cycle_head_dependencies(
         &self,
         zalsa: &Zalsa<Db>,
+        _round: Option<&crate::round::Round<'_, Db>>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,

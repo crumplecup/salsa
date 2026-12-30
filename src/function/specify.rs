@@ -51,7 +51,7 @@ where
     #[allow(clippy::too_many_arguments)]
     fn specify_with(
         self,
-        zalsa_local: &'db crate::zalsa_local::DbLocal<C::DbView>,
+        zalsa_local: crate::zalsa_local::Local<'db, C::DbView>,
         key: Id<C::StructShape>,
         value: C::Output,
         (active_query_key, current_deps, cycle_heads): (DatabaseKeyIndex, Stamp, CycleHeads),

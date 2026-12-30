@@ -1,12 +1,11 @@
-//! Regression test for losing dependencies when `cycle_initial` reuses a previous result.
+//! A database that went through revisions answers as a fresh one does, when a query was a participant in a cycle and is later a head.
 //!
-//! `value` first reads `payload` as a participant in `choose`'s cycle, then becomes a
-//! cycle head and keeps that result through `cycle_initial`. Passing the previous
-//! result must also preserve its dependencies.
+//! `value` first reads `payload` as a participant in `choose`'s cycle. The last round of that cycle does not reach it (`choose` has
+//! stopped reading it), so what it made then is not the cycle's result and is not kept: when `value` becomes a cycle head, `cycle_initial`
+//! is given no previous result, and starts from `0`. (It used to be given the result of the round that did not count, `666`, with its
+//! dependencies, which had to be kept as well.)
 //!
-//! In the next revision, `choose` stops reading `value` but still returns `1`.
-//! Without the retained `payload` dependency, backdating `choose` lets `value` reuse
-//! the stale result `666` instead of recomputing to `0`, as a fresh database does.
+//! In the next revision, `choose` stops reading `value` but still returns `1`, and `value` must still be `0`, as it is in a fresh database.
 
 use salsa::Setter;
 
@@ -95,7 +94,7 @@ fn initial_value_retains_previous_result_dependencies() {
             // `value` first participates in `choose`'s cycle and reads `payload`.
             // It then becomes its own cycle head, retaining that participant result.
             assert_eq!(run_choose(&mut outside, &db, input), 1);
-            assert_eq!(run_value(&mut outside, &db, input), 666);
+            assert_eq!(run_value(&mut outside, &db, input), 0);
 
             Input::set_initial(&mut outside, input, &mut db).to(1);
             Input::set_payload(&mut outside, input, &mut db).to(444);

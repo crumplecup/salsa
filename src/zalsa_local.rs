@@ -655,6 +655,80 @@ pub struct DbLocal<Db: Database> {
     _db: PhantomData<fn() -> Db>,
 }
 
+/// What a running query is given of the thread's state, and the round it runs under: the `DbLocal` of the database handle, borrowed for
+/// as long as the query runs, and the memos that a cycle's iteration has made and not settled, which the query that iterates owns
+/// and lends to what runs under it.
+pub struct Local<'r, Db: Database> {
+    local: &'r DbLocal<Db>,
+    round: Option<&'r crate::round::Round<'r, Db>>,
+}
+
+impl<Db: Database> Clone for Local<'_, Db> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Db: Database> Copy for Local<'_, Db> {}
+
+impl<'r, Db: Database> Local<'r, Db> {
+    /// The state of a database handle, outside every round: a query that is run from outside every query.
+    #[inline(always)]
+    pub(crate) fn of(local: &'r DbLocal<Db>) -> Self {
+        Self { local, round: None }
+    }
+
+    /// Starts running `database_key_index`, as [`DbLocal::push_query`] does: what is lent is lent for as long as the state is borrowed, and not
+    /// for as long as this handle to it lives.
+    #[inline]
+    pub(crate) fn push_query(
+        self,
+        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+    ) -> ActiveQueryGuard<'r, Db> {
+        self.local.push_query(database_key_index)
+    }
+
+    /// The round that runs the query under it lend: this one, with `round` as the innermost.
+    #[inline(always)]
+    pub(crate) fn under(self, round: &'r crate::round::Round<'r, Db>) -> Self {
+        Self {
+            local: self.local,
+            round: Some(round),
+        }
+    }
+
+    /// The round of the query that is running, if it runs under one.
+    #[inline(always)]
+    pub(crate) fn round(self) -> Option<&'r crate::round::Round<'r, Db>> {
+        self.round
+    }
+
+    /// The round of `owner`, if it is iterating under this one.
+    pub(crate) fn round_of(
+        self,
+        owner: crate::cycle::FunctionKey,
+    ) -> Option<&'r crate::round::Round<'r, Db>> {
+        self.round?.chain().find(|round| round.owner() == owner)
+    }
+
+    /// The state of the database handle, as it is borrowed.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn local(self) -> &'r DbLocal<Db> {
+        self.local
+    }
+}
+
+impl<Db: Database> std::ops::Deref for Local<'_, Db> {
+    type Target = DbLocal<Db>;
+
+    #[inline(always)]
+    fn deref(&self) -> &DbLocal<Db> {
+        self.local
+    }
+}
+
 impl<Db: Database> std::ops::Deref for DbLocal<Db> {
     type Target = ZalsaLocal;
 

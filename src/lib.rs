@@ -348,6 +348,7 @@ pub mod rows;
 #[cfg(feature = "persistence")]
 pub use persist::{Loading, Persist, Saving, Serde};
 mod pinned;
+mod round;
 mod runtime;
 mod salsa_struct;
 mod scratch;
@@ -536,6 +537,9 @@ pub mod plumbing {
     };
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;
+    pub mod round {
+        pub use crate::round::{Cells, Made};
+    }
     pub use crate::scratch::{HasScratch, ScratchCell};
     pub use crate::session::{
         Branded, By, Held, Keyed, Made, Query, Registered, Seared, Session, Slotted,

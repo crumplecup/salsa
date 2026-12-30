@@ -1,5 +1,6 @@
 //! Basic test of accumulator functionality.
 
+use crate::zalsa_local::Local;
 use std::any::Any;
 use std::fmt;
 use std::marker::PhantomData;
@@ -9,7 +10,6 @@ use accumulated::Accumulated;
 
 use crate::function::VerifyResult;
 use crate::ingredient::{Ingredient, Jar};
-use crate::plumbing::DbLocal;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::{Database, Id, Revision};
 
@@ -144,7 +144,7 @@ impl<A: Accumulator> IngredientImpl<A> {
 
     pub fn push<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>>(
         &self,
-        zalsa_local: &DbLocal<Db>,
+        zalsa_local: Local<'_, Db>,
         value: A,
     ) {
         if let Err(()) = zalsa_local.accumulate(value) {
@@ -171,6 +171,8 @@ impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
     type Kept = ();
 
     type Accumulated = crate::accumulator::accumulated::AccCell<A>;
+
+    type Unfinished = ();
 
     type Key = crate::table::column::Erased;
 

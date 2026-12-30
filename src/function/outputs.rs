@@ -222,7 +222,7 @@ mod tests {
         let (tag, slot) = function.memo_slot_tagged(db.zalsa(), source.id()).unwrap();
         let Some(ClaimResult::Claimed(claim)) = function.sync_table.try_claim(
             db.zalsa(),
-            db.zalsa_local(),
+            crate::zalsa_local::Local::of(db.zalsa_local()),
             tag.many(),
             slot.claim_cell(),
             Reentrancy::Deny,

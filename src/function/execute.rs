@@ -1,9 +1,10 @@
 use crate::Database;
+use crate::zalsa_local::Local;
 use indexmap::map::Entry;
 
 use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, IterationStamp, ProvisionalStatus};
-use crate::function::claim::{Alone, Claim, Ending, Unlost};
+use crate::function::claim::{Alone, Claim, Ended, Ending, Unfinished, Unlost};
 #[cfg(feature = "persistence")]
 use crate::function::claim::{Keyed, Tried};
 use crate::function::memo::{Memo, MemoHeader, Previous};
@@ -15,7 +16,7 @@ use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
 use crate::zalsa::Zalsa;
-use crate::zalsa_local::{ActiveQueryGuard, DbLocal, QueryEdge, QueryEdgeKind, QueryRevisions};
+use crate::zalsa_local::{ActiveQueryGuard, QueryEdge, QueryEdgeKind, QueryRevisions};
 use crate::{Cycle, Failed, Stopped, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 
@@ -505,7 +506,7 @@ where
         if at.slot().get().is_some() {
             return;
         }
-        let zalsa_local = crate::plumbing::ZalsaDatabase::zalsa_local(db);
+        let zalsa_local = Local::of(crate::plumbing::ZalsaDatabase::zalsa_local(db));
         let Some(Tried::Claimed(claim)) =
             at.try_claim(bound, zalsa_local, crate::function::sync::Reentrancy::Deny)
         else {
@@ -685,7 +686,7 @@ where
         crate::keyed::said_if_describing(C::DEBUG_NAME);
 
         // A query that was cancelled is not started. Its claim is dropped, and whoever waits for it claims it.
-        if let Some(cancelled) = zalsa.cancellation(claim.guard().zalsa_local()) {
+        if let Some(cancelled) = zalsa.cancellation(&claim.guard().zalsa_local()) {
             return Err(claim
                 .guard()
                 .zalsa_local()
@@ -800,13 +801,20 @@ where
         // body that went on all the same.
         let (new_value, unlost) = Unlost::after_run(new_value, zalsa_local)?;
 
+        // What it read says whether what it made is final or a cycle's.
+        let ended = if active_query.has_cycle_heads() {
+            Alone::Unfinished(Unfinished::of_cycle())
+        } else {
+            Alone::Final
+        };
+
         // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
         // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
         Ok((
             new_value,
             active_query.pop(IterationStamp::default(), zalsa.reading().pools()),
             unlost,
-            Alone,
+            ended,
         ))
     }
 
@@ -815,11 +823,11 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
         claim: &mut Claim<'db, C>,
-    ) -> RunResult<'db, C, Option<Converged>> {
-        let _cancellation_guard = DisableLocalCancellationGuard::new(claim.guard().zalsa_local());
+    ) -> RunResult<'db, C, Ended<'db, C::DbView>> {
+        let _cancellation_guard =
+            DisableLocalCancellationGuard::new(claim.guard().zalsa_local().local());
         claim.guard_mut().give_up_when_done();
 
-        let this = self.ingredient();
         let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
         let zalsa = self.zalsa();
@@ -828,6 +836,8 @@ where
         // The struct the query is of is live while it runs: the slot it holds is the proof that makes the key a tag.
         let tag = claim.tag();
         let zalsa_local = claim.guard().zalsa_local();
+        // What this iteration makes and does not settle is its own, in no slot: it is lent to what runs under it.
+        let round = crate::round::Round::of(function_key, zalsa_local.round());
 
         // Our provisional value from the previous iteration, when doing fixpoint iteration.
         // This is different from `opt_old_memo` which might be from a different revision.
@@ -852,6 +862,7 @@ where
                 old_memo.holds_value(),
                 claim.guard().zalsa_local().attempt(),
                 zalsa,
+                zalsa_local.round(),
             ) {
                 Some(previous_iteration) => {
                     if previous_iteration.reuse_as_provisional {
@@ -878,7 +889,7 @@ where
             let (new_value, active_query) = IngredientImpl::<C>::execute_query(
                 db,
                 zalsa,
-                claim.guard().zalsa_local(),
+                zalsa_local.under(&round),
                 claim.slot(),
                 active_query,
                 last_provisional_memo_opt
@@ -902,14 +913,15 @@ where
                     new_value,
                     active_query.pop(IterationStamp::default(), zalsa.reading().pools()),
                     unlost,
-                    None,
+                    Finish::Final,
                 ));
             }
 
             let (mut active_query, cycle_heads, outer_cycle, cycle_iteration) =
-                match try_complete_query(zalsa, active_query, claim.guard_mut(), iteration) {
+                match try_complete_query(zalsa, &round, active_query, claim.guard_mut(), iteration)
+                {
                     QueryExecutionOutcome::Completed(completed_query) => {
-                        break Ok((new_value, completed_query, unlost, None));
+                        break Ok((new_value, completed_query, unlost, Finish::Final));
                     }
                     QueryExecutionOutcome::Participant {
                         active_query,
@@ -922,7 +934,7 @@ where
                             new_value = run_callback(
                                 db,
                                 zalsa,
-                                zalsa_local,
+                                zalsa_local.under(&round),
                                 function_key.erase(),
                                 |query| {
                                     R::initial(query, id.erase(), None, C::id_to_input(zalsa, tag))
@@ -934,13 +946,19 @@ where
                         }
 
                         let completed_query = complete_cycle_participant(
+                            &round,
                             active_query,
                             claim.guard_mut(),
                             cycle_heads,
                             iteration,
                         );
 
-                        break Ok((new_value, completed_query, unlost, None));
+                        break Ok((
+                            new_value,
+                            completed_query,
+                            unlost,
+                            Finish::Unfinished(Unfinished::of_cycle()),
+                        ));
                     }
                     QueryExecutionOutcome::CycleHead {
                         active_query,
@@ -956,7 +974,7 @@ where
                 // This is our first time around the loop; a provisional value must have been
                 // inserted into the memo table when the cycle was hit, so let's pull our
                 // initial provisional value from there.
-                let memo = this.get_memo_from_table_for(zalsa, tag).unwrap_or_else(|| {
+                let memo = round.newest::<C>(tag).unwrap_or_else(|| {
                     unreachable!(
                         "{database_key_index:#?} is a cycle head, \
                                         but no provisional memo found"
@@ -983,9 +1001,13 @@ where
             // For Fixpoint, ask the recovery function what value to use and check convergence.
             let value_converged = if R::IMMEDIATE {
                 // Use the fallback value instead of the computed value.
-                new_value = run_callback(db, zalsa, zalsa_local, function_key.erase(), |query| {
-                    R::initial(query, id.erase(), None, C::id_to_input(zalsa, tag))
-                });
+                new_value = run_callback(
+                    db,
+                    zalsa,
+                    zalsa_local.under(&round),
+                    function_key.erase(),
+                    |query| R::initial(query, id.erase(), None, C::id_to_input(zalsa, tag)),
+                );
                 true
             } else {
                 let cycle = Cycle {
@@ -1000,15 +1022,21 @@ where
 
                 // We are in a cycle that hasn't converged; ask the user's
                 // cycle-recovery function what to do (it may return the same value or a different one):
-                new_value = run_callback(db, zalsa, zalsa_local, function_key.erase(), |query| {
-                    R::recover(
-                        query,
-                        &cycle,
-                        last_provisional_value,
-                        new_value,
-                        C::id_to_input(zalsa, tag),
-                    )
-                });
+                new_value = run_callback(
+                    db,
+                    zalsa,
+                    zalsa_local.under(&round),
+                    function_key.erase(),
+                    |query| {
+                        R::recover(
+                            query,
+                            &cycle,
+                            last_provisional_value,
+                            new_value,
+                            C::id_to_input(zalsa, tag),
+                        )
+                    },
+                );
 
                 C::values_equal(&new_value, last_provisional_value)
             };
@@ -1021,7 +1049,8 @@ where
             let new_cycle_heads = active_query.take_cycle_heads();
             assert_no_new_cycle_heads(&cycle_heads, new_cycle_heads, function_key);
 
-            let (mut completed_query, round) = try_complete_cycle_head(
+            let (mut completed_query, turn) = try_complete_cycle_head(
+                &round,
                 active_query,
                 claim.guard_mut(),
                 cycle_heads,
@@ -1032,18 +1061,25 @@ where
                 value_converged,
             );
             // It iterates again, from the stamp it says, or it is done.
-            match round {
-                Round::Again(new_iteration) => iteration = new_iteration,
-                Round::Converged(converged) => {
-                    break Ok((new_value, completed_query, unlost, Some(converged)));
+            match turn {
+                Turn::Again(new_iteration) => iteration = new_iteration,
+                Turn::Converged(agreed) => {
+                    break Ok((new_value, completed_query, unlost, Finish::Agreed(agreed)));
                 }
-                Round::Nested => break Ok((new_value, completed_query, unlost, None)),
+                Turn::Nested => {
+                    break Ok((
+                        new_value,
+                        completed_query,
+                        unlost,
+                        Finish::Unfinished(Unfinished::of_cycle()),
+                    ));
+                }
             }
 
             last_stale_tracked_ids = std::mem::take(&mut completed_query.stale_tracked_structs);
-            let new_memo = claim.publish_and_keep(
+            let new_memo = claim.put(
                 unlost,
-                self,
+                &round,
                 Memo::new(
                     Some(new_value),
                     current_revision,
@@ -1057,7 +1093,17 @@ where
             continue;
         };
 
-        let (new_value, completed_query, unlost, converged) = outcome?;
+        let (new_value, completed_query, unlost, finish) = outcome?;
+        let converged = match finish {
+            Finish::Final => Ended::Final,
+            // What it made is the cycle's still: the round it ran under settles it.
+            Finish::Unfinished(unfinished) => {
+                round.hand_to_parent(zalsa);
+                Ended::Unfinished(unfinished)
+            }
+            // The round goes with the proof: what the members are in is what settles them.
+            Finish::Agreed(agreed) => Ended::Converged(Converged::of(round, agreed)),
+        };
 
         tracing::debug!(
             "{database_key_index:?}: execute_maybe_iterate: result.revisions = {revisions:#?}",
@@ -1074,10 +1120,10 @@ where
     C: super::Inputs,
 {
     #[inline]
-    fn execute_query<'db>(
+    fn execute_query<'db, 'r>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'r, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         opt_old_header: Option<&MemoHeader<C::DbView>>,
@@ -1107,10 +1153,10 @@ where
     }
 
     #[inline]
-    fn execute_timed<'db>(
+    fn execute_timed<'db, 'r>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'r, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         again: bool,
@@ -1132,10 +1178,10 @@ where
     /// timings is rare, and the timing and the saying would otherwise grow every `execute`.
     #[cold]
     #[inline(never)]
-    fn execute_and_say_time<'db>(
+    fn execute_and_say_time<'db, 'r>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'r, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         again: bool,
@@ -1150,7 +1196,7 @@ where
         ));
         run.say(
             zalsa,
-            zalsa_local,
+            &zalsa_local,
             C::DEBUG_NAME,
             active_query.database_key_index.erase(),
             again,
@@ -1283,15 +1329,39 @@ fn thread_cpu_nanos() -> u64 {
 }
 
 /// That a cycle's iteration changed nothing in its last round: its values may be published as final, the head's and with it
-/// every member's. Only the outermost head's completion says so.
-pub struct Converged(());
+/// every member's. Only the outermost head's completion says so, and it holds the round, which is what the members are in.
+pub struct Converged<'db, Db: Database> {
+    round: crate::round::Round<'db, Db>,
+}
 
-/// What a round of a cycle head's iteration comes to.
-enum Round {
+impl<'db, Db: Database> Converged<'db, Db> {
+    /// The round of the head that agreed that its cycle converged.
+    pub(super) fn of(round: crate::round::Round<'db, Db>, _agreed: Agreed) -> Self {
+        Self { round }
+    }
+
+    pub(super) fn into_round(self) -> crate::round::Round<'db, Db> {
+        self.round
+    }
+}
+
+/// What the completion of the outermost head says when its cycle did not change in the last round: made there alone, and exchanged for
+/// a [`Converged`] with the round that it iterated.
+pub(crate) struct Agreed(());
+
+/// What a run that may head a cycle came to, before it is said as what publishing takes: the head that converged still has its round.
+enum Finish {
+    Final,
+    Unfinished(Unfinished),
+    Agreed(Agreed),
+}
+
+/// What a turn of a cycle head's iteration comes to.
+enum Turn {
     /// It goes round again, from this stamp.
     Again(IterationStamp),
     /// It is done, and the cycle with it.
-    Converged(Converged),
+    Converged(Agreed),
     /// It is done for now: an outer head drives its cycle.
     Nested,
 }
@@ -1330,7 +1400,12 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// Whether a memo of a cycle that is not final may still be gone on from: this attempt made it, or the attempt that made it
     /// came to an end, which the final head it left says. A run that did not reach a member of its cycle in the last round leaves
     /// such a memo, and what starts the cycle anew is offered its value. What a failed attempt left has no such head.
-    pub(super) fn counts_for(&self, zalsa: &Zalsa<Db>, attempt: crate::cycle::Attempt) -> bool {
+    pub(super) fn counts_for<'r>(
+        &self,
+        zalsa: &Zalsa<Db>,
+        round: Option<&'r crate::round::Round<'r, Db>>,
+        attempt: crate::cycle::Attempt,
+    ) -> bool {
         let reading = zalsa.reading();
         let made_by = self.revisions.attempt(reading);
         made_by == attempt
@@ -1339,19 +1414,20 @@ impl<Db: crate::Database> MemoHeader<Db> {
                 matches!(
                     zalsa
                         .ingredient_at(key.ingredient_index().erase())
-                        .provisional_status(key.key_index()),
+                        .provisional_status(key.key_index(), round),
                     Some(ProvisionalStatus::Final { attempt, .. }) if attempt == made_by
                 )
             })
     }
 
-    fn previous_iteration(
+    fn previous_iteration<'r>(
         &self,
         database_key_index: crate::cycle::FunctionKey,
         cancellation_count: u8,
         has_value: bool,
         attempt: crate::cycle::Attempt,
         zalsa: &Zalsa<Db>,
+        round: Option<&'r crate::round::Round<'r, Db>>,
     ) -> Option<PreviousIteration> {
         let reading = zalsa.reading();
         if self.revisions.iteration(reading).cancellation_count() != cancellation_count {
@@ -1371,7 +1447,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
             return None;
         }
         // What a failed attempt left unfinished is nobody's.
-        if self.may_be_provisional() && !self.counts_for(zalsa, attempt) {
+        if self.may_be_provisional() && !self.counts_for(zalsa, round, attempt) {
             return None;
         }
 
@@ -1397,8 +1473,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
     }
 }
 
-fn try_complete_query<'db, Db: Database>(
+fn try_complete_query<'db, 'r, Db: Database>(
     zalsa: &'db Zalsa<Db>,
+    round: &'r crate::round::Round<'r, Db>,
     mut active_query: ActiveQueryGuard<'db, Db>,
     claim_guard: &mut ClaimGuard<'db, Db>,
     iteration: IterationStamp,
@@ -1428,10 +1505,15 @@ fn try_complete_query<'db, Db: Database>(
         );
     }
 
-    let (max_iteration, depends_on_self) =
-        collect_all_cycle_heads(zalsa, &mut cycle_heads, database_key_index, iteration);
+    let (max_iteration, depends_on_self) = collect_all_cycle_heads(
+        zalsa,
+        Some(round),
+        &mut cycle_heads,
+        database_key_index,
+        iteration,
+    );
 
-    let outer_cycle = outer_cycle(claim_guard.zalsa_local(), &cycle_heads, database_key_index);
+    let outer_cycle = outer_cycle(&claim_guard.zalsa_local(), &cycle_heads, database_key_index);
 
     // Did the new result we got depend on our own provisional value, in a cycle?
     // If not, return because this query is not a cycle head.
@@ -1546,14 +1628,16 @@ fn outer_cycle(
 /// `X` then completes with `[B, C, D]` as it's heads. But `B`, `C`, and `D` are no longer on the stack
 /// when `X` completes (which is the real outermost cycle). That's why we need to resolve all cycle heads
 /// recursively, so that `X` completes with `[B, C, D, E]
-fn collect_all_cycle_heads<Db: Database>(
+fn collect_all_cycle_heads<'r, Db: Database>(
     zalsa: &Zalsa<Db>,
+    round: Option<&'r crate::round::Round<'r, Db>>,
     cycle_heads: &mut CycleHeads,
     database_key_index: crate::cycle::FunctionKey,
     iteration: IterationStamp,
 ) -> (IterationStamp, bool) {
-    fn collect_recursive<Db: Database>(
+    fn collect_recursive<'r, Db: Database>(
         zalsa: &Zalsa<Db>,
+        round: Option<&'r crate::round::Round<'r, Db>>,
         current_head: crate::cycle::FunctionKey,
         me: crate::cycle::FunctionKey,
         query_heads: &CycleHeads,
@@ -1569,7 +1653,7 @@ fn collect_all_cycle_heads<Db: Database>(
         let function = zalsa.ingredient_at_function(current_head.ingredient_index());
 
         let provisional_status = function
-            .provisional_status(current_head.key_index())
+            .provisional_status(current_head.key_index(), round)
             .expect("cycle head memo must have been created during the execution");
 
         // A query should only ever depend on other heads that are provisional.
@@ -1601,7 +1685,7 @@ fn collect_all_cycle_heads<Db: Database>(
             }
 
             let (nested_max_iteration, nested_depends_on_self) =
-                collect_recursive(zalsa, key, me, query_heads, missing_heads);
+                collect_recursive(zalsa, round, key, me, query_heads, missing_heads);
 
             max_iteration = max_iteration.max(nested_max_iteration);
             depends_on_self |= nested_depends_on_self;
@@ -1616,6 +1700,7 @@ fn collect_all_cycle_heads<Db: Database>(
     for head in &*cycle_heads {
         let (recursive_max_iteration, recursive_depends_on_self) = collect_recursive(
             zalsa,
+            round,
             head.database_key_index,
             database_key_index,
             cycle_heads,
@@ -1633,7 +1718,8 @@ fn collect_all_cycle_heads<Db: Database>(
 
 // Called when completing the query of a cycle head participating
 // in an outer cycle head (which doesn't depend on itself).
-fn complete_cycle_participant<'db, Db: Database>(
+fn complete_cycle_participant<'db, 'r, Db: Database>(
+    round: &'r crate::round::Round<'r, Db>,
     active_query: ActiveQueryGuard<'db, Db>,
     claim_guard: &mut ClaimGuard<'db, Db>,
     cycle_heads: CycleHeads,
@@ -1653,7 +1739,7 @@ fn complete_cycle_participant<'db, Db: Database>(
         panic!("{database_key_index:?}: execute: too many cycle iterations")
     });
 
-    let mut completed_query = complete_cycle_query(zalsa, active_query, iteration);
+    let mut completed_query = complete_cycle_query(zalsa, Some(round), active_query, iteration);
 
     completed_query
         .revisions
@@ -1669,7 +1755,8 @@ fn complete_cycle_participant<'db, Db: Database>(
 ///
 #[allow(clippy::too_many_arguments)]
 /// The completed query, and what the round came to.
-fn try_complete_cycle_head<'db, Db: Database>(
+fn try_complete_cycle_head<'db, 'r, Db: Database>(
+    round: &'r crate::round::Round<'r, Db>,
     active_query: ActiveQueryGuard<'db, Db>,
     claim_guard: &mut ClaimGuard<'db, Db>,
     mut cycle_heads: CycleHeads,
@@ -1678,11 +1765,11 @@ fn try_complete_cycle_head<'db, Db: Database>(
     iteration: IterationStamp,
     max_iteration: IterationStamp,
     value_converged: bool,
-) -> (CompletedQuery<'db, Db>, Round) {
+) -> (CompletedQuery<'db, Db>, Turn) {
     let me = active_query.database_key_index;
     let zalsa = claim_guard.zalsa();
 
-    let mut completed_query = complete_cycle_query(zalsa, active_query, iteration);
+    let mut completed_query = complete_cycle_query(zalsa, Some(round), active_query, iteration);
 
     // It's important to force a re-execution of the cycle if `changed_at` or `durability` has changed
     // to ensure the reduced durability and changed propagates to all queries depending on this head.
@@ -1713,7 +1800,7 @@ fn try_complete_cycle_head<'db, Db: Database>(
         // Its claim is the outer head's to give up.
         claim_guard.keep_for_head();
 
-        return (completed_query, Round::Nested);
+        return (completed_query, Turn::Nested);
     }
 
     // This is the outermost cycle, drive the cycle forward:
@@ -1724,7 +1811,7 @@ fn try_complete_cycle_head<'db, Db: Database>(
             let function = zalsa.ingredient_at_function(database_key_index.ingredient_index());
 
             let converged = function
-                .memo(database_key_index.key_index())
+                .memo_in(database_key_index.key_index(), Some(round))
                 .is_none_or(|memo| memo.header().cycle_converged(zalsa.reading()));
 
             if !converged {
@@ -1743,13 +1830,13 @@ fn try_complete_cycle_head<'db, Db: Database>(
             max_iteration = max_iteration.iteration()
         );
 
-        let converged = Converged(());
+        let converged = Agreed(());
 
         // Set the nested cycles as verified. This is necessary because
         // `validate_provisional` doesn't follow cycle heads recursively (and the memos now depend on all cycle heads).
         for head in cycle_heads.iter_not_eq(me) {
             let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
-            if let Some(memo) = function.memo(head.database_key_index.key_index()) {
+            if let Some(memo) = function.memo_in(head.database_key_index.key_index(), Some(round)) {
                 memo.header().finalize_cycle_head(&converged);
             }
         }
@@ -1765,7 +1852,7 @@ fn try_complete_cycle_head<'db, Db: Database>(
             })
         });
 
-        return (completed_query, Round::Converged(converged));
+        return (completed_query, Turn::Converged(converged));
     }
 
     // The fixpoint iteration hasn't converged. Iterate again...
@@ -1790,7 +1877,7 @@ fn try_complete_cycle_head<'db, Db: Database>(
     // Update the iteration count of nested cycles.
     for head in cycle_heads.iter_not_eq(me) {
         let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
-        if let Some(memo) = function.memo(head.database_key_index.key_index()) {
+        if let Some(memo) = function.memo_in(head.database_key_index.key_index(), Some(round)) {
             memo.header().set_cycle_iteration_count(
                 head.database_key_index,
                 iteration,
@@ -1809,7 +1896,7 @@ fn try_complete_cycle_head<'db, Db: Database>(
         .revisions
         .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
 
-    (completed_query, Round::Again(iteration))
+    (completed_query, Turn::Again(iteration))
 }
 
 fn assert_no_new_cycle_heads(
@@ -1832,8 +1919,9 @@ thread_local! {
     static FLATTEN_MAPS: std::cell::Cell<Option<(FxIndexSet<QueryEdge>, FxHashSet<DatabaseKeyIndex>)>> = const { std::cell::Cell::new(None) };
 }
 
-pub(super) fn complete_cycle_query<'db, Db: Database>(
+pub(super) fn complete_cycle_query<'db, 'r, Db: Database>(
     zalsa: &'db Zalsa<Db>,
+    round: Option<&'r crate::round::Round<'r, Db>>,
     active_query: ActiveQueryGuard<'db, Db>,
     iteration: IterationStamp,
 ) -> CompletedQuery<'db, Db> {
@@ -1846,6 +1934,7 @@ pub(super) fn complete_cycle_query<'db, Db: Database>(
     flattened.reserve(detached_query.input_outputs().len());
     flatten_cycle_dependencies(
         zalsa,
+        round,
         detached_query.input_outputs(),
         &mut flattened,
         &mut seen,
@@ -1873,8 +1962,9 @@ pub(super) fn complete_cycle_query<'db, Db: Database>(
 
 /// Flattens the dependencies of `head` so that `head`'s origin only depends on finalized queries,
 /// or salsa structs (input, tracked, interned).
-fn flatten_cycle_dependencies<Db: Database>(
+fn flatten_cycle_dependencies<'r, Db: Database>(
     zalsa: &Zalsa<Db>,
+    round: Option<&'r crate::round::Round<'r, Db>>,
     direct_input_outputs: &[QueryEdge],
     flattened: &mut FxIndexSet<QueryEdge>,
     seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -1887,8 +1977,12 @@ fn flatten_cycle_dependencies<Db: Database>(
             QueryEdgeKind::Input => {
                 let input = edge.key();
                 let ingredient = zalsa.ingredient_at(input.ingredient_index());
-                let flattened =
-                    ingredient.flatten_cycle_head_dependencies(input.key_index(), flattened, seen);
+                let flattened = ingredient.flatten_cycle_head_dependencies(
+                    round,
+                    input.key_index(),
+                    flattened,
+                    seen,
+                );
                 debug_assert!(
                     flattened,
                     "an edge to {ingredient:?} that nothing can depend on"

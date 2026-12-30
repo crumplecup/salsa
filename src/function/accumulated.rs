@@ -25,7 +25,7 @@ where
     {
         let zalsa = self.zalsa();
         let (_, zalsa_local) = db.zalsas();
-        if let Some(cancelled) = zalsa.check_cancellation(zalsa_local) {
+        if let Some(cancelled) = zalsa.check_cancellation(&zalsa_local) {
             zalsa_local.mark_stopped();
             let stopped = zalsa_local.refused(crate::Failed::cancelled(cancelled));
             return Err(AccumulatorReadError::stopped(stopped));
@@ -69,7 +69,7 @@ where
                 return Err(AccumulatorReadError::stopped(stopped));
             }
         };
-        self.record_memo_read(zalsa, zalsa_local, key, memo, zalsa.reading(), || {
+        self.record_memo_read(zalsa, &zalsa_local, key, memo, zalsa.reading(), || {
             self.memo_slot_at(zalsa, key).ok().map(|slot| slot.visits())
         });
 

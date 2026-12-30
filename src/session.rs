@@ -11,6 +11,7 @@
 //! nothing of the database it is of. [`Session::adopt`] is that one check, and what it finds out is
 //! kept in the [`Branded`] it returns, so that a query run with it is not asked again.
 
+use crate::zalsa_local::Local;
 use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -25,7 +26,6 @@ use crate::salsa_struct::{Detachable, ResolveIn, SalsaStructInDb, SlotStruct};
 use crate::storage_layout::Headed;
 use crate::table::column::SlotGuard;
 use crate::zalsa::{IngredientIndex, StoresJar, Zalsa};
-use crate::zalsa_local::DbLocal;
 use crate::{Database, Id};
 
 /// Invariant in `'b`: it can be neither shortened nor lengthened, so it is exactly one session's.
@@ -80,7 +80,7 @@ where
 pub struct Session<'s, 'b, Db: Database> {
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: &'s DbLocal<Db>,
+    zalsa_local: Local<'s, Db>,
     _brand: Brand<'b>,
 }
 
@@ -435,7 +435,7 @@ pub struct Query<'s, 'b, Db: Database, M = Anyone> {
 pub struct Queries<'s, 'b, Db: Database, F> {
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: &'s DbLocal<Db>,
+    zalsa_local: Local<'s, Db>,
     running: crate::DatabaseKeyIndex,
     _by: PhantomData<fn() -> (F, Brand<'b>)>,
 }
@@ -498,7 +498,7 @@ impl<'s, 'b, Db: Database, F> Queries<'s, 'b, Db, F> {
     fn new(
         db: &'s Db,
         zalsa: &'s Zalsa<Db>,
-        zalsa_local: &'s DbLocal<Db>,
+        zalsa_local: Local<'s, Db>,
         running: crate::DatabaseKeyIndex,
     ) -> Self {
         Self {
@@ -605,7 +605,7 @@ impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
     ) -> Result<Branded<'s, 'b, S>, AttachError> {
         let attached = attach_to(self.session.zalsa, detached)?;
         if S::CAN_BE_GONE {
-            S::retain_for_query(self.session.zalsa, self.session.zalsa_local, attached.id);
+            S::retain_for_query(self.session.zalsa, &self.session.zalsa_local, attached.id);
         }
         Ok(attached)
     }
@@ -750,7 +750,7 @@ impl<T: ?Sized + std::fmt::Debug, R> std::fmt::Debug for Seared<'_, '_, T, R> {
 pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, F, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: &'s DbLocal<Db>,
+    zalsa_local: Local<'s, Db>,
     running: crate::DatabaseKeyIndex,
     guard: SlotGuard<'s, S::Shape>,
     body: impl for<'b> FnOnce(&Queries<'s, 'b, Db, F>, Branded<'s, 'b, S>) -> R,
@@ -770,7 +770,7 @@ pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, F, R>(
 pub(crate) fn run_callback<'s, Db: Database, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: &'s DbLocal<Db>,
+    zalsa_local: Local<'s, Db>,
     running: crate::DatabaseKeyIndex,
     callback: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R,
 ) -> R {
@@ -784,7 +784,7 @@ pub(crate) fn run_callback<'s, Db: Database, R>(
 pub(crate) fn run_query_keyless<'s, Db: Database, F, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: &'s DbLocal<Db>,
+    zalsa_local: Local<'s, Db>,
     running: crate::DatabaseKeyIndex,
     body: impl for<'b> FnOnce(&Queries<'s, 'b, Db, F>) -> R,
 ) -> R {
@@ -1228,7 +1228,7 @@ where
         field_index: usize,
     ) -> &'s <S::Configuration as input::Configuration>::Fields {
         input::IngredientImpl::<S::Configuration>::field_in(
-            session.zalsa_local,
+            &session.zalsa_local,
             self.key.id.erase(),
             self.resolved,
             field_index,
@@ -1254,7 +1254,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         C::Fields: crate::interned::HashEqLike<Key>,
     {
         let ingredient = ingredient(self.zalsa);
-        let id = ingredient.intern_id(self.zalsa, self.zalsa_local, key);
+        let id = ingredient.intern_id(self.zalsa, &self.zalsa_local, key);
         // The slot is of the ingredient that made it, in the storage it was found in.
         let guard = ingredient.guard(self.zalsa, id);
         Branded {
@@ -1295,7 +1295,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         Key: std::hash::Hash + crate::interned::Lookup<C::Fields>,
         C::Fields: crate::interned::HashEqLike<Key>,
     {
-        let id = ingredient(self.zalsa).intern_id(self.zalsa, self.zalsa_local, key);
+        let id = ingredient(self.zalsa).intern_id(self.zalsa, &self.zalsa_local, key);
         Slotted {
             key: self.adopt_known(id),
             resolved: <C::Struct<'s> as ResolveIn<Db>>::resolve(self.zalsa, id),
@@ -1332,7 +1332,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         let ingredient = registered.first();
         let (key, value) = ingredient.new_input_slot(
             self.zalsa,
-            self.zalsa_local,
+            &self.zalsa_local,
             fields,
             revisions,
             durabilities,
@@ -1520,7 +1520,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
 
     /// The access to the thread's state, for what is read in the session.
     #[inline(always)]
-    pub fn zalsa_local(&self) -> &'s DbLocal<Db> {
+    pub fn zalsa_local(&self) -> Local<'s, Db> {
         self.zalsa_local
     }
 }

@@ -327,6 +327,20 @@ impl DbMacro {
                     }
 
                     #[inline(always)]
+                    fn unfinished_in(
+                        cells: &<#zalsa::Layout<Nest> as #zalsa::Jars<#db>>::Unfinished,
+                    ) -> &<#i as #zalsa::IngredientSet<#db>>::Unfinished {
+                        &cells #cells_path
+                    }
+
+                    #[inline(always)]
+                    fn unfinished_in_mut(
+                        cells: &mut <#zalsa::Layout<Nest> as #zalsa::Jars<#db>>::Unfinished,
+                    ) -> &mut <#i as #zalsa::IngredientSet<#db>>::Unfinished {
+                        &mut cells #cells_path
+                    }
+
+                    #[inline(always)]
                     fn accumulated_in(
                         cells: &<#zalsa::Layout<Nest> as #zalsa::Jars<#db>>::Accumulated,
                     ) -> &<#i as #zalsa::IngredientSet<#db>>::Accumulated {

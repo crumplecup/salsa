@@ -4,12 +4,12 @@
 //! storage: the word of a key is in the column of its query at the slot of the struct that the key names, a task is a thread, and
 //! the claims of a handle are in the handle.
 
+use crate::zalsa_local::Local;
 use std::num::NonZeroU32;
 
 use crate::Database;
 use crate::function::custody::{self, Claimed, Claims, Mark, Stop, Want};
 use crate::key::DatabaseKeyIndex;
-use crate::plumbing::DbLocal;
 use crate::sync::atomic::AtomicU64;
 use crate::sync::{ThreadNo, thread};
 use crate::table::column::ClaimCell;
@@ -66,7 +66,7 @@ impl SyncTable {
     pub(crate) fn try_claim<'me, Db: Database>(
         &self,
         zalsa: &'me Zalsa<Db>,
-        zalsa_local: &'me DbLocal<Db>,
+        zalsa_local: Local<'me, Db>,
         key_index: Id<crate::table::column::Many>,
         cell: &'me ClaimCell,
         reentrant: Reentrancy,
@@ -85,7 +85,7 @@ impl SyncTable {
     pub(crate) fn claim<'me, Db: Database>(
         &self,
         zalsa: &'me Zalsa<Db>,
-        zalsa_local: &'me DbLocal<Db>,
+        zalsa_local: Local<'me, Db>,
         key_index: Id<crate::table::column::Many>,
         cell: &'me ClaimCell,
         reentrant: Reentrancy,
@@ -128,7 +128,7 @@ fn will_block_on<Db: Database>(zalsa: &Zalsa<Db>, key: ClaimKey, holder: NonZero
 fn guarded<'me, Db: Database>(
     claimed: Claimed,
     zalsa: &'me Zalsa<Db>,
-    zalsa_local: &'me DbLocal<Db>,
+    zalsa_local: Local<'me, Db>,
     key: ClaimKey,
     cell: &'me ClaimCell,
 ) -> ClaimResult<ClaimGuard<'me, Db>> {
@@ -151,7 +151,7 @@ fn guarded<'me, Db: Database>(
 #[must_use]
 pub struct ClaimGuard<'me, Db: Database> {
     zalsa: &'me Zalsa<Db>,
-    zalsa_local: &'me DbLocal<Db>,
+    zalsa_local: Local<'me, Db>,
     key: ClaimKey,
     /// The word of the claim.
     cell: &'me ClaimCell,
@@ -171,7 +171,7 @@ impl<'me, Db: Database> ClaimGuard<'me, Db> {
         self.zalsa
     }
 
-    pub(crate) fn zalsa_local(&self) -> &'me DbLocal<Db> {
+    pub(crate) fn zalsa_local(&self) -> Local<'me, Db> {
         self.zalsa_local
     }
 
@@ -248,7 +248,7 @@ impl std::fmt::Debug for SyncTable {
 /// Gives up what a handle that has gone back to the start still holds. Only a loss leaves anything behind: claims given with
 /// others after the ones below them were taken, which nothing below is left to give up.
 #[cold]
-pub(crate) fn start_again<Db: Database>(zalsa: &Zalsa<Db>, zalsa_local: &DbLocal<Db>) {
+pub(crate) fn start_again<Db: Database>(zalsa: &Zalsa<Db>, zalsa_local: Local<'_, Db>) {
     zalsa
         .runtime()
         .custody()

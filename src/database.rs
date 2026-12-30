@@ -423,7 +423,7 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// This method should not be overridden by `Database` implementors.
     fn check_cancelled(&self) -> Result<(), crate::Stopped> {
         let (zalsa, zalsa_local) = self.zalsas();
-        match zalsa.check_cancellation(zalsa_local) {
+        match zalsa.check_cancellation(&zalsa_local) {
             None => Ok(()),
             Some(cancelled) => {
                 zalsa_local.mark_stopped();

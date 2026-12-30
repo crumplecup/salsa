@@ -2,14 +2,11 @@
 //!
 //! No database is kept here, so nothing is erased: what a caller needs of the database it is given, and the thread's own state is all that
 //! is looked up here. A debug print of a name, which has no database to be given, says the name's indices and not the ingredient's.
+use crate::zalsa_local::Local;
 use std::cell::Cell;
 use std::ptr::NonNull;
 
-use crate::{
-    Database,
-    zalsa::Zalsa,
-    zalsa_local::{DbLocal, ZalsaLocal},
-};
+use crate::{Database, zalsa::Zalsa, zalsa_local::ZalsaLocal};
 
 #[cfg(shuttle)]
 crate::sync::thread_local! {
@@ -175,10 +172,10 @@ pub fn attach<R, Db: Database>(db: &Db, op: impl FnOnce() -> R) -> R {
 #[inline(always)]
 pub fn attach_query<'db, R, Db: Database>(
     db: &'db Db,
-    op: impl FnOnce(&'db Zalsa<Db>, &'db DbLocal<Db>) -> R,
+    op: impl FnOnce(&'db Zalsa<Db>, Local<'db, Db>) -> R,
 ) -> R {
     let (zalsa, local) = db.zalsas();
-    let _guard = ATTACHED.with(|a| a.attach(local));
+    let _guard = ATTACHED.with(|a| a.attach(&local));
     op(zalsa, local)
 }
 
@@ -190,15 +187,15 @@ pub fn attach_query<'db, R, Db: Database>(
 #[inline(always)]
 pub fn attach_query<'db, R, Db: Database>(
     db: &'db Db,
-    op: impl FnOnce(&'db Zalsa<Db>, &'db DbLocal<Db>) -> R,
+    op: impl FnOnce(&'db Zalsa<Db>, Local<'db, Db>) -> R,
 ) -> R {
     let (zalsa, local) = db.zalsas();
     // The thread-local is read once: `attach_root` is given what was read.
     let _guard = ATTACHED.with(|a| {
-        if a.is_attached_to(local) {
+        if a.is_attached_to(&local) {
             None
         } else {
-            attach_root(a, local)
+            attach_root(a, &local)
         }
     });
     op(zalsa, local)

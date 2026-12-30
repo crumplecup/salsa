@@ -38,7 +38,7 @@ pub(crate) mod accumulator_graph;
 mod backdate;
 mod claim;
 pub(crate) mod custody;
-pub(crate) use claim::MayPublish;
+pub(crate) use claim::{MayPublish, MayPut, Published};
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
 mod cycle_strategy;
@@ -88,7 +88,7 @@ type InputOf<'db, C> = fn(
 pub struct Run<'db, C: Configuration> {
     db: &'db C::DbView,
     zalsa: &'db Zalsa<C::DbView>,
-    zalsa_local: &'db crate::zalsa_local::DbLocal<C::DbView>,
+    zalsa_local: crate::zalsa_local::Local<'db, C::DbView>,
     running: DatabaseKeyIndex,
     guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     /// What finds the input from the key: it is the configuration's, which this one cannot name (it is not known here that the database
@@ -101,7 +101,7 @@ impl<'db, C: Inputs> Run<'db, C> {
     pub(crate) fn new(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: &'db crate::zalsa_local::DbLocal<C::DbView>,
+        zalsa_local: crate::zalsa_local::Local<'db, C::DbView>,
         running: DatabaseKeyIndex,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     ) -> Self {
@@ -181,6 +181,14 @@ pub trait Inputs: Configuration {
         zalsa: &Zalsa<Self::DbView>,
         tag: Id<Self::StructShape>,
     ) -> crate::table::column::SlotGuard<'_, Self::StructShape>;
+
+    /// Where a round keeps the memos of this query, which the database's jars say.
+    fn unfinished(cells: &crate::round::Cells<Self::DbView>) -> &crate::round::Made<Self>;
+
+    /// [`Self::unfinished`], to take from.
+    fn unfinished_mut(
+        cells: &mut crate::round::Cells<Self::DbView>,
+    ) -> &mut crate::round::Made<Self>;
 
     /// The guard of the slot of the struct `tag` names, or why it names none now (see [`InDb::open`](crate::salsa_struct::InDb::open)).
     fn open(
@@ -868,6 +876,8 @@ where
 
     type Accumulated = ();
 
+    type Unfinished = crate::round::Unfinished<(Id<C::StructShape>, memo::Memo<C>)>;
+
     type Key = C::StructShape;
 
     fn owner_of_key(&self, zalsa: &Zalsa<C::DbView>, key: Id<Self::Key>) -> IngredientIndex {
@@ -905,11 +915,12 @@ where
     fn flatten_cycle_head_dependencies(
         &self,
         zalsa: &Zalsa<C::DbView>,
+        round: Option<&crate::round::Round<'_, C::DbView>>,
         id: Id<Self::Key>,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
     ) -> bool {
-        self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);
+        self.flatten_cycle_head(zalsa, round, id, flattened_input_outputs, seen);
         true
     }
 
@@ -990,6 +1001,38 @@ where
         input: Id<Self::Key>,
     ) -> Option<ErasedMemo<'db, C::DbView>> {
         self.memo_of(zalsa, input).map(ErasedMemo::of)
+    }
+
+    fn absorb(
+        &self,
+        _zalsa: crate::ingredient::OwnZalsa<'_, C::DbView>,
+        from: &mut crate::round::Cells<C::DbView>,
+        into: &crate::round::Round<'_, C::DbView>,
+    ) {
+        into.absorb::<C>(from, |tag| self.function_key(tag));
+    }
+
+    fn settle(
+        &self,
+        zalsa: crate::ingredient::OwnZalsa<'_, C::DbView>,
+        published: &mut Published<'_, '_, C::DbView>,
+    ) {
+        maybe_changed_after::settle_unfinished::<C>(
+            crate::ingredient_cache::Bound::of_own(zalsa, self),
+            published,
+        );
+    }
+
+    fn memo_in<'db>(
+        &'db self,
+        zalsa: &'db Zalsa<C::DbView>,
+        round: Option<&'db crate::round::Round<'db, C::DbView>>,
+        input: Id<Self::Key>,
+    ) -> Option<ErasedMemo<'db, C::DbView>> {
+        round
+            .and_then(|round| round.chain().find_map(|round| round.newest::<C>(input)))
+            .map(ErasedMemo::of)
+            .or_else(|| self.memo(zalsa, input))
     }
 
     /// A query that specified the value for `output_key` was found green, so the value is valid in the current revision. A query that
@@ -1205,21 +1248,6 @@ where
             ids
         };
         result.into_iter().map(|id| id.erase().of_kind()).collect()
-    }
-
-    /// Returns `final` if the memo has the `verified_final` flag set.
-    ///
-    /// Otherwise, the value is still provisional or the provisional memo has been poisoned. It
-    /// also returns the iteration in which this memo was created (always 0 except for cycle
-    /// heads).
-    fn provisional_status<'db>(
-        &'db self,
-        zalsa: &'db Zalsa<C::DbView>,
-        input: Id<Self::Key>,
-    ) -> Option<ProvisionalStatus<'db>> {
-        let memo = self.get_memo_from_table_for(zalsa, input)?;
-
-        Some(memo.header.provisional_status(zalsa.reading()))
     }
 
     fn reset_for_new_revision(
@@ -1569,6 +1597,7 @@ where
     fn flatten_cycle_head(
         &self,
         zalsa: &Zalsa<C::DbView>,
+        round: Option<&crate::round::Round<'_, C::DbView>>,
         id: Id<C::StructShape>,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -1576,6 +1605,7 @@ where
         flatten_cycle_head_dependencies(
             self,
             zalsa,
+            round,
             self.database_key_index(id),
             C::CYCLE_STRATEGY,
             flattened_input_outputs,
@@ -1936,12 +1966,14 @@ impl<C: Inputs> IngredientImpl<C> {
 fn flatten_cycle_head_dependencies<Db: Database>(
     ingredient: &impl crate::ingredient::Ingredient<Db>,
     zalsa: &Zalsa<Db>,
+    round: Option<&crate::round::Round<'_, Db>>,
     database_key_index: DatabaseKeyIndex,
     cycle_recovery_strategy: CycleRecoveryStrategy,
     flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
     seen: &mut FxHashSet<DatabaseKeyIndex>,
 ) {
-    let Some(memo) = ingredient.memo(zalsa, database_key_index.key_index().of_kind()) else {
+    let Some(memo) = ingredient.memo_in(zalsa, round, database_key_index.key_index().of_kind())
+    else {
         return;
     };
 
@@ -1983,6 +2015,7 @@ fn flatten_cycle_head_dependencies<Db: Database>(
             for input in inputs {
                 let ingredient = zalsa.ingredient_at(input.ingredient_index());
                 let flattened = ingredient.flatten_cycle_head_dependencies(
+                    round,
                     input.key_index(),
                     flattened_input_outputs,
                     seen,
@@ -1997,7 +2030,7 @@ fn flatten_cycle_head_dependencies<Db: Database>(
 }
 
 impl<Db: crate::Database> memo::MemoHeader<Db> {
-    fn provisional_status<'a>(
+    pub(crate) fn provisional_status<'a>(
         &'a self,
         reading: crate::reading::Reading<'a, Db>,
     ) -> ProvisionalStatus<'a> {
@@ -2030,7 +2063,7 @@ impl<Db: crate::Database> memo::MemoHeader<Db> {
             .set_iteration_count(database_key_index, iteration, reading);
     }
 
-    fn finalize_cycle_head(&self, _converged: &execute::Converged) {
+    fn finalize_cycle_head(&self, _agreed: &execute::Agreed) {
         self.revisions.set_verified_final(true, Ordering::Release);
     }
 

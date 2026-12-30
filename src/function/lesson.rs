@@ -5,7 +5,7 @@
 
 use crate::cycle::FunctionKey;
 use crate::zalsa::Zalsa;
-use crate::zalsa_local::DbLocal;
+use crate::zalsa_local::Local;
 use crate::{Database, Failed, Stopped};
 
 /// A read in a cycle of a query that cannot recover from one: what the reader is given instead of a value.
@@ -16,7 +16,7 @@ use crate::{Database, Failed, Stopped};
 #[inline(never)]
 pub(super) fn found<Db: Database>(
     zalsa: &Zalsa<Db>,
-    zalsa_local: &DbLocal<Db>,
+    zalsa_local: Local<'_, Db>,
     closing: FunctionKey,
 ) -> Stopped {
     let head = zalsa_local
@@ -47,7 +47,7 @@ pub(super) fn found<Db: Database>(
 pub(super) fn enter_first<'db, Db: Database>(
     db: &'db Db,
     zalsa: &'db Zalsa<Db>,
-    zalsa_local: &DbLocal<Db>,
+    zalsa_local: Local<'_, Db>,
     key: FunctionKey,
 ) -> Result<(), Stopped> {
     for head in zalsa_local.enter_before(key) {

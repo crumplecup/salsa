@@ -176,13 +176,26 @@ impl<C: Configuration> Clone for Previous<'_, C> {
 
 impl<C: Configuration> Copy for Previous<'_, C> {}
 
-impl<'db, C: Configuration> Previous<'db, C> {
-    /// The memo `slot` holds, if it holds one.
+impl<'db, C: super::Inputs> Previous<'db, C> {
+    /// The memo of the claimed key as what runs under the claim's rounds sees it: the newest that an iteration of a cycle made and has
+    /// not settled, in the innermost round that has one; and the memo the slot holds, if it holds one, when no round has.
     #[inline(always)]
     pub(super) fn under(claim: &Claim<'db, C>) -> Option<Self> {
-        claim.slot().get().map(Self)
+        claim
+            .guard()
+            .zalsa_local()
+            .round()
+            .and_then(|round| {
+                round
+                    .chain()
+                    .find_map(|round| round.newest::<C>(claim.tag()))
+            })
+            .or_else(|| claim.slot().get())
+            .map(Self)
     }
+}
 
+impl<'db, C: Configuration> Previous<'db, C> {
     #[inline(always)]
     pub(super) fn memo(self) -> &'db Memo<C> {
         self.0

@@ -98,18 +98,18 @@ impl<C: Configuration, R: Recovery<C>> CycleStrategy<C> for Recovers<R> {
 
 pub(crate) mod sealed {
     use super::{NoRecovery, Recovers, Recovery};
-    use crate::function::claim::{Alone, Claim, Ending, InCycle};
-    use crate::function::execute::Converged;
+    use crate::function::claim::{Alone, Claim, Ended, Ending, InCycle};
     use crate::function::memo::Previous;
     use crate::function::{Configuration, Inputs, Memo};
     use crate::ingredient_cache::Bound;
-    use crate::zalsa_local::DbLocal;
+
+    use crate::zalsa_local::Local;
 
     /// What the code that runs a query does differently by how the query is in a cycle: each is a body of the strategy, and the one
     /// of a query that cannot recover has nothing of recovery in it.
     pub trait Dispatch<C: Configuration> {
         /// What a run of the query may have headed: nothing, for one that cannot recover.
-        type Ending: Ending<C>;
+        type Ending<'db>: Ending<'db, C>;
 
         /// Runs the query: once if it cannot recover, and to a fixpoint (or to its fallback) if it can.
         fn run<'db>(
@@ -117,14 +117,14 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> crate::function::execute::RunResult<'db, C, Self::Ending>
+        ) -> crate::function::execute::RunResult<'db, C, Self::Ending<'db>>
         where
             C: Inputs;
 
         /// The memo that a read in a cycle is given.
         fn read_in_cycle<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
-            zalsa_local: &'db DbLocal<C::DbView>,
+            zalsa_local: Local<'db, C::DbView>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
         ) -> Result<&'db Memo<C>, crate::Stopped>
@@ -133,7 +133,7 @@ pub(crate) mod sealed {
     }
 
     impl<C: Configuration> Dispatch<C> for NoRecovery {
-        type Ending = Alone;
+        type Ending<'db> = Alone;
 
         #[inline(always)]
         fn run<'db>(
@@ -141,7 +141,7 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> crate::function::execute::RunResult<'db, C, Self::Ending>
+        ) -> crate::function::execute::RunResult<'db, C, Self::Ending<'db>>
         where
             C: Inputs,
         {
@@ -150,7 +150,7 @@ pub(crate) mod sealed {
 
         fn read_in_cycle<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
-            zalsa_local: &'db DbLocal<C::DbView>,
+            zalsa_local: Local<'db, C::DbView>,
             _db: &'db C::DbView,
             cycle: InCycle<'db, C>,
         ) -> Result<&'db Memo<C>, crate::Stopped>
@@ -167,7 +167,7 @@ pub(crate) mod sealed {
     }
 
     impl<C: Configuration, R: Recovery<C>> Dispatch<C> for Recovers<R> {
-        type Ending = Option<Converged>;
+        type Ending<'db> = Ended<'db, C::DbView>;
 
         #[inline(always)]
         fn run<'db>(
@@ -175,7 +175,7 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> crate::function::execute::RunResult<'db, C, Self::Ending>
+        ) -> crate::function::execute::RunResult<'db, C, Self::Ending<'db>>
         where
             C: Inputs,
         {
@@ -184,7 +184,7 @@ pub(crate) mod sealed {
 
         fn read_in_cycle<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
-            zalsa_local: &'db DbLocal<C::DbView>,
+            zalsa_local: Local<'db, C::DbView>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
         ) -> Result<&'db Memo<C>, crate::Stopped>

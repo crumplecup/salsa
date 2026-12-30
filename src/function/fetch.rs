@@ -10,7 +10,7 @@ use crate::ingredient_cache::Bound;
 use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
-use crate::zalsa_local::DbLocal;
+use crate::zalsa_local::Local;
 #[cfg(any(not(feature = "persistence"), feature = "accumulator"))]
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Cancelled, Failed, Id, Stopped};
@@ -26,10 +26,10 @@ where
     pub fn fetch(
         self,
         db: &'db C::DbView,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
-        if let Some(cancelled) = self.zalsa().check_cancellation(zalsa_local) {
+        if let Some(cancelled) = self.zalsa().check_cancellation(&zalsa_local) {
             return Err(self.refuse_cancelled(zalsa_local, cancelled));
         }
 
@@ -50,11 +50,11 @@ where
     pub fn fetch_in(
         self,
         db: &'db C::DbView,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         id: Id<C::StructShape>,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
-        if let Some(cancelled) = self.zalsa().check_cancellation(zalsa_local) {
+        if let Some(cancelled) = self.zalsa().check_cancellation(&zalsa_local) {
             return Err(self.refuse_cancelled(zalsa_local, cancelled));
         }
 
@@ -74,7 +74,7 @@ where
     fn read_slot(
         self,
         db: &'db C::DbView,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         id: Id<C::StructShape>,
         slot: TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
@@ -88,12 +88,12 @@ where
             let key = this.database_key_index(id);
             let page = slot.page_if_made();
             let hit = page.and_then(|page| page.get()).filter(|memo| {
-                super::memo::verified_and_read(zalsa, zalsa_local, &memo.header, key)
+                super::memo::verified_and_read(zalsa, &zalsa_local, &memo.header, key)
             });
             match hit.and_then(|memo| Some((memo, memo.value(zalsa)?))) {
                 // The read is recorded.
                 Some((memo, memo_value)) => {
-                    crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
+                    crate::statistics::note_fetch_hit(this.index.erase(), &zalsa_local);
                     this.eviction.record_use(
                         id.many(),
                         || Some(page.unwrap_or_else(|| slot.page()).visits()),
@@ -115,7 +115,7 @@ where
             // and not asked for again after the version check.
             match this.verify_valued_hit(zalsa, id, page.and_then(|page| page.get())) {
                 Some((memo, memo_value)) => {
-                    crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
+                    crate::statistics::note_fetch_hit(this.index.erase(), &zalsa_local);
                     let visits = || Some(page.unwrap_or_else(|| slot.page()).visits());
                     Ok(
                         self.finish_read(
@@ -137,7 +137,7 @@ where
     #[inline(always)]
     fn finish_read(
         self,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         id: Id<C::StructShape>,
         memo: &'db Memo<C>,
         memo_value: &'db C::Output,
@@ -161,7 +161,7 @@ where
         #[cfg(not(feature = "persistence"))]
         self.ingredient().record_memo_read(
             self.zalsa(),
-            zalsa_local,
+            &zalsa_local,
             id,
             memo,
             self.zalsa().reading(),
@@ -179,7 +179,7 @@ where
     fn read_missed(
         self,
         db: &'db C::DbView,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
         let this = self.ingredient();
@@ -202,7 +202,7 @@ where
                     column: &this.column,
                 });
                 memo.header
-                    .record_read(zalsa_local, this.database_key_index(id), zalsa.reading());
+                    .record_read(&zalsa_local, this.database_key_index(id), zalsa.reading());
             }
             // The memo that was refreshed holds a value, which it says: one that somehow does not is refreshed again.
             if let Some(value) = memo.value(zalsa) {
@@ -213,7 +213,7 @@ where
 
     #[cold]
     #[inline(never)]
-    fn refuse_cancelled(self, zalsa_local: &DbLocal<C::DbView>, cancelled: Cancelled) -> Stopped {
+    fn refuse_cancelled(self, zalsa_local: Local<'_, C::DbView>, cancelled: Cancelled) -> Stopped {
         zalsa_local.mark_stopped();
         zalsa_local.refused(Failed::cancelled(cancelled))
     }
@@ -259,7 +259,7 @@ where
     pub(super) fn refresh_accumulated_memo<'db>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<&'db Memo<C>, Stopped> {
         Self::refresh_memo_for::<false>(bound, db, zalsa_local, id)
@@ -270,7 +270,7 @@ where
     fn refresh_memo_for<'db, const NEEDS_VALUE: bool>(
         this: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<&'db Memo<C>, Stopped> {
         // Resolve the table once, but reload the pointer after acquiring the claim.
@@ -374,7 +374,7 @@ where
     fn refresh<const NEEDS_VALUE: bool>(
         self,
         db: &'db C::DbView,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<&'db Memo<C>, Stopped> {
         let depth = zalsa_local.claims().depth();
@@ -389,7 +389,7 @@ where
     pub(super) fn refresh_memo_cold<const NEEDS_VALUE: bool>(
         self,
         db: &'db C::DbView,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         id: Id<C::StructShape>,
         depth: usize,
     ) -> Result<&'db Memo<C>, Stopped> {
@@ -433,7 +433,7 @@ where
 
     fn fetch_cold<const NEEDS_VALUE: bool>(
         self,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         db: &'db C::DbView,
         at: Keyed<'db, C>,
     ) -> Result<&'db Memo<C>, Stopped> {
@@ -487,7 +487,7 @@ where
     #[inline(never)]
     fn fetch_cold_cycle(
         self,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         db: &'db C::DbView,
         cycle: InCycle<'db, C>,
     ) -> Result<&'db Memo<C>, Stopped> {
@@ -503,7 +503,7 @@ where
     /// inserted, from the initial value.
     pub(super) fn recover_in_cycle<R: super::Recovery<C>>(
         self,
-        zalsa_local: &'db DbLocal<C::DbView>,
+        zalsa_local: Local<'db, C::DbView>,
         db: &'db C::DbView,
         cycle: InCycle<'db, C>,
     ) -> Result<&'db Memo<C>, Stopped> {
@@ -515,11 +515,25 @@ where
         // check if there's a provisional value for this query
         // Note we don't `validate_may_be_provisional` the memo here as we want to reuse an
         // existing provisional memo if it exists
-        let last_provisional_memo = this.get_memo_from_table_for(zalsa, id).filter(|memo| {
-            memo.header.verified_at.load() == zalsa.current_revision()
-                && memo.header.may_be_provisional()
-                && memo.header.counts_for(zalsa, zalsa_local.attempt())
-        });
+        // The head is iterating below this read: its round is where its provisional memo is, and the only place.
+        let Some(round) = zalsa_local.round_of(database_key_index) else {
+            return Err(crate::function::lesson::found(
+                zalsa,
+                zalsa_local,
+                database_key_index,
+            ));
+        };
+        let last_provisional_memo = round
+            .chain()
+            .find_map(|round| round.newest::<C>(id))
+            .or_else(|| this.get_memo_from_table_for(zalsa, id))
+            .filter(|memo| {
+                memo.header.verified_at.load() == zalsa.current_revision()
+                    && memo.header.may_be_provisional()
+                    && memo
+                        .header
+                        .counts_for(zalsa, Some(round), zalsa_local.attempt())
+            });
         if let Some(memo) = last_provisional_memo {
             let revisions = &memo.header.revisions;
             // An existing cycle head can reuse its memo directly. Otherwise, call
@@ -578,7 +592,7 @@ where
             return Err(Stopped::new());
         }
 
-        let revisions = complete_cycle_query(zalsa, active_query, iteration)
+        let revisions = complete_cycle_query(zalsa, Some(round), active_query, iteration)
             .into_revisions()
             .into_fixpoint_initial(database_key_index, iteration);
         #[cfg(feature = "persistence")]
@@ -592,8 +606,9 @@ where
             revisions.tracked_struct_ids().is_empty(),
             "cycle initializers cannot directly create tracked structs; call another tracked query instead"
         );
-        Ok(cycle.publish_initial(
+        Ok(cycle.put_initial(
             self,
+            round,
             Memo::new(
                 Some(initial_value),
                 zalsa.current_revision(),
