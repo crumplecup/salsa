@@ -63,9 +63,9 @@ struct Inputs {
 
 /// A new `Inputs`, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+    ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
@@ -74,14 +74,15 @@ macro_rules! make {
 
 /// A new `Inputs`, as the database holds it.
 macro_rules! make_inputs {
-    ($db:expr, $inputs:expr) => {{
+    ($outside:ident, $db:expr, $inputs:expr) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
-            session
-                .detach(Inputs::new_in(session, $inputs).key())
-                .to_db(db)
-        })
-        .unwrap()
+        $outside
+            .session(db, |session| {
+                session
+                    .detach(Inputs::new_in(session, $inputs).key())
+                    .to_db(db)
+            })
+            .unwrap()
     }};
 }
 
@@ -156,13 +157,18 @@ impl Input {
     }
 
     /// The value, asked of the database. A query that is stopped is a panic of the test's, outside every query, which says why.
-    fn eval(&self, db: &impl Needs) -> Value {
-        salsa::with_session(db, |session| {
-            self.eval_of(session)
-                .map_err(|stopped| session.why(stopped).expect("why it stopped"))
-        })
-        .unwrap()
-        .unwrap_or_else(|why| panic!("{why}"))
+    fn eval<D: Needs>(
+        &self,
+        outside: &mut salsa::Outside<<D as salsa::Identity>::Is>,
+        db: &D,
+    ) -> Value {
+        outside
+            .session(db, |session| {
+                self.eval_of(session)
+                    .map_err(|stopped| session.why(stopped).expect("why it stopped"))
+            })
+            .unwrap()
+            .unwrap_or_else(|why| panic!("{why}"))
     }
 
     fn eval_of<'s, 'b, Database: Needs>(
@@ -199,23 +205,41 @@ impl Input {
     }
 
     #[track_caller]
-    fn assert(&self, db: &impl Needs, expected: Value) {
-        assert_eq!(self.eval(db), expected)
+    fn assert<D: Needs>(
+        &self,
+        outside: &mut salsa::Outside<<D as salsa::Identity>::Is>,
+        db: &D,
+        expected: Value,
+    ) {
+        assert_eq!(self.eval(outside, db), expected)
     }
 
     #[track_caller]
-    fn assert_value(&self, db: &impl Needs, expected: u8) {
-        self.assert(db, Value::N(expected))
+    fn assert_value<D: Needs>(
+        &self,
+        outside: &mut salsa::Outside<<D as salsa::Identity>::Is>,
+        db: &D,
+        expected: u8,
+    ) {
+        self.assert(outside, db, Value::N(expected))
     }
 
     #[track_caller]
-    fn assert_bounds(&self, db: &impl Needs) {
-        self.assert(db, Value::OutOfBounds)
+    fn assert_bounds<D: Needs>(
+        &self,
+        outside: &mut salsa::Outside<<D as salsa::Identity>::Is>,
+        db: &D,
+    ) {
+        self.assert(outside, db, Value::OutOfBounds)
     }
 
     #[track_caller]
-    fn assert_count(&self, db: &impl Needs) {
-        self.assert(db, Value::TooManyIterations)
+    fn assert_count<D: Needs>(
+        &self,
+        outside: &mut salsa::Outside<<D as salsa::Identity>::Is>,
+        db: &D,
+    ) {
+        self.assert(outside, db, Value::TooManyIterations)
     }
 }
 
@@ -358,11 +382,11 @@ fn value(num: u8) -> Input {
 #[test]
 #[should_panic(expected = "dependency graph cycle")]
 fn self_panic() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinPanic(a_in);
     Inputs::set_inputs(a_in, &mut db).to(vec![a.clone()]);
-    a.eval(&db);
+    a.eval(&mut outside, &db);
 }
 
 /// a:Np(u10, a) -+
@@ -373,12 +397,12 @@ fn self_panic() {
 #[test]
 #[should_panic(expected = "dependency graph cycle")]
 fn self_untracked_panic() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinPanic(a_in);
     Inputs::set_inputs(a_in, &mut db).to(vec![untracked(10), a.clone()]);
 
-    a.eval(&db);
+    a.eval(&mut outside, &db);
 }
 
 /// a:Ni(a) -+
@@ -388,12 +412,12 @@ fn self_untracked_panic() {
 /// Simple self-cycle, iteration converges on initial value.
 #[test]
 fn self_converge_initial_value() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     Inputs::set_inputs(a_in, &mut db).to(vec![a.clone()]);
 
-    a.assert_value(&db, 255);
+    a.assert_value(&mut outside, &db, 255);
 }
 
 /// a:Ni(b) --> b:Np(a)
@@ -404,15 +428,15 @@ fn self_converge_initial_value() {
 /// If we enter from the one with iteration, we converge on its initial value.
 #[test]
 fn two_mixed_converge_initial_value() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
     Inputs::set_inputs(a_in, &mut db).to(vec![b]);
     Inputs::set_inputs(b_in, &mut db).to(vec![a.clone()]);
 
-    a.assert_value(&db, 255);
+    a.assert_value(&mut outside, &db, 255);
 }
 
 /// a:Np(b) --> b:Ni(a)
@@ -424,15 +448,15 @@ fn two_mixed_converge_initial_value() {
 #[test]
 #[should_panic(expected = "dependency graph cycle")]
 fn two_mixed_panic() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinPanic(b_in);
     let b = Input::MinIterate(a_in);
     Inputs::set_inputs(a_in, &mut db).to(vec![b]);
     Inputs::set_inputs(b_in, &mut db).to(vec![a.clone()]);
 
-    a.eval(&db);
+    a.eval(&mut outside, &db);
 }
 
 /// a:Ni(b) --> b:Xi(a)
@@ -443,16 +467,16 @@ fn two_mixed_panic() {
 /// We converge on the initial value of whichever we first enter from.
 #[test]
 fn two_iterate_converge_initial_value() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MaxIterate(b_in);
     Inputs::set_inputs(a_in, &mut db).to(vec![b.clone()]);
     Inputs::set_inputs(b_in, &mut db).to(vec![a.clone()]);
 
-    a.assert_value(&db, 255);
-    b.assert_value(&db, 255);
+    a.assert_value(&mut outside, &db, 255);
+    b.assert_value(&mut outside, &db, 255);
 }
 
 /// a:Xi(b) --> b:Ni(a)
@@ -464,16 +488,16 @@ fn two_iterate_converge_initial_value() {
 /// (Same setup as above test, different query order.)
 #[test]
 fn two_iterate_converge_initial_value_2() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxIterate(a_in);
     let b = Input::MinIterate(b_in);
     Inputs::set_inputs(a_in, &mut db).to(vec![b.clone()]);
     Inputs::set_inputs(b_in, &mut db).to(vec![a.clone()]);
 
-    a.assert_value(&db, 0);
-    b.assert_value(&db, 0);
+    a.assert_value(&mut outside, &db, 0);
+    b.assert_value(&mut outside, &db, 0);
 }
 
 /// a:Np(b) --> b:Ni(c) --> c:Xp(b)
@@ -483,10 +507,10 @@ fn two_iterate_converge_initial_value_2() {
 /// Two-query cycle, enter indirectly at node with iteration, converge on its initial value.
 #[test]
 fn two_indirect_iterate_converge_initial_value() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinPanic(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MaxPanic(c_in);
@@ -494,7 +518,7 @@ fn two_indirect_iterate_converge_initial_value() {
     Inputs::set_inputs(b_in, &mut db).to(vec![c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![b]);
 
-    a.assert_value(&db, 255);
+    a.assert_value(&mut outside, &db, 255);
 }
 
 /// a:Np(b) --> b:Np(c) --> c:Xi(100, b)
@@ -514,10 +538,10 @@ fn two_indirect_recovers_when_the_iterating_query_is_asked_first() {
 }
 
 fn two_indirect_recovers(iterating_first: bool) {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinPanic(a_in);
     let b = Input::MinPanic(b_in);
     let c = Input::MaxIterate(c_in);
@@ -526,9 +550,9 @@ fn two_indirect_recovers(iterating_first: bool) {
     Inputs::set_inputs(c_in, &mut db).to(vec![value(100), b]);
 
     if iterating_first {
-        c.assert_value(&db, 100);
+        c.assert_value(&mut outside, &db, 100);
     }
-    a.assert_value(&db, 100);
+    a.assert_value(&mut outside, &db, 100);
 }
 
 /// a:Np(b) -> b:Ni(v200,c) -> c:Xp(b)
@@ -538,10 +562,10 @@ fn two_indirect_recovers(iterating_first: bool) {
 /// Two-query cycle, converges to non-initial value.
 #[test]
 fn two_converge() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinPanic(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MaxPanic(c_in);
@@ -549,7 +573,7 @@ fn two_converge() {
     Inputs::set_inputs(b_in, &mut db).to(vec![value(200), c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![b]);
 
-    a.assert_value(&db, 200);
+    a.assert_value(&mut outside, &db, 200);
 }
 
 /// a:Xp(b) -> b:Xi(v20,c) -> c:Xp(sb)
@@ -559,10 +583,10 @@ fn two_converge() {
 /// Two-query cycle, falls back due to >3 iterations.
 #[test]
 fn two_fallback_count() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxPanic(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
@@ -570,7 +594,7 @@ fn two_fallback_count() {
     Inputs::set_inputs(b_in, &mut db).to(vec![value(20), c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![Input::Successor(Box::new(b))]);
 
-    a.assert_count(&db);
+    a.assert_count(&mut outside, &db);
 }
 
 /// a:Xp(b) -> b:Xi(v20,c) -> c:Xp(zb)
@@ -580,10 +604,10 @@ fn two_fallback_count() {
 /// Two-query cycle, falls back but fallback does not converge.
 #[test]
 fn two_fallback_diverge() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxPanic(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
@@ -591,7 +615,7 @@ fn two_fallback_diverge() {
     Inputs::set_inputs(b_in, &mut db).to(vec![value(20), c.clone()]);
     Inputs::set_inputs(c_in, &mut db).to(vec![Input::SuccessorOrZero(Box::new(b))]);
 
-    a.assert_count(&db);
+    a.assert_count(&mut outside, &db);
 }
 
 /// a:Xp(b) -> b:Xi(v244,c) -> c:Xp(sb)
@@ -602,10 +626,10 @@ fn two_fallback_diverge() {
 /// iteration increments until we reach >245).
 #[test]
 fn two_fallback_value() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxPanic(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
@@ -613,7 +637,7 @@ fn two_fallback_value() {
     Inputs::set_inputs(b_in, &mut db).to(vec![value(244), c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![Input::Successor(Box::new(b))]);
 
-    a.assert_bounds(&db);
+    a.assert_bounds(&mut outside, &db);
 }
 
 /// a:Ni(b) -> b:Np(a, c) -> c:Np(v25, a)
@@ -623,10 +647,10 @@ fn two_fallback_value() {
 /// Three-query cycle, (b) and (c) both depend on (a). We converge on 25.
 #[test]
 fn three_fork_converge() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
     let c = Input::MinPanic(c_in);
@@ -634,7 +658,7 @@ fn three_fork_converge() {
     Inputs::set_inputs(b_in, &mut db).to(vec![a.clone(), c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![value(25), a.clone()]);
 
-    a.assert_value(&db, 25);
+    a.assert_value(&mut outside, &db, 25);
 }
 
 /// a:Ni(b) -> b:Ni(a, c) -> c:Np(v25, b)
@@ -644,10 +668,10 @@ fn three_fork_converge() {
 /// Layered cycles. We converge on 25.
 #[test]
 fn layered_converge() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
@@ -655,7 +679,7 @@ fn layered_converge() {
     Inputs::set_inputs(b_in, &mut db).to(vec![a.clone(), c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![value(25), b]);
 
-    a.assert_value(&db, 25);
+    a.assert_value(&mut outside, &db, 25);
 }
 
 /// a:Xi(b) -> b:Xi(a, c) -> c:Xp(v25, sb)
@@ -665,17 +689,17 @@ fn layered_converge() {
 /// Layered cycles. We hit max iterations and fall back.
 #[test]
 fn layered_fallback_count() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
     Inputs::set_inputs(a_in, &mut db).to(vec![b.clone()]);
     Inputs::set_inputs(b_in, &mut db).to(vec![a.clone(), c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![value(25), Input::Successor(Box::new(b))]);
-    a.assert_count(&db);
+    a.assert_count(&mut outside, &db);
 }
 
 /// a:Xi(b) -> b:Xi(a, c) -> c:Xp(v243, sb)
@@ -685,10 +709,10 @@ fn layered_fallback_count() {
 /// Layered cycles. We hit max value and fall back.
 #[test]
 fn layered_fallback_value() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
@@ -696,7 +720,7 @@ fn layered_fallback_value() {
     Inputs::set_inputs(b_in, &mut db).to(vec![a.clone(), c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![value(243), Input::Successor(Box::new(b))]);
 
-    a.assert_bounds(&db);
+    a.assert_bounds(&mut outside, &db);
 }
 
 /// a:Ni(b) -> b:Ni(c) -> c:Np(v25, a, b)
@@ -706,10 +730,10 @@ fn layered_fallback_value() {
 /// Nested cycles. We converge on 25.
 #[test]
 fn nested_converge() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
@@ -717,7 +741,7 @@ fn nested_converge() {
     Inputs::set_inputs(b_in, &mut db).to(vec![c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![value(25), a.clone(), b]);
 
-    a.assert_value(&db, 25);
+    a.assert_value(&mut outside, &db, 25);
 }
 
 /// a:Ni(b) -> b:Ni(c) -> c:Np(v25, b, a)
@@ -727,10 +751,10 @@ fn nested_converge() {
 /// Nested cycles, inner first. We converge on 25.
 #[test]
 fn nested_inner_first_converge() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
@@ -738,7 +762,7 @@ fn nested_inner_first_converge() {
     Inputs::set_inputs(b_in, &mut db).to(vec![c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![value(25), b, a.clone()]);
 
-    a.assert_value(&db, 25);
+    a.assert_value(&mut outside, &db, 25);
 }
 
 /// a:Xi(b) -> b:Xi(c) -> c:Xp(v25, a, sb)
@@ -748,10 +772,10 @@ fn nested_inner_first_converge() {
 /// Nested cycles. We hit max iterations and fall back.
 #[test]
 fn nested_fallback_count() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
@@ -759,7 +783,7 @@ fn nested_fallback_count() {
     Inputs::set_inputs(b_in, &mut db).to(vec![c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![value(25), a.clone(), Input::Successor(Box::new(b))]);
 
-    a.assert_count(&db);
+    a.assert_count(&mut outside, &db);
 }
 
 /// a:Xi(b) -> b:Xi(c) -> c:Xp(v25, b, sa)
@@ -769,10 +793,10 @@ fn nested_fallback_count() {
 /// Nested cycles, inner first. We hit max iterations and fall back.
 #[test]
 fn nested_inner_first_fallback_count() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
@@ -780,7 +804,7 @@ fn nested_inner_first_fallback_count() {
     Inputs::set_inputs(b_in, &mut db).to(vec![c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![value(25), b, Input::Successor(Box::new(a.clone()))]);
 
-    a.assert_count(&db);
+    a.assert_count(&mut outside, &db);
 }
 
 /// a:Xi(b) -> b:Xi(c) -> c:Xp(v243, a, sb)
@@ -790,10 +814,10 @@ fn nested_inner_first_fallback_count() {
 /// Nested cycles. We hit max value and fall back.
 #[test]
 fn nested_fallback_value() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
@@ -804,9 +828,9 @@ fn nested_fallback_value() {
         a.clone(),
         Input::Successor(Box::new(b.clone())),
     ]);
-    a.assert_bounds(&db);
-    b.assert_bounds(&db);
-    c.assert_bounds(&db);
+    a.assert_bounds(&mut outside, &db);
+    b.assert_bounds(&mut outside, &db);
+    c.assert_bounds(&mut outside, &db);
 }
 
 /// a:Xi(b) -> b:Xi(c) -> c:Xp(v243, b, sa)
@@ -816,10 +840,10 @@ fn nested_fallback_value() {
 /// Nested cycles, inner first. We hit max value and fall back.
 #[test]
 fn nested_inner_first_fallback_value() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
@@ -831,7 +855,7 @@ fn nested_inner_first_fallback_value() {
         Input::Successor(Box::new(a.clone())),
     ]);
 
-    a.assert_bounds(&db);
+    a.assert_bounds(&mut outside, &db);
 }
 
 /// a:Ni(b) -> b:Ni(c, a) -> c:Np(v25, a, b)
@@ -843,10 +867,10 @@ fn nested_inner_first_fallback_value() {
 /// Nested cycles, double head. We converge on 25.
 #[test]
 fn nested_double_converge() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
@@ -854,7 +878,7 @@ fn nested_double_converge() {
     Inputs::set_inputs(b_in, &mut db).to(vec![c, a.clone()]);
     Inputs::set_inputs(c_in, &mut db).to(vec![value(25), a.clone(), b]);
 
-    a.assert_value(&db, 25);
+    a.assert_value(&mut outside, &db, 25);
 }
 
 // Multiple-revision cycles
@@ -868,19 +892,19 @@ fn nested_double_converge() {
 /// Cycle becomes not-a-cycle in next revision.
 #[test]
 fn cycle_becomes_non_cycle() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
     Inputs::set_inputs(a_in, &mut db).to(vec![b]);
     Inputs::set_inputs(b_in, &mut db).to(vec![a.clone()]);
 
-    a.assert_value(&db, 255);
+    a.assert_value(&mut outside, &db, 255);
 
     Inputs::set_inputs(b_in, &mut db).to(vec![value(30)]);
 
-    a.assert_value(&db, 30);
+    a.assert_value(&mut outside, &db, 30);
 }
 
 /// a:Ni(b) --> b:Np(v30)
@@ -892,19 +916,19 @@ fn cycle_becomes_non_cycle() {
 /// Non-cycle becomes a cycle in next revision.
 #[test]
 fn non_cycle_becomes_cycle() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
     Inputs::set_inputs(a_in, &mut db).to(vec![b]);
     Inputs::set_inputs(b_in, &mut db).to(vec![value(30)]);
 
-    a.assert_value(&db, 30);
+    a.assert_value(&mut outside, &db, 30);
 
     Inputs::set_inputs(b_in, &mut db).to(vec![a.clone()]);
 
-    a.assert_value(&db, 255);
+    a.assert_value(&mut outside, &db, 255);
 }
 
 /// a:Xi(b) -> b:Xi(c, a) -> c:Xp(v25, a, sb)
@@ -917,10 +941,10 @@ fn non_cycle_becomes_cycle() {
 /// revision, then converge on the next.
 #[test]
 fn nested_double_multiple_revisions() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MaxIterate(a_in);
     let b = Input::MaxIterate(b_in);
     let c = Input::MaxPanic(c_in);
@@ -932,7 +956,7 @@ fn nested_double_multiple_revisions() {
         Input::Successor(Box::new(b.clone())),
     ]);
 
-    a.assert_count(&db);
+    a.assert_count(&mut outside, &db);
 
     tracing::info!("New revision, expect max value");
     // next revision, we hit max value instead
@@ -942,19 +966,19 @@ fn nested_double_multiple_revisions() {
         Input::Successor(Box::new(b.clone())),
     ]);
 
-    a.assert_bounds(&db);
+    a.assert_bounds(&mut outside, &db);
 
     // and next revision, we converge
     tracing::info!("New revision, expect converge");
     Inputs::set_inputs(c_in, &mut db).to(vec![value(240), a.clone(), b.clone()]);
 
-    a.assert_value(&db, 240);
+    a.assert_value(&mut outside, &db, 240);
 
     tracing::info!("New revision, expect converge again");
     // one more revision, without relevant changes
     Inputs::set_inputs(a_in, &mut db).to(vec![b]);
 
-    a.assert_value(&db, 240);
+    a.assert_value(&mut outside, &db, 240);
 }
 
 /// a:Ni(b) -> b:Ni(c) -> c:Ni(a)
@@ -965,10 +989,10 @@ fn nested_double_multiple_revisions() {
 /// input still re-executes the full cycle in the next revision.
 #[test]
 fn cycle_durability() {
-    let mut db = LoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinIterate(c_in);
@@ -982,14 +1006,14 @@ fn cycle_durability() {
         .with_durability(Durability::HIGH)
         .to(vec![a.clone()]);
 
-    a.assert_value(&db, 255);
+    a.assert_value(&mut outside, &db, 255);
 
     // next revision, we converge instead
     Inputs::set_inputs(a_in, &mut db)
         .with_durability(Durability::LOW)
         .to(vec![value(45), b]);
 
-    a.assert_value(&db, 45);
+    a.assert_value(&mut outside, &db, 45);
 }
 
 /// a:Np(v59, b) -> b:Ni(v60, c) -> c:Np(b)
@@ -999,10 +1023,10 @@ fn cycle_durability() {
 /// If nothing in a cycle changed in the new revision, no part of the cycle should re-execute.
 #[test]
 fn cycle_unchanged() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinPanic(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
@@ -1010,22 +1034,22 @@ fn cycle_unchanged() {
     Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![b.clone()]);
 
-    a.assert_value(&db, 59);
-    b.assert_value(&db, 60);
+    a.assert_value(&mut outside, &db, 59);
+    b.assert_value(&mut outside, &db, 60);
 
     db.assert_logs_len(6);
 
     // next revision, we change only A, which is not part of the cycle and the cycle does not
     // depend on.
     Inputs::set_inputs(a_in, &mut db).to(vec![value(45), b.clone()]);
-    b.assert_value(&db, 60);
+    b.assert_value(&mut outside, &db, 60);
 
     db.assert_logs(expect![[r#"
         [
             "salsa_event(DidValidateMemoizedValue { database_key: min_iterate(Id(1)) })",
         ]"#]]);
 
-    a.assert_value(&db, 45);
+    a.assert_value(&mut outside, &db, 45);
 }
 
 /// a:Np(v59, b) -> b:Ni(v60, c) -> c:Np(d) -> d:Ni(v61, b, e) -> e:Np(d)
@@ -1036,12 +1060,12 @@ fn cycle_unchanged() {
 /// re-execute.
 #[test_log::test]
 fn cycle_unchanged_nested() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
-    let d_in = make_inputs!(&db, vec![]);
-    let e_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
+    let d_in = make_inputs!(outside, &db, vec![]);
+    let e_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinPanic(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
@@ -1053,22 +1077,22 @@ fn cycle_unchanged_nested() {
     Inputs::set_inputs(d_in, &mut db).to(vec![value(61), b.clone(), e.clone()]);
     Inputs::set_inputs(e_in, &mut db).to(vec![d.clone()]);
 
-    a.assert_value(&db, 59);
-    b.assert_value(&db, 60);
+    a.assert_value(&mut outside, &db, 59);
+    b.assert_value(&mut outside, &db, 60);
 
     db.assert_logs_len(14);
 
     // next revision, we change only A, which is not part of the cycle and the cycle does not
     // depend on.
     Inputs::set_inputs(a_in, &mut db).to(vec![value(45), b.clone()]);
-    b.assert_value(&db, 60);
+    b.assert_value(&mut outside, &db, 60);
 
     db.assert_logs(expect![[r#"
         [
             "salsa_event(DidValidateMemoizedValue { database_key: min_iterate(Id(1)) })",
         ]"#]]);
 
-    a.assert_value(&db, 45);
+    a.assert_value(&mut outside, &db, 45);
 }
 
 ///                                 +--------------------------------+
@@ -1083,12 +1107,12 @@ fn cycle_unchanged_nested() {
 fn cycle_unchanged_nested_intertwined() {
     // We run this test twice in order to catch some subtly different cases; see below.
     for i in 0..1 {
-        let mut db = ExecuteValidateLoggerDatabase::default();
-        let a_in = make_inputs!(&db, vec![]);
-        let b_in = make_inputs!(&db, vec![]);
-        let c_in = make_inputs!(&db, vec![]);
-        let d_in = make_inputs!(&db, vec![]);
-        let e_in = make_inputs!(&db, vec![]);
+        let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
+        let a_in = make_inputs!(outside, &db, vec![]);
+        let b_in = make_inputs!(outside, &db, vec![]);
+        let c_in = make_inputs!(outside, &db, vec![]);
+        let d_in = make_inputs!(outside, &db, vec![]);
+        let e_in = make_inputs!(outside, &db, vec![]);
         let a = Input::MinPanic(a_in);
         let b = Input::MinIterate(b_in);
         let c = Input::MinPanic(c_in);
@@ -1100,8 +1124,8 @@ fn cycle_unchanged_nested_intertwined() {
         Inputs::set_inputs(d_in, &mut db).to(vec![value(61), b.clone(), e.clone()]);
         Inputs::set_inputs(e_in, &mut db).to(vec![d.clone()]);
 
-        a.assert_value(&db, 59);
-        b.assert_value(&db, 60);
+        a.assert_value(&mut outside, &db, 59);
+        b.assert_value(&mut outside, &db, 60);
 
         // First time we run this test, don't fetch c/d/e here; this means they won't get marked
         // `verified_final` in R6 (this revision), which will leave us in the next revision (R7)
@@ -1112,9 +1136,9 @@ fn cycle_unchanged_nested_intertwined() {
         // Second time we run this test, fetch everything in R6, to check the behavior of
         // `maybe_changed_after` with all validated-final memos.
         if i == 1 {
-            c.assert_value(&db, 60);
-            d.assert_value(&db, 60);
-            e.assert_value(&db, 60);
+            c.assert_value(&mut outside, &db, 60);
+            d.assert_value(&mut outside, &db, 60);
+            e.assert_value(&mut outside, &db, 60);
         }
 
         db.assert_logs_len(14 + i);
@@ -1122,14 +1146,14 @@ fn cycle_unchanged_nested_intertwined() {
         // next revision, we change only A, which is not part of the cycle and the cycle does not
         // depend on.
         Inputs::set_inputs(a_in, &mut db).to(vec![value(45), b.clone()]);
-        b.assert_value(&db, 60);
+        b.assert_value(&mut outside, &db, 60);
 
         db.assert_logs(expect![[r#"
             [
                 "salsa_event(DidValidateMemoizedValue { database_key: min_iterate(Id(1)) })",
             ]"#]]);
 
-        a.assert_value(&db, 45);
+        a.assert_value(&mut outside, &db, 45);
     }
 }
 
@@ -1148,11 +1172,11 @@ fn cycle_unchanged_nested_intertwined() {
 /// With the fix: c gets fresh cycle head context and verifies cleanly
 #[test]
 fn cycle_sibling_interference() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]); // a = min_iterate(Id(0))
-    let b_in = make_inputs!(&db, vec![]); // b = min_iterate(Id(1))
-    let c_in = make_inputs!(&db, vec![]); // c = min_panic(Id(2))
-    let d_in = make_inputs!(&db, vec![]); // d = min_panic(Id(3))
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]); // a = min_iterate(Id(0))
+    let b_in = make_inputs!(outside, &db, vec![]); // b = min_iterate(Id(1))
+    let c_in = make_inputs!(outside, &db, vec![]); // c = min_panic(Id(2))
+    let d_in = make_inputs!(outside, &db, vec![]); // d = min_panic(Id(3))
     let a = Input::MinIterate(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
@@ -1169,10 +1193,10 @@ fn cycle_sibling_interference() {
     // a computes min(255, 100, 200) = 100
     // b computes min(100) = 100
     // Next iteration: a computes min(100, 100, 200) = 100 (converged)
-    a.assert_value(&db, 100);
-    b.assert_value(&db, 100);
-    c.assert_value(&db, 100);
-    d.assert_value(&db, 200);
+    a.assert_value(&mut outside, &db, 100);
+    b.assert_value(&mut outside, &db, 100);
+    c.assert_value(&mut outside, &db, 100);
+    d.assert_value(&mut outside, &db, 200);
 
     // Clear logs to prepare for the next revision
     db.clear_logs();
@@ -1185,7 +1209,7 @@ fn cycle_sibling_interference() {
     // 1. b: deep verification (cycle detected, cycle heads added to context, but b unchanged)
     // 2. c: verification (should be clean without cycle head interference)
     // 3. d: changed, causing a to re-execute
-    a.assert_value(&db, 100); // min(255, 100, 201) = 100
+    a.assert_value(&mut outside, &db, 100); // min(255, 100, 201) = 100
 
     // Query mapping: a=min_iterate(Id(0)), b=min_iterate(Id(1)), c=min_panic(Id(2)), d=min_panic(Id(3))
     // - c gets validated cleanly during verification of `a`. The fact that `a` and `b` form a cycle shouldn't prevent that
@@ -1213,10 +1237,10 @@ fn cycle_sibling_interference() {
 /// +------------------------------------------+
 #[test]
 fn repeat_provisional_query() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
     let c = Input::MinPanic(c_in);
@@ -1224,7 +1248,7 @@ fn repeat_provisional_query() {
     Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c.clone(), c.clone(), c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![a.clone()]);
 
-    a.assert_value(&db, 59);
+    a.assert_value(&mut outside, &db, 59);
 
     db.assert_logs(expect![[r#"
         [
@@ -1240,10 +1264,10 @@ fn repeat_provisional_query() {
 
 #[test]
 fn repeat_provisional_query_incremental() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
-    let a_in = make_inputs!(&db, vec![]);
-    let b_in = make_inputs!(&db, vec![]);
-    let c_in = make_inputs!(&db, vec![]);
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
+    let a_in = make_inputs!(outside, &db, vec![]);
+    let b_in = make_inputs!(outside, &db, vec![]);
+    let c_in = make_inputs!(outside, &db, vec![]);
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
     let c = Input::MinPanic(c_in);
@@ -1251,13 +1275,13 @@ fn repeat_provisional_query_incremental() {
     Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c.clone(), c.clone(), c]);
     Inputs::set_inputs(c_in, &mut db).to(vec![a.clone()]);
 
-    a.assert_value(&db, 59);
+    a.assert_value(&mut outside, &db, 59);
 
     db.clear_logs();
 
     Inputs::set_inputs(c_in, &mut db).to(vec![a.clone()]);
 
-    a.assert_value(&db, 59);
+    a.assert_value(&mut outside, &db, 59);
 
     // `min_panic(Id(2)) should only run twice:
     // * Once before iterating
@@ -1412,24 +1436,29 @@ fn repeat_query_participating_in_cycle() {
         Ok(value + 1)
     }
 
-    let mut db = ExecuteValidateLoggerDatabase::default();
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
 
-    let input = make!(&db, Input, 1, 0);
+    let input = make!(outside, &db, Input, 1, 0);
 
-    fn head_of(db: &ExecuteValidateLoggerDatabase, input: Input) -> u32 {
-        salsa::with_session(db, |session| {
-            head::in_session(session, session.adopt(input).unwrap()).unwrap()
-        })
-        .unwrap()
+    fn head_of(
+        outside: &mut salsa::Outside<ExecuteValidateLoggerDatabase>,
+        db: &ExecuteValidateLoggerDatabase,
+        input: Input,
+    ) -> u32 {
+        outside
+            .session(db, |session| {
+                head::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     }
 
-    assert_eq!(head_of(&db, input), 2);
+    assert_eq!(head_of(&mut outside, &db, input), 2);
 
     db.clear_logs();
 
     Input::set_value(input, &mut db).to(10);
 
-    assert_eq!(head_of(&db, input), 2);
+    assert_eq!(head_of(&mut outside, &db, input), 2);
 
     // The interned value should only be validate once. We otherwise have a
     // run-away situation where `deep_verify_memo` of `query_hot` is called over and over again.
@@ -1587,24 +1616,29 @@ fn repeat_query_participating_in_cycle2() {
         Ok(1)
     }
 
-    let mut db = ExecuteValidateLoggerDatabase::default();
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
 
-    let input = make!(&db, Input, 1, 0);
+    let input = make!(outside, &db, Input, 1, 0);
 
-    fn head_of(db: &ExecuteValidateLoggerDatabase, input: Input) -> u32 {
-        salsa::with_session(db, |session| {
-            head::in_session(session, session.adopt(input).unwrap()).unwrap()
-        })
-        .unwrap()
+    fn head_of(
+        outside: &mut salsa::Outside<ExecuteValidateLoggerDatabase>,
+        db: &ExecuteValidateLoggerDatabase,
+        input: Input,
+    ) -> u32 {
+        outside
+            .session(db, |session| {
+                head::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     }
 
-    assert_eq!(head_of(&db, input), 2);
+    assert_eq!(head_of(&mut outside, &db, input), 2);
 
     db.clear_logs();
 
     Input::set_value(input, &mut db).to(10);
 
-    assert_eq!(head_of(&db, input), 2);
+    assert_eq!(head_of(&mut outside, &db, input), 2);
 
     // `DidValidateInternedValue { key: Interned(Id(100)), revision: R2 }` should only be logged
     // once per `maybe_changed_after` root-call (e.g. validating `head` shouldn't validate `query_hot` multiple times).

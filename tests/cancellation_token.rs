@@ -58,9 +58,9 @@ struct MyInput {
 /// What a query gives, asked of a database that may be cancelled: the cancellation is the error. The keys are structs of the
 /// database, which the session admits.
 macro_rules! ask_cancellable {
-    ($db:expr, $query:ident $(, $key:expr)*) => {
+    ($outside:expr, $db:expr, $query:ident $(, $key:expr)*) => {
         // The value is taken once the session says it was not cancelled: a cancelled read gives an error.
-        salsa::with_session($db, |session| {
+        $outside.session($db, |session| {
             $query::in_session(session $(, session.attach($key).unwrap())*)
         })
         .map(|got| got.unwrap())
@@ -69,8 +69,8 @@ macro_rules! ask_cancellable {
 
 /// What a query gives, asked of a database. A cancellation unwinds as it does in a query.
 macro_rules! ask {
-    ($db:expr, $query:ident $(, $key:expr)*) => {
-        match ask_cancellable!($db, $query $(, $key)*) {
+    ($outside:expr, $db:expr, $query:ident $(, $key:expr)*) => {
+        match ask_cancellable!($outside, $db, $query $(, $key)*) {
             Ok(value) => value,
             Err(cancelled) => std::panic::resume_unwind(Box::new(cancelled)),
         }
@@ -140,19 +140,20 @@ static BARRIER2: Barrier = Barrier::new(2);
 
 #[test]
 fn cancellation_token() {
-    let db = EventLoggerDatabase::default();
+    let (db, mut outside) = EventLoggerDatabase::open();
     let token = db.cancellation_token();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 22).key())
-    })
-    .unwrap();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(MyInput::new_in(session, 22).key())
+        })
+        .unwrap();
     let res = thread::scope(|s| {
         s.spawn(|| {
             BARRIER.wait();
             token.cancel();
             BARRIER2.wait();
         });
-        ask_cancellable!(&db, a, input)
+        ask_cancellable!(outside, &db, a, input)
     });
     assert!(matches!(res, Err(Cancelled::Local)), "{res:?}");
     db.assert_logs(expect![[r#"
@@ -165,7 +166,7 @@ fn cancellation_token() {
         BARRIER.wait();
         BARRIER2.wait();
     });
-    ask!(&db, a, input);
+    ask!(outside, &db, a, input);
     db.assert_logs(expect![[r#"
         [
             "WillCheckCancellation",
@@ -177,7 +178,7 @@ fn cancellation_token() {
 
 #[test]
 fn reattaching_the_same_database_preserves_cancellation() {
-    let db = LoggerDatabase::default();
+    let (db, _outside) = LoggerDatabase::open();
     let token = db.cancellation_token();
 
     salsa::attach(&db, || {
@@ -189,40 +190,40 @@ fn reattaching_the_same_database_preserves_cancellation() {
 
 #[test]
 fn cancelled_switch_restores_the_outer_query_handle() {
-    let outer = LoggerDatabase::default();
+    let (outer, mut outside) = LoggerDatabase::open();
     let inner = outer.clone();
 
     salsa::attach(&outer, || {
         let result = salsa::attach_allow_change(&inner, || {
             inner.cancellation_token().cancel();
-            ask_cancellable!(&inner, uncancelled_query)
+            ask_cancellable!(outside, &inner, uncancelled_query)
         });
         assert!(matches!(result, Err(Cancelled::Local)));
         assert!(!inner.cancellation_token().is_cancelled());
-        assert_eq!(ask!(&outer, uncancelled_query), 1);
+        assert_eq!(ask!(outside, &outer, uncancelled_query), 1);
     });
 }
 
 #[test]
 fn cancellation_is_restored_after_cycle_panic() {
-    let db = LoggerDatabase::default();
-    let result = ask_cancellable!(&db, cancel_after_cycle_panic);
+    let (db, mut outside) = LoggerDatabase::open();
+    let result = ask_cancellable!(outside, &db, cancel_after_cycle_panic);
     assert!(matches!(result, Err(Cancelled::Local)), "{result:?}");
 }
 
 #[test]
 fn nested_cycle_panic_defers_cancellation_until_outer_query_returns() {
-    let db = LoggerDatabase::default();
+    let (db, mut outside) = LoggerDatabase::open();
     salsa::attach(&db, || {
-        assert_eq!(ask!(&db, cancel_before_nested_cycle_panic), 1);
-        let result = ask_cancellable!(&db, uncancelled_query);
+        assert_eq!(ask!(outside, &db, cancel_before_nested_cycle_panic), 1);
+        let result = ask_cancellable!(outside, &db, uncancelled_query);
         assert!(matches!(result, Err(Cancelled::Local)), "{result:?}");
     });
 }
 
 #[test]
 fn nested_attachment_keeps_cancellation_until_outer_detach() {
-    let db = LoggerDatabase::default();
+    let (db, _outside) = LoggerDatabase::open();
     let view = &db;
     let token = db.cancellation_token();
 
@@ -242,7 +243,7 @@ fn nested_attachment_keeps_cancellation_until_outer_detach() {
 #[should_panic(expected = "Cannot change database mid-query")]
 fn nested_attachment_rejects_another_handle_of_the_database() {
     // A clone shares the storage and is a handle of its own, which is what attaching tells apart.
-    let db = LoggerDatabase::default();
+    let (db, _outside) = LoggerDatabase::open();
     let other = db.clone();
     let view = &db;
 

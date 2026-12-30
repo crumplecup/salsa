@@ -187,33 +187,38 @@ fn max_initial(
 /// and that tracked struct is freed in a later revision.
 #[test]
 fn main() {
-    let mut db = EventLoggerDatabase::default();
+    let (mut db, mut outside) = EventLoggerDatabase::open();
 
-    let input = salsa::with_session(&db, |session| {
-        session.detach(GraphInput::new_in(session, false, 0).key())
-    })
-    .unwrap();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(GraphInput::new_in(session, false, 0).key())
+        })
+        .unwrap();
 
     // The graph, and the cost from `c` to the start, as of the revision that is current.
-    let cost_of_c = |db: &EventLoggerDatabase| {
-        salsa::with_session(db, |session| {
-            let graph = create_graph::in_session(session, session.attach(input).unwrap()).unwrap();
-            let c = graph.find_node(session, "c").unwrap();
-            cost_to_start::in_session(session, session.attach::<Node<'static>>(c).unwrap()).unwrap()
-        })
-        .unwrap()
+    let cost_of_c = |outside: &mut salsa::Outside<EventLoggerDatabase>,
+                     db: &EventLoggerDatabase| {
+        outside
+            .session(db, |session| {
+                let graph =
+                    create_graph::in_session(session, session.attach(input).unwrap()).unwrap();
+                let c = graph.find_node(session, "c").unwrap();
+                cost_to_start::in_session(session, session.attach::<Node<'static>>(c).unwrap())
+                    .unwrap()
+            })
+            .unwrap()
     };
 
     // Query the cost from `c` to `a`.
     // There's a cycle between `b` and `d`, where `d` becomes the cycle head and `b` is a provisional, non finalized result.
-    assert_eq!(cost_of_c(&db), 8);
+    assert_eq!(cost_of_c(&mut outside, &db), 8);
 
     // Change the graph, this will remove `d`, leaving `b` pointing to a cycle head that's now collected.
     // Querying the cost from `c` to `a` should try to verify the result of `b` and it is important
     // that `b` doesn't try to dereference the cycle head (because its memo is now stored on a tracked
     // struct that has been freed).
     GraphInput::set_simple(input, &mut db).to(true);
-    assert_eq!(cost_of_c(&db), 22);
+    assert_eq!(cost_of_c(&mut outside, &db), 22);
 
     db.assert_logs(expect![[r#"
         [
@@ -336,35 +341,37 @@ fn initial_with_structs<D: Needs>(
 
 #[test_log::test]
 fn test_cycle_with_fixpoint_structs() {
-    let mut db = EventLoggerDatabase::default();
+    let (mut db, mut outside) = EventLoggerDatabase::open();
 
     // Create an input that will trigger the cyclic behavior.
-    let input = salsa::with_session(&db, |session| {
-        session.detach(GraphInput::new_in(session, false, 1).key())
-    })
-    .unwrap();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(GraphInput::new_in(session, false, 1).key())
+        })
+        .unwrap();
 
     // The names of the nodes that the query makes.
-    let names = |db: &EventLoggerDatabase| {
-        salsa::with_session(db, |session| {
-            create_tracked_in_cycle::in_session(session, session.attach(input).unwrap())
-                .unwrap()
-                .into_iter()
-                .map(|node| {
-                    let node =
-                        session.slotted(session.attach::<IterationNode<'static>>(node).unwrap());
-                    IterationNode::name_in(node, session).clone()
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap()
+    let names = |outside: &mut salsa::Outside<EventLoggerDatabase>, db: &EventLoggerDatabase| {
+        outside
+            .session(db, |session| {
+                create_tracked_in_cycle::in_session(session, session.attach(input).unwrap())
+                    .unwrap()
+                    .into_iter()
+                    .map(|node| {
+                        let node = session
+                            .slotted(session.attach::<IterationNode<'static>>(node).unwrap());
+                        IterationNode::name_in(node, session).clone()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
     };
 
     // Initial query - this will create structs across multiple iterations.
     // First iteration: previous is empty [], so we get [iter_0]
     // Second iteration: previous is [iter_0], so we get [iter_0, iter_1]
     // Third iteration: previous is [iter_0, iter_1], so we get [iter_0, iter_1, iter_2]
-    assert_eq!(names(&db), ["iter_0", "iter_1", "iter_2"]);
+    assert_eq!(names(&mut outside, &db), ["iter_0", "iter_1", "iter_2"]);
 
     // Clear logs to focus on the change.
     db.clear_logs();
@@ -374,7 +381,7 @@ fn test_cycle_with_fixpoint_structs() {
     GraphInput::set_fixpoint_variant(input, &mut db).to(2);
 
     // Re-query - this should handle the tracked struct changes properly.
-    assert_eq!(names(&db), ["iter_0", "iter_1"]);
+    assert_eq!(names(&mut outside, &db), ["iter_0", "iter_1"]);
 
     // Check the logs to ensure proper execution and struct management.
     // We should see the third struct (iter_2) being discarded.
@@ -433,7 +440,9 @@ fn cycle_tracked_struct_with_tracked_field() {
         Ok((base_offset + 1).min(5))
     }
 
-    let db = LoggerDatabase::default();
-    let result = salsa::with_session(&db, |session| query_a::in_session(session).unwrap()).unwrap();
+    let (db, mut outside) = LoggerDatabase::open();
+    let result = outside
+        .session(&db, |session| query_a::in_session(session).unwrap())
+        .unwrap();
     assert_eq!(result, 5);
 }
