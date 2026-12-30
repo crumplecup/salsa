@@ -177,8 +177,22 @@ removes. Then an audit of the public surface. **From now, every step says what p
 columns of a supertype query search the variants (`guard`, `try_guard`, `tag_if_a`). The model: the case is in the type of what holds the
 key, so a store is `Stored<Super, Is<V>>` per variant (same bytes, a different type), an edge keeps the index of the query and a place in
 it, and rerunning picks the typed store by the index and reads a key that already says its case. No byte of a key or an edge grows.
-Not designed in detail: how the query's column per variant is declared by the macro, and what that costs in code size, which is measured
-before it is kept.
+
+**Code size, measured (2026-12-30, `eviction` bench, release, `nm -S`, at `e7ad2481`).** One query is 19,078 bytes in 42 symbols:
+`execute` 3,754 (three instances), `maybe_changed_after` 1,824, `refresh_memo_cold` 1,498, `cycle_found` 710, `enter_heads_of` 481, the
+rest smaller. The hit path has no symbol of its own: it is inlined into the caller. So:
+
+- **The case must not parameterize the engine.** If `IngredientImpl<C>`'s methods were generic over it, each variant would cost most of
+  19 KB per query: a supertype query of five variants would be about 95 KB, for a library whose point is many queries.
+- **The case is exchanged at the door, for what the engine needs.** `attach_case` and the typed store hold `Is<V>`; what they hand to
+  the engine is the page directory of that variant (a `&Dir<M>`, chosen by a field of a tuple, with nothing to search). The engine is
+  generic over the query and the reference, not over the variant. A supertype's directories become a tuple in the order of its variants,
+  `Is<V>` selects by type, and the `Box<[(IngredientIndex, Dir)]>` and its `find` and `not_of_a_struct` panic go.
+- **Found by the measurement:** the cycle rule costs every query about 1.2 KB (`cycle_found` and `enter_heads_of`), also those that can
+  never recover. To be looked at: whether a query that cannot recover needs `enter_heads_of` at all, which it does not by type.
+
+Not designed in detail: `TypedSlot` is (column, guard) and would be (directory, position). That is the core of the engine's reads, so it
+is its own step, with instruction counts for the hit path before and after.
 
 ## After these
 
