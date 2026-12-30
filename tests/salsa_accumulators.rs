@@ -51,6 +51,19 @@ struct Db {
     executed: Arc<Mutex<Vec<&'static str>>>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (
+            Self {
+                storage,
+                executed: Default::default(),
+            },
+            outside,
+        )
+    }
+}
+
 impl Database for Db {}
 
 impl TestDb for Db {
@@ -143,106 +156,125 @@ fn optional<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::S
 }
 
 /// The entries from outside a query.
-fn run_leaf(db: &Db, n: u32) -> u32 {
-    salsa::with_session(db, |session| {
-        leaf_query::in_session(session, Key::new_in(session, n).key()).unwrap()
-    })
-    .unwrap()
+fn run_leaf(outside: &mut salsa::Outside<Db>, db: &Db, n: u32) -> u32 {
+    outside
+        .session(db, |session| {
+            leaf_query::in_session(session, Key::new_in(session, n).key()).unwrap()
+        })
+        .unwrap()
 }
 
-fn run_root(db: &Db) -> u32 {
-    salsa::with_session(db, |session| root::in_session(session).unwrap()).unwrap()
+fn run_root(outside: &mut salsa::Outside<Db>, db: &Db) -> u32 {
+    outside
+        .session(db, |session| root::in_session(session).unwrap())
+        .unwrap()
 }
 
-fn run_direct(db: &Db) -> u32 {
-    salsa::with_session(db, |session| direct::in_session(session).unwrap()).unwrap()
+fn run_direct(outside: &mut salsa::Outside<Db>, db: &Db) -> u32 {
+    outside
+        .session(db, |session| direct::in_session(session).unwrap())
+        .unwrap()
 }
 
-fn run_unsaved_parent(db: &Db) -> u32 {
-    salsa::with_session(db, |session| unsaved_parent::in_session(session).unwrap()).unwrap()
+fn run_unsaved_parent(outside: &mut salsa::Outside<Db>, db: &Db) -> u32 {
+    outside
+        .session(db, |session| unsaved_parent::in_session(session).unwrap())
+        .unwrap()
 }
 
 /// The singleton, as a plain handle to set it with.
-fn state_of(db: &Db) -> salsa::Detached<State, Db> {
-    salsa::with_session(db, |session| {
-        session.detach(State::get_in(session).unwrap().key())
-    })
-    .unwrap()
+fn state_of(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<State, Db> {
+    outside
+        .session(db, |session| {
+            session.detach(State::get_in(session).unwrap().key())
+        })
+        .unwrap()
 }
 
 fn collect(diagnostics: Vec<&Diagnostic>) -> Vec<u32> {
     diagnostics.iter().map(|d| d.0).collect()
 }
 
-fn diagnostics(db: &Db) -> Vec<u32> {
-    salsa::with_session(db, |session| {
-        collect(root::accumulated_in::<Diagnostic, _>(session).unwrap())
-    })
-    .unwrap()
+fn diagnostics(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<u32> {
+    outside
+        .session(db, |session| {
+            collect(root::accumulated_in::<Diagnostic, _>(session).unwrap())
+        })
+        .unwrap()
 }
 
-fn direct_diagnostics(db: &Db) -> Vec<u32> {
-    salsa::with_session(db, |session| {
-        collect(direct::accumulated_in::<Diagnostic, _>(session).unwrap())
-    })
-    .unwrap()
+fn direct_diagnostics(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<u32> {
+    outside
+        .session(db, |session| {
+            collect(direct::accumulated_in::<Diagnostic, _>(session).unwrap())
+        })
+        .unwrap()
 }
 
-fn optional_diagnostics(db: &Db) -> Vec<u32> {
-    salsa::with_session(db, |session| {
-        collect(optional::accumulated_in::<Diagnostic, _>(session).unwrap())
-    })
-    .unwrap()
+fn optional_diagnostics(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<u32> {
+    outside
+        .session(db, |session| {
+            collect(optional::accumulated_in::<Diagnostic, _>(session).unwrap())
+        })
+        .unwrap()
 }
 
-fn new_db(bits: u32) -> Db {
-    let db = Db::default();
-    salsa::with_session(&db, |session| {
-        State::new_in(session, bits, false);
-    })
-    .unwrap();
-    db
+fn new_db(bits: u32) -> (Db, salsa::Outside<Db>) {
+    let (db, mut outside) = Db::open();
+    outside
+        .session(&db, |session| {
+            State::new_in(session, bits, false);
+        })
+        .unwrap();
+    (db, outside)
 }
 
 /// A database that `make` made, saved as a host saves it (every persisted memo verified first), and what `after` makes of what is restored
 /// from the save in a new process: a restart.
-fn after_a_restore(test: &str, make: impl FnOnce() -> Db, after: impl FnOnce(Db)) {
+fn after_a_restore(
+    test: &str,
+    make: impl FnOnce() -> (Db, salsa::Outside<Db>),
+    after: impl FnOnce(Db, salsa::Outside<Db>),
+) {
     process::across_restart(
         test,
         || {
-            let mut db = make();
+            let (mut db, _outside) = make();
             salsa::PersistenceExt::verify_persisted_memos(&db);
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
         },
-        |text: String| after(restored_from(&text)),
+        |text: String| {
+            let (db, outside) = restored_from(&text);
+            after(db, outside)
+        },
     );
 }
 
-fn restored_from(text: &str) -> Db {
-    let mut restored = Db::default();
+fn restored_from(text: &str) -> (Db, salsa::Outside<Db>) {
+    let (mut restored, outside) = Db::open();
     salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(text),
     )
     .unwrap();
-    restored
+    (restored, outside)
 }
 
 #[test]
 fn certification_propagates_diagnostic_changes_through_backdated_values() {
-    let mut db = new_db(0);
-    assert!(diagnostics(&db).is_empty());
+    let (mut db, mut outside) = new_db(0);
+    assert!(diagnostics(&mut outside, &db).is_empty());
     for bits in [3, 1, 0, 2] {
-        State::set_diagnostics(state_of(&db), &mut db).to(bits);
+        State::set_diagnostics(state_of(&mut outside, &db), &mut db).to(bits);
         // Both values backdate. Certification may spare their callers, but must
         // refresh the callers' accumulator summaries before marking them current.
-        assert_eq!(run_leaf(&db, 0), 0);
-        assert_eq!(run_leaf(&db, 1), 0);
+        assert_eq!(run_leaf(&mut outside, &db, 0), 0);
+        assert_eq!(run_leaf(&mut outside, &db, 1), 0);
         db.executed.lock().unwrap().clear();
         let report = db.certify_unchanged_memos();
         assert!(report.certified >= 2, "{report:?}");
         let expected: Vec<_> = (0..2).filter(|n| bits & (1 << n) != 0).collect();
-        assert_eq!(diagnostics(&db), expected);
+        assert_eq!(diagnostics(&mut outside, &db), expected);
         assert!(db.executed.lock().unwrap().is_empty());
     }
 }
@@ -252,11 +284,11 @@ fn restore_reconstructs_diagnostics_in_native_order_without_duplicates() {
     after_a_restore(
         "restore_reconstructs_diagnostics_in_native_order_without_duplicates",
         || {
-            let db = new_db(3);
-            assert_eq!(diagnostics(&db), [0, 1]);
-            db
+            let (db, mut outside) = new_db(3);
+            assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
+            (db, outside)
         },
-        |mut db| {
+        |mut db, mut outside| {
             let report = db.certify_unchanged_memos();
             assert!(
                 report
@@ -265,12 +297,12 @@ fn restore_reconstructs_diagnostics_in_native_order_without_duplicates() {
                     .any(|(why, _)| why.contains("requires reexecution")),
                 "{report:?}"
             );
-            assert_eq!(run_root(&db), 0); // A plain value read must also restore side outputs.
-            assert_eq!(diagnostics(&db), [0, 1]);
-            State::set_reversed(state_of(&db), &mut db).to(true);
-            assert_eq!(diagnostics(&db), [1, 0]);
-            State::set_diagnostics(state_of(&db), &mut db).to(0);
-            assert!(diagnostics(&db).is_empty());
+            assert_eq!(run_root(&mut outside, &db), 0); // A plain value read must also restore side outputs.
+            assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
+            State::set_reversed(state_of(&mut outside, &db), &mut db).to(true);
+            assert_eq!(diagnostics(&mut outside, &db), [1, 0]);
+            State::set_diagnostics(state_of(&mut outside, &db), &mut db).to(0);
+            assert!(diagnostics(&mut outside, &db).is_empty());
         },
     );
 }
@@ -280,20 +312,20 @@ fn an_initially_empty_flattened_graph_can_later_produce_diagnostics() {
     after_a_restore(
         "an_initially_empty_flattened_graph_can_later_produce_diagnostics",
         || {
-            let db = new_db(0);
-            assert!(diagnostics(&db).is_empty());
-            db
+            let (db, mut outside) = new_db(0);
+            assert!(diagnostics(&mut outside, &db).is_empty());
+            (db, outside)
         },
-        |mut db| {
-            assert!(diagnostics(&db).is_empty());
-            State::set_diagnostics(state_of(&db), &mut db).to(3);
+        |mut db, mut outside| {
+            assert!(diagnostics(&mut outside, &db).is_empty());
+            State::set_diagnostics(state_of(&mut outside, &db), &mut db).to(3);
             // The children backdate after diagnostics appear. A flattened set of value
             // dependencies cannot replace the original contributor links, even if it
             // held no diagnostics at save time.
-            run_leaf(&db, 0);
-            run_leaf(&db, 1);
+            run_leaf(&mut outside, &db, 0);
+            run_leaf(&mut outside, &db, 1);
             db.certify_unchanged_memos();
-            assert_eq!(diagnostics(&db), [0, 1]);
+            assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
         },
     );
 }
@@ -303,52 +335,52 @@ fn empty_accumulators_with_a_persisted_query_graph_reuse_their_values() {
     after_a_restore(
         "empty_accumulators_with_a_persisted_query_graph_reuse_their_values",
         || {
-            let db = new_db(0);
-            run_direct(&db);
-            db
+            let (db, mut outside) = new_db(0);
+            run_direct(&mut outside, &db);
+            (db, outside)
         },
-        |mut db| {
-            assert_eq!(run_direct(&db), 0);
+        |mut db, mut outside| {
+            assert_eq!(run_direct(&mut outside, &db), 0);
             assert!(db.executed.lock().unwrap().is_empty());
-            State::set_diagnostics(state_of(&db), &mut db).to(1);
-            run_leaf(&db, 0);
+            State::set_diagnostics(state_of(&mut outside, &db), &mut db).to(1);
+            run_leaf(&mut outside, &db, 0);
             let report = db.certify_unchanged_memos();
             assert!(report.certified >= 1, "{report:?}");
-            assert_eq!(direct_diagnostics(&db), [0]);
+            assert_eq!(direct_diagnostics(&mut outside, &db), [0]);
         },
     );
 }
 
 #[test]
 fn closure_verification_refreshes_diagnostics_without_executing_callers() {
-    let mut db = new_db(0);
-    assert!(diagnostics(&db).is_empty());
-    State::set_diagnostics(state_of(&db), &mut db).to(3);
-    run_leaf(&db, 0);
-    run_leaf(&db, 1);
+    let (mut db, mut outside) = new_db(0);
+    assert!(diagnostics(&mut outside, &db).is_empty());
+    State::set_diagnostics(state_of(&mut outside, &db), &mut db).to(3);
+    run_leaf(&mut outside, &db, 0);
+    run_leaf(&mut outside, &db, 1);
     db.executed.lock().unwrap().clear();
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
-    assert_eq!(diagnostics(&db), [0, 1]);
+    assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
     assert!(db.executed.lock().unwrap().is_empty());
 }
 
 #[test]
 fn empty_variant_cannot_hide_later_contributions_behind_an_equal_child_value() {
-    let mut db = new_db(1);
-    assert_eq!(direct_diagnostics(&db).len(), 1);
+    let (mut db, mut outside) = new_db(1);
+    assert_eq!(direct_diagnostics(&mut outside, &db).len(), 1);
     salsa::Database::record_memo_layer(&mut db);
-    State::set_diagnostics(state_of(&db), &mut db).to(0);
-    assert!(direct_diagnostics(&db).is_empty());
+    State::set_diagnostics(state_of(&mut outside, &db), &mut db).to(0);
+    assert!(direct_diagnostics(&mut outside, &db).is_empty());
     salsa::PersistenceExt::keep_variants(&db);
-    State::set_diagnostics(state_of(&db), &mut db).to(1);
+    State::set_diagnostics(state_of(&mut outside, &db), &mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
     // The child still returns zero, but its diagnostic stream has changed.
     // A value fingerprint cannot stand in for that child's contributor link.
-    assert_eq!(direct_diagnostics(&db).len(), 1);
-    State::set_diagnostics(state_of(&db), &mut db).to(0);
-    assert!(direct_diagnostics(&db).is_empty());
-    State::set_diagnostics(state_of(&db), &mut db).to(1);
-    assert_eq!(direct_diagnostics(&db).len(), 1);
+    assert_eq!(direct_diagnostics(&mut outside, &db).len(), 1);
+    State::set_diagnostics(state_of(&mut outside, &db), &mut db).to(0);
+    assert!(direct_diagnostics(&mut outside, &db).is_empty());
+    State::set_diagnostics(state_of(&mut outside, &db), &mut db).to(1);
+    assert_eq!(direct_diagnostics(&mut outside, &db).len(), 1);
 }
 
 #[test]
@@ -357,23 +389,23 @@ fn saving_again_before_reading_restored_memos_retains_the_replay_requirement() {
     // The first process saves; the second restores that and saves again; the third restores that.
     process::across_restarts::<String>(TEST, 3, |stage, text| match stage {
         0 => {
-            let mut db = new_db(3);
-            assert_eq!(diagnostics(&db), [0, 1]);
+            let (mut db, mut outside) = new_db(3);
+            assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
             salsa::PersistenceExt::verify_persisted_memos(&db);
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
         }
         1 => {
-            let mut db = restored_from(&text.unwrap());
+            let (mut db, _outside) = restored_from(&text.unwrap());
             // Serialize without verification or reads. Encoded values may be reused,
             // but their out-of-date marker must survive this second save.
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
         }
         _ => {
             let text = text.unwrap();
-            let mut db = restored_from(&text);
+            let (mut db, mut outside) = restored_from(&text);
             salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
             db.certify_unchanged_memos();
-            assert_eq!(diagnostics(&db), [0, 1]);
+            assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
             text
         }
     });
@@ -384,17 +416,17 @@ fn bulk_verification_reconstructs_diagnostics_before_reporting_memos_current() {
     after_a_restore(
         "bulk_verification_reconstructs_diagnostics_before_reporting_memos_current",
         || {
-            let db = new_db(3);
-            assert_eq!(diagnostics(&db), [0, 1]);
-            db
+            let (db, mut outside) = new_db(3);
+            assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
+            (db, outside)
         },
-        |db| {
+        |db, mut outside| {
             assert!(!salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
             salsa::PersistenceExt::verify_persisted_memos(&db);
             assert!(salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
             assert!(!db.executed.lock().unwrap().is_empty());
             db.executed.lock().unwrap().clear();
-            assert_eq!(diagnostics(&db), [0, 1]);
+            assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
             assert!(db.executed.lock().unwrap().is_empty());
         },
     );
@@ -402,23 +434,23 @@ fn bulk_verification_reconstructs_diagnostics_before_reporting_memos_current() {
 
 #[test]
 fn changing_a_branch_retires_its_contributions_after_restore() {
-    fn collected(db: &Db) -> Vec<u32> {
-        optional_diagnostics(db)
+    fn collected(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<u32> {
+        optional_diagnostics(outside, db)
     }
     after_a_restore(
         "changing_a_branch_retires_its_contributions_after_restore",
         || {
-            let db = new_db(3);
-            assert_eq!(collected(&db), [0, 1]);
-            db
+            let (db, mut outside) = new_db(3);
+            assert_eq!(collected(&mut outside, &db), [0, 1]);
+            (db, outside)
         },
-        |mut db| {
-            assert_eq!(collected(&db), [0, 1]);
-            State::set_reversed(state_of(&db), &mut db).to(true);
+        |mut db, mut outside| {
+            assert_eq!(collected(&mut outside, &db), [0, 1]);
+            State::set_reversed(state_of(&mut outside, &db), &mut db).to(true);
             db.certify_unchanged_memos();
-            assert_eq!(collected(&db), [1]);
-            State::set_reversed(state_of(&db), &mut db).to(false);
-            assert_eq!(collected(&db), [0, 1]);
+            assert_eq!(collected(&mut outside, &db), [1]);
+            State::set_reversed(state_of(&mut outside, &db), &mut db).to(false);
+            assert_eq!(collected(&mut outside, &db), [0, 1]);
         },
     );
 }
@@ -480,9 +512,9 @@ fn save_reports_distinguish_missing_payloads_from_unsaved_contributors() {
             let reports = Reports(Arc::default(), std::thread::current().id());
             let subscriber = tracing_subscriber::registry().with(reports.clone());
             tracing::subscriber::set_global_default(subscriber).unwrap();
-            let mut db = new_db(bits);
-            run_root(&db);
-            run_unsaved_parent(&db);
+            let (mut db, mut outside) = new_db(bits);
+            run_root(&mut outside, &db);
+            run_unsaved_parent(&mut outside, &db);
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
             let reports = reports.0.lock().unwrap();
             let root = reports
