@@ -195,6 +195,20 @@ attempt numbers, `settle_members`.
   round). Each needs the answer to "where is it while the round is unfinished, and what does settling do": **this is the next piece
   of design, to be done before any of B.** The cases that exercise them: `cycle_initial_tracked_struct`, `cycle_output`,
   `cycle_accumulate`, `cycle_initial_dependencies`, `cycle_recovery_dependencies`, and the persistence tests of a cycle.
+- **The design as tokens (2026-12-30; applied again at every blocker).** What must never happen: an output of an unfinished cycle (a
+  memo, a tracked struct, a `specify` value) is read by anything but that iteration, or outlives its round. Guarantees, in the order
+  they are collected: `Outside` (no query runs) -> `Session`/`Query` -> **`Round<'r>`** (the run of a recovering query is iterating:
+  minted only by `execute_maybe_iterate`, lent down inside `Local`, so every producer already holds it through its query) ->
+  **`Converged`** (exists: only the outermost completion makes it) -> `round.settle(converged)` consumes the round and gives
+  **`Settled`**, which is the only thing storage takes; a nested head's completion gives **`Nested`**, which only the parent round
+  absorbs. `MayPublish` is made two ways: by a `Claim` for a memo with no cycle heads, and by `Settled` for a round's memos, so a memo
+  with heads has no way into a slot. A round dropped without `Settled` deletes what it made (it holds the `Zalsa`).
+  Outputs: tracked structs are in the round's memos' `tracked_struct_ids` and are deleted with an unsettled round, kept by `Settled`;
+  `specify` values are round memos of other keys, in the same typed chains; accumulated values: the round has no cell for them, so a
+  member that accumulates is not compilable (the assertion in `complete_cycle_query` goes); persistence ownership is attached where
+  `Settled` is spent, so no unfinished memo has any; flattening a head's edges takes `&Round`, which is how it finds a member.
+  A read of a member looks in the round (current iteration, then parents) before the slot; a read of a head in its own path is the
+  round's `previous`, which is the last iteration's, or the initial value; a new iteration rotates `current` into `previous`.
 - The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
   is green only when none of those logs changed, except the one accepted above.
 
