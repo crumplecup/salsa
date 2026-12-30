@@ -1,0 +1,179 @@
+# The active plan
+
+Written 2026-12-29 at `8ecce5d3`, branch `fetch-returns-result` (all local, nothing pushed). **Plan from here.** The other documents in
+this directory are history and design notes: `bachata.md` (how the layers were built), `tokens.md` (the census of `unsafe` and panics),
+`memo-custody.md` (claims, stealing, cycle rule), `cycle-build.md` (what the cycle steps replaced), `jung-migration.md`.
+
+## The strategy
+
+Type safety by type state, tokens and sidecars. A guarantee is a value, usually zero-sized, that only whoever is entitled can make, and
+the operation that needs the guarantee takes it. Misuse is a compile error.
+
+- No new `unsafe`, no locks. No flag, check or refusal standing in for a type.
+- Inside the safe boundary (a hit, a walk of dependencies) instructions are neutral or better. At the boundary (admission, a miss, what
+  takes `&mut`, restore) they may be spent, to buy guarantees and not runtime checks.
+- **Keep the token.** A proof established in one place is handed on, not spent and thrown away (see "Proofs are handed on").
+- A breaking change is welcome when it gives the caller a proof to build on.
+
+Before each design, three answers are shown to the user and heard on:
+
+1. What must never happen?
+2. What value could only someone entitled to do the thing be holding?
+3. Who creates that value, and can anyone else get one from something everybody holds, such as `&db`?
+
+Writing "check", "refuse", "flag", "assert" or "this shouldn't happen", or a workaround that callers have to live with, means a token
+is missing. This applies to obstacles met on the way, which is where it has been skipped.
+
+## Done in this line of work
+
+| Commit | What |
+|---|---|
+| `24b3287c` and before | Claims by age (no dependency graph); a failed read is a `Stopped` token, not a panic; `Unlost` publishes |
+| `049e56b6` | An unsettled value is its attempt's alone; poison and abandonment are gone |
+| `9bbccd74` | A cycle recovers if any query in it can, whichever is asked first |
+| `ba731a5e` | A converged cycle makes every member final (`Converged`, `Published`, `Ending`) |
+| `b00359ab` | A read is lent by its reader (session or query), not by the database |
+| `1fa6e2bc` | Cycle callbacks are given the `Query`, not the database |
+| `9dea95ea` | `Outside`, born with the storage, opens sessions |
+| `be4dc84b`, `791f32e9`, `8ecce5d3` | First batches of callers moved to `Outside::session` |
+
+Eviction benchmark at `b00359ab` (callgrind, `no_eviction`): `fast_path` 94319, `fill_and_evict` 466747. Full suite last run there:
+982 passed, plus doctests. Since then only the tests of each change have run.
+
+## Step 1: a session cannot be opened inside a query
+
+| | |
+|---|---|
+| Must never happen | A query body opens a session, or otherwise reads through something that does not carry its round (step 2) |
+| Token | `salsa::Outside<Db>`, zero-sized. `outside.session(&db, ..)` takes it `&mut` and the database shared, so handles from `to_db(&db)` stand |
+| Mint | `Storage::open` (and `open_with`, `open_with_spill`, `DatabaseImpl::open`); more only by `outside.another()` |
+| The caller gets | The token itself, to keep in its own types and pass to what must run outside a query |
+
+**The guarantee does not hold yet.** The old doors are all still there.
+
+Left, counted at `8ecce5d3` (a batch of `tests/` was running when this was written, so recount):
+
+| Where | Files | `with_session` calls | Note |
+|---|---|---|---|
+| `tests/` | 127 | 473 | includes 4 files of `tests/parallel`: a thread needs `outside.another()` |
+| `benches/` | 29 | 126 | |
+| `examples/` | 4 | 9 | |
+| `src/` unit tests | 5 | 16 | |
+
+Then, in order:
+
+1. `Movement::player` takes `&mut Outside` (11 calls).
+2. Delete `with_session`, `with_query` (15 calls) and `NoQueryRunning`.
+3. Delete every way to a storage that gives no token: `Default for Storage`, `Storage::new`, `with_spill`, `builder`, `DatabaseImpl::new`
+   and `Default`. Look at `StorageHandle::into_storage`: it makes a handle, and must make no token.
+4. A compile-fail test: a query body has nothing to open a session with.
+5. Book, doc comments and examples.
+
+**Undecided, and best decided before more callers are rewritten:** `to_db` drops a proof on the path these callers take (step 3, first
+row).
+
+How a batch is made (tools in `prototypes/migrate/outside/`, untracked):
+
+1. `python3 -I to_outside.py <files>`: for a file with one database, its own or a shared one from `tests/common` or
+   `tests/parallel/setup.rs`. It adds `open()`, rewrites construction and sessions, and threads the token through helpers, macros and
+   functions that make a database.
+2. `cargo check --all-features --tests --keep-going --message-format=json | python3 -I addmut.py`: adds `mut` where the compiler asks.
+3. `zsh batch.sh`: puts back the files that do not compile, applies the compiler's warning fixes, runs that batch's tests, lints.
+4. Commit the batch. Read the lint output before committing: the script does not stop on it.
+
+What the tool does not do, to be done by hand: two borrows of the token in one call (`f(&mut outside, made(&mut outside))`); helpers
+generic over `impl Needs`; threads; files with two databases or a hand-written `Default`.
+
+## Step 2: an unfinished value is its round's
+
+| | |
+|---|---|
+| Must never happen | A value of a cycle that has not converged is read by anything but that iteration, or outlives it |
+| Token | The round itself, owned by the frame that iterates, and lent to what runs under it. Reads borrow from the reader (`b00359ab`) |
+| Mint | The run of a query that can recover |
+| The caller gets | Proposed, not decided: `cycle_fn` and `cycle_initial` are given the last value as a `Provisional<'round, V>` and not a `&V`, so it says it is unsettled |
+
+Models, both `#![forbid(unsafe_code)]`: `prototypes/iterate/lend.rs` (rounds) and `outside.rs` (step 1).
+
+**Built, not committed** (saved in `prototypes/migrate/round-store/`: `git apply plumbing.patch`, copy `round.rs` to `src/`): a
+write-once chain, and a typed cell for every query generated by the database macro, nothing erased. Nothing uses it, so it warns.
+
+The design:
+
+1. Every publication passes through `Claim`'s `insert` (`function/claim.rs`). An unfinished memo goes into the current round; a finished
+   one into the slot.
+2. A lookup takes the slot's memo if it is final and of this revision, else the newest of the key in the round and its parents, else
+   the slot's.
+3. When the outermost head converges, the members that pass today's check move into their slots. Anything else is dropped with the round.
+4. Each recovering query's run owns a round whose parent is the one it runs under. A nested completion drains into the parent; a
+   cycle that converges on its own drains into slots. (This replaces "one round for the outermost query", which would have left a
+   nested cycle unable to move its values: the outer round is borrowed while it runs.)
+
+The round has to reach every read: a field of `Session`, and either a field of `Bound` or a parameter (**undecided**). The paths with no
+session (`maybe_changed_after`, `provisional_status`, `memo()` of an ingredient) take it as a parameter.
+
+Accepted by the user: a member that the last round did not reach loses its value, so `cycle_initial` is not offered it. The first
+assertion of `tests/cycle_initial_previous_dependencies.rs` changes.
+
+Then delete: `verified_final` and its check on the hit path, `ProvisionalStatus`, `validate_provisional`, `validate_same_iteration`, the
+attempt numbers, `settle_members`.
+
+**Not designed:** the tracked structs, `specify` values and accumulated values that an unfinished round makes are also in storage. A
+`specify` claim is released at once. The recording of persistence layers has not been looked at.
+
+## Step 3: proofs are handed on
+
+The criterion (2026-12-29): a good breaking change exposes the proof to the caller, so that it can build on the guarantee. A token
+dropped before a result is handed back leaves the caller (jung above all) to establish it again. The same holds inside salsa, more so:
+a check that returns `bool` has established a fact and thrown it away, and the next layer trusts it or looks again.
+
+The good shape, which the code already has in places: `claim.unlost() -> Option<Unlost>` and `publish(Unlost, ..)`; `Converged` to
+`Published` to `settle_members`; `Stopped` to `Session::why`.
+
+Outside, to the caller (**candidates from reading signatures; each to be confirmed before designing**):
+
+| Where the proof is dropped | What is lost | What the caller does instead |
+|---|---|---|
+| `Detached<S, Db>::to_db(&db)` | Which database the key is of: the result is a plain `S<'db>` | `adopt` looks it up again and can fail |
+| Cycle callbacks' `last_provisional_value: &V` | That it is unsettled | Nothing can tell (step 2 proposes the type) |
+| The rest of the public surface | **Not audited** | |
+
+Inside (`fn .. -> bool` that establishes a fact):
+
+| Function | The fact dropped |
+|---|---|
+| `verify_memo`, `memo::verified` | This memo is verified in this revision |
+| `validate_provisional`, `validate_same_iteration` | This value may be used here (both go with step 2) |
+| `ClaimGuard::holds`, `Claims::holds` | This claim is still held |
+| `Claims::lost_above` | Claims were lost, and none below this depth |
+
+Order: verification first (a verified memo that only verification makes, which reads take), after step 2 has removed what step 2
+removes. Then an audit of the public surface. **From now, every step says what proof its caller ends up holding.**
+
+## After these
+
+- Reads by `&mut Query`: removes the `RefCell` list of claims and the stopped mark. Breaks every query signature.
+- Tracked functions `async`.
+- A memo owned and not a raw pointer (about 11 `unsafe` sites).
+- jung and Cordial move over. Full suite and, if the `unsafe` diff is not empty, Miri at plan end.
+
+### What callers have to change so far (for `jung-migration.md`, which does not have it yet)
+
+- A read cannot leave its session or query: copy it, or use it inside. Accumulated values the same.
+- `TrackedFn`, `KeyedFn` and tracked-function handles are gone.
+- Cycle callbacks take `&salsa::Query` first, not the database.
+- A cycle with a query that cannot recover now converges where it used to fail.
+- Sessions are opened by an `Outside`, which comes with the storage; `with_query` goes.
+- (Step 2) `cycle_initial` is no longer offered the value of a member that left the cycle.
+- From earlier: a `.unwrap()` on a read panics under cancellation; `unwind_if_revision_cancelled` is `check_cancelled()?`;
+  `Cancelled::catch` and `try_accumulated_in` are gone.
+
+## Working rules
+
+- Between edits run only the tests of what changed (`--lib`, `--test NAME`). The full suite when a change reaches every test, or at the
+  end of a step, not as insurance. Shuttle only when claim or waiting code changes.
+- Never two cargo runs at once. `CARGO_INCREMENTAL=0`. Gates before commits: run, read the output, then commit.
+- Lint sets: `--all-targets --all-features`; `--no-default-features --features macros --lib --tests --examples`; `--all-targets`;
+  `--features persistence --lib --tests`. `cargo fmt --check`. Fix every warning; no `allow`.
+- Instructions by callgrind, per `benches/CHECKPOINTS.md`. Say what was run and what was not.
+- Push only the salsa branch and only when useful; never push rust-analyzer; never force. `prototypes/` is never committed.

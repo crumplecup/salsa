@@ -1,5 +1,7 @@
 # Tokens: what is left, and what closes it
 
+**Since 2026-12-29 the place to plan from is `active-plan.md`.** What is below is the census and the items as they stood then.
+
 Fresh plan, 2026-12-24, at `2e7e7c2f` on `typed-layout`. It replaces `bachata.md` as the place to plan from; `bachata.md` stays as the log of
 how the layers were built. `TYPE_SAFETY_FOLLOWUPS.md` keeps the finished-item ledger.
 
