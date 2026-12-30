@@ -1,7 +1,7 @@
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Identity<Is = TestDb> {}
 
 #[salsa::db(jars(Cell, double))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

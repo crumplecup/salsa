@@ -1606,7 +1606,7 @@ mod publication_tests {
     trait Needs: Database + crate::Has<Key> + crate::Has<payload> {}
 
     #[salsa::db(jars(Key, payload))]
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     struct TestDb {
         storage: crate::Storage<Self>,
     }

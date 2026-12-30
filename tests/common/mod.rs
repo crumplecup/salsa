@@ -127,11 +127,6 @@ macro_rules! logger_database {
         }
     }
 
-    impl Default for LoggerDatabase {
-        fn default() -> Self {
-            Self::open().0
-        }
-    }
 
     impl $crate::common::HasLogger for LoggerDatabase {
         fn logger(&self) -> &$crate::common::Logger {
@@ -162,11 +157,6 @@ macro_rules! event_logger_database {
         }
     }
 
-    impl Default for EventLoggerDatabase {
-        fn default() -> Self {
-            Self::open().0
-        }
-    }
 
     impl salsa::Database for EventLoggerDatabase {}
 
@@ -196,11 +186,6 @@ macro_rules! discard_logger_database {
         }
     }
 
-    impl Default for DiscardLoggerDatabase {
-        fn default() -> Self {
-            Self::open().0
-        }
-    }
 
     impl salsa::Database for DiscardLoggerDatabase {}
 
@@ -230,11 +215,6 @@ macro_rules! execute_validate_logger_database {
         }
     }
 
-    impl Default for ExecuteValidateLoggerDatabase {
-        fn default() -> Self {
-            Self::open().0
-        }
-    }
 
     impl salsa::Database for ExecuteValidateLoggerDatabase {}
 
@@ -277,16 +257,6 @@ macro_rules! value_database {
         pub(crate) fn open(value: u32) -> (Self, salsa::Outside<Self>) {
             let (storage, outside) = salsa::Storage::open();
             (Self { storage, value }, outside)
-        }
-
-        pub fn new(value: u32) -> Self {
-            Self::open(value).0
-        }
-    }
-
-    impl Default for DatabaseWithValue {
-        fn default() -> Self {
-            Self::new(0)
         }
     }
 

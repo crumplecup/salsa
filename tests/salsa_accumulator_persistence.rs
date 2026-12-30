@@ -134,7 +134,7 @@ trait TestDb: Database {
 }
 
 #[salsa::db(jars(State, Order, Diagnostic, Opaque, TransientDiagnostic, Key<'static>, Scratch<'static>, OwnedOutput<'static>, TransientKey<'static>, leaf, branch, keyed_leaf, keyed_branch, root, inspect_diagnostics, transient, flattened, forwarding, forwarded, variant_forwarded, variant_order, summary_forwarding, variant_restored, scalar_forwarding, scalar_variant, native_producer, native_forwarding, native_variant, guarded_variant, native_guarded_variant, unsaved_producer, unsaved_parent, cutoff_producer, producer_fingerprint, cutoff_parent, untracked_forwarding, untracked_parent, forwarding_with_outputs, specified_output, side_output_producer, side_output_variant, owned_specified, observe_output, output_owner, outputs_parent, keyed_forwarding, keyed_forwarded, plain_leaf, mixed, mixed_own, interruptible, cyclic, diagnostic_history_creator, diagnostic_history_root), spill(common::GlobalSpill))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
     executed: Arc<Mutex<Vec<&'static str>>>,

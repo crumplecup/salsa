@@ -1410,7 +1410,7 @@ mod field_inspection_tests {
     }
 
     #[salsa::db(jars(Setting, Output<'static>, make, payload))]
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     struct TestDb {
         storage: crate::Storage<Self>,
     }

@@ -29,7 +29,7 @@ trait Needs:
     push_c_logs,
     push_e_logs
 ))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

@@ -56,7 +56,7 @@ struct Context {
 }
 
 #[salsa::db(jars(Context, Pair<'static>, MapInputs, Module<'static>, ModuleContext, pair, direct, read_map, maps, external_map, local_map, external_consumer, local_consumer, remembered_module, module_payload, referenced_module, context_module, child_module, scratch_module_payload), spill(common::GlobalSpill))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

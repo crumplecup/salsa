@@ -52,7 +52,7 @@ fn reads_only_the_cell<'db, 'b>(
 }
 
 #[salsa::db(jars(Cell, reads_untracked, reads_that, reads_only_the_cell))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

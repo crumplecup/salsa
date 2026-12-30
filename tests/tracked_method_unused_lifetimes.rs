@@ -9,7 +9,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Call, Call_big, Call_small))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

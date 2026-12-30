@@ -50,7 +50,7 @@ struct Root {
 }
 
 #[salsa::db(jars(Root, schema::Name<'static>, schema::Path<'static, Db>, schema::text))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Db {
     storage: salsa::Storage<Self>,
 }
@@ -188,7 +188,7 @@ fn identity_parameter_does_not_prevent_reclamation() {
     }
 
     #[salsa::db(jars(Input, Value<'static, GcDb>, intern_value))]
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     struct GcDb {
         storage: salsa::Storage<Self>,
     }

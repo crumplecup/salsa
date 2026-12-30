@@ -14,7 +14,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, create_tracked_list))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

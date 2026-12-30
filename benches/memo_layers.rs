@@ -33,7 +33,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Setting, Item, scaled, report))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

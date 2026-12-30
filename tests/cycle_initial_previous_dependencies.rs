@@ -16,7 +16,7 @@ mod process;
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<choose> + salsa::Has<value> {}
 
 #[salsa::db(jars(Input, choose, value))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

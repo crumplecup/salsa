@@ -24,7 +24,7 @@ trait Needs:
     MyInput_tracked_unit,
     MyInput_TrackedTrait_tracked_trait_fn
 ))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

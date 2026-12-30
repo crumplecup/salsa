@@ -3,7 +3,7 @@ use salsa::Setter;
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<has_cycle> {}
 
 #[salsa::db(jars(Input, has_cycle))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

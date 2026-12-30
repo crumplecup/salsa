@@ -21,7 +21,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Log, push_logs, push_a_logs, push_b_logs, push_c_logs, push_d_logs))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

@@ -60,7 +60,7 @@ fn outer_of(outside: &mut salsa::Outside<Db>, db: &Db) -> String {
 }
 
 #[salsa::db(jars(Setting, memo, outer), spill(common::GlobalSpill))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: salsa::Storage<Self>,
 }

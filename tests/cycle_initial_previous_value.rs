@@ -7,7 +7,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(outer, successor, conditional))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

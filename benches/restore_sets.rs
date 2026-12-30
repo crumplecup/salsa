@@ -161,7 +161,7 @@ fn each(
 }
 
 #[salsa::db(jars(Node, Nodes, reach, member, group_sum, wide_reach, wide, plain))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

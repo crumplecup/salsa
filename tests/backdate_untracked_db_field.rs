@@ -24,7 +24,7 @@ trait Db: salsa::Database {
 }
 
 #[salsa::db(jars(MyInput, dep_a_db, dep_b_db, db_field_branch_query))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct ExtraFieldDatabase {
     storage: salsa::Storage<Self>,
     extra: u32,

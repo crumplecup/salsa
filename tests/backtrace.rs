@@ -25,7 +25,7 @@ trait Needs:
     query_f,
     query_cycle
 ))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

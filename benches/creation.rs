@@ -25,7 +25,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(WarmupInput, InputValue, InternInput, InternedValue<'static>, TrackedInput, TrackedValue<'static>, warmup_query, create_tracked, create_repeated, intern_distinct_values, intern_same_value))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

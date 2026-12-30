@@ -14,15 +14,22 @@ struct Made<'db> {
 }
 
 #[salsa::db(jars(Seed, Made<'static>))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Db {
     storage: salsa::Storage<Self>,
+}
+
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for Db {}
 
 fn main() {
-    let mut db = Db::default();
+    let (mut db, _outside) = Db::open();
     // The fields of `Made` are `(usize,)`, not `(String,)`.
     db.keep_fields_over_layers::<Made<'static>, (String,)>();
 }

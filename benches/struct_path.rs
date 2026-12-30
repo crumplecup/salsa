@@ -30,7 +30,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, make_names, make_some, read_made, read_name, read_links), scratch(Kept))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

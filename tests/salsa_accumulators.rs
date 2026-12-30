@@ -45,7 +45,7 @@ trait TestDb: Database {
 }
 
 #[salsa::db(jars(State, Diagnostic, Key<'static>, leaf_query, transient, root, unsaved_producer, unsaved_parent, direct, optional))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
     executed: Arc<Mutex<Vec<&'static str>>>,

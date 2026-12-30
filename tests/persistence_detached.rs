@@ -47,7 +47,7 @@ fn number(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) -> salsa::Det
 }
 
 #[salsa::db(jars(Number, kept, kept_in_segments))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

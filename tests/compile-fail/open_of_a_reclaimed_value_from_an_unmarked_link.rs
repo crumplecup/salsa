@@ -3,9 +3,16 @@ use salsa::{Detached, Query};
 trait Needs: salsa::Database + salsa::Identity<Is = TestDb> + salsa::Has<Value<'static>> + salsa::Has<give> {}
 
 #[salsa::db(jars(Value<'static>, give))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
+}
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for TestDb {}

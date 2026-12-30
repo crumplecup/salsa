@@ -61,7 +61,6 @@ impl Input {
 
 /// The database of the test.
 #[salsa::db(jars(Input, before, after, Input_before, Input_after))]
-#[derive(Default)]
 pub struct Db {
     storage: salsa::Storage<Self>,
 }

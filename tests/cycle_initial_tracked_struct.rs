@@ -21,7 +21,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Item<'static>, Input, cycle, fallback, specified, initial_item, cycle_with_helper))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

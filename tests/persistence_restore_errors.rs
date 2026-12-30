@@ -128,7 +128,7 @@ macro_rules! node_value {
 }
 
 #[salsa::db(jars(Setting, Droppable, Entry, Token<'static>, Node<'static>, intermediate, read, node, lru_value))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
     calls: std::sync::Arc<Calls>,
@@ -433,8 +433,9 @@ fn contributor_headers_reject_output_and_summary_edges_with_typed_details() {
                 .unwrap()
                 .1;
             memo["revisions"]["contributors"] = json!([[1, ingredient]]);
+            let (mut empty, _outside) = Db::open();
             let line = line!() + 1;
-            let error = snapshot.restore(&mut Db::default()).unwrap_err();
+            let error = snapshot.restore(&mut empty).unwrap_err();
             let expected = Invalid::InvalidContributorEdge { index: 0 };
             assert_eq!(error.kind(), RestoreErrorKind::Dependency(expected));
             assert_eq!(
@@ -457,8 +458,9 @@ fn overlapping_and_unordered_runs_are_rejected() {
             restoring(TEST, |pristine| {
                 let mut snapshot = pristine.clone();
                 *snapshot.query().field("sets") = json!([runs]);
+                let (mut empty, _outside) = Db::open();
                 assert_eq!(
-                    snapshot.restore(&mut Db::default()).unwrap_err().kind(),
+                    snapshot.restore(&mut empty).unwrap_err().kind(),
                     RestoreErrorKind::Dependency(Invalid::UnorderedRuns { set: 0, run: 1 })
                 );
             });
@@ -479,8 +481,9 @@ fn local_references_cannot_escape_into_another_restored_table() {
         restoring(TEST, |pristine| {
             let mut snapshot = pristine.clone();
             *snapshot.query().origin() = json!({origin: [[set], []]});
+            let (mut empty, _outside) = Db::open();
             assert_eq!(
-                snapshot.restore(&mut Db::default()).unwrap_err().kind(),
+                snapshot.restore(&mut empty).unwrap_err().kind(),
                 RestoreErrorKind::Dependency(Invalid::InvalidReference { set, count: 1 })
             );
         });
@@ -513,8 +516,9 @@ fn duplicate_and_late_tables_are_rejected() {
             let mut snapshot = pristine.clone();
             let duplicate = snapshot.query().field(field).clone();
             snapshot.query().0.push((field.to_owned(), duplicate));
+            let (mut empty, _outside) = Db::open();
             assert_eq!(
-                snapshot.restore(&mut Db::default()).unwrap_err().kind(),
+                snapshot.restore(&mut empty).unwrap_err().kind(),
                 RestoreErrorKind::Dependency(Invalid::InvalidFieldOrder { field })
             );
         });
@@ -528,8 +532,9 @@ fn raw_set_edges_cannot_bypass_reference_validation() {
         restoring(TEST, |pristine| {
             let mut snapshot = pristine.clone();
             *snapshot.query().origin() = json!({"Derived": [[1, ingredient]]});
+            let (mut empty, _outside) = Db::open();
             assert_eq!(
-                snapshot.restore(&mut Db::default()).unwrap_err().kind(),
+                snapshot.restore(&mut empty).unwrap_err().kind(),
                 RestoreErrorKind::Dependency(Invalid::EncodedSetEdge)
             );
         });
@@ -608,8 +613,9 @@ fn foreign_deserializer_sources_survive_tracked_helpers_and_reporting() {
     fn outer(db: &mut Db) -> Result<(), RestoreError> {
         inner(db)
     }
+    let (mut empty, _outside) = Db::open();
     let line = line!() + 1;
-    let error = outer(&mut Db::default()).unwrap_err();
+    let error = outer(&mut empty).unwrap_err();
     assert_eq!(error.kind(), RestoreErrorKind::Deserialize);
     assert_eq!(error.location().file(), file!());
     assert_eq!(error.location().line(), line);

@@ -6,7 +6,7 @@ use test_log::test;
 trait Needs: salsa::Database + salsa::Has<N> + salsa::Has<add3> + salsa::Has<add> {}
 
 #[salsa::db(jars(N, add3, add))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

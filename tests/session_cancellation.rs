@@ -13,7 +13,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Cell, double, carries_on, polls))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

@@ -484,7 +484,7 @@ macro_rules! database {
         trait Needs: salsa::Database + salsa::Identity<Is = TestDb> + salsa::Has<Cell> + salsa::Has<Config> + salsa::Has<Other> + salsa::Has<Node<'static>> + salsa::Has<Name<'static>> + salsa::Has<parent> + salsa::Has<node_of> $(+ salsa::Has<$name>)* {}
 
         #[salsa::db(jars(Cell, Config, Other, Node<'static>, Name<'static>, parent, node_of, $($name),*))]
-        #[derive(Default, Clone)]
+        #[derive(Clone)]
         struct TestDb {
             storage: salsa::Storage<Self>,
         }

@@ -16,20 +16,7 @@ impl<L: Jars<Self>> Clone for DatabaseImpl<L> {
     }
 }
 
-impl<L: Jars<Self>> Default for DatabaseImpl<L> {
-    fn default() -> Self {
-        Self {
-            storage: Storage::new(crate::event::TraceEvents),
-        }
-    }
-}
-
 impl<L: Jars<Self>> DatabaseImpl<L> {
-    /// Create a new database; equivalent to `Self::default`.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// A new database, and the first [`Outside`](crate::Outside) of it.
     pub fn open() -> (Self, crate::Outside<Self>) {
         let (storage, outside) = Storage::open_with(crate::event::TraceEvents);

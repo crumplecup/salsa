@@ -8,7 +8,6 @@ mod a {
 }
 
 #[salsa::db(jars(a::MyInput))]
-#[derive(Default)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

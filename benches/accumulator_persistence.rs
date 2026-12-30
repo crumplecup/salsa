@@ -27,7 +27,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Cell, Sheet, Diagnostic, check, root))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

@@ -158,7 +158,7 @@ static BIG: std::sync::LazyLock<Vec<Tree>> =
     std::sync::LazyLock::new(|| (0..SHAPES as u32).map(|n| grow(5, n)).collect());
 
 #[salsa::db(jars(Node, All, shape))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

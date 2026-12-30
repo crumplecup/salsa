@@ -24,7 +24,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, MyInterned<'static>, input_to_interned, input_to_tracked, maybe_input_to_tracked, tracked_field_length, interned_field_length, input_to_string, input_to_string_get_size, input_to_length, cycle_input_to_length, input_to_tracked_tuple))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

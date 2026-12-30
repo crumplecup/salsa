@@ -10,9 +10,16 @@ use std::hint::black_box;
 use salsa::ScratchExt;
 
 #[salsa::db(jars(), scratch(Cache))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
+}
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for TestDb {}
@@ -36,7 +43,7 @@ thread_local! {
 
 #[divan::bench]
 fn handle_scratch(bencher: divan::Bencher) {
-    let db = TestDb::default();
+    let (db, _outside) = TestDb::open();
     let db = &db;
     bencher.bench_local(|| {
         for _ in 0..CALLS {

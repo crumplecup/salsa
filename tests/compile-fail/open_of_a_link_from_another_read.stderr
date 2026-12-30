@@ -1,16 +1,16 @@
 error[E0277]: the trait bound `Child<'static>: salsa::plumbing::OpensFrom<By<make>, By<pass>>` is not satisfied
-  --> tests/compile-fail/open_of_a_link_from_another_read.rs:57:42
+  --> tests/compile-fail/open_of_a_link_from_another_read.rs:64:42
    |
-57 |     let _ = query.open::<Child<'static>>(link);
+64 |     let _ = query.open::<Child<'static>>(link);
    |                   ----                   ^^^^ unsatisfied trait bound
    |                   |
    |                   required by a bound introduced by this call
    |
 help: the trait `OpensFrom<By<make>, By<pass>>` is not implemented for `Child<'static>`
       but trait `OpensFrom<By<make>, By<make>>` is implemented for `Child<'_>`
-  --> tests/compile-fail/open_of_a_link_from_another_read.rs:23:1
+  --> tests/compile-fail/open_of_a_link_from_another_read.rs:30:1
    |
-23 | #[salsa::tracked]
+30 | #[salsa::tracked]
    | ^^^^^^^^^^^^^^^^^
    = help: for that trait implementation, expected `make`, found `pass`
    = note: required for `Seared<'_, '_, Detached<Child<'static>, TestDb, By<make>>, By<pass>>` to implement `salsa::plumbing::Held<'_, '_, Child<'static>, TestDb>`

@@ -31,7 +31,7 @@ trait Needs:
     climbs,
     explodes
 ))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

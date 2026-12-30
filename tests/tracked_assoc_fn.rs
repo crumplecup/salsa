@@ -20,7 +20,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(MyInput, MyOutput<'static>, MyInput_tracked_fn, MyInput_tracked_fn_ref, MyOutput_TrackedTrait_tracked_trait_fn, UntrackedHelper_TrackedTrait_tracked_trait_fn))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

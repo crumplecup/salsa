@@ -79,7 +79,7 @@ macro_rules! make {
 }
 
 #[salsa::db(jars(Edited, Untouched, Made<'static>, of_the_edited, of_the_untouched, setting, make, what_it_says))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

@@ -85,7 +85,7 @@ fn native_of(
 }
 
 #[salsa::db(jars(Input, Output<'static>, Diagnostic, native))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

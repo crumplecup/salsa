@@ -168,7 +168,7 @@ mod tests {
 
     /// The database of these tests.
     #[salsa::db(jars(Source, Symbol<'static>, intern))]
-    #[derive(Clone, Default)]
+    #[derive(Clone)]
     struct TestDb {
         storage: salsa::Storage<Self>,
     }

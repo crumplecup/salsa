@@ -34,7 +34,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Input, Interned<'static>, head, reader, consume))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

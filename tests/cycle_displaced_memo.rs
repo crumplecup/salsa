@@ -21,7 +21,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Input, Value<'static>, payload, consumer, recursive_reader, producer, condition, outer, dependency))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

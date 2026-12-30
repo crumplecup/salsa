@@ -68,7 +68,7 @@ struct Key<'db> {
 }
 
 #[salsa::db(jars(Source, Key<'static>, Library, Plain<'static>, Unrelated, Mode, Switch, SideA, SideB, Page, Pages, Cell, Group, Shaped<'static>, layer, ping, pong, cluster, persisted, reads_both, reads_workspace, keyed_by_plain, reads_keyed_by_plain, middle, outer, reader, total, member, shape, shape_fingerprint, sized, shaped, shaped_fingerprint, sized_through_a_struct))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

@@ -37,7 +37,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Node, Forest, leaf_saved, leaf_left, total_saved, total_left))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

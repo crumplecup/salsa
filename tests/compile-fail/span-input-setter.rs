@@ -1,7 +1,7 @@
 trait Needs: salsa::Database + salsa::Has<MyInput> {}
 
 #[salsa::db(jars(MyInput))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

@@ -42,7 +42,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Node, Forest, total))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

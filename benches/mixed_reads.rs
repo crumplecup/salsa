@@ -24,7 +24,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(File, Name<'static>, Project, ModuleName<'static>, Scope<'static>, Definition<'static>, Symbol<'static>, resolve_module, module_scope, resolve_symbol, inferred_type))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

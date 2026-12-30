@@ -3,7 +3,7 @@ use salsa::prelude::*;
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_fn> + salsa::Identity<Is = TestDb> {}
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, tracked_fn))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

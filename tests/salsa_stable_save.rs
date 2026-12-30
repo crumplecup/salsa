@@ -59,7 +59,7 @@ struct Part<'db> {
 }
 
 #[salsa::db(jars(Left, Right, Key<'static>, Part<'static>, from_left, from_right, parts, sized, keys))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

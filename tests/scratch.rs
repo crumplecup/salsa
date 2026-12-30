@@ -5,9 +5,16 @@ use salsa::{Database, Durability, ScratchExt};
 trait Needs: salsa::Database + salsa::HasScratch<Counter> + salsa::HasScratch<Other> {}
 
 #[salsa::db(jars(), scratch(Counter, Other))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
+}
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for TestDb {}
@@ -35,14 +42,14 @@ fn pushes(db: &impl Needs, what: &'static str) -> usize {
 
 #[test]
 fn kept_while_the_database_is_not_reached_mutably() {
-    let db = TestDb::default();
+    let (db, _outside) = TestDb::open();
     assert_eq!(pushes(&db, "a"), 1);
     assert_eq!(pushes(&db, "b"), 2);
 }
 
 #[test]
 fn made_anew_in_a_new_revision() {
-    let mut db = TestDb::default();
+    let (mut db, _outside) = TestDb::open();
     assert_eq!(pushes(&db, "a"), 1);
     db.synthetic_write(Durability::LOW);
     assert_eq!(pushes(&db, "b"), 1);
@@ -50,7 +57,7 @@ fn made_anew_in_a_new_revision() {
 
 #[test]
 fn made_anew_when_the_database_is_exclusive() {
-    let mut db = TestDb::default();
+    let (mut db, _outside) = TestDb::open();
     assert_eq!(pushes(&db, "a"), 1);
     let _ = db.exclusive();
     assert_eq!(pushes(&db, "b"), 1);
@@ -58,7 +65,7 @@ fn made_anew_when_the_database_is_exclusive() {
 
 #[test]
 fn another_kind_can_be_used_inside() {
-    let db = TestDb::default();
+    let (db, _outside) = TestDb::open();
     let db = &db;
     let n = db.with_scratch::<Counter, _>(|seen| {
         seen.push("outer");
@@ -73,7 +80,7 @@ fn another_kind_can_be_used_inside() {
 #[test]
 #[should_panic(expected = "already in use")]
 fn the_same_kind_cannot_be_used_inside_itself() {
-    let db = TestDb::default();
+    let (db, _outside) = TestDb::open();
     let db = &db;
     db.with_scratch::<Counter, _>(|_| {
         db.with_scratch::<Counter, _>(|_| ());
@@ -82,7 +89,7 @@ fn the_same_kind_cannot_be_used_inside_itself() {
 
 #[test]
 fn usable_again_after_a_panic_inside() {
-    let db = TestDb::default();
+    let (db, _outside) = TestDb::open();
     let db = &db;
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         db.with_scratch::<Counter, _>(|_| panic!("inside"));

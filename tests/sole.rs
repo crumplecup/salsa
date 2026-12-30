@@ -4,16 +4,23 @@
 use salsa::Database;
 
 #[salsa::db(jars())]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
+}
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for TestDb {}
 
 #[test]
 fn sole_is_given_to_the_one_database() {
-    let mut db = TestDb::default();
+    let (mut db, _outside) = TestDb::open();
     let exclusive = db.exclusive();
     let _sole = exclusive.sole();
 }
@@ -23,12 +30,19 @@ fn sole_is_given_to_the_one_database() {
 #[should_panic(expected = "a second storage was made in this process")]
 fn a_second_database_is_refused() {
     #[salsa::db(jars())]
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     struct OtherDb {
         storage: salsa::Storage<Self>,
     }
+
+    impl OtherDb {
+        fn open() -> (Self, salsa::Outside<Self>) {
+            let (storage, outside) = salsa::Storage::open();
+            (Self { storage }, outside)
+        }
+    }
     impl salsa::Database for OtherDb {}
 
-    let _db = TestDb::default();
-    let _other = OtherDb::default();
+    let (_db, _outside) = TestDb::open();
+    let (_other, _outside) = OtherDb::open();
 }

@@ -1,16 +1,16 @@
 error[E0277]: the trait bound `Value<'static>: salsa::plumbing::OpensFrom<Anyone, By<give>>` is not satisfied
-  --> tests/compile-fail/open_of_a_reclaimed_value_from_an_unmarked_link.rs:31:42
+  --> tests/compile-fail/open_of_a_reclaimed_value_from_an_unmarked_link.rs:38:42
    |
-31 |     let _ = query.open::<Value<'static>>(link);
+38 |     let _ = query.open::<Value<'static>>(link);
    |                   ----                   ^^^^ unsatisfied trait bound
    |                   |
    |                   required by a bound introduced by this call
    |
 help: the trait `OpensFrom<Anyone, By<give>>` is not implemented for `Value<'static>`
       but trait `OpensFrom<By<give>, By<give>>` is implemented for `Value<'_>`
-  --> tests/compile-fail/open_of_a_reclaimed_value_from_an_unmarked_link.rs:16:1
+  --> tests/compile-fail/open_of_a_reclaimed_value_from_an_unmarked_link.rs:23:1
    |
-16 | #[salsa::interned(revisions = 1)]
+23 | #[salsa::interned(revisions = 1)]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: for that trait implementation, expected `By<give>`, found `Anyone`
    = note: required for `Seared<'_, '_, Detached<Value<'static>, TestDb>, By<give>>` to implement `salsa::plumbing::Held<'_, '_, Value<'static>, TestDb>`

@@ -39,7 +39,7 @@ trait Needs:
     leaf_b1,
     leaf_b2
 ))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

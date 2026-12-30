@@ -41,7 +41,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Input, Child<'static>, Parent<'static>, make, churn))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

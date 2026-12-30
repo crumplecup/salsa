@@ -1,16 +1,16 @@
 error[E0061]: this function takes 2 arguments but 3 arguments were supplied
-  --> tests/compile-fail/span-tracked-getter.rs:20:5
+  --> tests/compile-fail/span-tracked-getter.rs:27:5
    |
-20 |     MyTracked::field_in(x.slotted(), query, 22);
+27 |     MyTracked::field_in(x.slotted(), query, 22);
    |     ^^^^^^^^^^^^^^^^^^^                     -- unexpected argument #3 of type `{integer}`
    |
 note: associated function defined here
-  --> tests/compile-fail/span-tracked-getter.rs:14:5
+  --> tests/compile-fail/span-tracked-getter.rs:21:5
    |
-14 |     field: u32,
+21 |     field: u32,
    |     ^^^^^
 help: remove the extra argument
    |
-20 -     MyTracked::field_in(x.slotted(), query, 22);
-20 +     MyTracked::field_in(x.slotted(), query);
+27 -     MyTracked::field_in(x.slotted(), query, 22);
+27 +     MyTracked::field_in(x.slotted(), query);
    |

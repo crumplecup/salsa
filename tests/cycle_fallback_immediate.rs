@@ -7,7 +7,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(one_o_one, two_queries1, two_queries2))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

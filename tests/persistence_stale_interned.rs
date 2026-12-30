@@ -22,7 +22,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Input, Value<'static>, TransientValue<'static>, create, payload, outer, inner, flattened_value, forwarding_value, persisted_value))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

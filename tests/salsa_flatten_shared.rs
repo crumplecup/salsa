@@ -24,7 +24,7 @@ struct Cell {
 }
 
 #[salsa::db(jars(Cell, reads, first, second))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

@@ -22,7 +22,7 @@ pub(crate) trait Needs:
     #[cfg(feature = "salsa_unstable")]
     sieve_value
 ))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub(crate) struct Db {
     storage: salsa::Storage<Self>,
 }

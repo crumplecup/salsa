@@ -39,7 +39,7 @@ fn hello() {
     }
 
     #[salsa::db(jars(Bool, True<'static>, False<'static>, hello))]
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     struct TestDb {
         storage: salsa::Storage<Self>,
     }

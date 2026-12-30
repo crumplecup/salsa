@@ -30,7 +30,7 @@ trait Needs:
 impl Needs for Db {}
 
 #[salsa::db(jars(Number, Child<'static>, Holder<'static>, make, use_made, make_holder, use_loose, use_link_alone))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

@@ -110,11 +110,6 @@ macro_rules! knobs {
         }
     }
 
-    impl Default for Knobs {
-        fn default() -> Self {
-            Self::open().0
-        }
-    }
 
     impl salsa::Database for Knobs {}
 

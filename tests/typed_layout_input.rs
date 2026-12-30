@@ -11,7 +11,7 @@ struct Name<'db> {
 }
 
 #[salsa::db(jars(Input, Name<'static>, Out<'static>, double, sum, answer, make_out))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

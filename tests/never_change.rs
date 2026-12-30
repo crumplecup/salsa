@@ -51,6 +51,7 @@ common::logger_database!(jars(
     value_from_lru
 ));
 common::discard_logger_database!(jars(MyInput, Output<'static>, immutable_value, mixed_value, mixed_input_value, #[cfg(not(feature = "persistence"))] immutable_value_with_lru, #[cfg(not(feature = "persistence"))] value_from_lru, output, output_with_lru, specified));
+#[cfg(not(feature = "persistence"))]
 common::execute_validate_logger_database!(jars(
     MyInput,
     immutable_value,
@@ -64,6 +65,7 @@ common::execute_validate_logger_database!(jars(
 
 impl Needs for LoggerDatabase {}
 impl Needs for DiscardLoggerDatabase {}
+#[cfg(not(feature = "persistence"))]
 impl Needs for ExecuteValidateLoggerDatabase {}
 impl OutputNeeds for DiscardLoggerDatabase {}
 

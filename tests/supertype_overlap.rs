@@ -1,7 +1,7 @@
 //! Tests that overlapping variant types in supertype enums are detected.
 
 #[salsa::db(jars(Name, Age, Input))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

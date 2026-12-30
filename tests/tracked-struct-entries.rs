@@ -13,7 +13,7 @@ mod deleted {
     }
 
     #[salsa::db(jars(Input, Entity<'static>, maybe_entity))]
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     struct TestDb {
         storage: salsa::Storage<Self>,
     }
@@ -93,7 +93,7 @@ mod stale {
     }
 
     #[salsa::db(jars(Input, Entity<'static>, make_entity))]
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     struct TestDb {
         storage: salsa::Storage<Self>,
     }

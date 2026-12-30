@@ -8,7 +8,7 @@ use salsa::Setter;
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<inner> + salsa::Has<outer> {}
 
 #[salsa::db(jars(Cell, inner, outer))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

@@ -65,7 +65,7 @@ fn read_link<'db, 'b>(
 }
 
 #[salsa::db(jars(Input, Value<'static>, make_link, read_link))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct GcDb {
     storage: salsa::Storage<Self>,
 }

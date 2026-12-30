@@ -39,7 +39,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Input, Child<'static>, Holder<'static>, make, read_tracked, read_untracked))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

@@ -34,26 +34,9 @@ impl<Db: HasStorage> Clone for StorageHandle<Db> {
     }
 }
 
-impl<Db: HasStorage> Default for StorageHandle<Db>
-where
-    <Db as crate::storage_layout::HasJars>::Events: Default,
-    <Db as crate::storage_layout::HasJars>::Spill: Default,
-{
-    fn default() -> Self {
-        Self::new(Default::default())
-    }
-}
-
 impl<Db: HasStorage> StorageHandle<Db> {
-    pub fn new(events: <Db as crate::storage_layout::HasJars>::Events) -> Self
-    where
-        <Db as crate::storage_layout::HasJars>::Spill: Default,
-    {
-        Self::with_spill(events, Default::default())
-    }
-
-    /// As [`Self::new`], with the store that the database spills to (the one that it names in `spill(..)`).
-    pub fn with_spill(
+    /// A new storage, which only [`Storage::open_with_spill`] makes: a handle that is made here has the first token to go with it.
+    pub(crate) fn with_spill(
         events: <Db as crate::storage_layout::HasJars>::Events,
         spill: <Db as crate::storage_layout::HasJars>::Spill,
     ) -> Self {
@@ -121,28 +104,7 @@ struct Coordinate {
 // inconsistent state.
 impl RefUnwindSafe for Coordinate {}
 
-impl<Db: HasStorage> Default for Storage<Db>
-where
-    <Db as crate::storage_layout::HasJars>::Events: Default,
-    <Db as crate::storage_layout::HasJars>::Spill: Default,
-{
-    fn default() -> Self {
-        Self::new(Default::default())
-    }
-}
-
 impl<Db: HasStorage> Storage<Db> {
-    /// Create a new database storage.
-    ///
-    /// The `events` sink is called by the salsa runtime at various points during execution: its type is the one that the database names
-    /// in `events(..)`, and `salsa::NoEvents` if it names none.
-    pub fn new(events: <Db as crate::storage_layout::HasJars>::Events) -> Self
-    where
-        <Db as crate::storage_layout::HasJars>::Spill: Default,
-    {
-        Self::with_spill(events, Default::default())
-    }
-
     /// Creates the storage, and with it the first [`Outside`](crate::Outside) of it: what opens a session.
     pub fn open() -> (Self, crate::Outside<Db>)
     where
@@ -152,7 +114,8 @@ impl<Db: HasStorage> Storage<Db> {
         Self::open_with(Default::default())
     }
 
-    /// [`Self::open`], with the sink of its events.
+    /// [`Self::open`], with the sink of its events: its type is the one that the database names in `events(..)`, and `salsa::NoEvents` if it
+    /// names none. The sink is called by the salsa runtime at various points during execution.
     pub fn open_with(
         events: <Db as crate::storage_layout::HasJars>::Events,
     ) -> (Self, crate::Outside<Db>)
@@ -162,7 +125,8 @@ impl<Db: HasStorage> Storage<Db> {
         Self::open_with_spill(events, Default::default())
     }
 
-    /// [`Self::open`], with the sink of its events and the store that it spills to.
+    /// [`Self::open`], with the sink of its events and the store that it spills to: its type is the one that the database names in
+    /// `spill(..)`, and `salsa::NoSpill` if it names none.
     pub fn open_with_spill(
         events: <Db as crate::storage_layout::HasJars>::Events,
         spill: <Db as crate::storage_layout::HasJars>::Spill,
@@ -170,9 +134,7 @@ impl<Db: HasStorage> Storage<Db> {
         (Self::with_spill(events, spill), crate::Outside::born())
     }
 
-    /// As [`Self::new`], with the store that the database spills to: its type is the one that the database names in `spill(..)`, and
-    /// `salsa::NoSpill` if it names none.
-    pub fn with_spill(
+    fn with_spill(
         events: <Db as crate::storage_layout::HasJars>::Events,
         spill: <Db as crate::storage_layout::HasJars>::Spill,
     ) -> Self {
@@ -187,15 +149,6 @@ impl<Db: HasStorage> Storage<Db> {
     #[inline(always)]
     pub fn scratches(&self) -> &<Db as crate::storage_layout::HasJars>::Scratches {
         &self.scratches
-    }
-
-    /// Returns a builder for database storage.
-    pub fn builder() -> StorageBuilder<Db>
-    where
-        <Db as crate::storage_layout::HasJars>::Events: Default,
-        <Db as crate::storage_layout::HasJars>::Spill: Default,
-    {
-        StorageBuilder::default()
     }
 
     /// Convert this instance of [`Storage`] into a [`StorageHandle`].
@@ -248,52 +201,6 @@ impl<Db: HasStorage> Storage<Db> {
         zalsa
     }
     // ANCHOR_END: cancel_other_workers
-}
-
-/// A builder for a [`Storage`] instance.
-///
-/// This type can be created with the [`Storage::builder`] function.
-pub struct StorageBuilder<Db: crate::storage_layout::HasJars> {
-    events: <Db as crate::storage_layout::HasJars>::Events,
-    spill: <Db as crate::storage_layout::HasJars>::Spill,
-}
-
-impl<Db: crate::storage_layout::HasJars> Default for StorageBuilder<Db>
-where
-    <Db as crate::storage_layout::HasJars>::Events: Default,
-    <Db as crate::storage_layout::HasJars>::Spill: Default,
-{
-    fn default() -> Self {
-        Self {
-            events: Default::default(),
-            spill: Default::default(),
-        }
-    }
-}
-
-impl<Db: HasStorage> StorageBuilder<Db> {
-    /// Set the sink of salsa events.
-    ///
-    /// It will be called by the salsa runtime at various points during execution.
-    pub fn events(mut self, events: <Db as crate::storage_layout::HasJars>::Events) -> Self {
-        self.events = events;
-        self
-    }
-
-    /// Set the store that the database spills the values of its memos to.
-    pub fn spill(mut self, spill: <Db as crate::storage_layout::HasJars>::Spill) -> Self {
-        self.spill = spill;
-        self
-    }
-
-    /// Construct the [`Storage`] using the provided builder options.
-    pub fn build(self) -> Storage<Db> {
-        Storage {
-            handle: StorageHandle::with_spill(self.events, self.spill),
-            zalsa_local: DbLocal::new(),
-            scratches: Default::default(),
-        }
-    }
 }
 
 impl<T: HasStorage> ZalsaDatabase for T {

@@ -45,7 +45,7 @@ fn intern_names<'db, 'b>(
 }
 
 #[salsa::db(jars(Seed, Name<'static>, intern_names))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

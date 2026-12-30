@@ -141,7 +141,7 @@ fn check<'db, 'b>(
 }
 
 #[salsa::db(jars(File, Definition<'static>, Index<'static>, Definitions<'static>, Inference<'static>, index, definitions, infer, check))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Database {
     storage: salsa::Storage<Self>,
     files: Vec<File>,

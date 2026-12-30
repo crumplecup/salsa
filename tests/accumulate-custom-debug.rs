@@ -9,7 +9,7 @@ use test_log::test;
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<Log> + salsa::Has<push_logs> {}
 
 #[salsa::db(jars(MyInput, Log, push_logs))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

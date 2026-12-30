@@ -7,7 +7,7 @@ use salsa::Accumulator;
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<Note> + salsa::Has<notes> {}
 
 #[salsa::db(jars(MyInput, Note, notes))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

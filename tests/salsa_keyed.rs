@@ -45,7 +45,7 @@ thread_local! {
 }
 
 #[salsa::db(jars(Name<'static>, Held, SavedName<'static>, lookup, contains, unrecorded_durability, saved_lookup, unsaved_far_lookup, saved_far_lookup))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

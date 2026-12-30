@@ -67,7 +67,7 @@ fn churn<'db, 'b>(
 }
 
 #[salsa::db(jars(Input, Child<'static>, Parent<'static>, make, churn))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

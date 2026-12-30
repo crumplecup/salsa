@@ -177,7 +177,7 @@ trait TestDb: Database {
 }
 
 #[salsa::db(jars(State, Order, Key<'static>, TransientKey<'static>, #[cfg(feature = "accumulator")] Diagnostic, #[cfg(feature = "accumulator")] TransientDiagnostic, Scratch<'static>, SavedScratch<'static>, HistoricalOutput<'static>, transient_key, leaf, output_leaf, specified, forwarding, root, native_producer, native_constant, native_left, native_right, native_root, native_changing_root, native_fingerprint, native_cutoff_root, native_output, native_output_root, native_output_consumer, persisted_output_root, native_output_variant_root, transient_producer, transient_root, transient_key_producer, transient_key_root, native_output_only, native_output_only_root, native_output_with_reader, native_output_with_reader_root, historical_shared, historical_left, historical_right, historical_creator, historical_root, historical_wrapper, historical_value_child, historical_value_parent, historical_transient, historical_transient_root))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
     executed: Arc<Mutex<Vec<&'static str>>>,

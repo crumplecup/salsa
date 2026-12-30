@@ -57,7 +57,7 @@ trait MyDb: salsa::Database {
 }
 
 #[salsa::db(jars(Input, Interned<'static>, query_a, query_b, query_c))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct MyDbImpl {
     storage: salsa::Storage<Self>,
     input: Option<Input>,

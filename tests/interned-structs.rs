@@ -92,7 +92,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(InternedBoxed<'static>, InternedString<'static>, InternedPair<'static>, InternedTwoFields<'static>, InternedVec<'static>, InternedBoxedSlice<'static>, InternedPathBuf<'static>, InternedStringNoLifetime, InternedFoo<'static>, PackedString<'static>, InternedStringNoLifetimeForever, InternedOverGeneric<'static>, #[cfg(feature = "compact_str")] InternedCompactString<'static>, #[cfg(feature = "triomphe")] InternedTriompheArc<'static>, intern_stuff))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }
@@ -645,7 +645,7 @@ fn interning_with_type_parameters() {
     }
 
     #[salsa::db(jars(Generic<'static, String, Identity>, Generic<'static, Vec<u8>, Identity>))]
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     struct GenericDb {
         storage: salsa::Storage<Self>,
     }

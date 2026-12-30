@@ -2047,7 +2047,7 @@ mod slot_lifecycle_tests {
     }
 
     #[salsa::db(jars(Source, Output<'static>, original, replacement, text_of, text_of_either))]
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     struct TestDb {
         storage: crate::Storage<Self>,
     }

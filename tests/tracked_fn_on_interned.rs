@@ -5,7 +5,7 @@ use salsa::{Branded, Query};
 trait Needs: salsa::Database + salsa::Has<Name<'static>> + salsa::Has<tracked_fn> {}
 
 #[salsa::db(jars(Name<'static>, tracked_fn))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

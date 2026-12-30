@@ -5,7 +5,7 @@ use salsa::{Branded, Query};
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<tracked_fn> {}
 
 #[salsa::db(jars(MyInput, tracked_fn))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

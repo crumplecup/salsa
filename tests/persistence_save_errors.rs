@@ -64,7 +64,7 @@ fn setting(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Setting
 }
 
 #[salsa::db(jars(Setting, read))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

@@ -10,7 +10,7 @@ use std::hint::black_box;
 const COUNT: usize = 256;
 
 #[salsa::db(jars(Cell, Name<'static>))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

@@ -23,7 +23,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(WarmupInput, InputValue, InternedValue<'static>, TrackedInput, TrackedValue<'static>, warmup_query, read_input_field, read_interned_field, make_tracked_values, read_tracked_field, read_untracked_field))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

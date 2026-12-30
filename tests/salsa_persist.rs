@@ -191,7 +191,7 @@ fn shape<'db, 'b>(
 }
 
 #[salsa::db(jars(Node, All, shape))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

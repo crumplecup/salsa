@@ -74,7 +74,7 @@ struct Arguments<'db> {
 }
 
 #[salsa::db(jars(Source, Arguments<'static>, first, second, footprint))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

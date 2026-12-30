@@ -4,7 +4,7 @@
 trait Needs: salsa::Database + salsa::Has<greeting> {}
 
 #[salsa::db(jars(greeting))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Db {
     storage: salsa::Storage<Self>,
 }

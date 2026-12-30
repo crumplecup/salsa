@@ -65,7 +65,7 @@ impl<Db> salsa::EventSink<Db> for Quiet {
 }
 
 #[salsa::db(jars(Source, Unused<'static>, saved, transient, composite), events(Quiet))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

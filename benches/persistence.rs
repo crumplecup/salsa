@@ -32,7 +32,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Cell, Sheet, Style, render, summary))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

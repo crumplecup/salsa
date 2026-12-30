@@ -1,7 +1,7 @@
 use salsa::{Durability, Setter};
 
 #[salsa::db(jars(Interned, Input))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

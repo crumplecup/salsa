@@ -42,7 +42,7 @@ struct Key<'db> {
 }
 
 #[salsa::db(jars(Source, Other, Key<'static>, derived, independent, keys))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

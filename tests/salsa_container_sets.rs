@@ -124,7 +124,7 @@ fn read_all(outside: &mut salsa::Outside<Db>, db: &Db, nodes: &[Node]) {
 }
 
 #[salsa::db(jars(Node, Group, group_sum, reach, member))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

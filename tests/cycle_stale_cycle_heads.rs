@@ -15,7 +15,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Input, query_e, query_c, query_d, query_b, query_a, query_x))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

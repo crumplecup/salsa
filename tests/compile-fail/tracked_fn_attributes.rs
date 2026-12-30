@@ -4,7 +4,7 @@
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<query> + salsa::Has<Input_method> {}
 
 #[salsa::db(jars(Input, query, Input_method))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

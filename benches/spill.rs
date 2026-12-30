@@ -24,7 +24,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Item, described), spill(Arc<MemoryStore>))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

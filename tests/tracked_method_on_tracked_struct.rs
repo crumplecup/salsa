@@ -10,7 +10,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Input, SourceTree<'static>, Input_source_tree, SourceTree_inherent_item_name, SourceTree_ItemName_trait_item_name))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

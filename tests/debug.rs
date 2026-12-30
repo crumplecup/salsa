@@ -23,7 +23,7 @@ trait Needs:
     dep_b,
     debug_branch_query
 ))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

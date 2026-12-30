@@ -1,9 +1,16 @@
 trait Needs: salsa::Database + salsa::Has<MyTracked<'static>> + salsa::Has<my_fn> {}
 
 #[salsa::db(jars(MyTracked<'static>, my_fn))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
+}
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for TestDb {}

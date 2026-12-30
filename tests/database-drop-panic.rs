@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 trait Needs: salsa::Database + salsa::Has<Key> + salsa::Has<first> + salsa::Has<second> {}
 
 #[salsa::db(jars(Key, first, second))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

@@ -19,7 +19,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Cell, Node<'static>, make_node, read_node, read_node_held, make_node_if_even, read_node_if_even))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

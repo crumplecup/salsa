@@ -80,7 +80,7 @@ fn setting_value(query: &salsa::Query<'_, '_, impl Needs>) -> usize {
 }
 
 #[salsa::db(jars(Setting, PersistedMarker, Key<'static>, Cell<'static>, payload, outer, made, tens))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

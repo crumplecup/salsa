@@ -343,7 +343,7 @@ fn produced_seen(
 }
 
 #[salsa::db(jars(Input, Alternate<'static>, Reusable<'static>, Produced<'static>, memo, transient, either_payload, paired_payload, reusable, reusable_payload, produced, produced_payload), spill(common::GlobalSpill))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: salsa::Storage<Self>,
 }

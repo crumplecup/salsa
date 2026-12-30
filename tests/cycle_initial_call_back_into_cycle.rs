@@ -3,7 +3,7 @@
 trait Needs: salsa::Database + salsa::Has<initial_value> + salsa::Has<query> {}
 
 #[salsa::db(jars(initial_value, query))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

@@ -44,7 +44,7 @@ fn double<'db, 'b>(
 }
 
 #[salsa::db(jars(Node, All, double))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

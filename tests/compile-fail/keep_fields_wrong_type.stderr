@@ -1,7 +1,7 @@
 error[E0271]: type mismatch resolving `<Made<'static> as Configuration>::Fields == (String,)`
-  --> tests/compile-fail/keep_fields_wrong_type.rs:27:8
+  --> tests/compile-fail/keep_fields_wrong_type.rs:34:8
    |
-27 |     db.keep_fields_over_layers::<Made<'static>, (String,)>();
+34 |     db.keep_fields_over_layers::<Made<'static>, (String,)>();
    |        ^^^^^^^^^^^^^^^^^^^^^^^ type mismatch resolving `<Made<'static> as Configuration>::Fields == (String,)`
    |
 note: expected this to be `(String,)`

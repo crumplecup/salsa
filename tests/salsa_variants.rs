@@ -147,7 +147,7 @@ fn derived<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, 
 }
 
 #[salsa::db(jars(Setting, Names, Name<'static>, Steady, Held<'static>, Holder<'static>, Size, Word<'static>, Count, Made<'static>, Asked<'static>, Of, read, unsaved, derived, looked_up, looked_up_by_number, steady, both, holder, the_held, identity_of_the_held, asked_by_a_describer, squares, total, only_in_the_flip, asks_in_the_flip, asked_before_the_flip_writes, is_set, reads_whether_set, names, the_first_name, made, reads_the_made, of_the_asked, asked_key, asks_in_one_context, of_the_input))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

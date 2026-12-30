@@ -21,7 +21,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(DefaultInput, DefaultInterned<'static>, DefaultTracked<'static>, CopyInput, CloneInput, RefInput, DerefInput, AsRefInput, AsDerefInput, default_fn, copy_fn, clone_fn, ref_fn, deref_fn, as_ref_fn, as_deref_fn, AsDerefInput_as_deref_method))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

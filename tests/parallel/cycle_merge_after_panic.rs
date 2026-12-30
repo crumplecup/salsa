@@ -32,7 +32,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(implicit_attribute_inner, analyze_non_terminal_call_range))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

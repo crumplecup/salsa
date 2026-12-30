@@ -19,7 +19,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Round, Cell, root))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

@@ -13,7 +13,7 @@ trait Needs:
 }
 
 #[salsa::db(jars(Input, Entity<'static>, maybe_entity, consume))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

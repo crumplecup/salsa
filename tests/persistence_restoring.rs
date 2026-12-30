@@ -33,7 +33,7 @@ fn held<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<Held, sal
 }
 
 #[salsa::db(jars(Keyed<'static>, held))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }

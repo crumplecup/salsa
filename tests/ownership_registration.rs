@@ -23,9 +23,16 @@ fn doubled<'db, 'b>(
 }
 
 #[salsa::db(jars(Source, doubled))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
+}
+
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl Database for Db {}
@@ -36,7 +43,7 @@ fn owners(_: &salsa::Session<'_, '_, Db>, _: Id) -> QueryOwnership {
 
 #[test]
 fn a_second_registration_is_refused_and_leaves_the_first() {
-    let mut db = Db::default();
+    let (mut db, _outside) = Db::open();
     assert_eq!(
         salsa::register_query_ownership::<doubled, Db>(&mut db, owners),
         Ok(())

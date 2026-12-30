@@ -1,7 +1,7 @@
 //! A tracked struct is made by a query, with the proof that one is running: a session is not one.
 
 #[salsa::db(jars(MyTracked<'static>))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }

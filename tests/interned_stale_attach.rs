@@ -41,7 +41,7 @@ fn reclaimed_interned_handle_is_rejected() {
     }
 
     #[salsa::db(jars(Input, Value<'static>, intern_value))]
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     struct GcDb {
         storage: salsa::Storage<Self>,
     }

@@ -177,7 +177,7 @@ fn typed<'db, 'b>(
 }
 
 #[salsa::db(jars(Node, All, typed))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }
