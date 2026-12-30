@@ -107,18 +107,18 @@ fn a_link_made_by_a_tracked_method_is_opened_from_a_read_of_the_method() {
             session.detach(Input::new_in(session, 3).key())
         })
         .unwrap();
-    let mut ask = |db: &TestDb| {
+    let ask = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 use_the_method::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };
-    assert_eq!(ask(&db), Some(3));
-    Input::set_value(input, &mut db).to(0);
-    assert_eq!(ask(&db), None);
-    Input::set_value(input, &mut db).to(9);
-    assert_eq!(ask(&db), Some(9));
+    assert_eq!(ask(&mut outside, &db), Some(3));
+    Input::set_value(&mut outside, input, &mut db).to(0);
+    assert_eq!(ask(&mut outside, &db), None);
+    Input::set_value(&mut outside, input, &mut db).to(9);
+    assert_eq!(ask(&mut outside, &db), Some(9));
 }
 
 #[test]
@@ -129,20 +129,20 @@ fn a_link_opened_from_a_read_of_its_maker_follows_the_maker() {
             session.detach(Input::new_in(session, 5).key())
         })
         .unwrap();
-    let mut ask = |db: &TestDb| {
+    let ask = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 use_it::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };
-    assert_eq!(ask(&db), Some(5));
+    assert_eq!(ask(&mut outside, &db), Some(5));
 
     // The maker stops making the child, and what opened the link read the maker, so it runs again and is not given a struct that is gone.
-    Input::set_value(input, &mut db).to(0);
-    assert_eq!(ask(&db), None);
+    Input::set_value(&mut outside, input, &mut db).to(0);
+    assert_eq!(ask(&mut outside, &db), None);
 
     // And makes another, which is read.
-    Input::set_value(input, &mut db).to(7);
-    assert_eq!(ask(&db), Some(7));
+    Input::set_value(&mut outside, input, &mut db).to(7);
+    assert_eq!(ask(&mut outside, &db), Some(7));
 }

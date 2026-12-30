@@ -235,7 +235,7 @@ fn test() {
         })
         .unwrap();
 
-    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
+    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db, &mut outside);
 
     let input_info = memory_usage
         .structs
@@ -615,14 +615,14 @@ fn cancellation_does_not_allocate_extra_for_ordinary_memos() {
     let input2 = make_input!(outside, &db, "a".repeat(150));
 
     assert_eq!(ask!(outside, &db, input_to_length, input1), 50);
-    let before = salsa::MemoryUsageExt::memory_usage(&mut db);
+    let before = salsa::MemoryUsageExt::memory_usage(&mut db, &mut outside);
     let before = &before.queries["input_to_length"];
     assert_eq!(before.count(), 1);
 
-    db.trigger_lru_eviction();
+    db.trigger_lru_eviction(&mut outside);
 
     assert_eq!(ask!(outside, &db, input_to_length, input2), 150);
-    let after = salsa::MemoryUsageExt::memory_usage(&mut db);
+    let after = salsa::MemoryUsageExt::memory_usage(&mut db, &mut outside);
     let after = &after.queries["input_to_length"];
     assert_eq!(after.count(), 2);
     assert_eq!(after.size_of_metadata(), before.size_of_metadata() * 2);
@@ -645,12 +645,12 @@ fn never_change_query_discards_edges() {
     let mutable = make_input!(outside, &db, "a".repeat(150));
 
     assert_eq!(ask!(outside, &db, input_to_length, never_change), 50);
-    let before = salsa::MemoryUsageExt::memory_usage(&mut db);
+    let before = salsa::MemoryUsageExt::memory_usage(&mut db, &mut outside);
     let before = &before.queries["input_to_length"];
     assert_eq!(before.count(), 1);
 
     assert_eq!(ask!(outside, &db, input_to_length, mutable), 150);
-    let after = salsa::MemoryUsageExt::memory_usage(&mut db);
+    let after = salsa::MemoryUsageExt::memory_usage(&mut db, &mut outside);
     let after = &after.queries["input_to_length"];
     assert_eq!(after.count(), 2);
     assert!(after.size_of_metadata() > before.size_of_metadata() * 2);
@@ -673,12 +673,12 @@ fn never_change_cycle_query_discards_edges_after_converging() {
     let mutable = make_input!(outside, &db, "a".repeat(150));
 
     assert_eq!(ask!(outside, &db, cycle_input_to_length, never_change), 50);
-    let before = salsa::MemoryUsageExt::memory_usage(&mut db);
+    let before = salsa::MemoryUsageExt::memory_usage(&mut db, &mut outside);
     let before = &before.queries["cycle_input_to_length"];
     assert_eq!(before.count(), 1);
 
     assert_eq!(ask!(outside, &db, cycle_input_to_length, mutable), 150);
-    let after = salsa::MemoryUsageExt::memory_usage(&mut db);
+    let after = salsa::MemoryUsageExt::memory_usage(&mut db, &mut outside);
     let after = &after.queries["cycle_input_to_length"];
     assert_eq!(after.count(), 2);
     assert!(after.size_of_metadata() > before.size_of_metadata() * 2);
@@ -716,7 +716,7 @@ fn structs_that_hold_memos_are_measured_through_their_slots() {
         10
     );
 
-    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
+    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db, &mut outside);
     for name in ["MyInput", "MyTracked", "MyInterned"] {
         let info = memory_usage
             .structs
@@ -734,10 +734,10 @@ fn page_info_tracks_allocated_slots_after_tracked_struct_deletion() {
     let input = make_input!(outside, &db, "value".to_owned());
 
     assert!(ask!(outside, &db, maybe_input_to_tracked, input).is_some());
-    MyInput::set_field(input, &mut db).to(String::new());
+    MyInput::set_field(&mut outside, input, &mut db).to(String::new());
     assert!(ask!(outside, &db, maybe_input_to_tracked, input).is_none());
 
-    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
+    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db, &mut outside);
     let tracked = memory_usage
         .structs
         .iter()
@@ -787,7 +787,7 @@ mod cancellation {
     impl super::LengthNeeds for TestDatabase {}
 
     impl salsa::Database for TestDatabase {
-        fn trigger_cancellation(&mut self) {
+        fn trigger_cancellation(&mut self, _outside: &mut salsa::Outside<Self>) {
             panic!("memory usage must use the storage cancellation barrier directly");
         }
     }
@@ -801,8 +801,9 @@ mod cancellation {
         assert_eq!(ask!(outside, &db, input_to_length, input), 5);
 
         let snapshot = db.clone();
+        let mut worker_outside = outside.another();
         let worker = thread::spawn(move || {
-            let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
+            let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db, &mut worker_outside);
             (db, memory_usage)
         });
 

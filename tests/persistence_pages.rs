@@ -90,7 +90,8 @@ fn a_whole_state_whose_pages_interleave_restores_without_holes() {
             let (mut db, mut outside) = Db::open();
             let numbers = populate(&mut outside, &db);
             let json =
-                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                    .unwrap();
             // Three pages, and the first and the last are the same ingredient's: the second is another's.
             let value: serde_json::Value = serde_json::from_str(&json).unwrap();
             let pages = value["pages"].as_array().unwrap();
@@ -104,13 +105,17 @@ fn a_whole_state_whose_pages_interleave_restores_without_holes() {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&json),
             )
             .unwrap();
             check(&mut outside, &restored, &numbers);
 
-            let again =
-                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored)).unwrap();
+            let again = serde_json::to_string(&salsa::PersistenceExt::as_serialize(
+                &mut restored,
+                &mut outside,
+            ))
+            .unwrap();
             assert!(
                 json == again,
                 "a state saved again from a restore is the same"
@@ -132,6 +137,7 @@ fn a_segmented_state_whose_pages_interleave_restores_without_holes() {
             let mut segments = Vec::new();
             salsa::PersistenceExt::save_segments(
                 &mut db,
+                &mut outside,
                 &mut BytesSink {
                     header: &mut header,
                     segments: &mut segments,
@@ -147,13 +153,14 @@ fn a_segmented_state_whose_pages_interleave_restores_without_holes() {
             for (index, bytes) in &segments {
                 salsa::PersistenceExt::restore_segment(
                     &mut restored,
+                    &mut outside,
                     &header,
                     *index,
                     &mut rmp_serde::Deserializer::new(bytes.as_slice()),
                 )
                 .unwrap();
             }
-            salsa::PersistenceExt::finish_segments(&mut restored, header);
+            salsa::PersistenceExt::finish_segments(&mut restored, &mut outside, header);
             check(&mut outside, &restored, &numbers);
             check_new(&mut outside, &restored);
         },
@@ -169,14 +176,16 @@ fn a_state_that_says_an_ingredient_that_does_not_exist_owns_a_page_is_refused() 
             let (mut db, mut outside) = Db::open();
             let _ = populate(&mut outside, &db);
             let json =
-                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                    .unwrap();
 
             json.replacen("\"pages\":[", "\"pages\":[9999,", 1)
         },
         |broken| {
-            let (mut restored, _outside) = Db::open();
+            let (mut restored, mut outside) = Db::open();
             let error = salsa::PersistenceExt::try_deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&broken),
             )
             .unwrap_err();

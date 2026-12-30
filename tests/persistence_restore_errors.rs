@@ -260,6 +260,7 @@ impl Snapshot {
         let mut query = None;
         salsa::PersistenceExt::save_segments(
             &mut db,
+            &mut outside,
             &mut OrderedSink {
                 header: &mut header,
                 segments: &mut segments,
@@ -284,9 +285,13 @@ impl Snapshot {
     }
 
     #[track_caller]
-    fn restore(&self, db: &mut Db) -> Result<(), RestoreError> {
+    fn restore(&self, outside: &mut salsa::Outside<Db>, db: &mut Db) -> Result<(), RestoreError> {
         let text = serde_json::to_string(self).unwrap();
-        salsa::PersistenceExt::try_deserialize(db, &mut serde_json::Deserializer::from_str(&text))
+        salsa::PersistenceExt::try_deserialize(
+            db,
+            outside,
+            &mut serde_json::Deserializer::from_str(&text),
+        )
     }
 }
 
@@ -322,7 +327,7 @@ fn malformed_memo_keys_fail_before_publication_with_typed_details() {
             };
             let (mut db, mut outside) = populated(7);
             let line = line!() + 1;
-            let error = snapshot.restore(&mut db).unwrap_err();
+            let error = snapshot.restore(&mut outside, &mut db).unwrap_err();
             assert_eq!(error.kind(), RestoreErrorKind::State(expected));
             assert_eq!(
                 error
@@ -338,7 +343,7 @@ fn malformed_memo_keys_fail_before_publication_with_typed_details() {
                 8,
                 "a rejected memo must not replace live state"
             );
-            pristine.restore(&mut db).unwrap();
+            pristine.restore(&mut outside, &mut db).unwrap();
             assert_eq!(read!(outside, &db), 42);
         });
     });
@@ -363,7 +368,7 @@ fn zero_memo_ids_return_decode_errors_without_disturbing_live_state() {
                 *key = format!("{input}:0");
             }
             let (mut db, mut outside) = populated(7);
-            let error = snapshot.restore(&mut db).unwrap_err();
+            let error = snapshot.restore(&mut outside, &mut db).unwrap_err();
             assert_eq!(error.kind(), RestoreErrorKind::Deserialize);
             assert!(error.source().unwrap().is::<serde_json::Error>());
             assert_eq!(read!(outside, &db), 8);
@@ -387,7 +392,7 @@ fn malformed_ranges_fail_during_restore_and_keep_typed_details() {
                 *snapshot.query().field("sets") = json!([[[start, length]]]);
                 let (mut db, mut outside) = populated(41);
                 let line = line!() + 1;
-                let error = snapshot.restore(&mut db).unwrap_err();
+                let error = snapshot.restore(&mut outside, &mut db).unwrap_err();
                 let expected = Invalid::InvalidRange {
                     set: 0,
                     run: 0,
@@ -407,7 +412,7 @@ fn malformed_ranges_fail_during_restore_and_keep_typed_details() {
                 );
                 // Returning an error must not leave the ingredient removed from its database.
                 assert!(
-                    salsa::PersistenceExt::ingredient_layout(&mut db)
+                    salsa::PersistenceExt::ingredient_layout(&mut db, &mut outside)
                         .iter()
                         .any(|(index, _, _)| *index == snapshot.query)
                 );
@@ -432,9 +437,9 @@ fn contributor_headers_reject_output_and_summary_edges_with_typed_details() {
                 .unwrap()
                 .1;
             memo["revisions"]["contributors"] = json!([[1, ingredient]]);
-            let (mut empty, _outside) = Db::open();
+            let (mut empty, mut outside) = Db::open();
             let line = line!() + 1;
-            let error = snapshot.restore(&mut empty).unwrap_err();
+            let error = snapshot.restore(&mut outside, &mut empty).unwrap_err();
             let expected = Invalid::InvalidContributorEdge { index: 0 };
             assert_eq!(error.kind(), RestoreErrorKind::Dependency(expected));
             assert_eq!(
@@ -457,9 +462,12 @@ fn overlapping_and_unordered_runs_are_rejected() {
             restoring(TEST, |pristine| {
                 let mut snapshot = pristine.clone();
                 *snapshot.query().field("sets") = json!([runs]);
-                let (mut empty, _outside) = Db::open();
+                let (mut empty, mut outside) = Db::open();
                 assert_eq!(
-                    snapshot.restore(&mut empty).unwrap_err().kind(),
+                    snapshot
+                        .restore(&mut outside, &mut empty)
+                        .unwrap_err()
+                        .kind(),
                     RestoreErrorKind::Dependency(Invalid::UnorderedRuns { set: 0, run: 1 })
                 );
             });
@@ -480,9 +488,12 @@ fn local_references_cannot_escape_into_another_restored_table() {
         restoring(TEST, |pristine| {
             let mut snapshot = pristine.clone();
             *snapshot.query().origin() = json!({origin: [[set], []]});
-            let (mut empty, _outside) = Db::open();
+            let (mut empty, mut outside) = Db::open();
             assert_eq!(
-                snapshot.restore(&mut empty).unwrap_err().kind(),
+                snapshot
+                    .restore(&mut outside, &mut empty)
+                    .unwrap_err()
+                    .kind(),
                 RestoreErrorKind::Dependency(Invalid::InvalidReference { set, count: 1 })
             );
         });
@@ -494,13 +505,13 @@ fn ingredient_scope_does_not_leak_after_success_or_error() {
     const TEST: &str = "ingredient_scope_does_not_leak_after_success_or_error";
     restoring(TEST, |pristine| {
         // Reuse one thread after a successful restore, then omit this table entirely.
-        let (mut db, _outside) = Db::open();
-        pristine.restore(&mut db).unwrap();
+        let (mut db, mut outside) = Db::open();
+        pristine.restore(&mut outside, &mut db).unwrap();
         let mut snapshot = pristine.clone();
         snapshot.query().0.retain(|(name, _)| name != "sets");
         for _ in 0..2 {
             assert_eq!(
-                snapshot.restore(&mut db).unwrap_err().kind(),
+                snapshot.restore(&mut outside, &mut db).unwrap_err().kind(),
                 RestoreErrorKind::Dependency(Invalid::MissingSets)
             );
         }
@@ -515,9 +526,12 @@ fn duplicate_and_late_tables_are_rejected() {
             let mut snapshot = pristine.clone();
             let duplicate = snapshot.query().field(field).clone();
             snapshot.query().0.push((field.to_owned(), duplicate));
-            let (mut empty, _outside) = Db::open();
+            let (mut empty, mut outside) = Db::open();
             assert_eq!(
-                snapshot.restore(&mut empty).unwrap_err().kind(),
+                snapshot
+                    .restore(&mut outside, &mut empty)
+                    .unwrap_err()
+                    .kind(),
                 RestoreErrorKind::Dependency(Invalid::InvalidFieldOrder { field })
             );
         });
@@ -531,9 +545,12 @@ fn raw_set_edges_cannot_bypass_reference_validation() {
         restoring(TEST, |pristine| {
             let mut snapshot = pristine.clone();
             *snapshot.query().origin() = json!({"Derived": [[1, ingredient]]});
-            let (mut empty, _outside) = Db::open();
+            let (mut empty, mut outside) = Db::open();
             assert_eq!(
-                snapshot.restore(&mut empty).unwrap_err().kind(),
+                snapshot
+                    .restore(&mut outside, &mut empty)
+                    .unwrap_err()
+                    .kind(),
                 RestoreErrorKind::Dependency(Invalid::EncodedSetEdge)
             );
         });
@@ -547,12 +564,13 @@ fn segmented_restore_has_the_same_validation_and_call_site() {
         let mut snapshot = pristine.clone();
         *snapshot.query().field("sets") = json!([[[0, 2]]]);
         let header = serde_json::from_value(snapshot.header.clone()).unwrap();
-        let (mut db, _outside) = Db::open();
+        let (mut db, mut outside) = Db::open();
         for (index, ingredient) in &snapshot.segments {
             let bytes = serde_json::to_vec(ingredient).unwrap();
             let line = line!() + 1;
             let result = salsa::PersistenceExt::try_restore_segment(
                 &mut db,
+                &mut outside,
                 &header,
                 *index,
                 &mut serde_json::Deserializer::from_slice(&bytes),
@@ -605,16 +623,20 @@ impl Read for BrokenReader {
 #[test]
 fn foreign_deserializer_sources_survive_tracked_helpers_and_reporting() {
     #[track_caller]
-    fn inner(db: &mut Db) -> Result<(), RestoreError> {
-        salsa::PersistenceExt::try_deserialize(db, &mut rmp_serde::Deserializer::new(BrokenReader))
+    fn inner(outside: &mut salsa::Outside<Db>, db: &mut Db) -> Result<(), RestoreError> {
+        salsa::PersistenceExt::try_deserialize(
+            db,
+            outside,
+            &mut rmp_serde::Deserializer::new(BrokenReader),
+        )
     }
     #[track_caller]
-    fn outer(db: &mut Db) -> Result<(), RestoreError> {
-        inner(db)
+    fn outer(outside: &mut salsa::Outside<Db>, db: &mut Db) -> Result<(), RestoreError> {
+        inner(outside, db)
     }
-    let (mut empty, _outside) = Db::open();
+    let (mut empty, mut outside) = Db::open();
     let line = line!() + 1;
-    let error = outer(&mut empty).unwrap_err();
+    let error = outer(&mut outside, &mut empty).unwrap_err();
     assert_eq!(error.kind(), RestoreErrorKind::Deserialize);
     assert_eq!(error.location().file(), file!());
     assert_eq!(error.location().line(), line);
@@ -634,9 +656,10 @@ fn a_damaged_memo_in_a_binary_snapshot_fails_with_the_error_of_the_format() {
     process::across_restart(
         TEST,
         || {
-            let (mut db, _outside) = populated(7);
+            let (mut db, mut outside) = populated(7);
             let mut bytes =
-                rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                    .unwrap();
             // A memo is saved as a binary value of its own, keyed by "ingredient:id", that starts with its
             // three fields as an array. Make that a byte MessagePack does not use.
             let starts: Vec<usize> = (0..bytes.len() - 4)
@@ -656,9 +679,10 @@ fn a_damaged_memo_in_a_binary_snapshot_fails_with_the_error_of_the_format() {
             bytes
         },
         |bytes| {
-            let (mut restored, _outside) = Db::open();
+            let (mut restored, mut outside) = Db::open();
             let error = salsa::PersistenceExt::try_deserialize(
                 &mut restored,
+                &mut outside,
                 &mut rmp_serde::Deserializer::from_read_ref(bytes.as_slice()),
             )
             .unwrap_err();
@@ -697,10 +721,10 @@ fn full_restore_replaces_populated_state_only_after_success() {
         let mut snapshot = pristine.clone();
         *snapshot.query().field("sets") = json!([[[0, 2]]]);
         for _ in 0..2 {
-            snapshot.restore(&mut db).unwrap_err();
+            snapshot.restore(&mut outside, &mut db).unwrap_err();
             assert_unchanged(&mut outside, &db, revision, &calls);
         }
-        pristine.restore(&mut db).unwrap();
+        pristine.restore(&mut outside, &mut db).unwrap();
         assert_eq!(read!(outside, &db), 42);
         assert!(std::sync::Arc::ptr_eq(&calls, &calls_of(&db)));
         // New writes and allocations use the replacement's storage and local page caches.
@@ -709,9 +733,9 @@ fn full_restore_replaces_populated_state_only_after_success() {
                 session.detach(Setting::get_in(session).unwrap().key())
             })
             .unwrap();
-        Setting::set_value(setting, &mut db).to(100);
+        Setting::set_value(&mut outside, setting, &mut db).to(100);
         assert_eq!(read!(outside, &db), 101);
-        pristine.restore(&mut db).unwrap();
+        pristine.restore(&mut outside, &mut db).unwrap();
         assert_eq!(read!(outside, &db), 42);
     });
 }
@@ -728,6 +752,7 @@ fn segmented_transactions_commit_or_discard_the_entire_snapshot() {
         {
             let mut txn = salsa::PersistenceExt::begin_restore(
                 &mut db,
+                &mut outside,
                 serde_json::from_value(snapshot.header.clone()).unwrap(),
             )
             .unwrap();
@@ -743,6 +768,7 @@ fn segmented_transactions_commit_or_discard_the_entire_snapshot() {
         {
             let mut txn = salsa::PersistenceExt::begin_restore(
                 &mut db,
+                &mut outside,
                 serde_json::from_value(bad.header.clone()).unwrap(),
             )
             .unwrap();
@@ -762,6 +788,7 @@ fn segmented_transactions_commit_or_discard_the_entire_snapshot() {
         assert_unchanged(&mut outside, &db, revision, &calls);
         let mut txn = salsa::PersistenceExt::begin_restore(
             &mut db,
+            &mut outside,
             serde_json::from_value(snapshot.header.clone()).unwrap(),
         )
         .unwrap();
@@ -784,11 +811,14 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
         let (mut db, mut outside) = populated(7);
         let mut legacy = snapshot.header.clone();
         legacy.as_object_mut().unwrap().remove("ingredients");
-        let line = line!() + 2;
-        let error =
-            salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_value(legacy).unwrap())
-                .err()
-                .unwrap();
+        let line = line!() + 1;
+        let error = salsa::PersistenceExt::begin_restore(
+            &mut db,
+            &mut outside,
+            serde_json::from_value(legacy).unwrap(),
+        )
+        .err()
+        .unwrap();
         assert_eq!(
             error.kind(),
             RestoreErrorKind::State(State::MissingManifest)
@@ -796,6 +826,7 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
         assert_eq!(error.location().line(), line);
         let txn = salsa::PersistenceExt::begin_restore(
             &mut db,
+            &mut outside,
             serde_json::from_value(snapshot.header.clone()).unwrap(),
         )
         .unwrap();
@@ -810,6 +841,7 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
         assert_eq!(error.location().line(), line);
         let mut txn = salsa::PersistenceExt::begin_restore(
             &mut db,
+            &mut outside,
             serde_json::from_value(snapshot.header.clone()).unwrap(),
         )
         .unwrap();
@@ -834,6 +866,7 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
 
         let mut txn = salsa::PersistenceExt::begin_restore(
             &mut db,
+            &mut outside,
             serde_json::from_value(snapshot.header.clone()).unwrap(),
         )
         .unwrap();
@@ -894,12 +927,14 @@ struct BinarySnapshot {
 }
 
 fn binary_snapshot() -> BinarySnapshot {
-    let (mut db, _outside) = populated(41);
-    let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    let (mut db, mut outside) = populated(41);
+    let bytes =
+        rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside)).unwrap();
     let mut header = Value::Null;
     let mut segments = Vec::new();
     salsa::PersistenceExt::save_segments(
         &mut db,
+        &mut outside,
         &mut BinarySink {
             header: &mut header,
             segments: &mut segments,
@@ -932,8 +967,9 @@ fn io_failures_at_every_snapshot_byte_retain_sources_and_existing_memos() {
         let revision = salsa::plumbing::current_revision(&db);
         for end in 0..bytes.len() {
             let mut decoder = rmp_serde::Deserializer::new(FailsAfter(&bytes[..end]));
-            let line = line!() + 1;
-            let result = salsa::PersistenceExt::try_deserialize(&mut db, &mut decoder);
+            let line = line!() + 2;
+            let result =
+                salsa::PersistenceExt::try_deserialize(&mut db, &mut outside, &mut decoder);
             assert_foreign_chain(result.unwrap_err(), line);
             assert_unchanged(&mut outside, &db, revision, &calls);
         }
@@ -941,6 +977,7 @@ fn io_failures_at_every_snapshot_byte_retain_sources_and_existing_memos() {
             for end in 0..bytes.len() {
                 let mut txn = salsa::PersistenceExt::begin_restore(
                     &mut db,
+                    &mut outside,
                     serde_json::from_value(header.clone()).unwrap(),
                 )
                 .unwrap();
@@ -984,6 +1021,7 @@ fn unwinding_discards_staged_state_and_a_caught_panic_aborts_the_transaction() {
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             salsa::PersistenceExt::try_deserialize(
                 &mut db,
+                &mut outside,
                 &mut rmp_serde::Deserializer::new(PanicsAfter(&bytes[..bytes.len() - 1])),
             )
             .unwrap();
@@ -991,9 +1029,12 @@ fn unwinding_discards_staged_state_and_a_caught_panic_aborts_the_transaction() {
         .unwrap_err();
         assert!(panic.is::<ForeignCause>());
         assert_unchanged(&mut outside, &db, revision, &calls);
-        let mut txn =
-            salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_value(header).unwrap())
-                .unwrap();
+        let mut txn = salsa::PersistenceExt::begin_restore(
+            &mut db,
+            &mut outside,
+            serde_json::from_value(header).unwrap(),
+        )
+        .unwrap();
         for (index, bytes) in &segments[..segments.len() - 1] {
             txn.restore_segment(*index, &mut rmp_serde::Deserializer::new(&bytes[..]))
                 .unwrap();
@@ -1039,7 +1080,8 @@ fn invalid_manifests_and_full_snapshot_layouts_are_typed_and_atomic() {
                 } else {
                     State::InvalidIngredient {
                         index,
-                        count: salsa::PersistenceExt::ingredient_layout(&mut db).len(),
+                        count: salsa::PersistenceExt::ingredient_layout(&mut db, &mut outside)
+                            .len(),
                     }
                 };
                 snapshot.segments.push((index, Ingredient(Vec::new())));
@@ -1048,12 +1090,13 @@ fn invalid_manifests_and_full_snapshot_layouts_are_typed_and_atomic() {
                     .unwrap()
                     .push(json!(index));
                 assert_eq!(
-                    snapshot.restore(&mut db).unwrap_err().kind(),
+                    snapshot.restore(&mut outside, &mut db).unwrap_err().kind(),
                     RestoreErrorKind::State(expected)
                 );
                 assert_unchanged(&mut outside, &db, revision, &calls);
                 let error = salsa::PersistenceExt::begin_restore(
                     &mut db,
+                    &mut outside,
                     serde_json::from_value(snapshot.header).unwrap(),
                 )
                 .err()
@@ -1071,11 +1114,12 @@ fn invalid_manifests_and_full_snapshot_layouts_are_typed_and_atomic() {
             let first = manifest.remove(0);
             manifest.push(first);
             assert_eq!(
-                snapshot.restore(&mut db).unwrap_err().kind(),
+                snapshot.restore(&mut outside, &mut db).unwrap_err().kind(),
                 RestoreErrorKind::State(State::IngredientOrder { index })
             );
             let error = salsa::PersistenceExt::begin_restore(
                 &mut db,
+                &mut outside,
                 serde_json::from_value(snapshot.header).unwrap(),
             )
             .err()
@@ -1122,6 +1166,7 @@ fn a_panicking_old_value_destructor_cannot_leave_old_allocation_caches() {
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             salsa::PersistenceExt::try_deserialize(
                 &mut db,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&text),
             )
             .unwrap();
@@ -1199,8 +1244,11 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
             let first = make_entry!(outside, &source, 41);
             assert_eq!(node_value!(outside, &source, first), 41);
             make!(outside, &source, Token, "incoming".to_owned());
-            let bytes =
-                rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
+            let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(
+                &mut source,
+                &mut outside,
+            ))
+            .unwrap();
             (first.id().as_bits(), bytes)
         },
         |(first, bytes): (u64, Vec<u8>)| {
@@ -1209,9 +1257,10 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
             let old = make_entry!(outside, &db, 7);
             assert_eq!(node_value!(outside, &db, old), 7);
             make!(outside, &db, Token, "old".to_owned());
-            lru_value::set_lru_capacity(&mut db, 0); // unlimited, overriding the declaration's eight
+            lru_value::set_lru_capacity(&mut outside, &mut db, 0); // unlimited, overriding the declaration's eight
             salsa::PersistenceExt::try_deserialize(
                 &mut db,
+                &mut outside,
                 &mut rmp_serde::Deserializer::new(&bytes[..]),
             )
             .unwrap();
@@ -1246,7 +1295,7 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
                 make!(outside, &db, Token, value.to_string());
             }
             // Capacity zero must survive restore: a revision change must retain all 32 payloads.
-            db.synthetic_write(salsa::Durability::HIGH);
+            db.synthetic_write(&mut outside, salsa::Durability::HIGH);
             for (value, &entry) in entries.iter().enumerate() {
                 assert_eq!(lru_of!(outside, &db, entry), value.to_string());
             }
@@ -1296,7 +1345,7 @@ fn refused_with(
     snapshot: &Snapshot,
     expected: State,
 ) {
-    let error = snapshot.restore(db).unwrap_err();
+    let error = snapshot.restore(outside, db).unwrap_err();
     assert_eq!(error.kind(), RestoreErrorKind::State(expected));
     assert_eq!(
         error.source().unwrap().downcast_ref::<State>(),

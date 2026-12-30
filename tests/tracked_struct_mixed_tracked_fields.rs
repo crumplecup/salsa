@@ -119,7 +119,7 @@ fn execute() {
             session.detach(MyInput::new_in(session, 1, 1).key())
         })
         .unwrap();
-    let mut run = |db: &TestDb| {
+    let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 accumulate::in_session(session, session.attach(input).unwrap()).unwrap()
@@ -127,13 +127,13 @@ fn execute() {
             .unwrap()
     };
 
-    assert_eq!(run(&db), (1, 1));
+    assert_eq!(run(&mut outside, &db), (1, 1));
 
     // Should only re-execute `read_tracked_1`.
-    MyInput::set_field1(input, &mut db).to(2);
-    assert_eq!(run(&db), (2, 1));
+    MyInput::set_field1(&mut outside, input, &mut db).to(2);
+    assert_eq!(run(&mut outside, &db), (2, 1));
 
     // Should only re-execute `read_tracked_2`.
-    MyInput::set_field2(input, &mut db).to(2);
-    assert_eq!(run(&db), (2, 2));
+    MyInput::set_field2(&mut outside, input, &mut db).to(2);
+    assert_eq!(run(&mut outside, &db), (2, 2));
 }

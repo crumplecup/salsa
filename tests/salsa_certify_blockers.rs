@@ -114,8 +114,9 @@ fn the_memo_that_read_something_untracked_is_named_and_what_read_it_is_left_for_
     assert_eq!(reads_only_the_cell_of(&mut outside, &db, other), 2);
 
     // A write nothing read: every memo is out of date by durability, and none by what it read.
-    Cell::set_value(new_cell(&mut outside, &db, 0, Durability::LOW), &mut db).to(9);
-    let report = salsa::Database::certify_unchanged_memos(&mut db);
+    let hoisted0 = new_cell(&mut outside, &db, 0, Durability::LOW);
+    Cell::set_value(&mut outside, hoisted0, &mut db).to(9);
+    let report = salsa::Database::certify_unchanged_memos(&mut db, &mut outside);
 
     let said = |what: &str| {
         report
@@ -152,8 +153,8 @@ fn a_memo_that_nothing_of_its_durability_reaches_is_left_to_durability_and_not_w
     assert_eq!(reads_only_the_cell_of(&mut outside, &db, moving), 2);
 
     // A write of the lowest durability: what read the high one cannot have been reached by it.
-    Cell::set_value(moving, &mut db).to(5);
-    let report = salsa::Database::certify_unchanged_memos(&mut db);
+    Cell::set_value(&mut outside, moving, &mut db).to(5);
+    let report = salsa::Database::certify_unchanged_memos(&mut db, &mut outside);
 
     assert_eq!(
         report.valid_by_durability, 1,

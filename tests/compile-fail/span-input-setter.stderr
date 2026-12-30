@@ -1,13 +1,11 @@
 error[E0308]: mismatched types
-  --> tests/compile-fail/span-input-setter.rs:32:31
+  --> tests/compile-fail/span-input-setter.rs:32:45
    |
-32 |     MyInput::set_field(input, 22);
-   |     ------------------        ^^ expected `&mut _`, found integer
+32 |     MyInput::set_field(&mut outside, input, 22);
+   |     ------------------                      ^^ expected `&mut TestDb`, found integer
    |     |
    |     arguments to this function are incorrect
    |
-   = note: expected mutable reference `&mut _`
-                           found type `{integer}`
 note: associated function defined here
   --> tests/compile-fail/span-input-setter.rs:21:5
    |
@@ -16,7 +14,3 @@ note: associated function defined here
 20 | pub struct MyInput {
 21 |     field: u32,
    |     ^^^^^
-help: consider mutably borrowing here
-   |
-32 |     MyInput::set_field(input, &mut 22);
-   |                               ++++

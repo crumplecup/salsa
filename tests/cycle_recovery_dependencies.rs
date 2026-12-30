@@ -68,18 +68,18 @@ fn the_test() {
             session.detach(Input::new_in(session, 1).key())
         })
         .unwrap();
-    let mut run = |db: &EventLoggerDatabase| {
+    let run = |outside: &mut salsa::Outside<_>, db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
                 entry::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };
-    assert_eq!(run(&db), 5);
+    assert_eq!(run(&mut outside, &db), 5);
     db.assert_logs_len(16);
 
-    Input::set_value(input, &mut db).to(2);
-    assert_eq!(run(&db), 5);
+    Input::set_value(&mut outside, input, &mut db).to(2);
+    assert_eq!(run(&mut outside, &db), 5);
     db.assert_logs(expect![[r#"
         [
             "DidSetCancellationFlag",

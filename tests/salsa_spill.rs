@@ -136,7 +136,7 @@ fn read_twice(
         store.puts.load(Ordering::SeqCst),
     );
     if matches!(between, Between::Spill) {
-        let report = db.spill_persisted();
+        let report = db.spill_persisted(&mut outside);
         assert_eq!(report.written, KEYS as u64, "every value was written");
         assert_eq!(report.by_query.len(), 1, "of one query");
         assert_eq!(report.by_query[0].query, "described");
@@ -179,7 +179,7 @@ fn without_a_spill_the_store_is_never_asked() {
 #[test]
 fn a_value_read_back_is_not_written_again_and_an_edit_still_reaches_a_spilled_memo() {
     let (_, _, _, _, mut db, store, mut outside) = read_twice(Between::Spill);
-    let report = db.spill_persisted();
+    let report = db.spill_persisted(&mut outside);
     assert_eq!(
         (report.written, report.dropped_again),
         (0, KEYS as u64),
@@ -188,7 +188,8 @@ fn a_value_read_back_is_not_written_again_and_an_edit_still_reaches_a_spilled_me
     assert_eq!(store.puts.load(Ordering::SeqCst), KEYS, "written once each");
 
     let before = EXECUTED.load(Ordering::SeqCst);
-    Source::set_value(source_of(&mut outside, &db), &mut db).to(2);
+    let hoisted0 = source_of(&mut outside, &db);
+    Source::set_value(&mut outside, hoisted0, &mut db).to(2);
     let value = described_of(&mut outside, &db, 3);
     assert_eq!(value, "3:2", "the edit reached the spilled memo");
     assert_eq!(

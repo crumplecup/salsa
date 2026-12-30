@@ -82,7 +82,7 @@ fn new_input(
 fn execute() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let input = new_input(&mut outside, &db, 22);
-    let mut run = |db: &LoggerDatabase| {
+    let run = |outside: &mut salsa::Outside<_>, db: &LoggerDatabase| {
         outside
             .session(db, |session| {
                 tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
@@ -90,7 +90,7 @@ fn execute() {
             .unwrap()
     };
 
-    assert_eq!(run(&db), 2222);
+    assert_eq!(run(&mut outside, &db), 2222);
     db.assert_logs(expect![[r#"
         [
             "tracked_fn(Id(0))",
@@ -98,10 +98,10 @@ fn execute() {
 
     // A "synthetic write" causes the system to act *as though* some
     // input of durability `durability` has changed.
-    db.synthetic_write(salsa::Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Durability::LOW);
 
     // Re-run the query on the original input. Nothing re-executes!
-    assert_eq!(run(&db), 2222);
+    assert_eq!(run(&mut outside, &db), 2222);
     db.assert_logs(expect!["[]"]);
 }
 

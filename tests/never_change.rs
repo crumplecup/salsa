@@ -269,7 +269,7 @@ fn skip_dependency_edge_to_never_change_query() {
             "salsa_event(WillExecute { database_key: immutable_value(Id(0)) })",
         ]"#]]);
 
-    db.synthetic_write(Durability::LOW);
+    db.synthetic_write(&mut outside, Durability::LOW);
 
     assert_eq!(mixed(&mut outside, &db, immutable_input, mutable_input), 30);
     db.assert_logs(expect![[r#"
@@ -291,7 +291,7 @@ fn skip_dependency_edge_to_never_change_input() {
         30
     );
 
-    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
+    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db, &mut outside);
     assert_eq!(
         memory_usage.queries["mixed_input_value"].size_of_metadata(),
         memory_usage.queries["mixed_value"].size_of_metadata()
@@ -304,7 +304,7 @@ fn never_change_input_cannot_be_mutated() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let input = never_change_input(&mut outside, &db, 10);
 
-    MyInput::set_value(input, &mut db).to(20);
+    MyInput::set_value(&mut outside, input, &mut db).to(20);
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn callers_can_omit_edges_to_never_change_lru_queries() {
     assert_eq!(with_lru(&mut outside, &db, input2), 20);
     db.clear_logs();
 
-    db.synthetic_write(Durability::HIGH);
+    db.synthetic_write(&mut outside, Durability::HIGH);
 
     assert_eq!(from_lru(&mut outside, &db, input1), 10);
     db.assert_logs(expect!["[]"]);
@@ -363,7 +363,7 @@ fn never_change_lru_query_recreates_outputs_after_eviction() {
     assert_eq!(read_output(&mut outside, &db, make(input1)), (10, 11));
     assert_eq!(read_output(&mut outside, &db, make(input2)), (20, 21));
 
-    db.synthetic_write(Durability::HIGH);
+    db.synthetic_write(&mut outside, Durability::HIGH);
 
     assert_eq!(read_output(&mut outside, &db, make(input1)), (10, 11));
 }
@@ -380,13 +380,13 @@ fn becoming_never_change_preserves_recreated_outputs() {
 
     assert_eq!(read_output(&mut outside, &db, make()), (10, 11));
 
-    MyInput::set_value(input, &mut db)
+    MyInput::set_value(&mut outside, input, &mut db)
         .with_durability(Durability::NEVER_CHANGE)
         .to(10);
 
     assert_eq!(read_output(&mut outside, &db, make()), (10, 11));
 
-    db.synthetic_write(Durability::LOW);
+    db.synthetic_write(&mut outside, Durability::LOW);
 
     assert_eq!(read_output(&mut outside, &db, make()), (10, 11));
     db.assert_logs(expect!["[]"]);

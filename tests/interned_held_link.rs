@@ -137,9 +137,9 @@ fn held_links_are_retained_whatever_is_reused_around_them() {
     for step in 1..60u32 {
         // The input changes every third revision; the others only churn the interner, with the queries cached or verified.
         if step % 3 == 0 {
-            Input::set_value(input, &mut db).to(step);
+            Input::set_value(&mut outside, input, &mut db).to(step);
         }
-        Input::set_value(other, &mut db).to(step);
+        Input::set_value(&mut outside, other, &mut db).to(step);
         // Some revisions are not asked in at all: the slots of what the queries hold go unretained, and are reused.
         if (4..7).contains(&(step % 10)) {
             churn(&mut outside, &db);

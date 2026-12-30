@@ -41,12 +41,12 @@ fn execute() {
         .unwrap();
 
     // Change the field value. It should preserve high durability.
-    MyInput::set_required_field(input, &mut db).to(false);
+    MyInput::set_required_field(&mut outside, input, &mut db).to(false);
 
     let last_high_revision = db.zalsa().last_changed_revision(Durability::HIGH);
 
     // Changing the value again should **again** dump the high durability revision.
-    MyInput::set_required_field(input, &mut db).to(false);
+    MyInput::set_required_field(&mut outside, input, &mut db).to(false);
 
     assert_ne!(
         db.zalsa().last_changed_revision(Durability::HIGH),

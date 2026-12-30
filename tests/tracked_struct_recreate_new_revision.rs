@@ -63,7 +63,7 @@ fn execute() {
             session.detach(MyInput::new_in(session, 1).key())
         })
         .unwrap();
-    let mut run = |db: &TestDb| {
+    let mut run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
@@ -71,11 +71,11 @@ fn execute() {
             .unwrap()
     };
 
-    assert!(run(&db).is_some());
+    assert!(run(&mut outside, &db).is_some());
 
-    MyInput::set_field(input, &mut db).to(0);
-    assert_eq!(run(&db), None);
+    MyInput::set_field(&mut outside, input, &mut db).to(0);
+    assert_eq!(run(&mut outside, &db), None);
 
-    MyInput::set_field(input, &mut db).to(1);
-    assert!(run(&db).is_some());
+    MyInput::set_field(&mut outside, input, &mut db).to(1);
+    assert!(run(&mut outside, &db).is_some());
 }

@@ -73,7 +73,7 @@ fn deleted_tracked_structs_are_not_persisted() {
             session.detach(Input::new_in(session, true).key())
         })
         .unwrap();
-    let mut is_some = |db: &TestDb| {
+    let is_some = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 maybe_entity::in_session(session, session.attach(input).unwrap())
@@ -83,11 +83,12 @@ fn deleted_tracked_structs_are_not_persisted() {
             .unwrap()
     };
 
-    assert!(is_some(&db));
+    assert!(is_some(&mut outside, &db));
 
-    Input::set_enabled(input, &mut db).to(false);
-    assert!(!is_some(&db));
+    Input::set_enabled(&mut outside, input, &mut db).to(false);
+    assert!(!is_some(&mut outside, &db));
 
-    let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    let serialized =
+        serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside)).unwrap();
     assert!(!serialized.contains(DELETED_VALUE));
 }

@@ -45,15 +45,15 @@ fn cycle_result_dependencies_are_recorded() {
             session.detach(Input::new_in(session, 123).key())
         })
         .unwrap();
-    let mut run = |db: &TestDb| {
+    let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 has_cycle::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };
-    assert_eq!(run(&db), 123);
+    assert_eq!(run(&mut outside, &db), 123);
 
-    Input::set_value(input, &mut db).to(456);
-    assert_eq!(run(&db), 456);
+    Input::set_value(&mut outside, input, &mut db).to(456);
+    assert_eq!(run(&mut outside, &db), 456);
 }

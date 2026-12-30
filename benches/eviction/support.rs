@@ -86,7 +86,7 @@ pub(crate) trait Item: salsa::plumbing::SalsaStructInDb + Sized + Send + Sync {
         session: &salsa::Session<'db, 'b, Db>,
         value: u64,
     ) -> salsa::Detached<Self, Db>;
-    fn set_capacity(db: &mut Db, capacity: usize);
+    fn set_capacity(outside: &mut salsa::Outside<Db>, db: &mut Db, capacity: usize);
     fn fetch<'db, 'b>(
         item: salsa::Detached<Self, Db>,
         session: &salsa::Session<'db, 'b, Db>,
@@ -101,7 +101,7 @@ impl Item for NoEviction {
         session.detach(NoEviction::new_in(session, value).key())
     }
 
-    fn set_capacity(_db: &mut Db, _capacity: usize) {}
+    fn set_capacity(_outside: &mut salsa::Outside<Db>, _db: &mut Db, _capacity: usize) {}
 
     #[inline]
     fn fetch<'db, 'b>(
@@ -120,8 +120,8 @@ impl Item for Lru {
         session.detach(Lru::new_in(session, value).key())
     }
 
-    fn set_capacity(db: &mut Db, capacity: usize) {
-        lru_value::set_lru_capacity(db, capacity);
+    fn set_capacity(outside: &mut salsa::Outside<Db>, db: &mut Db, capacity: usize) {
+        lru_value::set_lru_capacity(outside, db, capacity);
     }
 
     #[inline]
@@ -159,8 +159,8 @@ impl Item for Sieve {
         session.detach(Sieve::new_in(session, value).key())
     }
 
-    fn set_capacity(db: &mut Db, capacity: usize) {
-        sieve_value::set_eviction_capacity(db, capacity);
+    fn set_capacity(outside: &mut salsa::Outside<Db>, db: &mut Db, capacity: usize) {
+        sieve_value::set_eviction_capacity(outside, db, capacity);
     }
 
     #[inline]
@@ -220,7 +220,7 @@ pub(crate) fn setup<I: Item>(
     count: usize,
 ) -> (Db, Vec<salsa::Detached<I, Db>>, salsa::Outside<Db>) {
     let (mut db, mut outside) = Db::open();
-    I::set_capacity(&mut db, capacity);
+    I::set_capacity(&mut outside, &mut db, capacity);
     let items = outside
         .session(&db, |session| {
             (0..count)

@@ -120,12 +120,13 @@ struct Part {
     name: String,
 }
 
-fn save(mut db: Db) -> Saved {
+fn save(outside: &mut salsa::Outside<Db>, mut db: Db) -> Saved {
     let db = &mut db;
     let mut header = String::new();
     let mut segments = Vec::new();
     salsa::PersistenceExt::save_segments(
         db,
+        outside,
         &mut JsonSink {
             header: &mut header,
             segments: &mut segments,
@@ -140,19 +141,20 @@ fn save(mut db: Db) -> Saved {
 }
 
 fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
-    let (mut db, outside) = Db::open();
+    let (mut db, mut outside) = Db::open();
     let header: salsa::SegmentHeader =
         serde_json::from_str(&saved.header).expect("the header reads back");
     for (segment, text) in &saved.segments {
         salsa::PersistenceExt::restore_segment(
             &mut db,
+            &mut outside,
             &header,
             segment.index,
             &mut serde_json::Deserializer::from_str(text),
         )
         .expect("the ingredient is restored");
     }
-    salsa::PersistenceExt::finish_segments(&mut db, header);
+    salsa::PersistenceExt::finish_segments(&mut db, &mut outside, header);
     (db, outside)
 }
 
@@ -184,7 +186,7 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
                 })
                 .unwrap();
             ask_cells(&mut outside, &db);
-            save(db)
+            save(&mut outside, db)
         },
         |first: Saved| {
             let (segment, text) = first
@@ -207,10 +209,14 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
                     session.detach(Source::get_in(session).unwrap().key())
                 })
                 .unwrap();
-            Source::set_value(source, &mut restored).to(2);
+            Source::set_value(&mut outside, source, &mut restored).to(2);
             ask_cells(&mut outside, &restored);
-            salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan.clone())]);
-            let second = save(restored);
+            salsa::PersistenceExt::set_chunk_plan(
+                &mut restored,
+                &mut outside,
+                vec![(index, plan.clone())],
+            );
+            let second = save(&mut outside, restored);
             let (_, text) = second
                 .segments
                 .iter()

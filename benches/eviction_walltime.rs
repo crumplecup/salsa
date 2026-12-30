@@ -98,7 +98,7 @@ impl Benchmark for Project {
             let mut sum = access_each_repeatedly(&mut outside, &db, &files, CALLS_PER_FILE).0;
 
             for _ in 0..INCREMENTAL_REVISIONS {
-                db.synthetic_write(salsa::Durability::LOW);
+                db.synthetic_write(&mut outside, salsa::Durability::LOW);
                 sum = sum.wrapping_add(
                     access_each_repeatedly(&mut outside, &db, &active_files, CALLS_PER_FILE).0,
                 );
@@ -215,7 +215,7 @@ impl Benchmark for Recurring {
         timed(|| {
             let mut sum = 0u64;
             for round in &rounds {
-                db.synthetic_write(salsa::Durability::LOW);
+                db.synthetic_write(&mut outside, salsa::Durability::LOW);
                 sum = sum.wrapping_add(access_all(&mut outside, &db, round.iter().copied()).0);
             }
             black_box(Value(sum))
@@ -296,7 +296,7 @@ impl Benchmark for Mixed {
         timed(|| {
             for round in &rounds {
                 black_box(access_all(&mut outside, &db, round.iter().copied()));
-                db.synthetic_write(salsa::Durability::LOW);
+                db.synthetic_write(&mut outside, salsa::Durability::LOW);
             }
         });
     }

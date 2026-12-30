@@ -49,17 +49,17 @@ fn kept_while_the_database_is_not_reached_mutably() {
 
 #[test]
 fn made_anew_in_a_new_revision() {
-    let (mut db, _outside) = TestDb::open();
+    let (mut db, mut outside) = TestDb::open();
     assert_eq!(pushes(&db, "a"), 1);
-    db.synthetic_write(Durability::LOW);
+    db.synthetic_write(&mut outside, Durability::LOW);
     assert_eq!(pushes(&db, "b"), 1);
 }
 
 #[test]
 fn made_anew_when_the_database_is_exclusive() {
-    let (mut db, _outside) = TestDb::open();
+    let (mut db, mut outside) = TestDb::open();
     assert_eq!(pushes(&db, "a"), 1);
-    let _ = db.exclusive();
+    let _ = db.exclusive(&mut outside);
     assert_eq!(pushes(&db, "b"), 1);
 }
 

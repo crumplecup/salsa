@@ -90,33 +90,37 @@ fn new_db() -> (Db, salsa::Outside<Db>) {
 }
 
 #[track_caller]
-fn save(db: &mut Db) -> Result<Vec<u8>, SaveError> {
+fn save(outside: &mut salsa::Outside<Db>, db: &mut Db) -> Result<Vec<u8>, SaveError> {
     let mut bytes = Vec::new();
-    salsa::PersistenceExt::try_serialize(db, &mut serde_json::Serializer::new(&mut bytes))?;
+    salsa::PersistenceExt::try_serialize(
+        db,
+        outside,
+        &mut serde_json::Serializer::new(&mut bytes),
+    )?;
     Ok(bytes)
 }
 
 #[test]
 fn memo_codec_errors_preserve_the_source_and_requesting_caller() {
     #[track_caller]
-    fn helper(db: &mut Db) -> SaveError {
-        save(db).unwrap_err()
+    fn helper(outside: &mut salsa::Outside<Db>, db: &mut Db) -> SaveError {
+        save(outside, db).unwrap_err()
     }
 
-    fn untracked(db: &mut Db) -> (SaveError, u32) {
+    fn untracked(outside: &mut salsa::Outside<Db>, db: &mut Db) -> (SaveError, u32) {
         let line = line!() + 1;
-        let error = helper(db);
+        let error = helper(outside, db);
         (error, line)
     }
 
     let (mut db, mut outside) = new_db();
-    let expected = save(&mut db).unwrap();
+    let expected = save(&mut outside, &mut db).unwrap();
     REJECT.set(Some(1));
     let direct_line = line!() + 1;
-    let direct = save(&mut db).unwrap_err();
+    let direct = save(&mut outside, &mut db).unwrap_err();
     let forwarded_line = line!() + 1;
-    let forwarded = helper(&mut db);
-    let (bounded, bounded_line) = untracked(&mut db);
+    let forwarded = helper(&mut outside, &mut db);
+    let (bounded, bounded_line) = untracked(&mut outside, &mut db);
     REJECT.set(None);
 
     for (error, line) in [
@@ -133,7 +137,7 @@ fn memo_codec_errors_preserve_the_source_and_requesting_caller() {
         assert!(rendered.contains("test memo codec refused to encode"));
         assert!(rendered.contains(&format!("{}:{line}:", file!())));
     }
-    assert_eq!(save(&mut db).unwrap(), expected);
+    assert_eq!(save(&mut outside, &mut db).unwrap(), expected);
     assert_eq!(read_of(&mut outside, &db).0, 1);
 }
 
@@ -144,17 +148,19 @@ fn retained_variant_errors_keep_the_inner_memo_error() {
         TEST,
         || {
             let (mut db, mut outside) = new_db();
-            salsa::Database::record_memo_layer(&mut db);
-            Setting::set_value(setting(&mut outside, &db), &mut db).to(2);
+            salsa::Database::record_memo_layer(&mut db, &mut outside);
+            let hoisted0 = setting(&mut outside, &db);
+            Setting::set_value(&mut outside, hoisted0, &mut db).to(2);
             read_of(&mut outside, &db);
             salsa::PersistenceExt::keep_variants(&db);
-            Setting::set_value(setting(&mut outside, &db), &mut db).to(1);
-            let _layer = salsa::Database::end_memo_layer(&mut db);
+            let hoisted0 = setting(&mut outside, &db);
+            Setting::set_value(&mut outside, hoisted0, &mut db).to(1);
+            let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             read_of(&mut outside, &db);
 
             REJECT.set(Some(2));
             let line = line!() + 1;
-            let error = save(&mut db).unwrap_err();
+            let error = save(&mut outside, &mut db).unwrap_err();
             REJECT.set(None);
             assert_eq!(error.kind(), SaveErrorKind::Memo { query: "read" });
             assert_eq!(error.location().line(), line);
@@ -165,16 +171,18 @@ fn retained_variant_errors_keep_the_inner_memo_error() {
             );
             // A failed variant encoding must be retriable, without changing the live result.
 
-            save(&mut db).unwrap()
+            save(&mut outside, &mut db).unwrap()
         },
         |saved| {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_slice(&saved),
             )
             .unwrap();
-            Setting::set_value(setting(&mut outside, &restored), &mut restored).to(2);
+            let hoisted0 = setting(&mut outside, &restored);
+            Setting::set_value(&mut outside, hoisted0, &mut restored).to(2);
             assert_eq!(read_of(&mut outside, &restored).0, 2);
         },
     );
@@ -219,13 +227,14 @@ impl Write for BrokenWriter {
 
 #[test]
 fn output_errors_keep_the_original_io_source_through_the_codec() {
-    let (mut db, _outside) = new_db();
-    let expected = save(&mut db).unwrap();
+    let (mut db, mut outside) = new_db();
+    let expected = save(&mut outside, &mut db).unwrap();
     // Fail both in the header and deep in an ingredient, beyond erased Serde.
     for remaining in [0, expected.len() - 5] {
         let mut serializer = serde_json::Serializer::new(BrokenWriter { remaining });
         let line = line!() + 1;
-        let error = salsa::PersistenceExt::try_serialize(&mut db, &mut serializer).unwrap_err();
+        let error = salsa::PersistenceExt::try_serialize(&mut db, &mut outside, &mut serializer)
+            .unwrap_err();
         assert_eq!(error.kind(), SaveErrorKind::Serialize);
         assert_eq!(error.location().file(), file!());
         assert_eq!(error.location().line(), line);
@@ -244,11 +253,13 @@ fn output_errors_keep_the_original_io_source_through_the_codec() {
             .unwrap();
         assert_eq!(io.raw_os_error(), Some(13));
     }
-    let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    let bytes =
+        rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside)).unwrap();
     let mut serializer = rmp_serde::Serializer::new(BrokenWriter {
         remaining: bytes.len() - 5,
     });
-    let error = salsa::PersistenceExt::try_serialize(&mut db, &mut serializer).unwrap_err();
+    let error =
+        salsa::PersistenceExt::try_serialize(&mut db, &mut outside, &mut serializer).unwrap_err();
     assert!(error.source().unwrap().is::<rmp_serde::encode::Error>());
     let report = eyre::Report::new(error);
     let io = report
@@ -263,36 +274,41 @@ fn output_errors_keep_the_original_io_source_through_the_codec() {
             .filter_map(|error| error.downcast_ref::<io::Error>())
             .any(|io| io.raw_os_error() == Some(13))
     );
-    assert_eq!(save(&mut db).unwrap(), expected);
+    assert_eq!(save(&mut outside, &mut db).unwrap(), expected);
 }
 
 #[test]
 fn segmented_callback_errors_preserve_foreign_sources_and_caller() {
     #[track_caller]
-    fn helper(db: &mut Db, header_fails: bool) -> SaveError {
-        salsa::PersistenceExt::try_save_segments(db, &mut Failing { header_fails }).unwrap_err()
+    fn helper(outside: &mut salsa::Outside<Db>, db: &mut Db, header_fails: bool) -> SaveError {
+        salsa::PersistenceExt::try_save_segments(db, outside, &mut Failing { header_fails })
+            .unwrap_err()
     }
 
-    let (mut db, _outside) = new_db();
+    let (mut db, mut outside) = new_db();
     for (header_fails, code) in [(true, 13), (false, 28)] {
         let line = line!() + 1;
-        let error = helper(&mut db, header_fails);
+        let error = helper(&mut outside, &mut db, header_fails);
         assert_eq!(error.kind(), SaveErrorKind::Serialize);
         assert_eq!(error.location().file(), file!());
         assert_eq!(error.location().line(), line);
         let io = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
         assert_eq!(io.raw_os_error(), Some(code));
     }
-    assert!(save(&mut db).is_ok());
+    assert!(save(&mut outside, &mut db).is_ok());
 }
 
 #[test]
 fn segmented_callbacks_accept_boxed_errors_and_reports() {
-    let (mut db, _outside) = new_db();
+    let (mut db, mut outside) = new_db();
     let source: Box<dyn Error + Send + Sync> = Box::new(io::Error::from_raw_os_error(13));
     let line = line!() + 1;
-    let error = salsa::PersistenceExt::try_save_segments(&mut db, &mut HeaderFails(Some(source)))
-        .unwrap_err();
+    let error = salsa::PersistenceExt::try_save_segments(
+        &mut db,
+        &mut outside,
+        &mut HeaderFails(Some(source)),
+    )
+    .unwrap_err();
     assert_eq!(error.location().line(), line);
     let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
     assert_eq!(source.raw_os_error(), Some(13));
@@ -300,6 +316,7 @@ fn segmented_callbacks_accept_boxed_errors_and_reports() {
     let source = eyre::Report::new(io::Error::from_raw_os_error(28)).wrap_err("writing snapshot");
     let error = salsa::PersistenceExt::try_save_segments(
         &mut db,
+        &mut outside,
         &mut HeaderFails::<eyre::Report>(Some(source)),
     );
     let report = eyre::Report::new(error.unwrap_err());
@@ -316,20 +333,27 @@ fn segmented_callbacks_accept_boxed_errors_and_reports() {
 fn successful_typed_saves_match_legacy_encodings() {
     fn assert_send_sync<T: Send + Sync>(_: &T) {}
 
-    let (mut db, _outside) = new_db();
-    assert_send_sync(&salsa::PersistenceExt::as_serialize(&mut db));
-    let json = serde_json::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-    assert_eq!(save(&mut db).unwrap(), json);
-    let msgpack = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    let (mut db, mut outside) = new_db();
+    assert_send_sync(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside));
+    let json =
+        serde_json::to_vec(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside)).unwrap();
+    assert_eq!(save(&mut outside, &mut db).unwrap(), json);
+    let msgpack =
+        rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside)).unwrap();
     let mut bytes = Vec::new();
-    salsa::PersistenceExt::try_serialize(&mut db, &mut rmp_serde::Serializer::new(&mut bytes))
-        .unwrap();
+    salsa::PersistenceExt::try_serialize(
+        &mut db,
+        &mut outside,
+        &mut rmp_serde::Serializer::new(&mut bytes),
+    )
+    .unwrap();
     assert_eq!(bytes, msgpack);
 
     let mut legacy = Vec::new();
     let mut legacy_segments = Vec::new();
     salsa::PersistenceExt::save_segments(
         &mut db,
+        &mut outside,
         &mut Collect {
             headers: &mut legacy,
             parts: &mut legacy_segments,
@@ -340,6 +364,7 @@ fn successful_typed_saves_match_legacy_encodings() {
     let mut segments = Vec::new();
     salsa::PersistenceExt::try_save_segments(
         &mut db,
+        &mut outside,
         &mut Collect {
             headers: &mut typed,
             parts: &mut segments,

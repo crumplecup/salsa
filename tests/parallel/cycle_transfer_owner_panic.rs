@@ -113,7 +113,7 @@ fn check_waiter_is_told(nested: bool) {
     let input = make!(db_outside, &db, Input, 0, nested);
     assert_eq!(ask!(db_outside, &db, owner, input).value, 3);
 
-    Input::set_epoch(input, &mut db).to(1);
+    Input::set_epoch(&mut db_outside, input, &mut db).to(1);
     let db_waiter = db.clone();
     let mut db_waiter_outside = db_outside.another();
     let db_owner = db.clone();

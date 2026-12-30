@@ -210,8 +210,8 @@ fn nodes_of(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Nodes,
 /// What a host opens: the state file, and the database restored from it.
 fn restored(path: &Path) -> (SavedFile, Db, salsa::Outside<Db>) {
     let file = SavedFile::open(path).unwrap();
-    let (mut db, outside) = Db::open();
-    file.restore(&mut db, &|_| true).unwrap();
+    let (mut db, mut outside) = Db::open();
+    file.restore(&mut outside, &mut db, &|_| true).unwrap();
     (file, db, outside)
 }
 
@@ -227,10 +227,10 @@ fn main() {
     let file = || PathBuf::from(args.get(1).expect("a file"));
     match args.first().map(String::as_str).expect("a case") {
         "snapshot_members" => {
-            let (mut db, _, _outside) = built();
+            let (mut db, _, mut outside) = built();
             let packed = args.get(2).map(String::as_str) != Some("unpacked");
             salsa::set_packing(packed);
-            let stats = save(&mut db, b"", None, &file()).unwrap();
+            let stats = save(&mut outside, &mut db, b"", None, &file()).unwrap();
             let it = stats
                 .ingredients
                 .iter()
@@ -239,8 +239,8 @@ fn main() {
             eprintln!("`member` is {} bytes, {} of them sets", it.bytes, it.table);
         }
         "snapshot_wide" => {
-            let (mut db, _, _outside) = wide_built();
-            save(&mut db, b"", None, &file()).unwrap();
+            let (mut db, _, mut outside) = wide_built();
+            save(&mut outside, &mut db, b"", None, &file()).unwrap();
         }
         "restore" => {
             let file = SavedFile::open(&file()).unwrap();
@@ -259,25 +259,33 @@ fn main() {
                 plain::in_session(session, nodes, own).unwrap();
             });
             let mut db = db;
-            assert!(timed_certify(&mut db) as usize >= CURRENT);
+            assert!(timed_certify(&mut outside, &mut db) as usize >= CURRENT);
         }
         "save_members" => {
-            let (mut db, _, _outside) = built();
-            black_box(timed_save_cold(&mut db, &scratch_file()));
+            let (mut db, _, mut outside) = built();
+            black_box(timed_save_cold(&mut outside, &mut db, &scratch_file()));
         }
         "save_members_unpacked" => {
-            let (mut db, _, _outside) = built();
+            let (mut db, _, mut outside) = built();
             salsa::set_packing(false);
-            black_box(timed_save_cold_unpacked(&mut db, &scratch_file()));
+            black_box(timed_save_cold_unpacked(
+                &mut outside,
+                &mut db,
+                &scratch_file(),
+            ));
         }
         "save_cold" => {
-            let (mut db, _, _outside) = wide_built();
-            black_box(timed_save_cold(&mut db, &scratch_file()));
+            let (mut db, _, mut outside) = wide_built();
+            black_box(timed_save_cold(&mut outside, &mut db, &scratch_file()));
         }
         "save_cold_unpacked" => {
-            let (mut db, _, _outside) = wide_built();
+            let (mut db, _, mut outside) = wide_built();
             salsa::set_packing(false);
-            black_box(timed_save_cold_unpacked(&mut db, &scratch_file()));
+            black_box(timed_save_cold_unpacked(
+                &mut outside,
+                &mut db,
+                &scratch_file(),
+            ));
         }
         "wide_edit" => {
             // A save after an input that every memo reaches was written (with the value it had): every memo is verified again and
@@ -285,11 +293,12 @@ fn main() {
             let path = copy_of(&file());
             let (saved, mut db, mut outside) = restored(&path);
             let nodes = nodes_of(&mut outside, &db);
-            Node::set_value(node_at(&mut outside, &db, 1), &mut db).to(1);
+            let hoisted0 = node_at(&mut outside, &db, 1);
+            Node::set_value(&mut outside, hoisted0, &mut db).to(1);
             each(&mut outside, &db, nodes, WIDE, |session, nodes, own| {
                 wide::in_session(session, nodes, own).unwrap();
             });
-            black_box(timed_save(&mut db, &saved, &path));
+            black_box(timed_save(&mut outside, &mut db, &saved, &path));
         }
         "resave_unchanged" => resave(&file(), false),
         "resave_one_edit" => resave(&file(), true),
@@ -327,12 +336,13 @@ fn resave(file: &Path, edit: bool) {
     let (saved, mut db, mut outside) = restored(&path);
     let nodes = nodes_of(&mut outside, &db);
     if edit {
-        Node::set_value(node_at(&mut outside, &db, NODES + 17), &mut db).to(5);
+        let hoisted0 = node_at(&mut outside, &db, NODES + 17);
+        Node::set_value(&mut outside, hoisted0, &mut db).to(5);
     }
     each(&mut outside, &db, nodes, MEMOS, |session, nodes, own| {
         member::in_session(session, nodes, own).unwrap();
     });
-    let stats = timed_save(&mut db, &saved, &path);
+    let stats = timed_save(&mut outside, &mut db, &saved, &path);
     let it = stats
         .ingredients
         .iter()
@@ -344,27 +354,36 @@ fn resave(file: &Path, edit: bool) {
 
 #[inline(never)]
 fn timed_restore(file: &SavedFile) -> (Db, salsa::Outside<Db>) {
-    let (mut db, outside) = Db::open();
-    file.restore(&mut db, &|_| true).unwrap();
+    let (mut db, mut outside) = Db::open();
+    file.restore(&mut outside, &mut db, &|_| true).unwrap();
     (db, outside)
 }
 
 #[inline(never)]
-fn timed_certify(db: &mut Db) -> u64 {
-    db.certify_unchanged_memos().memos
+fn timed_certify(outside: &mut salsa::Outside<Db>, db: &mut Db) -> u64 {
+    db.certify_unchanged_memos(outside).memos
 }
 
 #[inline(never)]
-fn timed_save(db: &mut Db, file: &SavedFile, path: &Path) -> SaveStats {
-    save(db, b"", Some(file), path).unwrap()
+fn timed_save(
+    outside: &mut salsa::Outside<Db>,
+    db: &mut Db,
+    file: &SavedFile,
+    path: &Path,
+) -> SaveStats {
+    save(outside, db, b"", Some(file), path).unwrap()
 }
 
 #[inline(never)]
-fn timed_save_cold(db: &mut Db, path: &Path) -> SaveStats {
-    save(db, b"", None, path).unwrap()
+fn timed_save_cold(outside: &mut salsa::Outside<Db>, db: &mut Db, path: &Path) -> SaveStats {
+    save(outside, db, b"", None, path).unwrap()
 }
 
 #[inline(never)]
-fn timed_save_cold_unpacked(db: &mut Db, path: &Path) -> SaveStats {
-    save(db, b"", None, path).unwrap()
+fn timed_save_cold_unpacked(
+    outside: &mut salsa::Outside<Db>,
+    db: &mut Db,
+    path: &Path,
+) -> SaveStats {
+    save(outside, db, b"", None, path).unwrap()
 }

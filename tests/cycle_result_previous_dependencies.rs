@@ -54,7 +54,7 @@ fn fallback_discards_previous_result_dependencies() {
             session.detach(Input::new_in(session, 0, 666).key())
         })
         .unwrap();
-    let mut run = |db: &LoggerDatabase| {
+    let run = |outside: &mut salsa::Outside<_>, db: &LoggerDatabase| {
         outside
             .session(db, |session| {
                 let input = session.attach(input).unwrap();
@@ -66,14 +66,14 @@ fn fallback_discards_previous_result_dependencies() {
             .unwrap()
     };
 
-    assert_eq!(run(&db), (1, 0));
+    assert_eq!(run(&mut outside, &db), (1, 0));
     db.clear_logs();
 
-    Input::set_initial(input, &mut db).to(1);
-    Input::set_payload(input, &mut db).to(444);
+    Input::set_initial(&mut outside, input, &mut db).to(1);
+    Input::set_payload(&mut outside, input, &mut db).to(444);
 
     // `choose` is backdated. The fallback must not retain the `payload` read
     // from the earlier participant value and unnecessarily execute `value`.
-    assert_eq!(run(&db), (1, 0));
+    assert_eq!(run(&mut outside, &db), (1, 0));
     db.assert_logs_len(0);
 }

@@ -187,14 +187,15 @@ fn populate(outside: &mut salsa::Outside<Db>, db: &Db) {
 
 /// The state as text, for a restore, and as entries, for a comparison.
 fn saved(
+    outside: &mut salsa::Outside<Db>,
     db: &mut Db,
 ) -> (
     String,
     BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 ) {
     salsa::PersistenceExt::verify_persisted_memos(db);
-    let text =
-        serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).expect("serializing");
+    let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db, outside))
+        .expect("serializing");
     let entries = entries_of(&text);
     (text, entries)
 }
@@ -221,9 +222,10 @@ fn entries_of(text: &str) -> BTreeMap<String, BTreeMap<String, serde_json::Value
 }
 
 fn restore_text(text: &str) -> (Db, salsa::Outside<Db>) {
-    let (mut restored, outside) = Db::open();
+    let (mut restored, mut outside) = Db::open();
     salsa::PersistenceExt::deserialize(
         &mut restored,
+        &mut outside,
         &mut serde_json::Deserializer::from_str(text),
     )
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
@@ -285,15 +287,16 @@ fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
             make!(outside, &db, Left, 1);
             make!(outside, &db, Right, 1);
             populate(&mut outside, &db);
-            let (first_text, first) = saved(&mut db);
+            let (first_text, first) = saved(&mut outside, &mut db);
 
             (first_text, first)
         },
         |(first_text, first)| {
             let (mut restored, mut outside) = restore_text(&first_text);
-            Right::set_value(right_of(&mut outside, &restored), &mut restored).to(2);
+            let hoisted0 = right_of(&mut outside, &restored);
+            Right::set_value(&mut outside, hoisted0, &mut restored).to(2);
             populate(&mut outside, &restored);
-            let (_, second) = saved(&mut restored);
+            let (_, second) = saved(&mut outside, &mut restored);
 
             // The right input's slot, and the memo of each `from_right`: nothing else.
             let changed = differing(&first, &second);
@@ -318,14 +321,18 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
             make!(outside, &db, Left, 1);
             make!(outside, &db, Right, 1);
             populate(&mut outside, &db);
-            saved(&mut db).0
+            saved(&mut outside, &mut db).0
         }
         1 => {
             let (mut restored, mut outside) = restore_text(&carried.unwrap());
-            Left::set_value(left_of(&mut outside, &restored), &mut restored).to(2);
+            let hoisted0 = left_of(&mut outside, &restored);
+            Left::set_value(&mut outside, hoisted0, &mut restored).to(2);
             // Saved without verifying: the memos that read the left input are out of date.
-            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored))
-                .expect("serializing")
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(
+                &mut restored,
+                &mut outside,
+            ))
+            .expect("serializing")
         }
         _ => {
             let stale_text = carried.unwrap();
@@ -356,13 +363,14 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
             make!(outside, &db, Right, 1);
             populate(&mut outside, &db);
             let expected_before = ask!(outside, &db, sized);
-            let (text, _) = saved(&mut db);
+            let (text, _) = saved(&mut outside, &mut db);
 
             (expected_before, text)
         },
         |(expected_before, text)| {
             let (mut restored, mut outside) = restore_text(&text);
-            Left::set_value(left_of(&mut outside, &restored), &mut restored).to(2);
+            let hoisted0 = left_of(&mut outside, &restored);
+            Left::set_value(&mut outside, hoisted0, &mut restored).to(2);
             let executed = EXECUTED.load(Ordering::SeqCst);
             assert_eq!(
                 from_key!(outside, &restored, from_left, 3),

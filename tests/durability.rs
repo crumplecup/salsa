@@ -82,7 +82,7 @@ fn durable_to_less_durable() {
     // Here, `add3` invokes `add(a, b)`, which yields 33.
     assert_eq!(run(&mut outside, &db, a, b, c), 66);
 
-    N::set_value(a, &mut db)
+    N::set_value(&mut outside, a, &mut db)
         .with_durability(Durability::LOW)
         .to(11);
 
@@ -96,7 +96,7 @@ fn durable_to_less_durable() {
     // In that case, we would not get the correct result here, when
     // 'a' changes *again*.
 
-    N::set_value(a, &mut db).to(22);
+    N::set_value(&mut outside, a, &mut db).to(22);
 
     assert_eq!(run(&mut outside, &db, a, b, c), 77);
 }

@@ -122,7 +122,7 @@ impl Benchmark for Sweep {
         };
         timed(|| {
             let result = access_all(&mut outside, &db, items.iter().copied());
-            db.trigger_lru_eviction();
+            db.trigger_lru_eviction(&mut outside);
             black_box(result)
         });
     }

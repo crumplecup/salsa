@@ -50,7 +50,7 @@ fn main() {
     match mode.as_str() {
         "save" => {
             build_and_read(&mut outside, &mut db, 0, ROWS);
-            std::fs::write(&path, save(&mut db)).expect("the state is written");
+            std::fs::write(&path, save(&mut outside, &mut db)).expect("the state is written");
         }
         "restore" => {
             let snapshot = std::fs::read(&path).expect("the state is read");
@@ -165,8 +165,8 @@ fn read_rows(outside: &mut salsa::Outside<TestDb>, db: &TestDb, rows: usize) -> 
         .unwrap()
 }
 
-fn save(db: &mut TestDb) -> Vec<u8> {
-    rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
+fn save(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) -> Vec<u8> {
+    rmp_serde::to_vec(&db.as_serialize(outside)).expect("the database saves")
 }
 
 /// What `restore_unchanged` and `restore_partial` time.
@@ -177,12 +177,16 @@ fn timed_restored(
     snapshot: &[u8],
     rows: usize,
 ) -> usize {
-    restore(db, snapshot);
+    restore(outside, db, snapshot);
     read_rows(outside, db, rows)
 }
 
 #[inline(never)]
-fn restore(db: &mut TestDb, snapshot: &[u8]) {
-    salsa::PersistenceExt::deserialize(db, &mut rmp_serde::Deserializer::from_read_ref(snapshot))
-        .expect("the snapshot restores");
+fn restore(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, snapshot: &[u8]) {
+    salsa::PersistenceExt::deserialize(
+        db,
+        outside,
+        &mut rmp_serde::Deserializer::from_read_ref(snapshot),
+    )
+    .expect("the snapshot restores");
 }

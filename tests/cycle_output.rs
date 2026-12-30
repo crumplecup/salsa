@@ -233,7 +233,7 @@ fn revalidate_no_changes() {
     db.assert_logs_len(16);
 
     // trigger a new revision, but one that doesn't touch the query_a/query_b cycle
-    InputValue::set_value(c_input, &mut db).to(20);
+    InputValue::set_value(&mut outside, c_input, &mut db).to(20);
 
     assert_eq!(run_b(&mut outside, &db, ab_input), 3);
 
@@ -263,7 +263,7 @@ fn revalidate_with_change_after_output_read() {
     db.assert_logs_len(15);
 
     // trigger a new revision that changes the output of query_d
-    InputValue::set_value(d_input, &mut db).to(20);
+    InputValue::set_value(&mut outside, d_input, &mut db).to(20);
 
     assert_eq!(run_b(&mut outside, &db, ab_input), 3);
 

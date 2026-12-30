@@ -65,12 +65,14 @@ fn the_evidence_is_given_while_a_memo_is_decoded_and_not_after() {
             let (mut db, mut outside) = Db::open();
             assert_eq!(held_in(&mut outside, &db), Held(7));
 
-            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                .unwrap()
         },
         |serialized| {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&serialized),
             )
             .unwrap();
@@ -111,12 +113,14 @@ fn the_evidence_is_given_while_the_fields_of_an_interned_value_are_decoded() {
                 })
                 .unwrap();
 
-            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                .unwrap()
         },
         |serialized| {
-            let (mut restored, _outside) = Db::open();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&serialized),
             )
             .unwrap();

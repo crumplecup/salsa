@@ -146,7 +146,7 @@ fn fetch_nested(
 ) -> usize {
     let mut sum = 0;
     for r in 0..rounds {
-        Round::set_value(round, db).to(r + 1);
+        Round::set_value(outside, round, db).to(r + 1);
         sum += outside
             .session(&*db, |session| {
                 nested::in_session(

@@ -43,13 +43,13 @@ fn owners(_: &salsa::Session<'_, '_, Db>, _: Id) -> QueryOwnership {
 
 #[test]
 fn a_second_registration_is_refused_and_leaves_the_first() {
-    let (mut db, _outside) = Db::open();
+    let (mut db, mut outside) = Db::open();
     assert_eq!(
-        salsa::register_query_ownership::<doubled, Db>(&mut db, owners),
+        salsa::register_query_ownership::<doubled, Db>(&mut outside, &mut db, owners),
         Ok(())
     );
     assert_eq!(
-        salsa::register_query_ownership::<doubled, Db>(&mut db, owners),
+        salsa::register_query_ownership::<doubled, Db>(&mut outside, &mut db, owners),
         Err(OwnershipRegistrationError::AlreadyRegistered)
     );
 }

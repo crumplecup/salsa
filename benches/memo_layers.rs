@@ -63,9 +63,9 @@ fn flip_by_running_again(keys: usize) {
     let (db, outside, setting, items) = &mut state;
     timed(|| {
         let reported = REPORTED.load(Ordering::Relaxed);
-        Setting::set_value(*setting, db).to(FLIPPED);
+        Setting::set_value(outside, *setting, db).to(FLIPPED);
         assert_eq!(read_all(outside, db, items), expected(items.len(), FLIPPED));
-        Setting::set_value(*setting, db).to(BASE);
+        Setting::set_value(outside, *setting, db).to(BASE);
         assert_eq!(read_all(outside, db, items), expected(items.len(), BASE));
         assert_eq!(REPORTED.load(Ordering::Relaxed), reported + 2 * items.len());
     });
@@ -108,11 +108,11 @@ fn flip_by_swapping_layer(keys: usize) {
     let (db, outside, setting, items, layer) = &mut state;
     timed(|| {
         let reported = REPORTED.load(Ordering::Relaxed);
-        Setting::set_value(*setting, db).to(FLIPPED);
-        let base = swap(db, layer.take().unwrap());
+        Setting::set_value(outside, *setting, db).to(FLIPPED);
+        let base = swap(outside, db, layer.take().unwrap());
         assert_eq!(read_all(outside, db, items), expected(items.len(), FLIPPED));
-        Setting::set_value(*setting, db).to(BASE);
-        *layer = Some(swap(db, base));
+        Setting::set_value(outside, *setting, db).to(BASE);
+        *layer = Some(swap(outside, db, base));
         assert_eq!(read_all(outside, db, items), expected(items.len(), BASE));
         assert_eq!(REPORTED.load(Ordering::Relaxed), reported);
     });
@@ -209,15 +209,19 @@ fn record_flip(
     setting: salsa::Detached<Setting, TestDb>,
     items: &[salsa::Detached<Item, TestDb>],
 ) -> MemoLayer<TestDb> {
-    salsa::Database::record_memo_layer(db);
-    Setting::set_value(setting, db).to(FLIPPED);
+    salsa::Database::record_memo_layer(db, outside);
+    Setting::set_value(outside, setting, db).to(FLIPPED);
     assert_eq!(read_all(outside, db, items), expected(items.len(), FLIPPED));
-    Setting::set_value(setting, db).to(BASE);
-    salsa::Database::end_memo_layer(db)
+    Setting::set_value(outside, setting, db).to(BASE);
+    salsa::Database::end_memo_layer(db, outside)
 }
 
-fn swap(db: &mut TestDb, layer: MemoLayer<TestDb>) -> MemoLayer<TestDb> {
-    salsa::Database::swap_memo_layer(db, black_box(layer))
+fn swap(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    layer: MemoLayer<TestDb>,
+) -> MemoLayer<TestDb> {
+    salsa::Database::swap_memo_layer(db, outside, black_box(layer))
 }
 
 /// What is counted of a case: its setup is not.

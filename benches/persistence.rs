@@ -61,11 +61,16 @@ fn main() {
     };
     let file = || args.get(2).expect("a file").as_str();
     match args.first().map(String::as_str).expect("a case") {
-        "snapshot" => {
-            std::fs::write(file(), save_whole(&mut computed(cells()).0)).expect("written")
-        }
+        "snapshot" => std::fs::write(file(), {
+            let (mut db, mut outside) = computed(cells());
+            save_whole(&mut outside, &mut db)
+        })
+        .expect("written"),
         "snapshot_segments" => {
-            let saved = save_segmented(&mut computed(cells()).0);
+            let saved = {
+                let (mut db, mut outside) = computed(cells());
+                save_segmented(&mut outside, &mut db)
+            };
             let bytes = rmp_serde::to_vec(&(saved.header, saved.segments)).expect("encoded");
             std::fs::write(file(), bytes).expect("written");
         }
@@ -106,8 +111,8 @@ fn read_segments(file: &str) -> Segments {
 /// timed: snapshot -> MessagePack bytes
 /// ```
 fn save(cells: usize) {
-    let (mut db, _outside) = computed(cells);
-    timed(|| black_box(save_whole(&mut db)));
+    let (mut db, mut outside) = computed(cells);
+    timed(|| black_box(save_whole(&mut outside, &mut db)));
 }
 
 /// Serializes a fully computed database as a header and one segment per
@@ -118,8 +123,8 @@ fn save(cells: usize) {
 /// timed: snapshot -> header and segments
 /// ```
 fn save_segments(cells: usize) {
-    let (mut db, _outside) = computed(cells);
-    timed(|| black_box(save_segmented(&mut db)));
+    let (mut db, mut outside) = computed(cells);
+    timed(|| black_box(save_segmented(&mut outside, &mut db)));
 }
 
 /// Saves a restored database again without reading any of its memos.
@@ -129,9 +134,9 @@ fn save_segments(cells: usize) {
 /// timed: snapshot -> MessagePack bytes (values still encoded)
 /// ```
 fn save_restored_unread(saved: &[u8]) {
-    let (mut db, _outside) = restore_whole(saved);
+    let (mut db, mut outside) = restore_whole(saved);
     timed(|| {
-        let bytes = save_whole(&mut db);
+        let bytes = save_whole(&mut outside, &mut db);
         assert_eq!(bytes.len(), saved.len());
         black_box(bytes);
     });
@@ -144,10 +149,11 @@ fn save_restored_unread(saved: &[u8]) {
 /// timed: MessagePack bytes -> database
 /// ```
 fn restore(saved: &[u8]) {
-    let (mut db, _outside) = TestDb::open();
+    let (mut db, mut outside) = TestDb::open();
     timed(|| {
         salsa::PersistenceExt::try_deserialize(
             &mut db,
+            &mut outside,
             &mut rmp_serde::Deserializer::new(black_box(saved)),
         )
         .expect("the snapshot restores");
@@ -161,8 +167,8 @@ fn restore(saved: &[u8]) {
 /// timed: header -> begin restore -> each segment -> commit
 /// ```
 fn restore_segments(saved: &Segments) {
-    let (mut db, _outside) = TestDb::open();
-    timed(|| restore_segmented_into(&mut db, black_box(saved)));
+    let (mut db, mut outside) = TestDb::open();
+    timed(|| restore_segmented_into(&mut outside, &mut db, black_box(saved)));
 }
 
 /// Reads every rendered cell of a database that computed them.
@@ -331,19 +337,23 @@ fn restored_with_edit(saved: &[u8]) -> (TestDb, salsa::Outside<TestDb>) {
             Sheet::cells_in(Sheet::get_in(session).unwrap(), session)[0]
         })
         .unwrap();
-    Cell::set_value(cell, &mut db).to(usize::MAX);
+    Cell::set_value(&mut outside, cell, &mut db).to(usize::MAX);
     (db, outside)
 }
 
-fn save_whole(db: &mut TestDb) -> Vec<u8> {
+fn save_whole(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) -> Vec<u8> {
     db.verify_persisted_memos();
-    rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
+    rmp_serde::to_vec(&db.as_serialize(outside)).expect("the database saves")
 }
 
 fn restore_whole(saved: &[u8]) -> (TestDb, salsa::Outside<TestDb>) {
-    let (mut db, outside) = TestDb::open();
-    salsa::PersistenceExt::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved))
-        .expect("the snapshot restores");
+    let (mut db, mut outside) = TestDb::open();
+    salsa::PersistenceExt::try_deserialize(
+        &mut db,
+        &mut outside,
+        &mut rmp_serde::Deserializer::new(saved),
+    )
+    .expect("the snapshot restores");
     (db, outside)
 }
 
@@ -353,23 +363,26 @@ struct Segments {
     segments: Vec<(u32, Vec<u8>)>,
 }
 
-fn save_segmented(db: &mut TestDb) -> Segments {
+fn save_segmented(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) -> Segments {
     db.verify_persisted_memos();
     let mut header = Vec::new();
     let mut segments = Vec::new();
-    db.save_segments(&mut BytesSink {
-        header: &mut header,
-        segments: &mut segments,
-    })
+    db.save_segments(
+        outside,
+        &mut BytesSink {
+            header: &mut header,
+            segments: &mut segments,
+        },
+    )
     .expect("the database saves");
     Segments { header, segments }
 }
 
-fn restore_segmented_into(db: &mut TestDb, saved: &Segments) {
+fn restore_segmented_into(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, saved: &Segments) {
     let header: salsa::SegmentHeader =
         rmp_serde::from_slice(&saved.header).expect("the header restores");
     let mut restore =
-        salsa::PersistenceExt::begin_restore(db, header).expect("the manifest is valid");
+        salsa::PersistenceExt::begin_restore(db, outside, header).expect("the manifest is valid");
     for (index, bytes) in &saved.segments {
         restore
             .restore_segment(*index, &mut rmp_serde::Deserializer::new(bytes.as_slice()))

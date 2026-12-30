@@ -495,10 +495,10 @@ impl Fixture {
             };
             QueryOwnership::owned(owner)
         }
-        salsa::register_query_ownership::<memo, Db>(&mut db, owners).unwrap();
-        salsa::register_query_ownership::<transient, Db>(&mut db, owners).unwrap();
+        salsa::register_query_ownership::<memo, Db>(&mut outside, &mut db, owners).unwrap();
+        salsa::register_query_ownership::<transient, Db>(&mut outside, &mut db, owners).unwrap();
         let root = make!(outside, &db, Input, 0, None).id();
-        salsa::activate_owner_roots(&mut db, &[root]);
+        salsa::activate_owner_roots(&mut outside, &mut db, &[root]);
         let inputs = [
             make!(outside, &db, Input, 1, Some(root)),
             make!(outside, &db, Input, 2, Some(root)),
@@ -520,7 +520,10 @@ impl Fixture {
     }
     fn resident(&mut self) {
         assert!(self.alive.iter().all(|alive| alive.strong_count() == 1));
-        assert_eq!(salsa::owner_index_stats(&mut self.db).memberships, 2);
+        assert_eq!(
+            salsa::owner_index_stats(&mut self.outside, &mut self.db).memberships,
+            2
+        );
         for (input, value) in self.inputs.into_iter().zip([1, 2]) {
             assert_eq!(seen!(self.outside, &self.db, memo, input).value, value);
         }
@@ -529,10 +532,13 @@ impl Fixture {
     }
     fn retry(&mut self) {
         self.mode(Mode::Normal);
-        let report = self.db.try_spill_persisted().unwrap();
+        let report = self.db.try_spill_persisted(&mut self.outside).unwrap();
         assert_eq!((report.written, report.dropped_again), (2, 0));
         assert_eq!(report.by_query[0].values, 2);
-        assert_eq!(salsa::owner_index_stats(&mut self.db).memberships, 0);
+        assert_eq!(
+            salsa::owner_index_stats(&mut self.outside, &mut self.db).memberships,
+            0
+        );
         assert!(self.alive.iter().all(|alive| alive.strong_count() == 0));
         for (input, value) in self.inputs.into_iter().zip([1, 2]) {
             assert_eq!(seen!(self.outside, &self.db, memo, input).value, value);
@@ -573,8 +579,9 @@ fn failed_writes_preserve_the_entire_batch_and_foreign_source_chains() {
         |&mode| {
             let mut fixture = Fixture::new();
             fixture.mode(mode);
+            let (db, outside) = (&mut fixture.db, &mut fixture.outside);
             let line = line!() + 1;
-            let error = fixture.db.try_spill_persisted().unwrap_err();
+            let error = db.try_spill_persisted(outside).unwrap_err();
             assert_eq!(error.location().file(), file!());
             assert_eq!(error.location().line(), line);
             let SpillWriteErrorKind::Write { query, key } = error.kind() else {
@@ -598,38 +605,44 @@ fn failed_writes_preserve_the_entire_batch_and_foreign_source_chains() {
 }
 
 #[track_caller]
-fn spill_helper(db: &mut impl Needs) -> Result<salsa::SpillReport, eyre::Report> {
-    db.try_spill_persisted().map_err(eyre::Report::new)
+fn spill_helper(
+    outside: &mut salsa::Outside<Db>,
+    db: &mut Db,
+) -> Result<salsa::SpillReport, eyre::Report> {
+    db.try_spill_persisted(outside).map_err(eyre::Report::new)
 }
 
 #[test]
 fn failed_flushes_keep_values_and_forward_helper_callers_through_trait_objects() {
     const TEST: &str =
         "failed_flushes_keep_values_and_forward_helper_callers_through_trait_objects";
-    fn untracked(db: &mut Db) -> (eyre::Report, u32) {
+    fn untracked(outside: &mut salsa::Outside<Db>, db: &mut Db) -> (eyre::Report, u32) {
         let line = line!() + 1;
-        let error = spill_helper(db).unwrap_err();
+        let error = spill_helper(outside, db).unwrap_err();
         (error, line)
     }
     process::each(TEST, &[Mode::FlushIo, Mode::FlushWrapped], |&mode| {
         let mut fixture = Fixture::new();
         fixture.mode(mode);
         let line = line!() + 1;
-        let report = spill_helper(&mut fixture.db).unwrap_err();
+        let report = spill_helper(&mut fixture.outside, &mut fixture.db).unwrap_err();
         let error = report.downcast_ref::<SpillWriteError>().unwrap();
         assert_eq!(error.kind(), SpillWriteErrorKind::Flush);
         assert_eq!(error.location().line(), line);
         assert_eq!(error.location().file(), file!());
         assert!(format!("{report:?}").contains(&format!("{}:{line}:", file!())));
         assert!(report.chain().any(|error| error.is::<io::Error>()));
-        let (report, line) = untracked(&mut fixture.db);
+        let (report, line) = untracked(&mut fixture.outside, &mut fixture.db);
         let error = report.downcast_ref::<SpillWriteError>().unwrap();
         assert_eq!(error.location().line(), line);
         assert_eq!(fixture.store.bytes.lock().unwrap().flushed.len(), 0);
         assert_eq!(fixture.store.bytes.lock().unwrap().pending.len(), 0);
         fixture.resident();
         // Check the immediate source separately from the report's chain.
-        let error = fixture.db.try_spill_persisted().unwrap_err();
+        let error = fixture
+            .db
+            .try_spill_persisted(&mut fixture.outside)
+            .unwrap_err();
         source_chain(error, matches!(mode, Mode::FlushWrapped));
         fixture.retry();
     });
@@ -639,8 +652,9 @@ fn failed_flushes_keep_values_and_forward_helper_callers_through_trait_objects()
 fn codec_errors_are_typed_and_leave_every_value_and_link_available_for_retry() {
     let mut fixture = Fixture::new();
     REJECT_ENCODING.store(true, Ordering::SeqCst);
+    let (db, outside) = (&mut fixture.db, &mut fixture.outside);
     let line = line!() + 1;
-    let error = fixture.db.try_spill_persisted().unwrap_err();
+    let error = db.try_spill_persisted(outside).unwrap_err();
     assert_eq!(error.location().line(), line);
     assert!(
         matches!(error.kind(), SpillWriteErrorKind::Encode { query: "memo", key } if key.id == fixture.inputs[1].id().as_bits())
@@ -658,19 +672,33 @@ fn input_selection_limits_writes_and_release_and_an_empty_selection_does_not_flu
     fixture.mode(Mode::FlushIo);
     let selected = [fixture.inputs[0].id(), fixture.inputs[0].id()];
     #[track_caller]
-    fn helper(db: &mut impl Needs, inputs: &[Id]) -> Result<salsa::SpillReport, SpillWriteError> {
-        db.try_spill_persisted_for_inputs(inputs)
+    fn helper(
+        outside: &mut salsa::Outside<Db>,
+        db: &mut Db,
+        inputs: &[Id],
+    ) -> Result<salsa::SpillReport, SpillWriteError> {
+        db.try_spill_persisted_for_inputs(outside, inputs)
     }
     let line = line!() + 1;
-    let error = helper(&mut fixture.db, &selected).unwrap_err();
+    let error = helper(&mut fixture.outside, &mut fixture.db, &selected).unwrap_err();
     assert_eq!(error.location().line(), line);
     assert_eq!(fixture.store.puts.load(Ordering::SeqCst), 1);
     fixture.resident();
     let flushes = fixture.store.flushes.load(Ordering::SeqCst);
-    assert_eq!(helper(&mut fixture.db, &[]).unwrap().written, 0);
+    assert_eq!(
+        helper(&mut fixture.outside, &mut fixture.db, &[])
+            .unwrap()
+            .written,
+        0
+    );
     assert_eq!(fixture.store.flushes.load(Ordering::SeqCst), flushes);
     fixture.mode(Mode::Normal);
-    assert_eq!(helper(&mut fixture.db, &selected).unwrap().written, 1);
+    assert_eq!(
+        helper(&mut fixture.outside, &mut fixture.db, &selected)
+            .unwrap()
+            .written,
+        1
+    );
     assert_eq!(
         (
             fixture.alive[0].strong_count(),
@@ -678,7 +706,10 @@ fn input_selection_limits_writes_and_release_and_an_empty_selection_does_not_flu
         ),
         (0, 1)
     );
-    assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 1);
+    assert_eq!(
+        salsa::owner_index_stats(&mut fixture.outside, &mut fixture.db).memberships,
+        1
+    );
 }
 
 #[test]
@@ -695,13 +726,20 @@ fn spill_traversal_covers_supertype_leaves_and_generated_argument_keys() {
     assert_eq!(
         fixture
             .db
-            .try_spill_persisted_for_inputs(&[alternate_id])
+            .try_spill_persisted_for_inputs(&mut fixture.outside, &[alternate_id])
             .unwrap()
             .written,
         1
     );
     assert_eq!(alive.each_ref().map(Weak::strong_count), [1, 0, 1]);
-    assert_eq!(fixture.db.try_spill_persisted().unwrap().written, 4);
+    assert_eq!(
+        fixture
+            .db
+            .try_spill_persisted(&mut fixture.outside)
+            .unwrap()
+            .written,
+        4
+    );
     assert!(
         alive
             .iter()
@@ -725,7 +763,14 @@ fn spill_traversal_covers_supertype_leaves_and_generated_argument_keys() {
         seen!(fixture.outside, &fixture.db, memo, input);
     }
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 5);
-    assert_eq!(fixture.db.try_spill_persisted().unwrap().dropped_again, 5);
+    assert_eq!(
+        fixture
+            .db
+            .try_spill_persisted(&mut fixture.outside)
+            .unwrap()
+            .dropped_again,
+        5
+    );
 }
 
 #[test]
@@ -734,8 +779,15 @@ fn spill_inspection_does_not_revive_idle_keys_or_release_a_reused_generation() {
     let first = reusable_of(&mut fixture.outside, &fixture.db, fixture.inputs[0]);
     let first_id = first.id();
     reusable_seen(&mut fixture.outside, &fixture.db, first);
-    Input::set_value(fixture.inputs[0], &mut fixture.db).to(2);
-    assert_eq!(fixture.db.try_spill_persisted().unwrap().written, 3);
+    Input::set_value(&mut fixture.outside, fixture.inputs[0], &mut fixture.db).to(2);
+    assert_eq!(
+        fixture
+            .db
+            .try_spill_persisted(&mut fixture.outside)
+            .unwrap()
+            .written,
+        3
+    );
     // Re-interning also checks that memo mutation preserved the hash map/LRU
     // pointers. Taking `&mut` to the whole slot here used to invalidate them.
     let second = reusable_of(&mut fixture.outside, &fixture.db, fixture.inputs[0]);
@@ -749,7 +801,7 @@ fn spill_inspection_does_not_revive_idle_keys_or_release_a_reused_generation() {
     assert_eq!(
         fixture
             .db
-            .try_spill_persisted_for_inputs(&[first_id])
+            .try_spill_persisted_for_inputs(&mut fixture.outside, &[first_id])
             .unwrap()
             .written,
         0
@@ -762,7 +814,7 @@ fn spill_inspection_does_not_revive_idle_keys_or_release_a_reused_generation() {
     assert_eq!(
         fixture
             .db
-            .try_spill_persisted_for_inputs(&[second_id])
+            .try_spill_persisted_for_inputs(&mut fixture.outside, &[second_id])
             .unwrap()
             .written,
         1
@@ -786,7 +838,7 @@ fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
     assert_eq!(
         fixture
             .db
-            .try_spill_persisted_for_inputs(&[id])
+            .try_spill_persisted_for_inputs(&mut fixture.outside, &[id])
             .unwrap()
             .written,
         1
@@ -798,12 +850,12 @@ fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
         1
     );
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 3);
-    Input::set_value(input, &mut fixture.db).to(20);
+    Input::set_value(&mut fixture.outside, input, &mut fixture.db).to(20);
     // Spill the old memo before its creator has updated this tracked key.
     assert_eq!(
         fixture
             .db
-            .try_spill_persisted_for_inputs(&[id])
+            .try_spill_persisted_for_inputs(&mut fixture.outside, &[id])
             .unwrap()
             .dropped_again,
         1
@@ -824,8 +876,11 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
         "snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing",
         || {
             let mut fixture = Fixture::new();
-            let snapshot =
-                rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut fixture.db)).unwrap();
+            let snapshot = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(
+                &mut fixture.db,
+                &mut fixture.outside,
+            ))
+            .unwrap();
             let inputs = fixture.inputs.map(|input| input.id().as_bits());
             (snapshot, inputs)
         },
@@ -836,6 +891,7 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut rmp_serde::Deserializer::new(snapshot.as_slice()),
             )
             .unwrap();
@@ -851,7 +907,7 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
                     .unwrap()
             });
             *store.mode.lock().unwrap() = Mode::FlushIo;
-            let error = restored.try_spill_persisted().unwrap_err();
+            let error = restored.try_spill_persisted(&mut outside).unwrap_err();
             assert_eq!(error.kind(), SpillWriteErrorKind::Flush);
             assert_eq!(store.reads.load(Ordering::SeqCst), 0);
             assert_eq!(DECODED.load(Ordering::SeqCst), 0);
@@ -859,7 +915,7 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
             assert_eq!(seen!(outside, &restored, memo, inputs[0]).value, 1);
             assert_eq!(DECODED.load(Ordering::SeqCst), 1);
             *store.mode.lock().unwrap() = Mode::Normal;
-            let report = restored.try_spill_persisted().unwrap();
+            let report = restored.try_spill_persisted(&mut outside).unwrap();
             assert_eq!(
                 report.written, 2,
                 "both held representations are still spillable"
@@ -880,7 +936,14 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
 #[test]
 fn decoded_spill_values_are_not_discarded_when_a_later_flush_fails() {
     let mut fixture = Fixture::new();
-    assert_eq!(fixture.db.try_spill_persisted().unwrap().written, 2);
+    assert_eq!(
+        fixture
+            .db
+            .try_spill_persisted(&mut fixture.outside)
+            .unwrap()
+            .written,
+        2
+    );
     fixture.alive = fixture
         .inputs
         .map(|input| seen!(fixture.outside, &fixture.db, memo, input).alive);
@@ -888,7 +951,11 @@ fn decoded_spill_values_are_not_discarded_when_a_later_flush_fails() {
     let puts = fixture.store.puts.load(Ordering::SeqCst);
     fixture.mode(Mode::FlushIo);
     assert_eq!(
-        fixture.db.try_spill_persisted().unwrap_err().kind(),
+        fixture
+            .db
+            .try_spill_persisted(&mut fixture.outside)
+            .unwrap_err()
+            .kind(),
         SpillWriteErrorKind::Flush
     );
     assert_eq!(
@@ -898,10 +965,16 @@ fn decoded_spill_values_are_not_discarded_when_a_later_flush_fails() {
     );
     fixture.resident();
     fixture.mode(Mode::Normal);
-    let report = fixture.db.try_spill_persisted().unwrap();
+    let report = fixture
+        .db
+        .try_spill_persisted(&mut fixture.outside)
+        .unwrap();
     assert_eq!((report.written, report.dropped_again), (0, 2));
     assert!(fixture.alive.iter().all(|alive| alive.strong_count() == 0));
-    assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 0);
+    assert_eq!(
+        salsa::owner_index_stats(&mut fixture.outside, &mut fixture.db).memberships,
+        0
+    );
     assert_eq!(
         seen!(fixture.outside, &fixture.db, memo, fixture.inputs[0]).value,
         1
@@ -910,8 +983,12 @@ fn decoded_spill_values_are_not_discarded_when_a_later_flush_fails() {
 }
 
 #[track_caller]
-fn retire_helper(db: &mut Db, root: Id) -> Result<salsa::OwnerRetirementReport, eyre::Report> {
-    salsa::try_retire_owned_values(db, &[root]).map_err(eyre::Report::new)
+fn retire_helper(
+    outside: &mut salsa::Outside<Db>,
+    db: &mut Db,
+    root: Id,
+) -> Result<salsa::OwnerRetirementReport, eyre::Report> {
+    salsa::try_retire_owned_values(outside, db, &[root]).map_err(eyre::Report::new)
 }
 
 #[test]
@@ -929,8 +1006,10 @@ fn retirement_preserves_failure_sources_counts_and_links_for_exact_retry() {
             fixture.mode(mode);
             REJECT_ENCODING.store(codec, Ordering::SeqCst);
             let transient = seen!(fixture.outside, &fixture.db, transient, fixture.inputs[0]).alive;
+            let root = fixture.root;
+            let (db, outside) = (&mut fixture.db, &mut fixture.outside);
             let line = line!() + 1;
-            let report = retire_helper(&mut fixture.db, fixture.root).unwrap_err();
+            let report = retire_helper(outside, db, root).unwrap_err();
             let error = report
                 .downcast_ref::<salsa::OwnerRetirementError>()
                 .unwrap();
@@ -964,10 +1043,18 @@ fn retirement_preserves_failure_sources_counts_and_links_for_exact_retry() {
                 "non-persisted retirement already completed"
             );
             assert!(fixture.alive.iter().all(|alive| alive.strong_count() == 1));
-            assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 2);
+            assert_eq!(
+                salsa::owner_index_stats(&mut fixture.outside, &mut fixture.db).memberships,
+                2
+            );
             fixture.mode(Mode::Normal);
             REJECT_ENCODING.store(false, Ordering::SeqCst);
-            let report = salsa::try_retire_owned_values(&mut fixture.db, &[fixture.root]).unwrap();
+            let report = salsa::try_retire_owned_values(
+                &mut fixture.outside,
+                &mut fixture.db,
+                &[fixture.root],
+            )
+            .unwrap();
             assert_eq!(
                 (
                     report.selected,
@@ -978,7 +1065,10 @@ fn retirement_preserves_failure_sources_counts_and_links_for_exact_retry() {
                 (2, 2, 0, 0)
             );
             assert_eq!(report.spill.written, 2);
-            assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 0);
+            assert_eq!(
+                salsa::owner_index_stats(&mut fixture.outside, &mut fixture.db).memberships,
+                0
+            );
             assert!(fixture.alive.iter().all(|alive| alive.strong_count() == 0));
             assert_eq!(EXECUTED.load(Ordering::SeqCst), 3);
         },
@@ -999,9 +1089,17 @@ fn store_panics_propagate_without_releasing_any_persisted_payload() {
             fixture.mode(Mode::FlushPanic);
             let payload = catch_unwind(AssertUnwindSafe(|| {
                 if retirement {
-                    salsa::try_retire_owned_values(&mut fixture.db, &[fixture.root]).unwrap();
+                    salsa::try_retire_owned_values(
+                        &mut fixture.outside,
+                        &mut fixture.db,
+                        &[fixture.root],
+                    )
+                    .unwrap();
                 } else {
-                    fixture.db.try_spill_persisted().unwrap();
+                    fixture
+                        .db
+                        .try_spill_persisted(&mut fixture.outside)
+                        .unwrap();
                 }
             }))
             .unwrap_err();
@@ -1028,17 +1126,17 @@ fn compatibility_boundaries_preserve_typed_storage_errors_and_their_callers() {
             let mut fixture = Fixture::new();
             fixture.mode(Mode::FlushIo);
             #[track_caller]
-            fn helper(db: &mut Db, root: Id) {
-                salsa::retire_owned_values(db, &[root]);
+            fn helper(outside: &mut salsa::Outside<Db>, db: &mut Db, root: Id) {
+                salsa::retire_owned_values(outside, db, &[root]);
             }
             let line = std::cell::Cell::new(0);
             let payload = catch_unwind(AssertUnwindSafe(|| {
                 if retirement {
                     line.set(line!() + 1);
-                    helper(&mut fixture.db, fixture.root);
+                    helper(&mut fixture.outside, &mut fixture.db, fixture.root);
                 } else {
                     line.set(line!() + 1);
-                    fixture.db.spill_persisted();
+                    fixture.db.spill_persisted(&mut fixture.outside);
                 }
             }))
             .unwrap_err();
@@ -1063,16 +1161,21 @@ fn compatibility_encoding_failures_and_missing_stores_leave_values_resident() {
     let mut fixture = Fixture::new();
     common::set_spill_store(None);
     assert_eq!(
-        fixture.db.try_spill_persisted().unwrap(),
+        fixture
+            .db
+            .try_spill_persisted(&mut fixture.outside)
+            .unwrap(),
         salsa::SpillReport::default()
     );
-    let report = salsa::try_retire_owned_values(&mut fixture.db, &[fixture.root]).unwrap();
+    let report =
+        salsa::try_retire_owned_values(&mut fixture.outside, &mut fixture.db, &[fixture.root])
+            .unwrap();
     assert_eq!((report.spill_unavailable, report.retained), (2, 2));
     fixture.resident();
     common::set_spill_store(Some(fixture.store.clone()));
     REJECT_ENCODING.store(true, Ordering::SeqCst);
     assert_eq!(
-        fixture.db.spill_persisted().written,
+        fixture.db.spill_persisted(&mut fixture.outside).written,
         1,
         "legacy calls skip encoding failures"
     );
@@ -1083,8 +1186,11 @@ fn compatibility_encoding_failures_and_missing_stores_leave_values_resident() {
         ),
         (0, 1)
     );
-    assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 1);
-    let report = salsa::retire_owned_values(&mut fixture.db, &[fixture.root]);
+    assert_eq!(
+        salsa::owner_index_stats(&mut fixture.outside, &mut fixture.db).memberships,
+        1
+    );
+    let report = salsa::retire_owned_values(&mut fixture.outside, &mut fixture.db, &[fixture.root]);
     assert_eq!(
         (report.spill_failed, report.retained, report.released),
         (1, 1, 0)

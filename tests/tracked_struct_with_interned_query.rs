@@ -74,7 +74,7 @@ fn execute() {
             session.detach(MyInput::new_in(session, 1).key())
         })
         .unwrap();
-    let mut joined = |db: &TestDb| {
+    let joined = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 let tracked =
@@ -84,17 +84,17 @@ fn execute() {
             .unwrap()
     };
 
-    assert_eq!(joined(&db), "1world");
+    assert_eq!(joined(&mut outside, &db), "1world");
 
     // Create a new revision: This puts the tracked struct created in revision 0
     // into the free list.
-    MyInput::set_value(input, &mut db).to(2);
-    assert_eq!(joined(&db), "2world");
+    MyInput::set_value(&mut outside, input, &mut db).to(2);
+    assert_eq!(joined(&mut outside, &db), "2world");
 
     // Create a new revision: The tracked struct created in revision 0 is now
     // reused, including its id. The argument to `join` will hash and compare
     // equal to the argument used in revision 0 but the return value should be
     // 3world and not 1world.
-    MyInput::set_value(input, &mut db).to(3);
-    assert_eq!(joined(&db), "3world");
+    MyInput::set_value(&mut outside, input, &mut db).to(3);
+    assert_eq!(joined(&mut outside, &db), "3world");
 }

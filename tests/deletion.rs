@@ -96,14 +96,14 @@ fn basic() {
             session.detach(MyInput::new_in(session, 3).key())
         })
         .unwrap();
-    let mut run = |db: &DiscardLoggerDatabase| {
+    let run = |outside: &mut salsa::Outside<_>, db: &DiscardLoggerDatabase| {
         outside
             .session(db, |session| {
                 final_result::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };
-    assert_eq!(run(&db), 2 * 2 + 2);
+    assert_eq!(run(&mut outside, &db), 2 * 2 + 2);
     db.assert_logs(expect![[r#"
         [
             "final_result(Id(0))",
@@ -117,8 +117,8 @@ fn basic() {
     // * the struct itself
     // * the struct's field
     // * the `contribution_from_struct` result
-    MyInput::set_field(input, &mut db).to(2);
-    assert_eq!(run(&db), 2);
+    MyInput::set_field(&mut outside, input, &mut db).to(2);
+    assert_eq!(run(&mut outside, &db), 2);
     db.assert_logs(expect![[r#"
         [
             "intermediate_result(Id(0))",

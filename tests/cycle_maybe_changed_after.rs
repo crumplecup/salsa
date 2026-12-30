@@ -111,7 +111,7 @@ fn first_iteration_input_only() {
             )
         })
         .unwrap();
-    let mut run = |db: &EventLoggerDatabase| {
+    let run = |outside: &mut salsa::Outside<_>, db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
                 query_a::in_session(session, session.attach(input).unwrap()).unwrap()
@@ -120,13 +120,13 @@ fn first_iteration_input_only() {
     };
 
     {
-        assert_eq!(run(&db), 8);
+        assert_eq!(run(&mut outside, &db), 8);
     }
 
     {
-        Input::set_value(input, &mut db).to(3);
+        Input::set_value(&mut outside, input, &mut db).to(3);
 
-        assert_eq!(run(&db), 6);
+        assert_eq!(run(&mut outside, &db), 6);
     }
 }
 
@@ -320,7 +320,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
             )
         })
         .unwrap();
-    let mut run = |db: &EventLoggerDatabase| {
+    let run = |outside: &mut salsa::Outside<_>, db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
                 entry::in_session(session, session.attach(input).unwrap()).unwrap()
@@ -329,13 +329,13 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     };
 
     {
-        assert_eq!(run(&db), 6);
+        assert_eq!(run(&mut outside, &db), 6);
     }
 
-    db.synthetic_write(Durability::MEDIUM);
+    db.synthetic_write(&mut outside, Durability::MEDIUM);
 
     {
-        Input::set_value(input, &mut db).to(4);
-        assert_eq!(run(&db), 8);
+        Input::set_value(&mut outside, input, &mut db).to(4);
+        assert_eq!(run(&mut outside, &db), 8);
     }
 }

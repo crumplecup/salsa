@@ -212,7 +212,7 @@ fn timed_restore(
     segments: &[(u32, Vec<u8>)],
     trees: usize,
 ) {
-    restore(db, header, segments);
+    restore(outside, db, header, segments);
     black_box(read_trees(outside, db, trees));
 }
 
@@ -316,10 +316,15 @@ fn read_trees(outside: &mut salsa::Outside<TestDb>, db: &TestDb, count: usize) -
 }
 
 #[inline(never)]
-fn restore(db: &mut TestDb, header: &[u8], segments: &[(u32, Vec<u8>)]) {
+fn restore(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    header: &[u8],
+    segments: &[(u32, Vec<u8>)],
+) {
     let header: salsa::SegmentHeader = rmp_serde::from_slice(header).expect("the header restores");
     let mut restore =
-        salsa::PersistenceExt::begin_restore(db, header).expect("the manifest is valid");
+        salsa::PersistenceExt::begin_restore(db, outside, header).expect("the manifest is valid");
     for (index, bytes) in segments {
         restore
             .restore_segment(*index, &mut rmp_serde::Deserializer::new(bytes.as_slice()))
@@ -381,11 +386,14 @@ impl Saved {
         let mut header = Vec::new();
         let mut segments = Vec::new();
         let mut memos = None;
-        db.save_segments(&mut MemoSink {
-            header: &mut header,
-            segments: &mut segments,
-            memos: &mut memos,
-        })
+        db.save_segments(
+            outside,
+            &mut MemoSink {
+                header: &mut header,
+                segments: &mut segments,
+                memos: &mut memos,
+            },
+        )
         .expect("the database saves");
         let (position, index, memo_bytes) = memos.expect("the memos are saved");
         segments.insert(position, (index, Vec::new()));

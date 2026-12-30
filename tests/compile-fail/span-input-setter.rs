@@ -29,5 +29,5 @@ fn main() {
         session.detach(input.key())
     })
     .unwrap();
-    MyInput::set_field(input, 22);
+    MyInput::set_field(&mut outside, input, 22);
 }

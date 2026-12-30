@@ -260,7 +260,7 @@ fn cycle_converges_then_diverges() {
     let def1 = make!(outside, &db, Definition, None, 1);
     let def2 = make!(outside, &db, Definition, None, 0);
     let u = make!(outside, &db, Use, vec![def1, def2]);
-    Definition::set_base(def2, &mut db).to(Some(u));
+    Definition::set_base(&mut outside, def2, &mut db).to(Some(u));
 
     let ty = use_type(&mut outside, &db, u);
 
@@ -269,7 +269,7 @@ fn cycle_converges_then_diverges() {
 
     // Set the increment on x from 0 to 1
     let new_increment = 1;
-    Definition::set_increment(def2, &mut db).to(new_increment);
+    Definition::set_increment(&mut outside, def2, &mut db).to(new_increment);
 
     // Now the loop diverges and we fall back to Top
     assert_eq!(use_type(&mut outside, &db, u), Type::Top);
@@ -283,7 +283,7 @@ fn cycle_diverges_then_converges() {
     let def1 = make!(outside, &db, Definition, None, 1);
     let def2 = make!(outside, &db, Definition, None, 1);
     let u = make!(outside, &db, Use, vec![def1, def2]);
-    Definition::set_base(def2, &mut db).to(Some(u));
+    Definition::set_base(&mut outside, def2, &mut db).to(Some(u));
 
     let ty = use_type(&mut outside, &db, u);
 
@@ -291,7 +291,7 @@ fn cycle_diverges_then_converges() {
     assert_eq!(ty, Type::Top);
 
     // Set the increment from 1 to 0.
-    Definition::set_increment(def2, &mut db).to(0);
+    Definition::set_increment(&mut outside, def2, &mut db).to(0);
 
     // Now the loop converges on 1.
     assert_eq!(use_type(&mut outside, &db, u), Type::Values(Box::from([1])));
@@ -308,8 +308,8 @@ fn multi_symbol_cycle_converges_then_diverges() {
     let defy1 = make!(outside, &db, Definition, None, 0);
     let use_x = make!(outside, &db, Use, vec![defx0, defx1]);
     let use_y = make!(outside, &db, Use, vec![defy0, defy1]);
-    Definition::set_base(defx1, &mut db).to(Some(use_y));
-    Definition::set_base(defy1, &mut db).to(Some(use_x));
+    Definition::set_base(&mut outside, defx1, &mut db).to(Some(use_y));
+    Definition::set_base(&mut outside, defy1, &mut db).to(Some(use_x));
 
     // Both symbols converge on 0
     assert_eq!(
@@ -322,7 +322,7 @@ fn multi_symbol_cycle_converges_then_diverges() {
     );
 
     // Set the increment on x to 0.
-    Definition::set_increment(defx1, &mut db).to(0);
+    Definition::set_increment(&mut outside, defx1, &mut db).to(0);
 
     // Both symbols still converge on 0.
     assert_eq!(
@@ -335,7 +335,7 @@ fn multi_symbol_cycle_converges_then_diverges() {
     );
 
     // Set the increment on x from 0 to 1.
-    Definition::set_increment(defx1, &mut db).to(1);
+    Definition::set_increment(&mut outside, defx1, &mut db).to(1);
 
     // Now the loop diverges and we fall back to Top.
     assert_eq!(use_type(&mut outside, &db, use_x), Type::Top);

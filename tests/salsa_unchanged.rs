@@ -135,12 +135,13 @@ struct Saved {
     segments: Vec<(u32, String, bool, Vec<u8>)>,
 }
 
-fn save(db: &mut Db) -> Saved {
+fn save(outside: &mut salsa::Outside<Db>, db: &mut Db) -> Saved {
     salsa::PersistenceExt::verify_persisted_memos(db);
     let mut header = Vec::new();
     let mut segments = Vec::new();
     salsa::PersistenceExt::save_segments(
         db,
+        outside,
         &mut NamedSink {
             header: &mut header,
             segments: &mut segments,
@@ -151,18 +152,19 @@ fn save(db: &mut Db) -> Saved {
 }
 
 fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
-    let (mut db, outside) = Db::open();
+    let (mut db, mut outside) = Db::open();
     let header: salsa::SegmentHeader = rmp_serde::from_slice(&saved.header).expect("a header");
     for (index, name, _, bytes) in &saved.segments {
         salsa::PersistenceExt::restore_segment(
             &mut db,
+            &mut outside,
             &header,
             *index,
             &mut rmp_serde::Deserializer::new(bytes.as_slice()),
         )
         .unwrap_or_else(|error| panic!("restoring {name}: {error}"));
     }
-    salsa::PersistenceExt::finish_segments(&mut db, header);
+    salsa::PersistenceExt::finish_segments(&mut db, &mut outside, header);
     (db, outside)
 }
 
@@ -209,13 +211,13 @@ fn a_restored_database_that_changed_nothing_says_every_ingredient_is_unchanged()
     process::across_restart(
         TEST,
         || {
-            let (mut db, _outside) = populated();
+            let (mut db, mut outside) = populated();
 
-            save(&mut db)
+            save(&mut outside, &mut db)
         },
         |first| {
-            let (mut restored, _outside) = restore(&first);
-            let second = save(&mut restored);
+            let (mut restored, mut outside) = restore(&first);
+            let second = save(&mut outside, &mut restored);
             assert!(
                 second.segments.iter().all(|(_, _, said, _)| *said),
                 "nothing was done: {:?}",
@@ -236,16 +238,17 @@ fn a_write_changes_the_ingredients_it_reaches_and_no_others() {
     process::across_restart(
         TEST,
         || {
-            let (mut db, _outside) = populated();
+            let (mut db, mut outside) = populated();
 
-            save(&mut db)
+            save(&mut outside, &mut db)
         },
         |first| {
             let (mut restored, mut outside) = restore(&first);
-            Source::set_value(source(&mut outside, &restored), &mut restored).to(2);
+            let hoisted0 = source(&mut outside, &restored);
+            Source::set_value(&mut outside, hoisted0, &mut restored).to(2);
             // Run the queries again: the ones that read what was written run again, and the others are as they were.
             populate(&mut outside, &restored);
-            let second = save(&mut restored);
+            let second = save(&mut outside, &mut restored);
 
             assert!(!unchanged(&second, "Source"), "the input was written");
             assert!(!unchanged(&second, "derived"), "its memos ran again");
@@ -266,9 +269,9 @@ fn a_new_value_in_an_interner_changes_it() {
     process::across_restart(
         TEST,
         || {
-            let (mut db, _outside) = populated();
+            let (mut db, mut outside) = populated();
 
-            save(&mut db)
+            save(&mut outside, &mut db)
         },
         |first| {
             let (mut restored, mut outside) = restore(&first);
@@ -278,7 +281,7 @@ fn a_new_value_in_an_interner_changes_it() {
                     Key::new_in(session, 99);
                 })
                 .unwrap();
-            let second = save(&mut restored);
+            let second = save(&mut outside, &mut restored);
             assert!(!unchanged(&second, "Key"));
             assert!(unchanged(&second, "Source"));
             assert_unchanged_means_same_bytes(&first, &second);
@@ -289,16 +292,17 @@ fn a_new_value_in_an_interner_changes_it() {
 #[test]
 fn a_save_after_a_save_says_unchanged_what_nothing_was_done_in_since_the_first() {
     let (mut db, mut outside) = populated();
-    let first = save(&mut db);
+    let first = save(&mut outside, &mut db);
     assert!(
         !unchanged(&first, "derived"),
         "not vacuous: the first save of a database that was made and not restored has them changed"
     );
-    salsa::Database::mark_saved(&mut db);
+    salsa::Database::mark_saved(&mut db, &mut outside);
 
-    Source::set_value(source(&mut outside, &db), &mut db).to(2);
+    let hoisted0 = source(&mut outside, &db);
+    Source::set_value(&mut outside, hoisted0, &mut db).to(2);
     populate(&mut outside, &db);
-    let second = save(&mut db);
+    let second = save(&mut outside, &mut db);
     assert!(!unchanged(&second, "Source"), "the input was written");
     assert!(!unchanged(&second, "derived"), "its memos ran again");
     assert!(unchanged(&second, "Other"), "an input nothing wrote");

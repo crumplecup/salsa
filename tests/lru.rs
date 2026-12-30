@@ -122,7 +122,7 @@ fn lru_works() {
     }
     assert_eq!(load_n_potatoes(), 32);
     // trigger the GC
-    db.synthetic_write(salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
     assert_eq!(load_n_potatoes(), 8);
 }
 
@@ -139,10 +139,10 @@ fn lru_can_be_changed_at_runtime() {
     assert_eq!(load_n_potatoes(), 32);
 
     // trigger the GC
-    db.synthetic_write(salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
     assert_eq!(load_n_potatoes(), 8);
 
-    get_hot_potato::set_lru_capacity(&mut db, 16);
+    get_hot_potato::set_lru_capacity(&mut outside, &mut db, 16);
     assert_eq!(load_n_potatoes(), 8);
 
     for &(i, input) in inputs.iter() {
@@ -151,11 +151,11 @@ fn lru_can_be_changed_at_runtime() {
     assert_eq!(load_n_potatoes(), 32);
 
     // trigger the GC
-    db.synthetic_write(salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
     assert_eq!(load_n_potatoes(), 16);
 
     // Special case: setting capacity to zero disables LRU
-    get_hot_potato::set_lru_capacity(&mut db, 0);
+    get_hot_potato::set_lru_capacity(&mut outside, &mut db, 0);
     assert_eq!(load_n_potatoes(), 16);
 
     for &(i, input) in inputs.iter() {
@@ -164,7 +164,7 @@ fn lru_can_be_changed_at_runtime() {
     assert_eq!(load_n_potatoes(), 32);
 
     // trigger the GC
-    db.synthetic_write(salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
     assert_eq!(load_n_potatoes(), 32);
 
     drop(db);
@@ -186,7 +186,7 @@ fn lru_keeps_dependency_info() {
         assert_eq!(potato2(&mut outside, &db, *input) as usize, i);
     }
 
-    db.synthetic_write(salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
 
     // We want to test that calls to `get_hot_potato2` are still considered
     // clean. Check that no new executions occur as we go here.
@@ -223,26 +223,28 @@ fn eviction_defaults_to_lru() {
             [0, 1, 2].map(|field| session.detach(MyInput::new_in(session, field).key()))
         })
         .unwrap();
-    let mut read_of = |db: &LoggerDatabase, input: salsa::Detached<MyInput, LoggerDatabase>| {
+    let read_of = |outside: &mut salsa::Outside<_>,
+                   db: &LoggerDatabase,
+                   input: salsa::Detached<MyInput, LoggerDatabase>| {
         outside
             .session(db, |session| {
                 read::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };
-    read::set_eviction_capacity(&mut db, 2);
+    read::set_eviction_capacity(&mut outside, &mut db, 2);
 
-    read_of(&db, a);
-    read_of(&db, b);
-    read_of(&db, b);
-    read_of(&db, a);
-    read_of(&db, c);
+    read_of(&mut outside, &db, a);
+    read_of(&mut outside, &db, b);
+    read_of(&mut outside, &db, b);
+    read_of(&mut outside, &db, a);
+    read_of(&mut outside, &db, c);
     db.assert_logs_len(3);
 
     // Both A and B were revisited. LRU keeps A because it was read last.
-    db.trigger_lru_eviction();
-    read_of(&db, a);
+    db.trigger_lru_eviction(&mut outside);
+    read_of(&mut outside, &db, a);
     db.assert_logs_len(0);
-    read_of(&db, b);
+    read_of(&mut outside, &db, b);
     db.assert_logs_len(1);
 }

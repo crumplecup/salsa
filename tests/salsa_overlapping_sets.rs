@@ -205,14 +205,16 @@ fn after_a_round_trip(test: &str, after: impl FnOnce(Db, salsa::Outside<Db>, Fix
             let (mut db, mut outside) = Db::open();
             let fixture = Fixture::new(&mut outside, &db);
             fixture.ask_all(&mut outside, &db);
-            let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
-                .expect("serializing");
+            let saved =
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                    .expect("serializing");
             (saved, fixture.ids())
         },
         |(saved, ids): (String, FixtureIds)| {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .expect("deserializing");
@@ -228,7 +230,7 @@ fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
         "what_overlapping_sets_share_is_looked_at_once_in_a_revision",
         |mut restored, mut outside, fixture| {
             // A write that nothing reads is a new revision: every memo is verified through its set, and none finds anything changed.
-            Cell::set_value(fixture.unread, &mut restored).to(6);
+            Cell::set_value(&mut outside, fixture.unread, &mut restored).to(6);
             let before = salsa::set_verifications();
             fixture.ask_all(&mut outside, &restored);
             let now = salsa::set_verifications();
@@ -264,7 +266,7 @@ fn what_is_known_of_a_list_is_stepped_over_and_not_walked() {
     after_a_round_trip(
         "what_is_known_of_a_list_is_stepped_over_and_not_walked",
         |mut restored, mut outside, fixture| {
-            Cell::set_value(fixture.unread, &mut restored).to(6);
+            Cell::set_value(&mut outside, fixture.unread, &mut restored).to(6);
             let before = salsa::set_positions_scanned();
             fixture.ask_all(&mut outside, &restored);
             let scanned = salsa::set_positions_scanned() - before;

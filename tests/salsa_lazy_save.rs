@@ -104,7 +104,7 @@ struct Saved {
 }
 
 /// Save as cordial does: what can be shown current by revisions is marked so, and nothing is run for the rest.
-fn save(db: &mut Db) -> Saved {
+fn save(outside: &mut salsa::Outside<Db>, db: &mut Db) -> Saved {
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(db, 0, 1);
     salsa::PersistenceExt::verify_persisted_memos_without_running_part(db, 0, 1);
     let mut header = Vec::new();
@@ -112,6 +112,7 @@ fn save(db: &mut Db) -> Saved {
     let mut unchanged = Vec::new();
     salsa::PersistenceExt::save_segments(
         db,
+        outside,
         &mut UnchangedSink {
             header: &mut header,
             segments: &mut segments,
@@ -127,18 +128,19 @@ fn save(db: &mut Db) -> Saved {
 }
 
 fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
-    let (mut db, outside) = Db::open();
+    let (mut db, mut outside) = Db::open();
     let header: salsa::SegmentHeader = rmp_serde::from_slice(&saved.header).expect("a header");
     for (index, bytes) in &saved.segments {
         salsa::PersistenceExt::restore_segment(
             &mut db,
+            &mut outside,
             &header,
             *index,
             &mut rmp_serde::Deserializer::new(bytes.as_slice()),
         )
         .expect("a segment restores");
     }
-    salsa::PersistenceExt::finish_segments(&mut db, header);
+    salsa::PersistenceExt::finish_segments(&mut db, &mut outside, header);
     // A restored memo is verified before anything has called its function, which has to be set up first.
     (db, outside)
 }
@@ -169,14 +171,15 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
                 ),
                 (10, 10)
             );
-            save(&mut db)
+            save(&mut outside, &mut db)
         }
         1 => {
             // This process writes one input and asks nothing before it saves.
             let (mut second, mut outside) = restore(&carried.unwrap());
-            Edited::set_value(edited(&mut outside, &second), &mut second).to(2);
+            let hoisted0 = edited(&mut outside, &second);
+            Edited::set_value(&mut outside, hoisted0, &mut second).to(2);
             let runs = RUNS.load(Ordering::Relaxed);
-            let after_the_write = save(&mut second);
+            let after_the_write = save(&mut outside, &mut second);
             assert_eq!(RUNS.load(Ordering::Relaxed), runs, "the save ran a query");
             // The bytes the first state has of the memo say it is current, which it is not: they are not to be kept.
             assert!(
@@ -193,8 +196,8 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
         }
         2 => {
             // And the one after that asks nothing either, and saves what it holds.
-            let (mut third, _outside) = restore(&carried.unwrap());
-            save(&mut third)
+            let (mut third, mut outside) = restore(&carried.unwrap());
+            save(&mut outside, &mut third)
         }
         _ => {
             let passed_on = carried.unwrap();
@@ -280,21 +283,23 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
             make!(outside, &db, Edited, 1);
             make!(outside, &db, Untouched, 1);
             assert_eq!(ask!(outside, &db, what_it_says), 1);
-            salsa::Database::record_memo_layer(&mut db);
-            Edited::set_value(edited(&mut outside, &db), &mut db).to(2);
+            salsa::Database::record_memo_layer(&mut db, &mut outside);
+            let hoisted0 = edited(&mut outside, &db);
+            Edited::set_value(&mut outside, hoisted0, &mut db).to(2);
             assert_eq!(
                 ask!(outside, &db, what_it_says),
                 2,
                 "not vacuous: the flip makes the struct again"
             );
-            Edited::set_value(edited(&mut outside, &db), &mut db).to(1);
-            let layer = salsa::Database::end_memo_layer(&mut db);
+            let hoisted0 = edited(&mut outside, &db);
+            Edited::set_value(&mut outside, hoisted0, &mut db).to(1);
+            let layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             assert!(
                 format!("{layer:?}").contains("made_out_of_date: 1"),
                 "not vacuous: the maker is left to be run again: {layer:?}"
             );
 
-            save(&mut db)
+            save(&mut outside, &mut db)
         },
         |saved| {
             let (restored, mut outside) = restore(&saved);
@@ -318,19 +323,22 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
             let (mut db, mut outside) = Db::open();
             salsa::PersistenceExt::keep_fields_over_layers::<Made<'static>, (usize, usize)>(
                 &mut db,
+                &mut outside,
             );
             make!(outside, &db, Edited, 1);
             make!(outside, &db, Untouched, 1);
             assert_eq!(ask!(outside, &db, what_it_says), 1);
-            salsa::Database::record_memo_layer(&mut db);
-            Edited::set_value(edited(&mut outside, &db), &mut db).to(2);
+            salsa::Database::record_memo_layer(&mut db, &mut outside);
+            let hoisted0 = edited(&mut outside, &db);
+            Edited::set_value(&mut outside, hoisted0, &mut db).to(2);
             assert_eq!(
                 ask!(outside, &db, what_it_says),
                 2,
                 "not vacuous: the flip makes the struct again"
             );
-            Edited::set_value(edited(&mut outside, &db), &mut db).to(1);
-            let layer = salsa::Database::end_memo_layer(&mut db);
+            let hoisted0 = edited(&mut outside, &db);
+            Edited::set_value(&mut outside, hoisted0, &mut db).to(1);
+            let layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
             assert!(
                 format!("{layer:?}").contains("made_out_of_date: 0"),
                 "the maker is put back with the fields: {layer:?}"
@@ -343,15 +351,17 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
                 "the reader ran again in the process of the flip"
             );
             // The other way: the flip swapped in again holds the flip's field, and swapped out the ordinary one.
-            Edited::set_value(edited(&mut outside, &db), &mut db).to(2);
-            let ordinary = salsa::Database::swap_memo_layer(&mut db, layer);
+            let hoisted0 = edited(&mut outside, &db);
+            Edited::set_value(&mut outside, hoisted0, &mut db).to(2);
+            let ordinary = salsa::Database::swap_memo_layer(&mut db, &mut outside, layer);
             assert_eq!(
                 says_of_made(&mut outside, &db),
                 2,
                 "the flip's field is swapped in"
             );
-            Edited::set_value(edited(&mut outside, &db), &mut db).to(1);
-            let _flip = salsa::Database::swap_memo_layer(&mut db, ordinary);
+            let hoisted0 = edited(&mut outside, &db);
+            Edited::set_value(&mut outside, hoisted0, &mut db).to(1);
+            let _flip = salsa::Database::swap_memo_layer(&mut db, &mut outside, ordinary);
             assert_eq!(
                 ask!(outside, &db, what_it_says),
                 1,
@@ -363,7 +373,7 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
                 "the reader ran again after the swaps"
             );
 
-            save(&mut db)
+            save(&mut outside, &mut db)
         },
         |saved| {
             let (restored, mut outside) = restore(&saved);

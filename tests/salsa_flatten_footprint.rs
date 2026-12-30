@@ -128,7 +128,8 @@ fn a_save_says_what_its_flattening_holds() {
             }
         })
         .unwrap();
-    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).expect("serializing");
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+        .expect("serializing");
 
     let reports = reports.0.lock().expect("reports");
     let (_, held) = reports

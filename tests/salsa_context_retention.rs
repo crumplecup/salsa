@@ -179,8 +179,8 @@ fn query_eviction_and_spilling_leave_tracked_context_payloads_owned_by_the_datab
             memos.push(direct_marker(&mut outside, &db, context));
             assert_eq!(read_map_of(&mut outside, &db, context), 64 * 1024);
 
-            assert!(db.drop_regenerable_values() > 0);
-            let report = db.spill_persisted();
+            assert!(db.drop_regenerable_values(&mut outside) > 0);
+            let report = db.spill_persisted(&mut outside);
             assert!(report.written > 0);
             assert_eq!(live(&memos), 0, "direct memo payloads were released");
             assert_eq!(live(&maps), value + 1, "tracked maps accumulate");
@@ -588,7 +588,7 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
             let (mut db, mut outside, ordinary, dependency, expected) = match carried {
                 None => {
                     let (mut db, mut outside) = Db::open();
-                    assert!(db.tracked_output_keys(&[]).is_empty());
+                    assert!(db.tracked_output_keys(&mut outside, &[]).is_empty());
                     let ordinary = new_inputs(&mut outside, &db, 100, 101, 102);
                     let ordinary_module = maps_module(&mut outside, &db, ordinary);
                     let ordinary_markers = module_markers(&mut outside, &db, &[ordinary_module]);
@@ -608,7 +608,8 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
                         let mut wanted: Vec<_> =
                             std::iter::once(context.id()).chain(identities).collect();
                         wanted.sort();
-                        let mut selected = db.tracked_output_keys(&[context.id(), context.id()]);
+                        let mut selected =
+                            db.tracked_output_keys(&mut outside, &[context.id(), context.id()]);
                         selected.sort();
                         assert_eq!(selected, wanted);
                         let shared = {
@@ -616,7 +617,7 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
                             module_markers(&mut outside, &db, __hoisted)
                         };
                         let producers = MODULE_PRODUCERS.load(Ordering::SeqCst);
-                        retire_inputs(&mut db, &selected);
+                        retire_inputs(&mut outside, &mut db, &selected);
                         assert_eq!(
                             live(&originals),
                             0,
@@ -625,8 +626,14 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
                         assert_eq!(live(&ordinary_markers), 2);
                         assert_eq!(live(&shared), 2);
                         assert_eq!(MODULE_PRODUCERS.load(Ordering::SeqCst), producers);
-                        assert_eq!(db.tracked_output_keys(&[context.id()]).len(), 4);
-                        assert_eq!(held_for(&mut db, &selected, "module_payload"), 0);
+                        assert_eq!(
+                            db.tracked_output_keys(&mut outside, &[context.id()]).len(),
+                            4
+                        );
+                        assert_eq!(
+                            held_for(&mut outside, &mut db, &selected, "module_payload"),
+                            0
+                        );
                         expected.push((bits_of(&context), identities.map(|id| id.as_bits())));
                     }
                     (
@@ -666,13 +673,16 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
                     })
                 });
                 // Inspect and retire before re-entry, including after restoring spilled memos.
-                let selected = db.tracked_output_keys(&[context.id()]);
+                let selected = db.tracked_output_keys(&mut outside, &[context.id()]);
                 assert_eq!(selected.len(), 4);
                 for id in &identities {
                     assert!(selected.contains(id));
                 }
-                assert_eq!(held_for(&mut db, &selected, "module_payload"), 0);
-                retire_inputs(&mut db, &selected);
+                assert_eq!(
+                    held_for(&mut outside, &mut db, &selected, "module_payload"),
+                    0
+                );
+                retire_inputs(&mut outside, &mut db, &selected);
                 let root = context_module_of(&mut outside, &db, context);
                 let child = child_module_of(&mut outside, &db, root);
                 let grandchild = child_module_of(&mut outside, &db, child);
@@ -682,7 +692,7 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
                 for (module, value) in modules.into_iter().zip([7, 8, 9]) {
                     assert_eq!(module_payload_byte(&mut outside, &db, module), value);
                 }
-                retire_inputs(&mut db, &selected);
+                retire_inputs(&mut outside, &mut db, &selected);
                 assert_eq!(live(&decoded), 0);
                 assert_eq!(
                     {
@@ -702,7 +712,7 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
             assert_eq!(MODULE_PRODUCERS.load(Ordering::SeqCst), producers);
             assert_eq!(OWNERS.load(Ordering::SeqCst), owners);
             Carry {
-                saved: save(&mut db),
+                saved: save(&mut outside, &mut db),
                 ordinary,
                 dependency,
                 expected,
@@ -720,14 +730,17 @@ fn tracked_output_selection_uses_the_current_producers_after_an_edit() {
     let original = context_module_of(&mut outside, &db, context);
     let original_child = child_module_of(&mut outside, &db, original);
     let previous = [original.id(), original_child.id()];
-    assert_eq!(db.tracked_output_keys(&[context.id()]).len(), 3);
+    assert_eq!(
+        db.tracked_output_keys(&mut outside, &[context.id()]).len(),
+        3
+    );
 
-    ModuleContext::set_name(context, &mut db).to(8);
+    ModuleContext::set_name(&mut outside, context, &mut db).to(8);
     let changed = context_module_of(&mut outside, &db, context);
     let changed_child = child_module_of(&mut outside, &db, changed);
     assert_eq!(module_payload_byte(&mut outside, &db, changed_child), 9);
     let current = [changed.id(), changed_child.id()];
-    let selected = db.tracked_output_keys(&[context.id()]);
+    let selected = db.tracked_output_keys(&mut outside, &[context.id()]);
     assert_eq!(selected.len(), 3);
     assert!(current.iter().all(|id| selected.contains(id)));
     assert!(previous.iter().all(|id| !selected.contains(id)));
@@ -735,8 +748,8 @@ fn tracked_output_selection_uses_the_current_producers_after_an_edit() {
 }
 
 /// Inspect only the existing saved dependency representation; this does not classify ownership.
-fn saved_query(db: &mut Db, query: &str) -> serde_json::Value {
-    let saved: serde_json::Value = serde_json::from_str(&save(db)).unwrap();
+fn saved_query(outside: &mut salsa::Outside<Db>, db: &mut Db, query: &str) -> serde_json::Value {
+    let saved: serde_json::Value = serde_json::from_str(&save(outside, db)).unwrap();
     saved["ingredients"]
         .as_object()
         .unwrap()
@@ -780,7 +793,7 @@ fn context_keyed_payloads_can_have_no_input_dependencies() {
                 assert_eq!(live(&originals), contexts);
                 assert_eq!(ordinary_marker.strong_count(), 1);
 
-                let query = saved_query(&mut db, "module_payload");
+                let query = saved_query(&mut outside, &mut db, "module_payload");
                 assert_eq!(query["universe"], serde_json::json!([]));
                 assert_eq!(query["sets"], serde_json::json!([]));
                 let memos: Vec<_> = query
@@ -797,7 +810,7 @@ fn context_keyed_payloads_can_have_no_input_dependencies() {
                     );
                 }
 
-                (save(&mut db), identities, inputs, query)
+                (save(&mut outside, &mut db), identities, inputs, query)
             },
             |(saved, identities, inputs, query): (
                 String,
@@ -812,7 +825,10 @@ fn context_keyed_payloads_can_have_no_input_dependencies() {
                     assert!(identities.contains(&module.id().as_bits()));
                     assert_eq!(module_payload_byte(&mut outside, &restored, module), 7);
                 }
-                assert_eq!(saved_query(&mut restored, "module_payload"), query);
+                assert_eq!(
+                    saved_query(&mut outside, &mut restored, "module_payload"),
+                    query
+                );
             },
         );
     });
@@ -841,20 +857,31 @@ fn markers(
     })
 }
 
-fn retire(db: &mut Db) {
-    db.drop_regenerable_values();
-    let report = db.spill_persisted();
+fn retire(outside: &mut salsa::Outside<Db>, db: &mut Db) {
+    db.drop_regenerable_values(outside);
+    let report = db.spill_persisted(outside);
     assert!(report.written + report.dropped_again > 0);
 }
 
-fn retire_inputs(db: &mut Db, inputs: &[salsa::Id]) -> salsa::SpillReport {
-    db.values_in_memory_for_inputs(inputs, true, false, &[], &mut |_, _| {});
-    db.spill_persisted_for_inputs(inputs)
+fn retire_inputs(
+    outside: &mut salsa::Outside<Db>,
+    db: &mut Db,
+    inputs: &[salsa::Id],
+) -> salsa::SpillReport {
+    db.values_in_memory_for_inputs(outside, inputs, true, false, &[], &mut |_, _| {});
+    db.spill_persisted_for_inputs(outside, inputs)
 }
 
-fn held_for(db: &mut Db, inputs: &[salsa::Id], query: &str) -> u64 {
+fn held_for(
+    outside: &mut salsa::Outside<Db>,
+    db: &mut Db,
+    inputs: &[salsa::Id],
+    query: &str,
+) -> u64 {
     let mut held = 0;
-    db.values_in_memory_for_inputs(inputs, false, true, &[query], &mut |_, count| held += count);
+    db.values_in_memory_for_inputs(outside, inputs, false, true, &[query], &mut |_, count| {
+        held += count
+    });
     held
 }
 
@@ -891,8 +918,8 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
                             assert_eq!(external_consumer_of(&mut outside, &db, dependency), 104);
                         }
                         let selected = [context.id(), context.id()];
-                        assert_eq!(held_for(&mut db, &selected, "maps"), 1);
-                        let report = retire_inputs(&mut db, &selected);
+                        assert_eq!(held_for(&mut outside, &mut db, &selected, "maps"), 1);
+                        let report = retire_inputs(&mut outside, &mut db, &selected);
                         assert_eq!(
                             report
                                 .by_query
@@ -902,9 +929,12 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
                                 .values,
                             1
                         );
-                        assert_eq!(held_for(&mut db, &selected, "maps"), 0);
-                        assert_eq!(held_for(&mut db, &selected, "external_map"), 0);
-                        assert_eq!(held_for(&mut db, &selected, "local_map"), 0);
+                        assert_eq!(held_for(&mut outside, &mut db, &selected, "maps"), 0);
+                        assert_eq!(
+                            held_for(&mut outside, &mut db, &selected, "external_map"),
+                            0
+                        );
+                        assert_eq!(held_for(&mut outside, &mut db, &selected, "local_map"), 0);
                         assert_eq!(live(&originals), 0);
                         assert_eq!(live(&shared), 4);
                         let before = (
@@ -940,7 +970,7 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
                     external_byte(&mut outside, &db, context),
                     external_of(&mut outside, &db, context) as u8
                 );
-                let report = retire_inputs(&mut db, &[context.id()]);
+                let report = retire_inputs(&mut outside, &mut db, &[context.id()]);
                 assert!(report.written + report.dropped_again > 0);
                 assert_eq!(live(&decoded), 0);
             }
@@ -949,7 +979,7 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
                 owners,
                 "owners decoded without recomputation"
             );
-            (save(&mut db), expected)
+            (save(&mut outside, &mut db), expected)
         });
     });
 }
@@ -966,21 +996,36 @@ fn empty_selection_drops_nothing_and_without_a_store_persisted_owners_remain() {
             let (mut db, mut outside) = Db::open();
             let inputs = new_inputs(&mut outside, &db, 1, 2, 3);
             let original = markers(&mut outside, &db, inputs);
-            assert_eq!(retire_inputs(&mut db, &[]), salsa::SpillReport::default());
+            assert_eq!(
+                retire_inputs(&mut outside, &mut db, &[]),
+                salsa::SpillReport::default()
+            );
             assert_eq!(live(&original), 2);
-            assert_eq!(held_for(&mut db, &[inputs.id()], "external_map"), 1);
-            assert_eq!(held_for(&mut db, &[inputs.id()], "local_map"), 1);
+            assert_eq!(
+                held_for(&mut outside, &mut db, &[inputs.id()], "external_map"),
+                1
+            );
+            assert_eq!(
+                held_for(&mut outside, &mut db, &[inputs.id()], "local_map"),
+                1
+            );
 
             common::set_spill_store(None);
             assert_eq!(
-                retire_inputs(&mut db, &[inputs.id()]),
+                retire_inputs(&mut outside, &mut db, &[inputs.id()]),
                 salsa::SpillReport::default()
             );
             assert_eq!(live(&original), 2, "the persisted owner was preserved");
-            assert_eq!(held_for(&mut db, &[inputs.id()], "maps"), 1);
-            assert_eq!(held_for(&mut db, &[inputs.id()], "external_map"), 0);
-            assert_eq!(held_for(&mut db, &[inputs.id()], "local_map"), 0);
-            (save(&mut db), bits_of(&inputs))
+            assert_eq!(held_for(&mut outside, &mut db, &[inputs.id()], "maps"), 1);
+            assert_eq!(
+                held_for(&mut outside, &mut db, &[inputs.id()], "external_map"),
+                0
+            );
+            assert_eq!(
+                held_for(&mut outside, &mut db, &[inputs.id()], "local_map"),
+                0
+            );
+            (save(&mut outside, &mut db), bits_of(&inputs))
         },
         |(saved, inputs): (String, u64)| {
             let (mut restored, mut outside) = restore(&saved);
@@ -988,7 +1033,10 @@ fn empty_selection_drops_nothing_and_without_a_store_persisted_owners_remain() {
             assert_eq!(external_byte(&mut outside, &restored, inputs), 2);
             assert_eq!(local_byte(&mut outside, &restored, inputs), 3);
             assert_eq!(OWNERS.load(Ordering::SeqCst), 0);
-            assert_eq!(held_for(&mut restored, &[inputs.id()], "maps"), 1);
+            assert_eq!(
+                held_for(&mut outside, &mut restored, &[inputs.id()], "maps"),
+                1
+            );
         },
     );
 }
@@ -1018,7 +1066,7 @@ fn query_owned_maps_release_all_payloads_and_reenter_with_the_same_modules() {
                 local_consumer_of(&mut outside, &db, inputs),
                 (name + 2) as u8
             );
-            retire(&mut db);
+            retire(&mut outside, &mut db);
             assert_eq!(live(&originals), 0, "completed maps were released");
         }
 
@@ -1043,7 +1091,7 @@ fn query_owned_maps_release_all_payloads_and_reenter_with_the_same_modules() {
                 local_consumer_of(&mut outside, &db, inputs),
                 (name + 2) as u8
             );
-            retire(&mut db);
+            retire(&mut outside, &mut db);
             assert_eq!(live(&decoded), 0, "decoded maps were released again");
         }
         assert_eq!(OWNERS.load(Ordering::SeqCst), owners, "re-entry decoded");
@@ -1058,15 +1106,15 @@ fn spilling_the_owner_leaves_projection_references_until_they_are_evicted() {
     let (mut db, mut outside) = Db::open();
     let inputs = new_inputs(&mut outside, &db, 1, 2, 3);
     let originals = markers(&mut outside, &db, inputs);
-    assert!(db.spill_persisted().written > 0);
+    assert!(db.spill_persisted(&mut outside).written > 0);
     assert_eq!(live(&originals), 2, "projections still own both maps");
-    db.drop_regenerable_values();
+    db.drop_regenerable_values(&mut outside);
     assert_eq!(live(&originals), 0, "the last map references were released");
 }
 
 /// Saves a database and ends it, so that the one restored from the save is the only storage of its type alive.
-fn save(db: &mut Db) -> String {
-    serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap()
+fn save(outside: &mut salsa::Outside<Db>, db: &mut Db) -> String {
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(db, outside)).unwrap()
 }
 
 /// What a saved state keeps of a struct, which a handle is not: its number, carried to the process that restores it.
@@ -1116,8 +1164,8 @@ fn after_a_restart<C>(
         process::across_restart(
             test,
             || {
-                let (mut db, _outside, carried) = before();
-                (save(&mut db), carried)
+                let (mut db, mut outside, carried) = before();
+                (save(&mut outside, &mut db), carried)
             },
             |(saved, carried): (String, C)| {
                 let (db, outside) = restore(&saved);
@@ -1131,9 +1179,13 @@ fn after_a_restart<C>(
 }
 
 fn restore(saved: &str) -> (Db, salsa::Outside<Db>) {
-    let (mut db, outside) = Db::open();
-    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(saved))
-        .unwrap();
+    let (mut db, mut outside) = Db::open();
+    salsa::PersistenceExt::deserialize(
+        &mut db,
+        &mut outside,
+        &mut serde_json::Deserializer::from_str(saved),
+    )
+    .unwrap();
     (db, outside)
 }
 
@@ -1163,9 +1215,11 @@ fn module_identity_survives_owner_recomputation_in_cold_and_restored_databases()
             }
         };
         let originals = markers(&mut outside, &db, inputs);
-        db.drop_regenerable_values();
+        db.drop_regenerable_values(&mut outside);
         let mut held = 0;
-        db.values_in_memory(true, true, &["maps"], &mut |_, count| held += count);
+        db.values_in_memory(&mut outside, true, true, &["maps"], &mut |_, count| {
+            held += count
+        });
         assert_eq!(
             held, 1,
             "the owning query value was evicted without spilling"
@@ -1176,7 +1230,7 @@ fn module_identity_survives_owner_recomputation_in_cold_and_restored_databases()
         if restored {
             // A restored memo still has encoded bytes after dropping its decoded value. An
             // input edit forces execution instead of merely decoding that value again.
-            MapInputs::set_local(inputs, &mut db).to(4);
+            MapInputs::set_local(&mut outside, inputs, &mut db).to(4);
         }
         assert_eq!(
             maps_module(&mut outside, &db, inputs).id().as_bits(),
@@ -1198,7 +1252,7 @@ fn module_identity_survives_owner_recomputation_in_cold_and_restored_databases()
             local_consumer_of(&mut outside, &db, inputs),
             if restored { 4 } else { 3 }
         );
-        (save(&mut db), bits_of(&inputs), module)
+        (save(&mut outside, &mut db), bits_of(&inputs), module)
     });
 }
 
@@ -1248,7 +1302,7 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
                     local_consumer_of(&mut outside, &db, inputs);
                 }
                 if spilled {
-                    assert!(db.spill_persisted().written > 0);
+                    assert!(db.spill_persisted(&mut outside).written > 0);
                 }
 
                 let before = (
@@ -1256,7 +1310,7 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
                     EXTERNAL_READS.load(Ordering::SeqCst),
                     LOCAL_READS.load(Ordering::SeqCst),
                 );
-                MapInputs::set_local(inputs, &mut db).to(4);
+                MapInputs::set_local(&mut outside, inputs, &mut db).to(4);
                 assert_eq!(external_consumer_of(&mut outside, &db, inputs), 2);
                 assert_eq!(local_consumer_of(&mut outside, &db, inputs), 4);
                 assert_eq!(OWNERS.load(Ordering::SeqCst), before.0 + 1);
@@ -1271,7 +1325,7 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
                     EXTERNAL_READS.load(Ordering::SeqCst),
                     LOCAL_READS.load(Ordering::SeqCst),
                 );
-                MapInputs::set_external(inputs, &mut db).to(5);
+                MapInputs::set_external(&mut outside, inputs, &mut db).to(5);
                 assert_eq!(external_consumer_of(&mut outside, &db, inputs), 5);
                 assert_eq!(local_consumer_of(&mut outside, &db, inputs), 4);
                 assert_eq!(EXTERNAL_READS.load(Ordering::SeqCst), before.0 + 1);

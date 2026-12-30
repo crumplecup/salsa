@@ -65,7 +65,7 @@ fn lru_eviction_recomputes_cycle_query() {
 
     // Create clones BEFORE setting up signal handlers
     let db_writer = db.clone();
-    let _db_writer_outside = db_outside.another();
+    let mut db_writer_outside = db_outside.another();
     let db_t1 = db.clone();
     let mut db_t1_outside = db_outside.another();
     let db_waiter = db.clone();
@@ -97,7 +97,7 @@ fn lru_eviction_recomputes_cycle_query() {
     let t2 = thread::spawn({
         let mut db_writer = db_writer;
         move || {
-            db_writer.trigger_lru_eviction();
+            db_writer.trigger_lru_eviction(&mut db_writer_outside);
             db_writer
         }
     });
@@ -170,7 +170,7 @@ fn revision_bump_after_cancellation_recomputes_cycle_query() {
 
     // Create clones BEFORE setting up signal handlers
     let db_writer = db.clone();
-    let _db_writer_outside = db_outside.another();
+    let mut db_writer_outside = db_outside.another();
     let db_t1 = db.clone();
     let mut db_t1_outside = db_outside.another();
     let db_waiter = db.clone();
@@ -198,7 +198,7 @@ fn revision_bump_after_cancellation_recomputes_cycle_query() {
     let t2 = thread::spawn({
         let mut db_writer = db_writer;
         move || {
-            db_writer.trigger_lru_eviction();
+            db_writer.trigger_lru_eviction(&mut db_writer_outside);
             db_writer
         }
     });
@@ -213,7 +213,7 @@ fn revision_bump_after_cancellation_recomputes_cycle_query() {
     assert_eq!(ask!(db_outside, &db_after, cycle_query, input), 42);
 
     // Trigger a synthetic write to bump the revision
-    db_after.synthetic_write(salsa::Durability::HIGH);
+    db_after.synthetic_write(&mut db_outside, salsa::Durability::HIGH);
 
     assert_eq!(ask!(db_outside, &db_after, cycle_query, input), 42);
 }

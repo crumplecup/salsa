@@ -66,7 +66,7 @@ fn sieve_wraps_to_the_oldest_visited_entry() {
     db.assert_logs_len(3);
 
     // Both entries get a second chance. The hand wraps to A before C joins the queue.
-    db.trigger_eviction();
+    db.trigger_eviction(&mut outside);
     read_of(&mut outside, &db, b);
     db.assert_logs_len(0);
     read_of(&mut outside, &db, a);
@@ -86,7 +86,7 @@ fn sieve_skips_stale_pending_evictions() {
     read_of(&mut outside, &db, a);
     db.assert_logs_len(3);
 
-    db.synthetic_write(salsa::Durability::HIGH);
+    db.synthetic_write(&mut outside, salsa::Durability::HIGH);
     read_of(&mut outside, &db, a);
     db.assert_logs_len(0);
     read_of(&mut outside, &db, b);

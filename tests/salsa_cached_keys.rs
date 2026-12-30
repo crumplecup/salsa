@@ -178,29 +178,44 @@ fn cached_keys_skip_missing_dropped_stale_and_composite_memos() {
     transient_of(&mut outside, &db, other);
     composite_of(&mut outside, &db, missing, 5);
     let before = EXECUTIONS.load(Ordering::SeqCst);
-    assert_eq!(db.cached_query_keys(&inputs, &["saved"]), [selected.id()]);
-    assert_eq!(db.cached_query_keys(&inputs, &["transient"]), [other.id()]);
     assert_eq!(
-        db.cached_query_keys(&inputs, &[]),
+        db.cached_query_keys(&mut outside, &inputs, &["saved"]),
+        [selected.id()]
+    );
+    assert_eq!(
+        db.cached_query_keys(&mut outside, &inputs, &["transient"]),
+        [other.id()]
+    );
+    assert_eq!(
+        db.cached_query_keys(&mut outside, &inputs, &[]),
         [selected.id(), other.id()]
     );
-    assert!(db.cached_query_keys(&[], &[]).is_empty());
-    assert!(db.cached_query_keys(&inputs, &["absent"]).is_empty());
+    assert!(db.cached_query_keys(&mut outside, &[], &[]).is_empty());
+    assert!(
+        db.cached_query_keys(&mut outside, &inputs, &["absent"])
+            .is_empty()
+    );
     assert_eq!(EXECUTIONS.load(Ordering::SeqCst), before);
 
-    db.drop_regenerable_values();
-    assert_eq!(db.cached_query_keys(&inputs, &[]), [selected.id()]);
-    Source::set_value(selected, &mut db).to(8);
+    db.drop_regenerable_values(&mut outside);
+    assert_eq!(
+        db.cached_query_keys(&mut outside, &inputs, &[]),
+        [selected.id()]
+    );
+    Source::set_value(&mut outside, selected, &mut db).to(8);
     assert!(
-        db.cached_query_keys(&inputs, &[]).is_empty(),
+        db.cached_query_keys(&mut outside, &inputs, &[]).is_empty(),
         "stale values are not validated"
     );
     assert_eq!(EXECUTIONS.load(Ordering::SeqCst), before);
     assert_eq!(saved_of(&mut outside, &db, selected), [8; 16]);
-    assert_eq!(db.cached_query_keys(&inputs, &[]), [selected.id()]);
+    assert_eq!(
+        db.cached_query_keys(&mut outside, &inputs, &[]),
+        [selected.id()]
+    );
     transient_of(&mut outside, &db, other);
     assert_eq!(
-        db.cached_query_keys(&inputs, &[]),
+        db.cached_query_keys(&mut outside, &inputs, &[]),
         [selected.id(), other.id()]
     );
 }
@@ -215,13 +230,16 @@ fn cached_keys_include_encoded_values_without_decoding_them() {
             let source = make!(outside, &db, Source, 7);
             saved_of(&mut outside, &db, source);
             transient_of(&mut outside, &db, source);
-            let encoded = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            let encoded =
+                rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                    .unwrap();
             (source.id().as_bits(), encoded)
         },
         |(bits, encoded)| {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut rmp_serde::Deserializer::new(encoded.as_slice()),
             )
             .unwrap();
@@ -236,16 +254,18 @@ fn cached_keys_include_encoded_values_without_decoding_them() {
                 .unwrap();
             let before = EXECUTIONS.load(Ordering::SeqCst);
             assert_eq!(
-                restored.cached_query_keys(&[source.id()], &["saved"]),
+                restored.cached_query_keys(&mut outside, &[source.id()], &["saved"]),
                 [source.id()]
             );
             assert!(
                 restored
-                    .cached_query_keys(&[source.id()], &["transient"])
+                    .cached_query_keys(&mut outside, &[source.id()], &["transient"])
                     .is_empty()
             );
             let mut held = 0;
-            restored.values_in_memory(false, true, &["saved"], &mut |_, count| held += count);
+            restored.values_in_memory(&mut outside, false, true, &["saved"], &mut |_, count| {
+                held += count
+            });
             assert_eq!(
                 held, 0,
                 "metadata inspection leaves the saved value encoded"
@@ -270,17 +290,24 @@ fn repeated_storage_inspection_preserves_current_cached_values() {
     // More inspections than the cancellation counter can hold must not age
     // untouched memos out of current-value selection.
     for _ in 0..512 {
-        assert_eq!(db.tracked_output_keys(&inputs), inputs);
+        assert_eq!(db.tracked_output_keys(&mut outside, &inputs), inputs);
         assert_eq!(
-            db.cached_query_keys(&inputs, &["saved", "transient"]),
+            db.cached_query_keys(&mut outside, &inputs, &["saved", "transient"]),
             inputs
         );
         let mut all = 0;
-        db.values_in_memory(false, true, &["saved", "transient"], &mut |_, count| {
-            all += count;
-        });
+        db.values_in_memory(
+            &mut outside,
+            false,
+            true,
+            &["saved", "transient"],
+            &mut |_, count| {
+                all += count;
+            },
+        );
         let mut selected = 0;
         db.values_in_memory_for_inputs(
+            &mut outside,
             &inputs,
             false,
             true,
@@ -292,8 +319,8 @@ fn repeated_storage_inspection_preserves_current_cached_values() {
         assert_eq!(salsa::plumbing::current_revision(&db), revision);
     }
     assert_eq!(EXECUTIONS.load(Ordering::SeqCst), executions);
-    Source::set_value(source, &mut db).to(9);
-    assert!(db.cached_query_keys(&inputs, &[]).is_empty());
+    Source::set_value(&mut outside, source, &mut db).to(9);
+    assert!(db.cached_query_keys(&mut outside, &inputs, &[]).is_empty());
     assert_eq!(saved_of(&mut outside, &db, source), [9; 16]);
     assert_eq!(transient_of(&mut outside, &db, source), 9);
 }
@@ -313,7 +340,7 @@ fn storage_inspection_cancels_another_handle_before_reading_memos() {
         drop(other);
     });
     assert_eq!(
-        db.cached_query_keys(&[source.id()], &["saved"]),
+        db.cached_query_keys(&mut outside, &[source.id()], &["saved"]),
         [source.id()]
     );
     worker.join().unwrap();

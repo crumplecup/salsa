@@ -80,7 +80,7 @@ fn test1() {
             [l0, session.detach(l1.key())]
         })
         .unwrap();
-    let mut accumulated = |db: &TestDb| {
+    let accumulated = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 let l1 = session.attach(l1).unwrap();
@@ -104,9 +104,9 @@ fn test1() {
             ),
         ]
     "#]]
-    .assert_debug_eq(&accumulated(&db));
+    .assert_debug_eq(&accumulated(&mut outside, &db));
 
-    List::set_value(l0, &mut db).to(2);
+    List::set_value(&mut outside, l0, &mut db).to(2);
     expect![[r#"
         [
             Integers(
@@ -117,5 +117,5 @@ fn test1() {
             ),
         ]
     "#]]
-    .assert_debug_eq(&accumulated(&db));
+    .assert_debug_eq(&accumulated(&mut outside, &db));
 }

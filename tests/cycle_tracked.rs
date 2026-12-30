@@ -217,7 +217,7 @@ fn main() {
     // Querying the cost from `c` to `a` should try to verify the result of `b` and it is important
     // that `b` doesn't try to dereference the cycle head (because its memo is now stored on a tracked
     // struct that has been freed).
-    GraphInput::set_simple(input, &mut db).to(true);
+    GraphInput::set_simple(&mut outside, input, &mut db).to(true);
     assert_eq!(cost_of_c(&mut outside, &db), 22);
 
     db.assert_logs(expect![[r#"
@@ -378,7 +378,7 @@ fn test_cycle_with_fixpoint_structs() {
 
     // Change the input to force re-execution with a different variant.
     // This will create 2 tracked structs instead of 3 (one fewer than before).
-    GraphInput::set_fixpoint_variant(input, &mut db).to(2);
+    GraphInput::set_fixpoint_variant(&mut outside, input, &mut db).to(2);
 
     // Re-query - this should handle the tracked struct changes properly.
     assert_eq!(names(&mut outside, &db), ["iter_0", "iter_1"]);

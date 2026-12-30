@@ -67,7 +67,7 @@ fn execute() {
         ]"#]]);
 
     // Bumps the revision
-    db.synthetic_write(Durability::LOW);
+    db.synthetic_write(&mut outside, Durability::LOW);
 
     // Query should re-run
     assert_eq!(run(&mut outside, &db, input), 44);

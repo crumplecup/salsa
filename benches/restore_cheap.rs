@@ -101,7 +101,7 @@ fn main() {
             let leaves = leaves(1);
             build(&mut outside, &mut db);
             black_box(read_trees(&mut outside, &db, leaves));
-            let bytes = save(&mut db);
+            let bytes = save(&mut outside, &mut db);
             eprintln!("{leaves:?}: snapshot {} bytes", bytes.len());
             std::fs::write(file(2), bytes).expect("the state is written");
         }
@@ -117,7 +117,7 @@ fn main() {
             let (leaves, snapshot) = (leaves(1), std::fs::read(file(2)).expect("read"));
             timed(|| {
                 let ran = RAN.load(Ordering::Relaxed);
-                restore(&mut db, &snapshot);
+                restore(&mut outside, &mut db, &snapshot);
                 black_box(read_restored(&mut outside, &db, leaves));
                 assert_eq!(RAN.load(Ordering::Relaxed), ran);
             });
@@ -126,7 +126,7 @@ fn main() {
             let (leaves, changed) = (leaves(1), number(2));
             let snapshot = std::fs::read(file(3)).expect("read");
             timed(|| {
-                restore(&mut db, &snapshot);
+                restore(&mut outside, &mut db, &snapshot);
                 // Upstream salsa needs the functions called once before a restored database is edited.
                 black_box(read_trees(&mut outside, &db, leaves));
                 let ran = RAN.load(Ordering::Relaxed);
@@ -290,18 +290,22 @@ fn edit(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, changed: usize) -
         .unwrap();
     let mut edited = 0;
     for (leaf, value) in leaves {
-        Node::set_value(leaf, db).to(value + 1_000_000);
+        Node::set_value(outside, leaf, db).to(value + 1_000_000);
         edited += 1;
     }
     edited
 }
 
-fn save(db: &mut TestDb) -> Vec<u8> {
-    rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
+fn save(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) -> Vec<u8> {
+    rmp_serde::to_vec(&db.as_serialize(outside)).expect("the database saves")
 }
 
 #[inline(never)]
-fn restore(db: &mut TestDb, snapshot: &[u8]) {
-    salsa::PersistenceExt::deserialize(db, &mut rmp_serde::Deserializer::from_read_ref(snapshot))
-        .expect("the snapshot restores");
+fn restore(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, snapshot: &[u8]) {
+    salsa::PersistenceExt::deserialize(
+        db,
+        outside,
+        &mut rmp_serde::Deserializer::from_read_ref(snapshot),
+    )
+    .expect("the snapshot restores");
 }

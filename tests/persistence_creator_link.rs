@@ -170,13 +170,12 @@ macro_rules! restored_follows_the_maker {
                 assert_eq!(ask!($outside, &db, $query, number), Some(5));
                 assert_eq!($runs.load(Ordering::Relaxed), 1);
                 let json =
-                    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut $outside)).unwrap();
                 (json, number.id().as_bits())
             },
             |(json, number): (String, u64)| {
                 let (mut db, mut $outside) = Db::open();
-                salsa::PersistenceExt::deserialize(
-                    &mut db,
+                salsa::PersistenceExt::deserialize(&mut db, &mut $outside,
                     &mut serde_json::Deserializer::from_str(&json),
                 )
                 .unwrap();
@@ -191,11 +190,11 @@ macro_rules! restored_follows_the_maker {
                 assert_eq!($runs.load(Ordering::Relaxed), 0, "the memo was restored");
 
                 // The maker stops making the child: what read it through the link is not given a struct that is gone.
-                Number::set_value(number, &mut db).to(0);
+                Number::set_value(&mut $outside, number, &mut db).to(0);
                 assert_eq!(ask!($outside, &db, $query, number), None);
 
                 // And makes another.
-                Number::set_value(number, &mut db).to(9);
+                Number::set_value(&mut $outside, number, &mut db).to(9);
                 assert_eq!(ask!($outside, &db, $query, number), Some(9));
             },
         );
@@ -240,13 +239,15 @@ fn a_restored_reader_of_a_link_alone_runs_again_when_the_child_is_deleted() {
                 .unwrap();
             assert_eq!(answer, Some(5));
             let json =
-                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                    .unwrap();
             (json, number.id().as_bits(), holder.id().as_bits())
         },
         |(json, number, holder): (String, u64, u64)| {
             let (mut db, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&json),
             )
             .unwrap();
@@ -283,7 +284,7 @@ fn a_restored_reader_of_a_link_alone_runs_again_when_the_child_is_deleted() {
             );
 
             // The maker stops making the child. The reader's own inputs are as they were; the child is not.
-            Number::set_value(number, &mut db).to(0);
+            Number::set_value(&mut outside, number, &mut db).to(0);
             assert_eq!(ask!(outside, &db, make_holder, number), None);
             assert_eq!(
                 ask_alone(&mut outside, &db),

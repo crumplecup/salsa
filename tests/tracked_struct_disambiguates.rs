@@ -127,7 +127,7 @@ fn execute() {
             (session.detach(inputs), inner)
         })
         .unwrap();
-    let mut run = |db: &TestDb| {
+    let mut run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 batch::in_session(session, session.attach(inputs).unwrap()).unwrap()
@@ -135,16 +135,16 @@ fn execute() {
             .unwrap()
     };
 
-    for (id, tracked) in run(&db).into_iter().enumerate() {
+    for (id, tracked) in run(&mut outside, &db).into_iter().enumerate() {
         assert_eq!(id % 2 == 0, tracked.is_left());
         assert_eq!(id % 2 != 0, tracked.is_right());
     }
 
     for (i, input) in inner.iter().enumerate() {
-        MyInput::set_field(*input, &mut db).to(i as u32);
+        MyInput::set_field(&mut outside, *input, &mut db).to(i as u32);
     }
 
-    for (id, tracked) in run(&db).into_iter().enumerate() {
+    for (id, tracked) in run(&mut outside, &db).into_iter().enumerate() {
         assert_eq!(id % 2 == 0, tracked.is_left());
         assert_eq!(id % 2 != 0, tracked.is_right());
     }

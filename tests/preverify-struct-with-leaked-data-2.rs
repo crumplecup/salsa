@@ -91,7 +91,7 @@ fn test_leaked_inputs_ignored() {
             session.detach(MyInput::new_in(session, 10, 20).key())
         })
         .unwrap();
-    let mut run = |db: &EventLoggerDatabase| {
+    let run = |outside: &mut salsa::Outside<_>, db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
                 function::in_session(session, session.attach(input).unwrap()).unwrap()
@@ -99,7 +99,7 @@ fn test_leaked_inputs_ignored() {
             .unwrap()
     };
 
-    let result_in_rev_1 = run(&db);
+    let result_in_rev_1 = run(&mut outside, &db);
     db.assert_logs(expect![[r#"
         [
             "WillCheckCancellation",
@@ -112,12 +112,12 @@ fn test_leaked_inputs_ignored() {
 
     // Modify field2 so that `function` is seen to have changed --
     // but only *after* the tracked struct is created.
-    MyInput::set_field2(input, &mut db).to(30);
+    MyInput::set_field2(&mut outside, input, &mut db).to(30);
 
     // Also modify the thread-local counter
     COUNTER.with(|c| c.set(100));
 
-    let result_in_rev_2 = run(&db);
+    let result_in_rev_2 = run(&mut outside, &db);
     db.assert_logs(expect![[r#"
         [
             "DidSetCancellationFlag",

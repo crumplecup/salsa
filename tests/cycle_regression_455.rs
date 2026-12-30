@@ -86,14 +86,14 @@ fn cycle_memoized() {
             session.detach(MyInput::new_in(session, 2).key())
         })
         .unwrap();
-    let mut run = |db: &TestDb| {
+    let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 memoized::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };
-    assert_eq!(run(&db), 10);
-    MyInput::set_field(input, &mut db).to(3);
-    assert_eq!(run(&db), 9);
+    assert_eq!(run(&mut outside, &db), 10);
+    MyInput::set_field(&mut outside, input, &mut db).to(3);
+    assert_eq!(run(&mut outside, &db), 9);
 }

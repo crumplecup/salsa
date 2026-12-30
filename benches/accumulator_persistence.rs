@@ -57,9 +57,11 @@ fn main() {
     let file = || args.get(2).expect("a file").as_str();
     let read = || std::fs::read(file()).expect("the state is read");
     match args.first().map(String::as_str).expect("a case") {
-        "snapshot" => {
-            std::fs::write(file(), save_whole(&mut computed(cells()).0)).expect("written")
-        }
+        "snapshot" => std::fs::write(file(), {
+            let (mut db, mut outside) = computed(cells());
+            save_whole(&mut outside, &mut db)
+        })
+        .expect("written"),
         "save" => save(cells()),
         "restore" => restore(&read()),
         "collect_live" => collect_live(cells()),
@@ -81,8 +83,8 @@ fn timed<R>(run: impl FnOnce() -> R) -> R {
 /// timed: snapshot (memos, contributions, diagnostics) -> MessagePack bytes
 /// ```
 fn save(cells: usize) {
-    let (mut db, _outside) = computed(cells);
-    timed(|| black_box(save_whole(&mut db)));
+    let (mut db, mut outside) = computed(cells);
+    timed(|| black_box(save_whole(&mut outside, &mut db)));
 }
 
 /// Restores a snapshot with accumulated diagnostics into an empty database.
@@ -92,10 +94,11 @@ fn save(cells: usize) {
 /// timed: MessagePack bytes -> empty database
 /// ```
 fn restore(saved: &[u8]) {
-    let (mut db, _outside) = TestDb::open();
+    let (mut db, mut outside) = TestDb::open();
     timed(|| {
         salsa::PersistenceExt::try_deserialize(
             &mut db,
+            &mut outside,
             &mut rmp_serde::Deserializer::new(black_box(saved)),
         )
         .expect("the snapshot restores");
@@ -199,14 +202,18 @@ fn collect(outside: &mut salsa::Outside<TestDb>, db: &TestDb) -> usize {
         .unwrap()
 }
 
-fn save_whole(db: &mut TestDb) -> Vec<u8> {
+fn save_whole(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) -> Vec<u8> {
     db.verify_persisted_memos();
-    rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
+    rmp_serde::to_vec(&db.as_serialize(outside)).expect("the database saves")
 }
 
 fn restore_whole(saved: &[u8]) -> (TestDb, salsa::Outside<TestDb>) {
-    let (mut db, outside) = TestDb::open();
-    salsa::PersistenceExt::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved))
-        .expect("the snapshot restores");
+    let (mut db, mut outside) = TestDb::open();
+    salsa::PersistenceExt::try_deserialize(
+        &mut db,
+        &mut outside,
+        &mut rmp_serde::Deserializer::new(saved),
+    )
+    .expect("the snapshot restores");
     (db, outside)
 }

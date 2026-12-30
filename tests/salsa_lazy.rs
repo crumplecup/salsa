@@ -109,16 +109,17 @@ fn read(outside: &mut salsa::Outside<Db>, db: &Db, count: usize) -> Vec<String> 
         .collect()
 }
 
-fn save(mut db: Db) -> String {
+fn save(outside: &mut salsa::Outside<Db>, mut db: Db) -> String {
     let db = &mut db;
-    serde_json::to_string(&salsa::PersistenceExt::as_serialize(db))
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(db, outside))
         .unwrap_or_else(|error| panic!("serializing: {error}"))
 }
 
 fn restore(saved: &str) -> (Db, salsa::Outside<Db>) {
-    let (mut restored, outside) = Db::open();
+    let (mut restored, mut outside) = Db::open();
     salsa::PersistenceExt::deserialize(
         &mut restored,
+        &mut outside,
         &mut serde_json::Deserializer::from_str(saved),
     )
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
@@ -149,7 +150,7 @@ fn run(test: &str, read_count: usize) -> Run {
             let (db, mut outside) = Db::open();
             new_source(&mut outside, &db, 1);
             read(&mut outside, &db, KEYS);
-            save(db)
+            save(&mut outside, db)
         },
         |first: String| {
             let (decoded, executed) = (
@@ -161,7 +162,7 @@ fn run(test: &str, read_count: usize) -> Run {
             let values = read(&mut outside, &restored, read_count);
             let decoded_after_reading = DECODED.load(Ordering::SeqCst) - decoded;
             let encoded = ENCODED.load(Ordering::SeqCst);
-            let second = save(restored);
+            let second = save(&mut outside, restored);
             Run {
                 decoded_by_restore,
                 decoded_after_reading,
@@ -218,12 +219,13 @@ fn an_edit_reaches_a_value_that_was_never_decoded() {
             let (db, mut outside) = Db::open();
             new_source(&mut outside, &db, 1);
             read(&mut outside, &db, KEYS);
-            save(db)
+            save(&mut outside, db)
         },
         |saved: String| {
             let (mut restored, mut outside) = restore(&saved);
             let before = EXECUTED.load(Ordering::SeqCst);
-            Source::set_value(source(&mut outside, &restored), &mut restored).to(2);
+            let hoisted0 = source(&mut outside, &restored);
+            Source::set_value(&mut outside, hoisted0, &mut restored).to(2);
             assert_eq!(
                 read(&mut outside, &restored, 3)[1],
                 "1:2",
@@ -249,7 +251,7 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
             new_source(&mut outside, &db, 1);
             read(&mut outside, &db, KEYS);
 
-            rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db))
+            rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
                 .unwrap_or_else(|error| panic!("serializing: {error}"))
         },
         |saved| {
@@ -260,6 +262,7 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
             let reader = std::io::BufReader::with_capacity(7, saved.as_slice());
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut rmp_serde::Deserializer::new(reader),
             )
             .unwrap_or_else(|error| panic!("deserializing from reader: {error}"));
@@ -269,12 +272,16 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
             assert_eq!(read(&mut outside, &restored, 5)[3], "3:1");
             assert_eq!(DECODED.load(Ordering::SeqCst) - decoded, 5);
             assert_eq!(EXECUTED.load(Ordering::SeqCst), executed);
-            let again = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut restored))
-                .unwrap_or_else(|error| panic!("serializing again: {error}"));
+            let again = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(
+                &mut restored,
+                &mut outside,
+            ))
+            .unwrap_or_else(|error| panic!("serializing again: {error}"));
             assert_eq!(ENCODED.load(Ordering::SeqCst), encoded);
             assert_eq!(again, saved);
 
-            Source::set_value(source(&mut outside, &restored), &mut restored).to(2);
+            let hoisted0 = source(&mut outside, &restored);
+            Source::set_value(&mut outside, hoisted0, &mut restored).to(2);
             assert_eq!(read(&mut outside, &restored, 3)[1], "1:2");
             assert_eq!(EXECUTED.load(Ordering::SeqCst) - executed, 3);
         },

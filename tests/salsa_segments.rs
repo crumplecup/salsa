@@ -119,13 +119,14 @@ struct Saved {
     segments: Vec<(u32, String, Vec<u8>)>,
 }
 
-fn save(mut db: Db) -> Saved {
+fn save(outside: &mut salsa::Outside<Db>, mut db: Db) -> Saved {
     let db = &mut db;
     salsa::PersistenceExt::verify_persisted_memos(db);
     let mut header = Vec::new();
     let mut segments = Vec::new();
     salsa::PersistenceExt::save_segments(
         db,
+        outside,
         &mut NamedSink {
             header: &mut header,
             segments: &mut segments,
@@ -136,19 +137,20 @@ fn save(mut db: Db) -> Saved {
 }
 
 fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
-    let (mut db, outside) = Db::open();
+    let (mut db, mut outside) = Db::open();
     let header: salsa::SegmentHeader =
         rmp_serde::from_slice(&saved.header).expect("a header reads back");
     for (index, name, bytes) in &saved.segments {
         salsa::PersistenceExt::restore_segment(
             &mut db,
+            &mut outside,
             &header,
             *index,
             &mut rmp_serde::Deserializer::new(bytes.as_slice()),
         )
         .unwrap_or_else(|error| panic!("restoring {name}: {error}"));
     }
-    salsa::PersistenceExt::finish_segments(&mut db, header);
+    salsa::PersistenceExt::finish_segments(&mut db, &mut outside, header);
     (db, outside)
 }
 
@@ -156,7 +158,10 @@ fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
 fn a_state_restored_from_segments_reuses_what_it_saved() {
     process::across_restart(
         "a_state_restored_from_segments_reuses_what_it_saved",
-        || save(populated().0),
+        || {
+            let (db, mut outside) = populated();
+            save(&mut outside, db)
+        },
         |saved: Saved| {
             assert!(
                 saved.segments.len() >= 3,
@@ -181,11 +186,14 @@ fn a_state_restored_from_segments_reuses_what_it_saved() {
 fn a_state_saved_again_from_a_restore_is_the_same_bytes() {
     process::across_restart(
         "a_state_saved_again_from_a_restore_is_the_same_bytes",
-        || save(populated().0),
+        || {
+            let (db, mut outside) = populated();
+            save(&mut outside, db)
+        },
         |first: Saved| {
             let (restored, mut outside) = restore(&first);
             populate(&mut outside, &restored);
-            let second = save(restored);
+            let second = save(&mut outside, restored);
 
             assert_eq!(first.header, second.header, "the runtime is the same");
             let names = |saved: &Saved| -> Vec<_> {
@@ -203,7 +211,10 @@ fn a_state_saved_again_from_a_restore_is_the_same_bytes() {
 fn a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date() {
     process::across_restart(
         "a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date",
-        || save(populated().0),
+        || {
+            let (db, mut outside) = populated();
+            save(&mut outside, db)
+        },
         |saved: Saved| {
             let (mut restored, mut outside) = restore(&saved);
             let source = outside
@@ -211,7 +222,7 @@ fn a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date() {
                     session.detach(Source::get_in(session).unwrap().key())
                 })
                 .unwrap();
-            Source::set_value(source, &mut restored).to(2);
+            Source::set_value(&mut outside, source, &mut restored).to(2);
             let executed = EXECUTED.load(Ordering::SeqCst);
             assert_eq!(derived_of(&mut outside, &restored, 3), "3:2");
             assert!(EXECUTED.load(Ordering::SeqCst) > executed, "it ran again");

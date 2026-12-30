@@ -88,12 +88,12 @@ fn main() {
         }
         "snapshot" => {
             build_and_read(&mut outside, &mut db, number(1), ROWS);
-            std::fs::write(file(2), save(&mut db)).expect("the state is written");
+            std::fs::write(file(2), save(&mut outside, &mut db)).expect("the state is written");
         }
         "scale_snapshot" => {
             let rows = number(1);
             build_and_read_rows(&mut outside, &mut db, 0, rows, rows);
-            std::fs::write(file(2), save(&mut db)).expect("the state is written");
+            std::fs::write(file(2), save(&mut outside, &mut db)).expect("the state is written");
         }
         "restore_unchanged" => {
             let snapshot = std::fs::read(file(2)).expect("the state is read");
@@ -121,7 +121,7 @@ fn main() {
         }
         "save_all" => {
             build_and_read(&mut outside, &mut db, number(1), ROWS);
-            black_box(save(&mut db));
+            black_box(save(&mut outside, &mut db));
         }
         "scale_scratch" => {
             let rows = number(1);
@@ -130,7 +130,7 @@ fn main() {
         "scale_restore" => {
             let rows = number(1);
             let snapshot = std::fs::read(file(2)).expect("the state is read");
-            restore(&mut db, &snapshot);
+            restore(&mut outside, &mut db, &snapshot);
             black_box(read_rows(&mut outside, &db, rows));
         }
         other => panic!("unknown mode {other}"),
@@ -260,15 +260,15 @@ fn edit(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, changed: usize) -
         .unwrap();
     let mut edited = 0;
     for (cell, value) in cells {
-        Cell::set_value(cell, db).to(value + 1_000_000);
+        Cell::set_value(outside, cell, db).to(value + 1_000_000);
         edited += 1;
     }
     edited
 }
 
 #[inline(never)]
-fn save(db: &mut TestDb) -> Vec<u8> {
-    rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
+fn save(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) -> Vec<u8> {
+    rmp_serde::to_vec(&db.as_serialize(outside)).expect("the database saves")
 }
 
 /// What `scratch` times, in a function of its own so that a profiler can pick it out from what is built around it.
@@ -290,7 +290,7 @@ fn timed_restored(
     snapshot: &[u8],
     rows: usize,
 ) -> usize {
-    restore(db, snapshot);
+    restore(outside, db, snapshot);
     read_rows(outside, db, rows)
 }
 
@@ -302,7 +302,7 @@ fn timed_restored_edit(
     snapshot: &[u8],
     changed: usize,
 ) -> (usize, usize) {
-    restore(db, snapshot);
+    restore(outside, db, snapshot);
     // Upstream salsa cannot run a query again after a restore until the function has been called
     // by the program, which a restored database that verifies its memos never does for the queries
     // below the ones it reads: it panics on "calling `init`". Every build calls each of the two
@@ -329,7 +329,11 @@ fn timed_edit(
 }
 
 #[inline(never)]
-fn restore(db: &mut TestDb, snapshot: &[u8]) {
-    salsa::PersistenceExt::deserialize(db, &mut rmp_serde::Deserializer::from_read_ref(snapshot))
-        .expect("the snapshot restores");
+fn restore(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, snapshot: &[u8]) {
+    salsa::PersistenceExt::deserialize(
+        db,
+        outside,
+        &mut rmp_serde::Deserializer::from_read_ref(snapshot),
+    )
+    .expect("the snapshot restores");
 }

@@ -86,7 +86,7 @@ fn shouted(
 }
 
 /// A database that has computed `shout` of three keys.
-fn populated() -> (Db, salsa::Detached<Source, Db>) {
+fn populated() -> (Db, salsa::Outside<Db>) {
     let (db, mut outside) = Db::open();
     let source = outside
         .session(&db, |session| {
@@ -96,7 +96,7 @@ fn populated() -> (Db, salsa::Detached<Source, Db>) {
     for n in 0..3 {
         shouted(&mut outside, &db, source, n);
     }
-    (db, source)
+    (db, outside)
 }
 
 /// How a serializer or deserializer describes itself.
@@ -165,17 +165,20 @@ fn a_state_restores_through_a_deserializer_of_either_kind() {
         process::across_restart(
             TEST,
             || {
-                let (mut db, _) = populated();
+                let (mut db, mut outside) = populated();
 
-                write(&salsa::PersistenceExt::as_serialize(&mut db), saved_as)
-                    .expect("the state is saved")
+                write(
+                    &salsa::PersistenceExt::as_serialize(&mut db, &mut outside),
+                    saved_as,
+                )
+                .expect("the state is saved")
             },
             |bytes| {
                 let (mut restored, mut outside) = Db::open();
                 read_as!(
                     &bytes[..],
                     read_as,
-                    |de| salsa::PersistenceExt::deserialize(&mut restored, &mut de)
+                    |de| salsa::PersistenceExt::deserialize(&mut restored, &mut outside, &mut de)
                 )
                 .unwrap_or_else(|error| {
                     panic!("saved as {saved_as:?}, read as {read_as:?}: {error}")
@@ -207,11 +210,12 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
         process::across_restart(
             TEST,
             || {
-                let (mut db, _) = populated();
+                let (mut db, mut outside) = populated();
                 let mut header = Vec::new();
                 let mut segments = Vec::new();
                 salsa::PersistenceExt::save_segments(
                     &mut db,
+                    &mut outside,
                     &mut FormatSink {
                         header: &mut header,
                         segments: &mut segments,
@@ -228,8 +232,7 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                 let header: salsa::SegmentHeader =
                     rmp_serde::from_slice(&header).expect("the header restores");
                 for (index, bytes) in &segments {
-                    read_as!(&bytes[..], read_as, |de| salsa::PersistenceExt::restore_segment(
-                        &mut restored,
+                    read_as!(&bytes[..], read_as, |de| salsa::PersistenceExt::restore_segment(&mut restored, &mut outside,
                         &header,
                         *index,
                         &mut de,
@@ -238,7 +241,7 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                         panic!("header {header_as:?}, segments {segments_as:?}, read as {read_as:?}: {error}")
                     });
                 }
-                salsa::PersistenceExt::finish_segments(&mut restored, header);
+                salsa::PersistenceExt::finish_segments(&mut restored, &mut outside, header);
                 assert_eq!(
                     executions_after(&mut outside, &restored),
                     0,

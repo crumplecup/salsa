@@ -80,13 +80,13 @@ fn lru_does_not_evict_live_value_through_stale_generation() {
 
     // Each change replaces the node; the third reuses the first node's slot.
     for value in 1..=3 {
-        MyInput::set_field(input, &mut db).to(value);
+        MyInput::set_field(&mut outside, input, &mut db).to(value);
         assert_eq!(run(&mut outside, &db, input), value);
     }
     db.clear_logs();
 
     // Only one node is live and the capacity is two, so nothing may be evicted.
-    db.trigger_eviction();
+    db.trigger_eviction(&mut outside);
     assert_eq!(run(&mut outside, &db, input), 3);
     db.assert_logs_len(0);
 }

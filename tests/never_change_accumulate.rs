@@ -66,7 +66,7 @@ fn retain_dependency_edge_to_never_change_query_with_accumulated_values() {
             )
         })
         .unwrap();
-    let mut accumulated = |db: &TestDb| {
+    let accumulated = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 outer::accumulated_in::<Log, _>(session, session.attach::<MyInput>(input).unwrap())
@@ -78,9 +78,9 @@ fn retain_dependency_edge_to_never_change_query_with_accumulated_values() {
             .unwrap()
     };
 
-    assert_eq!(accumulated(&db), [10]);
+    assert_eq!(accumulated(&mut outside, &db), [10]);
 
-    db.synthetic_write(Durability::LOW);
+    db.synthetic_write(&mut outside, Durability::LOW);
 
-    assert_eq!(accumulated(&db), [10]);
+    assert_eq!(accumulated(&mut outside, &db), [10]);
 }

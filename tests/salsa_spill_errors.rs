@@ -164,7 +164,7 @@ impl Fixture {
             })
             .unwrap();
         assert_eq!(memo_of(&mut outside, &db), "answer 42");
-        assert_eq!(db.spill_persisted().written, 1);
+        assert_eq!(db.spill_persisted(&mut outside).written, 1);
         Self {
             db,
             outside,
@@ -343,9 +343,13 @@ fn foreign_errors_inside_the_decoder_keep_their_source_chain() {
 }
 
 #[track_caller]
-fn save(db: &mut Db) -> Result<Vec<u8>, SaveError> {
+fn save(outside: &mut salsa::Outside<Db>, db: &mut Db) -> Result<Vec<u8>, SaveError> {
     let mut bytes = Vec::new();
-    salsa::PersistenceExt::try_serialize(db, &mut serde_json::Serializer::new(&mut bytes))?;
+    salsa::PersistenceExt::try_serialize(
+        db,
+        outside,
+        &mut serde_json::Serializer::new(&mut bytes),
+    )?;
     Ok(bytes)
 }
 
@@ -356,7 +360,8 @@ fn lazy_snapshot_decode_failures_are_typed_without_a_store() {
         TEST,
         || {
             let mut fixture = Fixture::new();
-            let text = String::from_utf8(save(&mut fixture.db).unwrap()).unwrap();
+            let text =
+                String::from_utf8(save(&mut fixture.outside, &mut fixture.db).unwrap()).unwrap();
             let encoded = serde_json::to_string(&rmp_serde::to_vec("answer 42").unwrap()).unwrap();
             let payload = format!("\"value\":{encoded}");
             assert!(text.contains(&payload));
@@ -367,6 +372,7 @@ fn lazy_snapshot_decode_failures_are_typed_without_a_store() {
             let (mut db, mut outside) = Db::open();
             salsa::PersistenceExt::try_deserialize(
                 &mut db,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&corrupt),
             )
             .unwrap();
@@ -415,11 +421,11 @@ fn simultaneous_initializers_retry_after_one_foreign_failure() {
 #[test]
 fn saving_spilled_memos_retains_store_sources_and_the_save_caller() {
     let mut fixture = Fixture::new();
-    let expected = save(&mut fixture.db).unwrap();
+    let expected = save(&mut fixture.outside, &mut fixture.db).unwrap();
     for mode in [Mode::Missing, Mode::WrappedIo] {
         fixture.mode(mode);
         let line = line!() + 1;
-        let error = save(&mut fixture.db).unwrap_err();
+        let error = save(&mut fixture.outside, &mut fixture.db).unwrap_err();
         assert_eq!(error.kind(), SaveErrorKind::Spill { query: "memo" });
         assert_eq!(error.location().file(), file!());
         assert_eq!(error.location().line(), line);
@@ -446,7 +452,10 @@ fn saving_spilled_memos_retains_store_sources_and_the_save_caller() {
         }
     }
     fixture.mode(Mode::Normal);
-    assert_eq!(save(&mut fixture.db).unwrap(), expected);
+    assert_eq!(
+        save(&mut fixture.outside, &mut fixture.db).unwrap(),
+        expected
+    );
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
 }
 
@@ -456,14 +465,15 @@ fn segment_callbacks_cannot_swallow_a_retained_spill_failure() {
     fixture.mode(Mode::WrappedIo);
     let db = &mut fixture.db;
     let line = line!() + 1;
-    let error = salsa::PersistenceExt::try_save_segments(db, &mut Discard).unwrap_err();
+    let error = salsa::PersistenceExt::try_save_segments(db, &mut fixture.outside, &mut Discard)
+        .unwrap_err();
     assert_eq!(error.kind(), SaveErrorKind::Spill { query: "memo" });
     assert_eq!(error.location().line(), line);
     let report = eyre::Report::new(error);
     assert!(report.chain().any(|error| error.is::<StoreFailure>()));
     assert!(report.chain().any(|error| error.is::<io::Error>()));
     fixture.mode(Mode::Normal);
-    assert!(save(&mut fixture.db).is_ok());
+    assert!(save(&mut fixture.outside, &mut fixture.db).is_ok());
 }
 
 /// Serializes each ingredient and throws what it makes away, ignoring any failure.

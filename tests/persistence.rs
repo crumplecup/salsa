@@ -211,9 +211,11 @@ fn everything() {
             let _input1 = make!(outside, &db, MyInput, 1);
             let _input2 = make!(outside, &db, MyInput, 2);
 
-            let serialized =
-                serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
-                    .unwrap();
+            let serialized = serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(
+                &mut db,
+                &mut outside,
+            ))
+            .unwrap();
 
             let expected = expect![[r#"
         {
@@ -266,9 +268,11 @@ fn everything() {
             let _out = ask!(outside, &db, input_to_tracked, input1);
             let _out = ask!(outside, &db, input_pair_to_string, input1, input2);
 
-            let serialized =
-                serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
-                    .unwrap();
+            let serialized = serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(
+                &mut db,
+                &mut outside,
+            ))
+            .unwrap();
 
             let expected = expect![[r#"
                 {
@@ -505,6 +509,7 @@ fn everything() {
             let (mut db, mut outside) = EventLoggerDatabase::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&serialized),
             )
             .unwrap();
@@ -588,9 +593,11 @@ fn partial_query() {
             let result = ask!(outside, &db, query, input);
             assert_eq!(result, 1);
 
-            let serialized =
-                serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
-                    .unwrap();
+            let serialized = serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(
+                &mut db,
+                &mut outside,
+            ))
+            .unwrap();
             let expected = expect![[r#"
                 {
                   "format": 4,
@@ -666,6 +673,7 @@ fn partial_query() {
             let (mut db, mut outside) = EventLoggerDatabase::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&serialized),
             )
             .unwrap();
@@ -691,7 +699,7 @@ fn partial_query() {
             "WillCheckCancellation",
         ]"#]]);
 
-            MyInput::set_field(input, &mut db).to(1);
+            MyInput::set_field(&mut outside, input, &mut db).to(1);
 
             let result = ask!(outside, &db, query, input);
             assert_eq!(result, 2);
@@ -785,9 +793,11 @@ fn partial_query_interned() {
             let i0 = ask_intern!(outside, &db, input, 0);
             assert_eq!(interned_field!(outside, &db, i0), "0");
 
-            let serialized =
-                serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
-                    .unwrap();
+            let serialized = serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(
+                &mut db,
+                &mut outside,
+            ))
+            .unwrap();
             let expected = expect![[r#"
                 {
                   "format": 4,
@@ -891,6 +901,7 @@ fn partial_query_interned() {
             let (mut db, mut outside) = EventLoggerDatabase::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&serialized),
             )
             .unwrap();
@@ -937,7 +948,7 @@ fn partial_query_interned() {
 
             // Get the garbage collector to consider `i0` stale.
             for x in 1.. {
-                db.synthetic_write(Durability::LOW);
+                db.synthetic_write(&mut outside, Durability::LOW);
 
                 let ix = ask_intern!(outside, &db, input, x);
                 let ix_id = ix;
@@ -1002,15 +1013,17 @@ fn invalid_specified_dependency() {
     ask!(outside, &db, specify);
 
     let _serialized =
-        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+            .unwrap();
 }
 
 #[test]
 fn serialize_nothing() {
-    let (mut db, _outside) = LoggerDatabase::open();
+    let (mut db, mut outside) = LoggerDatabase::open();
 
     let serialized =
-        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+            .unwrap();
 
     // Empty ingredients should not be serialized.
     let expected = expect![[r#"

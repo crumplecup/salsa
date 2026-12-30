@@ -64,16 +64,16 @@ fn initializer_can_read_an_existing_provisional_value() {
             session.detach(Input::new_in(session, 42).key())
         })
         .unwrap();
-    let mut run = |db: &LoggerDatabase| {
+    let run = |outside: &mut salsa::Outside<_>, db: &LoggerDatabase| {
         outside
             .session(db, |session| {
                 outer::in_session(session, session.attach::<Input>(input).unwrap()).unwrap()
             })
             .unwrap()
     };
-    assert_eq!(run(&db), 42);
+    assert_eq!(run(&mut outside, &db), 42);
     db.clear_logs();
-    db.synthetic_write(Durability::LOW);
-    assert_eq!(run(&db), 42);
+    db.synthetic_write(&mut outside, Durability::LOW);
+    assert_eq!(run(&mut outside, &db), 42);
     db.assert_logs(expect_test::expect![[r"[]"]]);
 }

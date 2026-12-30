@@ -79,13 +79,15 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
                 .unwrap();
             assert_eq!(RUNS.load(Ordering::Relaxed), 1);
             let json =
-                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                    .unwrap();
             (json, before.id().as_bits())
         },
         |(json, before): (String, u64)| {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&json),
             )
             .unwrap();
@@ -142,6 +144,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
             let mut segments = Vec::new();
             salsa::PersistenceExt::save_segments(
                 &mut db,
+                &mut outside,
                 &mut BytesSink {
                     header: &mut header,
                     segments: &mut segments,
@@ -156,13 +159,14 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
             for (index, bytes) in &segments {
                 salsa::PersistenceExt::restore_segment(
                     &mut restored,
+                    &mut outside,
                     &header,
                     *index,
                     &mut rmp_serde::Deserializer::new(bytes.as_slice()),
                 )
                 .unwrap();
             }
-            salsa::PersistenceExt::finish_segments(&mut restored, header);
+            salsa::PersistenceExt::finish_segments(&mut restored, &mut outside, header);
             let number = outside
                 .session(&restored, |session| {
                     let number = session

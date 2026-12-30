@@ -36,7 +36,7 @@ fn reads_what_was_set() {
         })
         .unwrap();
 
-    Input::set_x(input, &mut db).to(2);
+    Input::set_x(&mut outside, input, &mut db).to(2);
     outside
         .session(&db, |session| {
             let input = session.attach_slot(input).unwrap();
@@ -102,7 +102,7 @@ fn queries_recompute_after_writes() {
             (session.detach(a), session.detach(b))
         })
         .unwrap();
-    let mut run = |db: &TestDb| {
+    let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 let (a, b) = (session.attach(a).unwrap(), session.attach(b).unwrap());
@@ -115,10 +115,10 @@ fn queries_recompute_after_writes() {
             .unwrap()
     };
 
-    assert_eq!(run(&db), (2, 3, 42));
+    assert_eq!(run(&mut outside, &db), (2, 3, 42));
 
-    Input::set_x(a, &mut db).to(10);
-    assert_eq!(run(&db), (20, 12, 42));
+    Input::set_x(&mut outside, a, &mut db).to(10);
+    assert_eq!(run(&mut outside, &db), (20, 12, 42));
 }
 
 #[salsa::tracked(debug)]
@@ -143,7 +143,7 @@ fn tracked_structs_are_made_in_queries() {
             session.detach(Input::new_in(session, 5).key())
         })
         .unwrap();
-    let mut run = |db: &TestDb| {
+    let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 let out = *make_out::in_session(session, session.attach(a).unwrap()).unwrap();
@@ -153,7 +153,7 @@ fn tracked_structs_are_made_in_queries() {
             .unwrap()
     };
 
-    assert_eq!(run(&db), 11);
-    Input::set_x(a, &mut db).to(7);
-    assert_eq!(run(&db), 15);
+    assert_eq!(run(&mut outside, &db), 11);
+    Input::set_x(&mut outside, a, &mut db).to(7);
+    assert_eq!(run(&mut outside, &db), 15);
 }

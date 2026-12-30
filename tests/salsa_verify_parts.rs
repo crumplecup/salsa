@@ -123,7 +123,7 @@ fn executions_after_a_restore(
             for n in early {
                 saved(&mut outside, &db, *n);
             }
-            Source::set_value(source, &mut db).to(2);
+            Source::set_value(&mut outside, source, &mut db).to(2);
             salsa::PersistenceExt::verify_persisted_memos_part(&db, 1, 2);
             for n in late {
                 saved(&mut outside, &db, *n);
@@ -134,6 +134,7 @@ fn executions_after_a_restore(
             let mut parts = Vec::new();
             salsa::PersistenceExt::save_segments(
                 &mut db,
+                &mut outside,
                 &mut JsonSink {
                     header: &mut header,
                     segments: &mut parts,
@@ -150,13 +151,14 @@ fn executions_after_a_restore(
             for (index, text) in &parts {
                 salsa::PersistenceExt::restore_segment(
                     &mut restored,
+                    &mut outside,
                     &header,
                     *index,
                     &mut serde_json::Deserializer::from_str(text),
                 )
                 .expect("the segment restores");
             }
-            salsa::PersistenceExt::finish_segments(&mut restored, header);
+            salsa::PersistenceExt::finish_segments(&mut restored, &mut outside, header);
 
             let before = EXECUTED.load(Ordering::SeqCst);
             for n in 0..3 {

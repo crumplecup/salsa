@@ -144,7 +144,7 @@ fn main() {
             let shape = shape();
             let snapshot = std::fs::read(args.get(2).expect("a file")).expect("read");
             let (mut db, mut outside) = TestDb::open();
-            let restoring = counting(|| restore(&mut db, &snapshot));
+            let restoring = counting(|| restore(&mut outside, &mut db, &snapshot));
             let reading = counting(|| {
                 black_box(read_trees(&mut outside, &db, TREES, false));
             });
@@ -262,7 +262,7 @@ fn snapshot(shape: Shape) -> Vec<u8> {
     build(&mut outside, &mut db, shape);
     black_box(read_trees(&mut outside, &db, TREES, false));
     let db = &mut db;
-    rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
+    rmp_serde::to_vec(&db.as_serialize(&mut outside)).expect("the database saves")
 }
 
 /// What `scratch` times, in a function of its own so that a profiler can pick it out from what is built around it.
@@ -281,14 +281,18 @@ fn timed_restored(
     trees: usize,
     spread: bool,
 ) -> usize {
-    restore(db, snapshot);
+    restore(outside, db, snapshot);
     read_trees(outside, db, trees, spread)
 }
 
 #[inline(never)]
-fn restore(db: &mut TestDb, snapshot: &[u8]) {
-    salsa::PersistenceExt::deserialize(db, &mut rmp_serde::Deserializer::from_read_ref(snapshot))
-        .expect("the snapshot restores");
+fn restore(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, snapshot: &[u8]) {
+    salsa::PersistenceExt::deserialize(
+        db,
+        outside,
+        &mut rmp_serde::Deserializer::from_read_ref(snapshot),
+    )
+    .expect("the snapshot restores");
 }
 
 /// What a closure allocated.

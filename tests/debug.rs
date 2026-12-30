@@ -106,7 +106,7 @@ fn new_input(
 fn untracked_dependencies() {
     let (mut db, mut outside) = TestDb::open();
     let input = new_input(&mut outside, &db, 22);
-    let mut leak = |db: &TestDb| {
+    let leak = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 leak_debug_string::in_session(session, session.attach(input).unwrap()).unwrap()
@@ -114,17 +114,17 @@ fn untracked_dependencies() {
             .unwrap()
     };
 
-    let s = leak(&db);
+    let s = leak(&mut outside, &db);
     expect![[r#"
         "MyInput { [salsa id]: Id(0), field: 22 }"
     "#]]
     .assert_debug_eq(&s);
 
-    MyInput::set_field(input, &mut db).to(23);
+    MyInput::set_field(&mut outside, input, &mut db).to(23);
 
     // check that we reuse the cached result for debug string
     // even though the dependency changed.
-    let s = leak(&db);
+    let s = leak(&mut outside, &db);
     assert!(s.contains(", field: 22 }"));
 }
 
@@ -170,7 +170,7 @@ fn debug_branch_can_trip_backdate_assertion() {
     let selector = new_input(&mut outside, &db, 0);
     let a = new_input(&mut outside, &db, 0);
     let b = new_input(&mut outside, &db, 0);
-    let mut branch = |db: &TestDb| {
+    let branch = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 debug_branch_query::in_session(
@@ -185,20 +185,20 @@ fn debug_branch_can_trip_backdate_assertion() {
     };
 
     // R1: depends on `a`, returns 0
-    assert_eq!(branch(&db), 0);
+    assert_eq!(branch(&mut outside, &db), 0);
 
     // R2: force `debug_branch_query` to change (0 -> 1) so its memo's changed_at advances.
-    MyInput::set_field(a, &mut db).to(1);
-    assert_eq!(branch(&db), 1);
+    MyInput::set_field(&mut outside, a, &mut db).to(1);
+    assert_eq!(branch(&mut outside, &db), 1);
 
     // R3: change back to 0; memo value is 0 but changed_at is now "recent".
-    MyInput::set_field(a, &mut db).to(0);
-    assert_eq!(branch(&db), 0);
+    MyInput::set_field(&mut outside, a, &mut db).to(0);
+    assert_eq!(branch(&mut outside, &db), 0);
 
     // R4/R5: change `selector` (untracked) so the query switches to `b`, and change `a`
     // to force re-execution. New execution returns 0 (equal) but depends only on older `b`,
     // so `new.changed_at < old.changed_at` and backdating asserts.
-    MyInput::set_field(selector, &mut db).to(1);
-    MyInput::set_field(a, &mut db).to(1);
-    let _ = branch(&db);
+    MyInput::set_field(&mut outside, selector, &mut db).to(1);
+    MyInput::set_field(&mut outside, a, &mut db).to(1);
+    let _ = branch(&mut outside, &db);
 }

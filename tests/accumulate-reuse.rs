@@ -70,7 +70,7 @@ fn test1() {
             [l1, session.detach(l2.key())]
         })
         .unwrap();
-    let mut run = |db: &LoggerDatabase| {
+    let run = |outside: &mut salsa::Outside<_>, db: &LoggerDatabase| {
         outside
             .session(db, |session| {
                 compute::in_session(session, session.attach(l2).unwrap()).unwrap()
@@ -78,7 +78,7 @@ fn test1() {
             .unwrap()
     };
 
-    assert_eq!(run(&db), 2);
+    assert_eq!(run(&mut outside, &db), 2);
     db.assert_logs(expect![[r#"
         [
             "compute(Id(1))",
@@ -89,8 +89,8 @@ fn test1() {
     // but we should not have to re-execute `compute` for `l2`.
     // The only input for `compute(l1)` is the accumulated values from `l1`,
     // which have not changed.
-    List::set_value(l1, &mut db).to(2);
-    assert_eq!(run(&db), 2);
+    List::set_value(&mut outside, l1, &mut db).to(2);
+    assert_eq!(run(&mut outside, &db), 2);
     db.assert_logs(expect![[r#"
         [
             "compute(Id(1))",

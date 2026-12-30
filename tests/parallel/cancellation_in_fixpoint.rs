@@ -89,7 +89,7 @@ fn cycle_fn(
 fn same_revision_cancellation_leaves_fixpoint_cycle_reusable() {
     let (db, mut db_outside) = Knobs::open();
     let db_writer = db.clone();
-    let _db_writer_outside = db_outside.another();
+    let mut db_writer_outside = db_outside.another();
     let db_t1 = db.clone();
     let mut db_t1_outside = db_outside.another();
     let db_waiter = db.clone();
@@ -107,7 +107,7 @@ fn same_revision_cancellation_leaves_fixpoint_cycle_reusable() {
     let t2 = thread::spawn({
         let mut db_writer = db_writer;
         move || {
-            db_writer.trigger_cancellation();
+            db_writer.trigger_cancellation(&mut db_writer_outside);
             db_writer
         }
     });

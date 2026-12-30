@@ -91,7 +91,7 @@ fn execute() {
             session.detach(MyInput::new_in(session, true).key())
         })
         .unwrap();
-    let mut run = |db: &ExecuteValidateLoggerDatabase| {
+    let run = |outside: &mut salsa::Outside<_>, db: &ExecuteValidateLoggerDatabase| {
         outside
             .session(db, |session| {
                 the_fn::in_session(session, session.attach(input).unwrap()).unwrap()
@@ -99,7 +99,7 @@ fn execute() {
             .unwrap()
     };
 
-    let result = run(&db);
+    let result = run(&mut outside, &db);
     assert!(result);
     db.assert_logs(expect![[r#"
         [
@@ -109,8 +109,8 @@ fn execute() {
         ]"#]]);
 
     // Update the input to `false` and re-execute.
-    MyInput::set_field(input, &mut db).to(false);
-    let result = run(&db);
+    MyInput::set_field(&mut outside, input, &mut db).to(false);
+    let result = run(&mut outside, &db);
 
     // If the `Eq` impl were working properly, we would
     // now return `false`. But because the `Eq` is considered

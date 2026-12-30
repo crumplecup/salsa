@@ -126,7 +126,7 @@ fn the_test() {
     assert_eq!(run(&mut outside, &db), 10);
 
     db.clear_logs();
-    db.synthetic_write(Durability::HIGH);
+    db.synthetic_write(&mut outside, Durability::HIGH);
 
     assert_eq!(run(&mut outside, &db), 10);
 

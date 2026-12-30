@@ -63,20 +63,20 @@ fn a_function_written_for_a_query_is_called_as_any_is_and_is_run_with_the_proof(
             session.detach(Cell::new_in(session, 4).key())
         })
         .unwrap();
-    let mut many_doubles_of = |db: &TestDb| {
+    let many_doubles_of = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 many_doubles::in_session(session, session.attach(cell).unwrap()).unwrap()
             })
             .unwrap()
     };
-    assert_eq!(many_doubles_of(&db), 8 * 1000);
-    assert_eq!(many_doubles_of(&db), 8 * 1000);
+    assert_eq!(many_doubles_of(&mut outside, &db), 8 * 1000);
+    assert_eq!(many_doubles_of(&mut outside, &db), 8 * 1000);
     assert_eq!(RAN.load(Ordering::SeqCst), 1);
 
     // What it read is what it depends on.
-    Cell::set_value(cell, &mut db).to(5);
-    assert_eq!(many_doubles_of(&db), 10 * 1000);
+    Cell::set_value(&mut outside, cell, &mut db).to(5);
+    assert_eq!(many_doubles_of(&mut outside, &db), 10 * 1000);
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
     assert_eq!(DOUBLED.load(Ordering::SeqCst), 2);
 }

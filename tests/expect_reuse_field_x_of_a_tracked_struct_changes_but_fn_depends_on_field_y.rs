@@ -133,7 +133,7 @@ fn execute() {
             "final_result_depends_on_y(Id(0))",
         ]"#]]);
 
-    MyInput::set_field(input, &mut db).to(23);
+    MyInput::set_field(&mut outside, input, &mut db).to(23);
 
     // x = (23 + 1) / 2 = 12
     // Intermediate result x changes, so final result depends on x

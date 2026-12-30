@@ -59,20 +59,21 @@ fn execute() {
         })
         .unwrap()
         .map(|input| input);
-    let mut run = |db: &TestDb, input: salsa::Detached<MyInput, TestDb>| {
-        outside
-            .session(db, |session| {
-                tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
-            })
-            .unwrap()
-    };
+    let run =
+        |outside: &mut salsa::Outside<_>, db: &TestDb, input: salsa::Detached<MyInput, TestDb>| {
+            outside
+                .session(db, |session| {
+                    tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
+                })
+                .unwrap()
+        };
 
-    let _tracked1 = run(&db, input1);
-    let _tracked2 = run(&db, input2);
+    let _tracked1 = run(&mut outside, &db, input1);
+    let _tracked2 = run(&mut outside, &db, input2);
 
     // modify the input and change the revision
-    MyInput::set_field(input1, &mut db).to(24);
-    let tracked2 = run(&db, input2);
+    MyInput::set_field(&mut outside, input1, &mut db).to(24);
+    let tracked2 = run(&mut outside, &db, input2);
 
     // this should not panic
     outside

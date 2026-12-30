@@ -86,17 +86,20 @@ fn main() {
     let path = args.get(2).expect("a path of the state");
     match args.first().map(String::as_str).expect("a case") {
         "save" => {
-            let (mut db, _outside) = made(count);
-            let bytes = timed(|| rmp_serde::to_vec(&db.as_serialize()).unwrap());
+            let (mut db, mut outside) = made(count);
+            let bytes = timed(|| rmp_serde::to_vec(&db.as_serialize(&mut outside)).unwrap());
             std::fs::write(path, bytes).unwrap();
         }
         "restore" => {
             // A storage is one to a process, so the state is read from what a process of the case `save` wrote.
             let bytes = std::fs::read(path).unwrap();
-            let (mut db, _outside) = Db::open();
+            let (mut db, mut outside) = Db::open();
             timed(|| {
-                db.deserialize(&mut rmp_serde::Deserializer::new(bytes.as_slice()))
-                    .unwrap();
+                db.deserialize(
+                    &mut outside,
+                    &mut rmp_serde::Deserializer::new(bytes.as_slice()),
+                )
+                .unwrap();
             });
             black_box(db);
         }

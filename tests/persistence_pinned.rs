@@ -100,7 +100,7 @@ fn churn_and_read(outside: &mut salsa::Outside<Db>, db: &mut Db, parent: u64, ot
         })
         .unwrap();
     for step in 1..40u32 {
-        Input::set_value(other, db).to(step);
+        Input::set_value(outside, other, db).to(step);
         outside
             .session(db, |session| {
                 churn::in_session(session, session.attach(other).unwrap()).unwrap();
@@ -122,7 +122,7 @@ fn churn_and_read(outside: &mut salsa::Outside<Db>, db: &mut Db, parent: u64, ot
 }
 
 /// A database with a parent that pins a child, made in a query.
-fn made() -> (Db, u64, u64) {
+fn made() -> (Db, salsa::Outside<Db>, u64, u64) {
     let (db, mut outside) = Db::open();
     let (input, other) = outside
         .session(&db, |session| {
@@ -137,7 +137,7 @@ fn made() -> (Db, u64, u64) {
             make::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap();
-    (db, parent.id().as_bits(), other.id().as_bits())
+    (db, outside, parent.id().as_bits(), other.id().as_bits())
 }
 
 #[test]
@@ -145,15 +145,17 @@ fn a_pin_is_restored_with_the_slot_it_is_on() {
     process::across_restart(
         "a_pin_is_restored_with_the_slot_it_is_on",
         || {
-            let (mut db, parent, other) = made();
+            let (mut db, mut outside, parent, other) = made();
             let json =
-                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                    .unwrap();
             (json, parent, other)
         },
         |(json, parent, other): (String, u64, u64)| {
             let (mut db, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&json),
             )
             .unwrap();
@@ -168,14 +170,17 @@ fn a_pin_is_restored_in_a_format_of_sequences() {
     process::across_restart(
         "a_pin_is_restored_in_a_format_of_sequences",
         || {
-            let (mut db, parent, other) = made();
-            let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            let (mut db, mut outside, parent, other) = made();
+            let bytes =
+                rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                    .unwrap();
             (bytes, parent, other)
         },
         |(bytes, parent, other): (Vec<u8>, u64, u64)| {
             let (mut db, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
+                &mut outside,
                 &mut rmp_serde::Deserializer::new(bytes.as_slice()),
             )
             .unwrap();
@@ -218,11 +223,12 @@ fn a_pin_is_restored_in_segments() {
     process::across_restart(
         "a_pin_is_restored_in_segments",
         || {
-            let (mut db, parent, other) = made();
+            let (mut db, mut outside, parent, other) = made();
             let mut header = Vec::new();
             let mut segments = Vec::new();
             salsa::PersistenceExt::save_segments(
                 &mut db,
+                &mut outside,
                 &mut BytesSink {
                     header: &mut header,
                     segments: &mut segments,
@@ -238,13 +244,14 @@ fn a_pin_is_restored_in_segments() {
             for (index, bytes) in segments.iter().rev() {
                 salsa::PersistenceExt::restore_segment(
                     &mut db,
+                    &mut outside,
                     &header,
                     *index,
                     &mut rmp_serde::Deserializer::new(bytes.as_slice()),
                 )
                 .unwrap();
             }
-            salsa::PersistenceExt::finish_segments(&mut db, header);
+            salsa::PersistenceExt::finish_segments(&mut db, &mut outside, header);
             churn_and_read(&mut outside, &mut db, parent, other);
         },
     );

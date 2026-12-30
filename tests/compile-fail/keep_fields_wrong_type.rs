@@ -29,7 +29,7 @@ impl Db {
 impl salsa::Database for Db {}
 
 fn main() {
-    let (mut db, _outside) = Db::open();
+    let (mut db, mut outside) = Db::open();
     // The fields of `Made` are `(usize,)`, not `(String,)`.
-    db.keep_fields_over_layers::<Made<'static>, (String,)>();
+    db.keep_fields_over_layers::<Made<'static>, (String,)>(&mut outside);
 }

@@ -85,7 +85,7 @@ fn execute() {
 
     run(&mut outside, &db, input);
 
-    MyInput::set_field(input, &mut db).to(0);
+    MyInput::set_field(&mut outside, input, &mut db).to(0);
 
     run(&mut outside, &db, input);
 }
@@ -135,7 +135,7 @@ fn with_tracked<'db, 'b>(
 fn dependent_query() {
     let (mut db, mut outside) = TestDb::open();
     let input = new_input(&mut outside, &db, 1);
-    let mut with = |db: &TestDb| {
+    let with = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 let tracked =
@@ -149,16 +149,16 @@ fn dependent_query() {
             .unwrap()
     };
 
-    assert_eq!(with(&db), 1);
+    assert_eq!(with(&mut outside, &db), 1);
 
-    MyInput::set_field(input, &mut db).to(0);
+    MyInput::set_field(&mut outside, input, &mut db).to(0);
 
     // We now re-run the query that creates the tracked struct.
     //
     // Salsa will re-use the `MyTracked` struct from the previous revision,
     // but practically it has been re-created due to generational ids.
-    assert_eq!(with(&db), 0);
+    assert_eq!(with(&mut outside, &db), 0);
 
-    MyInput::set_field(input, &mut db).to(2);
-    assert_eq!(with(&db), 2);
+    MyInput::set_field(&mut outside, input, &mut db).to(2);
+    assert_eq!(with(&mut outside, &db), 2);
 }

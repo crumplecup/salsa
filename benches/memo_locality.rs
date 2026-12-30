@@ -77,13 +77,18 @@ fn main() {
             timed_passes(&mut outside, &mut db, rows)
         }
         "snapshot" => {
-            std::fs::write(file(), save(&mut computed(rows, false).0)).expect("written");
+            std::fs::write(file(), {
+                let (mut db, mut outside) = computed(rows, false);
+                save(&mut outside, &mut db)
+            })
+            .expect("written");
         }
         "restored" => {
             let saved = std::fs::read(file()).expect("the state is read");
             let (mut db, mut outside) = TestDb::open();
             salsa::PersistenceExt::try_deserialize(
                 &mut db,
+                &mut outside,
                 &mut rmp_serde::Deserializer::new(&saved[..]),
             )
             .expect("the snapshot restores");
@@ -209,12 +214,12 @@ fn passes(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, rows: usize) {
         })
         .unwrap();
     for version in 1..=PASSES {
-        Unrelated::set_version(unrelated, db).to(version);
+        Unrelated::set_version(outside, unrelated, db).to(version);
         black_box(read_rows(outside, db, rows));
     }
 }
 
-fn save(db: &mut TestDb) -> Vec<u8> {
+fn save(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) -> Vec<u8> {
     db.verify_persisted_memos();
-    rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
+    rmp_serde::to_vec(&db.as_serialize(outside)).expect("the database saves")
 }

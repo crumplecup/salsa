@@ -150,8 +150,8 @@ fn erased_outputs_and_fields_survive_replacement_and_drop() {
     // The same tracked struct is made again with other fields (the slot's fields are replaced in place), the
     // interned names are made again, and the old memos are dropped.
     for round in 0..4 {
-        Input::set_n(input, &mut db).to(round + 1);
-        Input::set_text(input, &mut db).to(format!("b{round}"));
+        Input::set_n(&mut outside, input, &mut db).to(round + 1);
+        Input::set_text(&mut outside, input, &mut db).to(format!("b{round}"));
         assert_eq!(ask!(outside, &db, names, input).len(), round + 1);
         let expected = format!(
             "b{round}0 {} b{round}",
@@ -164,7 +164,7 @@ fn erased_outputs_and_fields_survive_replacement_and_drop() {
     }
 
     // A revision that changes nothing the output depends on: the memos are kept (backdated).
-    Input::set_text(input, &mut db).to("b3".to_owned());
+    Input::set_text(&mut outside, input, &mut db).to("b3".to_owned());
     assert!(ask!(outside, &db, summary, input).starts_with("b30 "));
 }
 
@@ -223,14 +223,14 @@ fn an_assigned_origin_is_made_replaced_and_freed() {
     assert_eq!(specified_of_made!(outside, &db, input), "specified x");
 
     // Specified again with other data: the assigned origin is replaced.
-    Input::set_text(input, &mut db).to("y".to_owned());
+    Input::set_text(&mut outside, input, &mut db).to("y".to_owned());
     assert_eq!(specified_of_made!(outside, &db, input), "specified y");
 
     // No longer specified: the memo is computed, and the origin of the earlier one is dropped.
-    Input::set_n(input, &mut db).to(0);
+    Input::set_n(&mut outside, input, &mut db).to(0);
     assert_eq!(specified_of_made!(outside, &db, input), "computed y");
 
     // And specified once more, then the database is dropped with the origin live.
-    Input::set_n(input, &mut db).to(2);
+    Input::set_n(&mut outside, input, &mut db).to(2);
     assert_eq!(specified_of_made!(outside, &db, input), "specified y");
 }

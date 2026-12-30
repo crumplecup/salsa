@@ -233,9 +233,9 @@ fn cycle_unchanged() {
     let a = Input::MinPanic(a_in);
     let b = Input::MinIterate(b_in);
     let c = Input::MinPanic(c_in);
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(59), b.clone()]);
-    Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c]);
-    Inputs::set_inputs(c_in, &mut db).to(vec![b.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![value(59), b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![value(60), c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![b.clone()]);
 
     a.assert_value(&mut outside, &db, 59);
     b.assert_value(&mut outside, &db, 60);
@@ -244,7 +244,7 @@ fn cycle_unchanged() {
 
     // next revision, we change only A, which is not part of the cycle and the cycle does not
     // depend on.
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(45), b.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![value(45), b.clone()]);
     b.assert_value(&mut outside, &db, 60);
 
     db.assert_logs(expect![[r#"
@@ -274,11 +274,11 @@ fn cycle_unchanged_nested() {
     let c = Input::MinPanic(c_in);
     let d = Input::MinIterate(d_in);
     let e = Input::MinPanic(e_in);
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(59), b.clone()]);
-    Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c.clone()]);
-    Inputs::set_inputs(c_in, &mut db).to(vec![d.clone()]);
-    Inputs::set_inputs(d_in, &mut db).to(vec![value(61), b.clone(), e.clone()]);
-    Inputs::set_inputs(e_in, &mut db).to(vec![d.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![value(59), b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![value(60), c.clone()]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![d.clone()]);
+    Inputs::set_inputs(&mut outside, d_in, &mut db).to(vec![value(61), b.clone(), e.clone()]);
+    Inputs::set_inputs(&mut outside, e_in, &mut db).to(vec![d.clone()]);
 
     a.assert_value(&mut outside, &db, 59);
     b.assert_value(&mut outside, &db, 60);
@@ -287,7 +287,7 @@ fn cycle_unchanged_nested() {
 
     // next revision, we change only A, which is not part of the cycle and the cycle does not
     // depend on.
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(45), b.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![value(45), b.clone()]);
     b.assert_value(&mut outside, &db, 60);
 
     db.assert_logs(expect![[r#"
@@ -321,11 +321,11 @@ fn cycle_unchanged_nested_intertwined() {
         let c = Input::MinPanic(c_in);
         let d = Input::MinIterate(d_in);
         let e = Input::MinIterate(e_in);
-        Inputs::set_inputs(a_in, &mut db).to(vec![value(59), b.clone()]);
-        Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c.clone()]);
-        Inputs::set_inputs(c_in, &mut db).to(vec![d.clone(), e.clone()]);
-        Inputs::set_inputs(d_in, &mut db).to(vec![value(61), b.clone(), e.clone()]);
-        Inputs::set_inputs(e_in, &mut db).to(vec![d.clone()]);
+        Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![value(59), b.clone()]);
+        Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![value(60), c.clone()]);
+        Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![d.clone(), e.clone()]);
+        Inputs::set_inputs(&mut outside, d_in, &mut db).to(vec![value(61), b.clone(), e.clone()]);
+        Inputs::set_inputs(&mut outside, e_in, &mut db).to(vec![d.clone()]);
 
         a.assert_value(&mut outside, &db, 59);
         b.assert_value(&mut outside, &db, 60);
@@ -348,7 +348,7 @@ fn cycle_unchanged_nested_intertwined() {
 
         // next revision, we change only A, which is not part of the cycle and the cycle does not
         // depend on.
-        Inputs::set_inputs(a_in, &mut db).to(vec![value(45), b.clone()]);
+        Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![value(45), b.clone()]);
         b.assert_value(&mut outside, &db, 60);
 
         db.assert_logs(expect![[r#"
@@ -385,10 +385,10 @@ fn cycle_sibling_interference() {
     let c = Input::MinPanic(c_in);
     let d = Input::MinPanic(d_in);
 
-    Inputs::set_inputs(a_in, &mut db).to(vec![b.clone(), c.clone(), d.clone()]); // a depends on b, c, d (in that order)
-    Inputs::set_inputs(b_in, &mut db).to(vec![a.clone()]); // b depends on a (forming a->b->a cycle)
-    Inputs::set_inputs(c_in, &mut db).to(vec![value(100)]); // c is independent, no cycles
-    Inputs::set_inputs(d_in, &mut db).to(vec![value(200)]); // d is independent, no cycles
+    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![b.clone(), c.clone(), d.clone()]); // a depends on b, c, d (in that order)
+    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![a.clone()]); // b depends on a (forming a->b->a cycle)
+    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![value(100)]); // c is independent, no cycles
+    Inputs::set_inputs(&mut outside, d_in, &mut db).to(vec![value(200)]); // d is independent, no cycles
 
     // First execution - this will establish the cycle and memos
     // The cycle: a depends on b, b depends on a
@@ -406,7 +406,7 @@ fn cycle_sibling_interference() {
 
     // Change d's input to trigger a new revision
     // This forces verification of all dependencies in the new revision
-    Inputs::set_inputs(d_in, &mut db).to(vec![value(201)]);
+    Inputs::set_inputs(&mut outside, d_in, &mut db).to(vec![value(201)]);
 
     // Verify a - this should trigger:
     // 1. b: deep verification (cycle detected, cycle heads added to context, but b unchanged)
@@ -447,9 +447,9 @@ fn repeat_provisional_query() {
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
     let c = Input::MinPanic(c_in);
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(59), b.clone()]);
-    Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c.clone(), c.clone(), c]);
-    Inputs::set_inputs(c_in, &mut db).to(vec![a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![value(59), b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![value(60), c.clone(), c.clone(), c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![a.clone()]);
 
     a.assert_value(&mut outside, &db, 59);
 
@@ -474,15 +474,15 @@ fn repeat_provisional_query_incremental() {
     let a = Input::MinIterate(a_in);
     let b = Input::MinPanic(b_in);
     let c = Input::MinPanic(c_in);
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(59), b.clone()]);
-    Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c.clone(), c.clone(), c]);
-    Inputs::set_inputs(c_in, &mut db).to(vec![a.clone()]);
+    Inputs::set_inputs(&mut outside, a_in, &mut db).to(vec![value(59), b.clone()]);
+    Inputs::set_inputs(&mut outside, b_in, &mut db).to(vec![value(60), c.clone(), c.clone(), c]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![a.clone()]);
 
     a.assert_value(&mut outside, &db, 59);
 
     db.clear_logs();
 
-    Inputs::set_inputs(c_in, &mut db).to(vec![a.clone()]);
+    Inputs::set_inputs(&mut outside, c_in, &mut db).to(vec![a.clone()]);
 
     a.assert_value(&mut outside, &db, 59);
 

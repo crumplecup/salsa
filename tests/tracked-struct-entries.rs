@@ -67,7 +67,7 @@ mod deleted {
         };
         assert!(maybe_entity_of(&mut outside, &db).is_some());
 
-        Input::set_enabled(input, &mut db).to(false);
+        Input::set_enabled(&mut outside, input, &mut db).to(false);
         assert!(maybe_entity_of(&mut outside, &db).is_none());
 
         assert_eq!(
@@ -151,7 +151,7 @@ mod stale {
         };
         assert_eq!(made(&mut outside, &db), 1);
 
-        Input::set_value(input, &mut db).to(2);
+        Input::set_value(&mut outside, input, &mut db).to(2);
 
         assert_eq!(
             salsa::plumbing::tracked_struct::IngredientImpl::entries(Entity::ingredient_bound(

@@ -35,7 +35,7 @@ fn low_durability_cycle_enter_from_different_head() {
         0
     ); // Prime the Db
 
-    Input::set_value(input, &mut db).to(10);
+    Input::set_value(&mut outside, input, &mut db).to(10);
 
     assert_eq!(
         outside

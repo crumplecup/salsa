@@ -1,0 +1,16 @@
+error[E0624]: associated function `born` is private
+  --> tests/compile-fail/a_query_body_cannot_write.rs:16:49
+   |
+16 |     let mut outside = salsa::Outside::<TestDb>::born();
+   |                                                 ^^^^ private associated function
+   |
+  ::: src/outside.rs
+   |
+   |     pub(crate) fn born() -> Self {
+   |     ---------------------------- private associated function defined here
+
+error[E0277]: the trait bound `Outside<TestDb>: Default` is not satisfied
+  --> tests/compile-fail/a_query_body_cannot_write.rs:18:45
+   |
+18 |     let mut other: salsa::Outside<TestDb> = Default::default();
+   |                                             ^^^^^^^^^^^^^^^^^^ the trait `Default` is not implemented for `Outside<TestDb>`

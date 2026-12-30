@@ -284,7 +284,7 @@ macro_rules! database_and_subject {
 
             })
             .unwrap();
-            Library::set_value(library, &mut self.db)
+            Library::set_value(&mut self.outside, library, &mut self.db)
 
                 .with_durability(Durability::HIGH)
                 .to(value);
@@ -296,7 +296,7 @@ macro_rules! database_and_subject {
             // Every persisted memo is verified before a save, as cordial does: a memo saved out of date would be restored with its dependencies
             // flattened to what they read, and would run again for a change that its own dependencies backdated.
             salsa::PersistenceExt::verify_persisted_memos(&self.db);
-            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut self.db))
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut self.db, &mut self.outside))
                 .expect("serializing")
         }
 
@@ -305,8 +305,7 @@ macro_rules! database_and_subject {
             let ran = Ran::default();
             let reused = Arc::new(std::sync::atomic::AtomicU64::new(reused));
             let (mut db, mut outside) = Self::empty(&ran, &reused);
-            salsa::PersistenceExt::deserialize(
-                &mut db,
+            salsa::PersistenceExt::deserialize(&mut db, &mut outside,
                 &mut serde_json::Deserializer::from_str(saved),
             )
             .expect("deserializing");
@@ -325,11 +324,11 @@ macro_rules! database_and_subject {
         }
 
         fn write(&mut self, cell: usize, value: usize) {
-            Cell::set_value(self.cells[cell % CELLS], &mut self.db).to(value);
+            Cell::set_value(&mut self.outside, self.cells[cell % CELLS], &mut self.db).to(value);
         }
 
         fn touch(&mut self, key: usize) {
-            self.db.synthetic_write(Durability::LOW);
+            self.db.synthetic_write(&mut self.outside, Durability::LOW);
             let key = self.outside.session(&self.db, |session| {
                 Slot::new_in(session, usize::MAX - 1 - key % KEYS).key().id()
             })
@@ -504,7 +503,10 @@ fn observe(test: &str, role: Role, program: &Program, ops: &[Op]) -> Observed {
                 }
                 Op::Certify => {
                     if role == Role::Subject {
-                        let report = salsa::Database::certify_unchanged_memos(&mut subject.db);
+                        let report = salsa::Database::certify_unchanged_memos(
+                            &mut subject.db,
+                            &mut subject.outside,
+                        );
                         observed.certified += report.certified;
                     }
                 }
@@ -725,8 +727,10 @@ fn pass_over(nodes: usize) -> (u64, u64, u64) {
         subject.read(node, false);
     }
     // A write nothing reads: every memo is out of date by durability, and none by what it read.
-    subject.db.synthetic_write(Durability::LOW);
-    let report = salsa::Database::certify_unchanged_memos(&mut subject.db);
+    subject
+        .db
+        .synthetic_write(&mut subject.outside, Durability::LOW);
+    let report = salsa::Database::certify_unchanged_memos(&mut subject.db, &mut subject.outside);
     (report.certified, report.micros, report.memos)
 }
 

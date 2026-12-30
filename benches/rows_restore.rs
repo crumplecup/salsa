@@ -228,11 +228,12 @@ fn main() {
                 })
                 .unwrap();
             read_all(&mut outside, &db);
-            save(&mut db, b"", None, &path).expect("the database saves");
+            save(&mut outside, &mut db, b"", None, &path).expect("the database saves");
         }
         "read" | "cached" => {
             let file = SavedFile::open(&path).expect("the file opens");
-            file.restore(&mut db, &|_| true).expect("the file restores");
+            file.restore(&mut outside, &mut db, &|_| true)
+                .expect("the file restores");
             let size = black_box(read_all(&mut outside, &db));
             assert_eq!(size, NODES);
         }

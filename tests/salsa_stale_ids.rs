@@ -141,7 +141,7 @@ fn save() -> String {
         })
         .unwrap();
     modules!(outside, &db, owner);
-    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
         .expect("the database is saved")
 }
 
@@ -149,6 +149,7 @@ fn restored_after(slot: Slot, saved: &str) -> (Option<usize>, usize, bool) {
     let (mut restored, mut outside) = Db::open();
     salsa::PersistenceExt::deserialize(
         &mut restored,
+        &mut outside,
         &mut serde_json::Deserializer::from_str(saved),
     )
     .unwrap_or_else(|error| panic!("the saved database is restored: {error}"));
@@ -160,7 +161,7 @@ fn restored_after(slot: Slot, saved: &str) -> (Option<usize>, usize, bool) {
             session.detach(Source::get_in(session).unwrap().key())
         })
         .unwrap();
-    Source::set_value(source, &mut restored).to(2);
+    Source::set_value(&mut outside, source, &mut restored).to(2);
     assert!(modules!(outside, &restored, thief).is_empty());
     let others = matches!(slot, Slot::ReusedByAnother).then(|| {
         let taken = modules!(outside, &restored, other)[0].id();

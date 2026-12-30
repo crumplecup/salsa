@@ -206,7 +206,7 @@ fn a_handle_of_a_tracked_struct_that_no_longer_exists_is_not_attached() {
         .unwrap();
 
     // The query that made the struct runs again and does not make it.
-    Cell::set_value(cell, &mut db).to(0);
+    Cell::set_value(&mut outside, cell, &mut db).to(0);
     assert!(node_for(&mut outside, &db, cell).is_none());
 
     let attached = outside

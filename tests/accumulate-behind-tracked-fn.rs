@@ -84,7 +84,7 @@ fn accumulated_values_not_lost_after_partial_reuse() {
             session.detach(l1.key())
         })
         .unwrap();
-    let mut accumulated = |db: &TestDb| {
+    let accumulated = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 let l1 = session.attach(l1).unwrap();
@@ -108,11 +108,11 @@ fn accumulated_values_not_lost_after_partial_reuse() {
             ),
         ]
     "#]]
-    .assert_debug_eq(&accumulated(&db));
+    .assert_debug_eq(&accumulated(&mut outside, &db));
 
     // Mutate l1; l0 is unchanged so compute(l0) / compute_single(l0) should be reused.
     // Reused memos must still report their accumulated values so callers don't skip them.
-    List::set_value(l1, &mut db).to(11);
+    List::set_value(&mut outside, l1, &mut db).to(11);
     expect![[r#"
         [
             Integers(
@@ -123,5 +123,5 @@ fn accumulated_values_not_lost_after_partial_reuse() {
             ),
         ]
     "#]]
-    .assert_debug_eq(&accumulated(&db));
+    .assert_debug_eq(&accumulated(&mut outside, &db));
 }

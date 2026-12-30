@@ -124,7 +124,7 @@ fn initializer_can_return_tracked_structs_from_a_query() {
         })
         .unwrap();
     // The item and what is specified of it, as of the revision the query ran in.
-    let mut read = |db: &TestDb| {
+    let read = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 let first =
@@ -140,11 +140,11 @@ fn initializer_can_return_tracked_structs_from_a_query() {
             .unwrap()
     };
 
-    let (first_id, value, specified) = read(&db);
+    let (first_id, value, specified) = read(&mut outside, &db);
     assert_eq!((value, specified), (42, 0));
 
-    Input::set_revision(input, &mut db).to(1);
-    let (second_id, value, specified) = read(&db);
+    Input::set_revision(&mut outside, input, &mut db).to(1);
+    let (second_id, value, specified) = read(&mut outside, &db);
     assert_eq!(second_id, first_id);
     assert_eq!((value, specified), (42, 1));
 }

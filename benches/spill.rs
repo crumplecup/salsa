@@ -48,9 +48,9 @@ impl Needs for TestDb {}
 /// ```
 fn spill(keys: usize) {
     let mut state = computed(keys);
-    let (db, _items, _outside) = &mut state;
+    let (db, _items, outside) = &mut state;
     timed(|| {
-        let report = db.spill_persisted();
+        let report = db.spill_persisted(outside);
         assert_eq!(report.written, keys as u64);
         black_box(report);
     });
@@ -65,13 +65,13 @@ fn spill(keys: usize) {
 fn spill_again(keys: usize) {
     let mut state = {
         let (mut db, items, mut outside) = computed(keys);
-        db.spill_persisted();
+        db.spill_persisted(&mut outside);
         read_all(&mut outside, &db, &items);
         (db, items, outside)
     };
-    let (db, _items, _outside) = &mut state;
+    let (db, _items, outside) = &mut state;
     timed(|| {
-        let report = db.spill_persisted();
+        let report = db.spill_persisted(outside);
         assert_eq!((report.written, report.dropped_again), (0, keys as u64));
         black_box(report);
     });
@@ -104,8 +104,8 @@ fn read_resident(keys: usize) {
 /// No query runs again.
 fn read_back(keys: usize) {
     let mut state = {
-        let (mut db, items, outside) = computed(keys);
-        db.spill_persisted();
+        let (mut db, items, mut outside) = computed(keys);
+        db.spill_persisted(&mut outside);
         (db, items, outside)
     };
     let (db, items, outside) = &mut state;

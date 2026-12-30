@@ -66,7 +66,7 @@ fn a_member_that_nothing_read_again_is_verified_and_not_run() {
     db.clear_logs();
 
     // Nothing that the cycle reads changes.
-    db.synthetic_write(Durability::LOW);
+    db.synthetic_write(&mut outside, Durability::LOW);
     assert_eq!(ask_member(&mut outside, &db), 2);
 
     db.assert_logs(expect![[r#"

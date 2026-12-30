@@ -138,9 +138,14 @@ fn read(outside: &mut salsa::Outside<Db>, db: &Db) {
 }
 
 /// How many memos of each query hold a value in memory, and the drop of the queries `only` names.
-fn held(db: &mut Db, drop: bool, only: &[&str]) -> Vec<(&'static str, u64)> {
+fn held(
+    outside: &mut salsa::Outside<Db>,
+    db: &mut Db,
+    drop: bool,
+    only: &[&str],
+) -> Vec<(&'static str, u64)> {
     let mut found = Vec::new();
-    db.values_in_memory(drop, true, only, &mut |query, count| {
+    db.values_in_memory(outside, drop, true, only, &mut |query, count| {
         found.push((query, count))
     });
     found
@@ -162,10 +167,10 @@ fn what_is_held_is_counted_by_query() {
     let (mut db, mut outside) = Db::open();
     new_source(&mut outside, &db, 1);
     read(&mut outside, &db);
-    let found = held(&mut db, false, &[]);
+    let found = held(&mut outside, &mut db, false, &[]);
     assert_eq!(count(&found, "described"), DESCRIBED_KEYS as u64);
     assert_eq!(count(&found, "plain"), PLAIN_KEYS as u64);
-    let again = held(&mut db, false, &[]);
+    let again = held(&mut outside, &mut db, false, &[]);
     assert_eq!(found, again, "counting is not dropping");
 }
 
@@ -179,9 +184,9 @@ fn one_query_is_dropped_at_a_time_and_computed_again_when_read() {
     new_source(&mut outside, &db, 1);
     read(&mut outside, &db);
 
-    let dropped = held(&mut db, true, &["described"]);
+    let dropped = held(&mut outside, &mut db, true, &["described"]);
     assert_eq!(dropped, vec![("described", DESCRIBED_KEYS as u64)]);
-    let left = held(&mut db, false, &[]);
+    let left = held(&mut outside, &mut db, false, &[]);
     assert_eq!(count(&left, "described"), 0, "its values are gone");
     assert_eq!(
         count(&left, "plain"),
@@ -221,19 +226,20 @@ fn a_restored_memo_decodes_again_after_a_drop_and_computes_nothing() {
             new_source(&mut outside, &db, 1);
             read(&mut outside, &db);
 
-            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
                 .unwrap_or_else(|error| panic!("serializing: {error}"))
         },
         |saved| {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("deserializing: {error}"));
 
             assert_eq!(
-                count(&held(&mut restored, false, &[]), "described"),
+                count(&held(&mut outside, &mut restored, false, &[]), "described"),
                 0,
                 "nothing restored has been decoded"
             );
@@ -247,12 +253,15 @@ fn a_restored_memo_decodes_again_after_a_drop_and_computes_nothing() {
                 DESCRIBED_KEYS
             );
             assert_eq!(
-                count(&held(&mut restored, false, &[]), "described"),
+                count(&held(&mut outside, &mut restored, false, &[]), "described"),
                 DESCRIBED_KEYS as u64
             );
 
-            held(&mut restored, true, &["described"]);
-            assert_eq!(count(&held(&mut restored, false, &[]), "described"), 0);
+            held(&mut outside, &mut restored, true, &["described"]);
+            assert_eq!(
+                count(&held(&mut outside, &mut restored, false, &[]), "described"),
+                0
+            );
             read(&mut outside, &restored);
             assert_eq!(
                 DECODED.load(Ordering::SeqCst) - decoded_before,
@@ -285,11 +294,11 @@ fn the_regenerable_values_are_dropped_and_the_persisted_ones_are_kept_for_the_sa
             read(&mut outside, &db);
 
             assert_eq!(
-                db.drop_regenerable_values(),
+                db.drop_regenerable_values(&mut outside),
                 PLAIN_KEYS as u64,
                 "only the query that is not persisted was dropped"
             );
-            let left = held(&mut db, false, &[]);
+            let left = held(&mut outside, &mut db, false, &[]);
             assert_eq!(count(&left, "plain"), 0);
             assert_eq!(
                 count(&left, "described"),
@@ -299,13 +308,14 @@ fn the_regenerable_values_are_dropped_and_the_persisted_ones_are_kept_for_the_sa
 
             // The state saved now has every persisted memo, and a restore computes none of them again.
 
-            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
                 .unwrap_or_else(|error| panic!("serializing: {error}"))
         },
         |saved| {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("deserializing: {error}"));

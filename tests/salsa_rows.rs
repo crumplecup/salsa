@@ -233,8 +233,9 @@ fn expected() -> Vec<Tree> {
 }
 
 fn restored(file: &SavedFile) -> (Db, salsa::Outside<Db>) {
-    let (mut db, outside) = Db::open();
-    file.restore(&mut db, &|_| true).expect("the file restores");
+    let (mut db, mut outside) = Db::open();
+    file.restore(&mut outside, &mut db, &|_| true)
+        .expect("the file restores");
     (db, outside)
 }
 
@@ -268,7 +269,7 @@ fn values_that_share_parts_are_saved_as_rows_and_restore_as_they_were() {
             let path = directory.join("db.saved");
             let (mut db, mut outside) = live();
             assert_eq!(answers(&mut outside, &db), expected());
-            let stats = save(&mut db, b"", None, &path).expect("the database saves");
+            let stats = save(&mut outside, &mut db, b"", None, &path).expect("the database saves");
             assert!(
                 stats
                     .ingredients
@@ -306,14 +307,14 @@ fn a_save_of_what_nothing_changed_writes_no_rows_and_keeps_the_table() {
         0 => {
             let (mut db, mut outside) = live();
             answers(&mut outside, &db);
-            let written = save(&mut db, b"", None, &first).unwrap();
+            let written = save(&mut outside, &mut db, b"", None, &first).unwrap();
             assert!(rows_bytes(&written) > 0);
         }
         1 => {
             let file = SavedFile::open(&first).unwrap();
             let (mut db, mut outside) = restored(&file);
             assert_eq!(answers(&mut outside, &db), expected());
-            let stats = save(&mut db, b"", Some(&file), &second).unwrap();
+            let stats = save(&mut outside, &mut db, b"", Some(&file), &second).unwrap();
             assert_eq!(rows_bytes(&stats), 0, "no row is new: {stats:?}");
         }
         _ => {
@@ -343,7 +344,7 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
         0 => {
             let (mut db, mut outside) = live();
             answers(&mut outside, &db);
-            rows_bytes(&save(&mut db, b"", None, &first).unwrap())
+            rows_bytes(&save(&mut outside, &mut db, b"", None, &first).unwrap())
         }
         1 => {
             let written = written.unwrap();
@@ -351,9 +352,9 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
             let (mut db, mut outside) = restored(&file);
             let node = nodes(&mut outside, &db)[NODES / 2];
             // A value no other has, so its subtree is a row that is new.
-            Node::set_value(node, &mut db).to(1_000_000);
+            Node::set_value(&mut outside, node, &mut db).to(1_000_000);
             assert_eq!(answers(&mut outside, &db), want);
-            let stats = save(&mut db, b"", Some(&file), &second).unwrap();
+            let stats = save(&mut outside, &mut db, b"", Some(&file), &second).unwrap();
             let new_rows = rows_bytes(&stats);
             assert!(
                 new_rows > 0 && new_rows < written / 20,
@@ -371,13 +372,13 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
 
             // And a save after it, which has rows of three saves, restores as well.
             let node = nodes(&mut outside, &db)[3];
-            Node::set_value(node, &mut db).to(2_000_000);
+            Node::set_value(&mut outside, node, &mut db).to(2_000_000);
             want[3] = Tree::Pair(Arc::new((
                 grow(5, 2_000_000 % SHAPES as u32),
                 Tree::Leaf(2_000_000),
             )));
             assert_eq!(answers(&mut outside, &db), want);
-            save(&mut db, b"", Some(&again), &third).unwrap();
+            save(&mut outside, &mut db, b"", Some(&again), &third).unwrap();
             written.unwrap()
         }
         _ => {
@@ -403,7 +404,7 @@ fn what_is_saved_twice_is_the_same_bytes() {
     process::each(TEST, &["1.saved", "2.saved"], |name| {
         let (mut db, mut outside) = live();
         answers(&mut outside, &db);
-        save(&mut db, b"", None, &directory.join(name)).unwrap();
+        save(&mut outside, &mut db, b"", None, &directory.join(name)).unwrap();
     });
     assert_eq!(
         std::fs::read(directory.join("1.saved")).unwrap(),
@@ -422,7 +423,7 @@ fn memos_that_are_decoded_on_many_threads_at_once_read_the_same_rows() {
             let path = directory.join("db.saved");
             let (mut db, mut outside) = live();
             answers(&mut outside, &db);
-            save(&mut db, b"", None, &path).unwrap();
+            save(&mut outside, &mut db, b"", None, &path).unwrap();
 
             (directory, path)
         },
@@ -480,14 +481,14 @@ fn a_save_with_rows_turned_off_writes_the_values_in_full_and_restores_as_any_oth
         0 => {
             let (mut db, mut outside) = live();
             answers(&mut outside, &db);
-            save(&mut db, b"", None, &with).unwrap();
+            save(&mut outside, &mut db, b"", None, &with).unwrap();
             0
         }
         1 => {
             rows::set_writing(false);
             let (mut db, mut outside) = live();
             answers(&mut outside, &db);
-            let stats = save(&mut db, b"", None, &without);
+            let stats = save(&mut outside, &mut db, b"", None, &without);
             rows::set_writing(true);
             let stats = stats.unwrap();
             assert_eq!(rows_bytes(&stats), 0, "no row was made: {stats:?}");
@@ -519,7 +520,14 @@ fn what_a_save_decided_of_the_parts_it_met_is_found_in_the_save_and_gone_with_it
         MET.load(Ordering::Relaxed),
         UNDECIDED.load(Ordering::Relaxed),
     );
-    save(&mut db, b"", None, &directory.join("first.saved")).expect("the database saves");
+    save(
+        &mut outside,
+        &mut db,
+        b"",
+        None,
+        &directory.join("first.saved"),
+    )
+    .expect("the database saves");
     let (met_first, undecided_first) = (
         MET.load(Ordering::Relaxed) - met,
         UNDECIDED.load(Ordering::Relaxed) - undecided,
@@ -533,7 +541,14 @@ fn what_a_save_decided_of_the_parts_it_met_is_found_in_the_save_and_gone_with_it
         MET.load(Ordering::Relaxed),
         UNDECIDED.load(Ordering::Relaxed),
     );
-    save(&mut db, b"", None, &directory.join("second.saved")).expect("the database saves");
+    save(
+        &mut outside,
+        &mut db,
+        b"",
+        None,
+        &directory.join("second.saved"),
+    )
+    .expect("the database saves");
     let undecided_second = UNDECIDED.load(Ordering::Relaxed) - undecided;
     assert_eq!(
         undecided_second,

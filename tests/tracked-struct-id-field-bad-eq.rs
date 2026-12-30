@@ -78,7 +78,7 @@ fn execute() {
             session.detach(MyInput::new_in(session, true).key())
         })
         .unwrap();
-    let mut run = |db: &TestDb| {
+    let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 the_fn::in_session(session, session.attach(input).unwrap()).unwrap();
@@ -86,8 +86,8 @@ fn execute() {
             .unwrap()
     };
 
-    run(&db);
+    run(&mut outside, &db);
 
-    MyInput::set_field(input, &mut db).to(false);
-    run(&db);
+    MyInput::set_field(&mut outside, input, &mut db).to(false);
+    run(&mut outside, &db);
 }

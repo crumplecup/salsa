@@ -118,7 +118,7 @@ fn keeping(count: usize, chain: bool) -> (usize, salsa::plumbing::KeepWork) {
                 .unwrap(),
         );
     }
-    db.record_memo_layer();
+    db.record_memo_layer(&mut outside);
     for (index, input) in inputs.iter().enumerate() {
         let expected = if chain {
             index + 1
@@ -131,7 +131,7 @@ fn keeping(count: usize, chain: bool) -> (usize, salsa::plumbing::KeepWork) {
     let pass = salsa::plumbing::KeepPass::begin();
     salsa::PersistenceExt::keep_variants_in(&db, &pass);
     let serializations = SERIALIZATIONS.load(Ordering::Relaxed);
-    let _ = db.end_memo_layer();
+    let _ = db.end_memo_layer(&mut outside);
     assert_eq!(salsa::PersistenceExt::kept_idle_since(&db).len(), count);
     (serializations, pass.work())
 }

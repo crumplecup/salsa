@@ -60,7 +60,7 @@ fn a_query_with_several_keys_is_given_them_branded_and_depends_on_what_it_reads(
             [1, 2, 3].map(|value| session.detach(N::new_in(session, value).key()))
         })
         .unwrap();
-    let mut run = |db: &TestDb| {
+    let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
                 let [a, b, c] = [a, b, c].map(|key| session.attach::<N>(key).unwrap());
@@ -68,11 +68,11 @@ fn a_query_with_several_keys_is_given_them_branded_and_depends_on_what_it_reads(
             })
             .unwrap()
     };
-    assert_eq!(run(&db), 60);
-    assert_eq!(run(&db), 60);
+    assert_eq!(run(&mut outside, &db), 60);
+    assert_eq!(run(&mut outside, &db), 60);
     assert_eq!(ADDED.load(Ordering::SeqCst), 1);
 
-    N::set_value(a, &mut db).to(5);
-    assert_eq!(run(&db), 100);
+    N::set_value(&mut outside, a, &mut db).to(5);
+    assert_eq!(run(&mut outside, &db), 100);
     assert_eq!(ADDED.load(Ordering::SeqCst), 2);
 }

@@ -139,13 +139,14 @@ struct Part {
     name: String,
 }
 
-fn save(mut db: Db) -> Saved {
+fn save(outside: &mut salsa::Outside<Db>, mut db: Db) -> Saved {
     let db = &mut db;
     salsa::PersistenceExt::verify_persisted_memos(db);
     let mut header = String::new();
     let mut segments = Vec::new();
     salsa::PersistenceExt::save_segments(
         db,
+        outside,
         &mut JsonSink {
             header: &mut header,
             segments: &mut segments,
@@ -160,19 +161,20 @@ fn save(mut db: Db) -> Saved {
 }
 
 fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
-    let (mut db, outside) = Db::open();
+    let (mut db, mut outside) = Db::open();
     let header: salsa::SegmentHeader =
         serde_json::from_str(&saved.header).expect("the header reads back");
     for (segment, text) in &saved.segments {
         salsa::PersistenceExt::restore_segment(
             &mut db,
+            &mut outside,
             &header,
             segment.index,
             &mut serde_json::Deserializer::from_str(text),
         )
         .expect("the ingredient is restored");
     }
-    salsa::PersistenceExt::finish_segments(&mut db, header);
+    salsa::PersistenceExt::finish_segments(&mut db, &mut outside, header);
     (db, outside)
 }
 
@@ -222,7 +224,7 @@ fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again
             let (db, mut outside) = Db::open();
             new_source(&mut outside, &db, 1);
             read_all(&mut outside, &db);
-            save(db)
+            save(&mut outside, db)
         },
         |first: Saved| {
             let (segment, text) = first
@@ -244,10 +246,11 @@ fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again
 
             // Restored, the source written, and every memo asked for: the one that reads the source runs again, and the rest are verified.
             let (mut restored, mut outside) = restore(&first);
-            Source::set_value(source_of(&mut outside, &restored), &mut restored).to(2);
+            let hoisted0 = source_of(&mut outside, &restored);
+            Source::set_value(&mut outside, hoisted0, &mut restored).to(2);
             read_all(&mut outside, &restored);
-            salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
-            save(restored)
+            salsa::PersistenceExt::set_chunk_plan(&mut restored, &mut outside, vec![(index, plan)]);
+            save(&mut outside, restored)
         },
     );
 
@@ -307,7 +310,7 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
             let (db, mut outside) = Db::open();
             new_source(&mut outside, &db, 1);
             read_all(&mut outside, &db);
-            save(db)
+            save(&mut outside, db)
         },
         |first: Saved| {
             let counts = Counts::default();
@@ -322,10 +325,15 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
                 let plan = plan_of(&Ordered(entries.0.into_iter().skip(2).collect()));
                 let index = segment.index;
                 let (mut restored, mut outside) = restore(&first);
-                Source::set_value(source_of(&mut outside, &restored), &mut restored).to(2);
+                let hoisted0 = source_of(&mut outside, &restored);
+                Source::set_value(&mut outside, hoisted0, &mut restored).to(2);
                 read_all(&mut outside, &restored);
-                salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
-                save(restored);
+                salsa::PersistenceExt::set_chunk_plan(
+                    &mut restored,
+                    &mut outside,
+                    vec![(index, plan)],
+                );
+                save(&mut outside, restored);
             });
 
             counts.0.lock().expect("a lock").clone()

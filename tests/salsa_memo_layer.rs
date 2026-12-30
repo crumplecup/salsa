@@ -109,15 +109,15 @@ fn after_a_layer_kept_across_revisions_nothing_read_the_key_in() -> (usize, usiz
     let (mut db, mut outside) = Db::open();
     let setting = make!(outside, &db, Setting, 1);
     let before = ask!(outside, &db, outer);
-    salsa::Database::record_memo_layer(&mut db);
+    salsa::Database::record_memo_layer(&mut db, &mut outside);
     // The flip: the payload of the key is made again with another setting, so the memo it had is kept.
-    Setting::set_value(setting, &mut db).to(2);
+    Setting::set_value(&mut outside, setting, &mut db).to(2);
     let flipped = ask!(outside, &db, outer);
     // The flip is written back, and revisions pass in which nothing asks for the key.
-    Setting::set_value(setting, &mut db).to(1);
-    Setting::set_value(setting, &mut db).to(1);
-    Setting::set_value(setting, &mut db).to(1);
-    let layer = salsa::Database::end_memo_layer(&mut db);
+    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    let layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
     assert!(
         !layer.is_empty(),
         "not vacuous: the layer holds what the flip replaced"
@@ -174,15 +174,18 @@ fn makers_made_out_of_date_by_a_flip_to(flipped: usize) -> String {
         0,
         "not vacuous: the struct is made before the flip"
     );
-    salsa::Database::record_memo_layer(&mut db);
-    Setting::set_value(setting, &mut db).to(flipped);
+    salsa::Database::record_memo_layer(&mut db, &mut outside);
+    Setting::set_value(&mut outside, setting, &mut db).to(flipped);
     assert_eq!(
         ask!(outside, &db, tens),
         flipped / 10,
         "not vacuous: the flip runs the maker"
     );
-    Setting::set_value(setting, &mut db).to(1);
-    format!("{:?}", salsa::Database::end_memo_layer(&mut db))
+    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    format!(
+        "{:?}",
+        salsa::Database::end_memo_layer(&mut db, &mut outside)
+    )
 }
 
 #[test]
@@ -221,15 +224,15 @@ fn recorded_fields(
     db: &mut Db,
 ) -> (salsa::Detached<Setting, Db>, salsa::MemoLayer<Db>) {
     let setting = make!(outside, db, Setting, 1);
-    salsa::PersistenceExt::keep_fields_over_layers::<Cell<'static>, (usize, usize)>(db);
+    salsa::PersistenceExt::keep_fields_over_layers::<Cell<'static>, (usize, usize)>(db, outside);
     assert_eq!(ask!(outside, db, tens), 0);
     assert_eq!(ask!(outside, db, outer), 6);
-    db.record_memo_layer();
-    Setting::set_value(setting, db).to(20);
+    db.record_memo_layer(outside);
+    Setting::set_value(outside, setting, db).to(20);
     assert_eq!(ask!(outside, db, tens), 2);
     assert_eq!(ask!(outside, db, outer), 25);
-    Setting::set_value(setting, db).to(1);
-    let layer = db.end_memo_layer();
+    Setting::set_value(outside, setting, db).to(1);
+    let layer = db.end_memo_layer(outside);
     assert_eq!(ask!(outside, db, tens), 0);
     assert_eq!(ask!(outside, db, outer), 6);
     (setting, layer)
@@ -237,14 +240,14 @@ fn recorded_fields(
 
 #[test]
 fn shared_handles_keep_the_same_owner_of_a_layer() {
-    let (mut owner, _outside) = Db::open();
+    let (mut owner, mut outside) = Db::open();
     let empty = owner
-        .try_swap_memo_layer(salsa::MemoLayer::<Db>::default())
+        .try_swap_memo_layer(&mut outside, salsa::MemoLayer::<Db>::default())
         .unwrap();
     assert!(empty.is_empty());
     let mut clone = owner.clone();
     drop(owner);
-    let empty = clone.try_swap_memo_layer(empty).unwrap();
+    let empty = clone.try_swap_memo_layer(&mut outside, empty).unwrap();
     assert!(empty.is_empty());
 }
 
@@ -259,24 +262,29 @@ fn restored_storage_rejects_layers_from_its_previous_allocations() {
                 recorded_fields(&mut outside, &mut owner).1
             } else {
                 owner
-                    .try_swap_memo_layer(salsa::MemoLayer::<Db>::default())
+                    .try_swap_memo_layer(&mut outside, salsa::MemoLayer::<Db>::default())
                     .unwrap()
             };
             // The legacy decoder requires persisted slots to be empty. Its empty snapshot
             // still invalidates layers because it offers no atomic rollback guarantee.
             let marker = atomic.then(|| make!(outside, &owner, PersistedMarker, 41));
-            let bytes =
-                rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut owner)).unwrap();
+            let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(
+                &mut owner,
+                &mut outside,
+            ))
+            .unwrap();
             let mut deserializer = rmp_serde::Deserializer::new(&bytes[..]);
             if atomic {
-                salsa::PersistenceExt::try_deserialize(&mut owner, &mut deserializer).unwrap();
+                salsa::PersistenceExt::try_deserialize(&mut owner, &mut outside, &mut deserializer)
+                    .unwrap();
             } else {
-                salsa::PersistenceExt::deserialize(&mut owner, &mut deserializer).unwrap();
+                salsa::PersistenceExt::deserialize(&mut owner, &mut outside, &mut deserializer)
+                    .unwrap();
             }
             if let Some(marker) = marker {
                 assert_eq!(marker_value(&mut outside, &owner, marker), 41);
             }
-            assert!(owner.try_swap_memo_layer(layer).is_err());
+            assert!(owner.try_swap_memo_layer(&mut outside, layer).is_err());
             if let Some(marker) = marker {
                 assert_eq!(marker_value(&mut outside, &owner, marker), 41);
             }
@@ -291,12 +299,13 @@ fn failed_atomic_restore_preserves_layer_ownership() {
     assert!(
         salsa::PersistenceExt::try_deserialize(
             &mut owner,
+            &mut outside,
             &mut rmp_serde::Deserializer::new(&[0xc1][..]),
         )
         .is_err()
     );
-    Setting::set_value(setting, &mut owner).to(20);
-    owner.try_swap_memo_layer(layer).unwrap();
+    Setting::set_value(&mut outside, setting, &mut owner).to(20);
+    owner.try_swap_memo_layer(&mut outside, layer).unwrap();
     assert_eq!(ask!(outside, &owner, tens), 2);
     assert_eq!(ask!(outside, &owner, outer), 25);
 }
@@ -308,17 +317,17 @@ fn swapping_a_layer_in_and_out_keeps_the_results() {
     let (mut db, mut outside) = Db::open();
     let setting = make!(outside, &db, Setting, 1);
     let before_flip = ask!(outside, &db, outer);
-    db.record_memo_layer();
-    Setting::set_value(setting, &mut db).to(2);
+    db.record_memo_layer(&mut outside);
+    Setting::set_value(&mut outside, setting, &mut db).to(2);
     ask!(outside, &db, outer);
-    Setting::set_value(setting, &mut db).to(1);
-    let mut layer = db.end_memo_layer();
+    Setting::set_value(&mut outside, setting, &mut db).to(1);
+    let mut layer = db.end_memo_layer(&mut outside);
     assert!(
         !layer.is_empty(),
         "not vacuous: the layer holds what the flip replaced"
     );
     for _ in 0..4 {
-        layer = db.try_swap_memo_layer(layer).unwrap();
+        layer = db.try_swap_memo_layer(&mut outside, layer).unwrap();
         assert!(!layer.is_empty(), "not vacuous: what was put in came out");
     }
     assert_eq!(ask!(outside, &db, outer), before_flip);

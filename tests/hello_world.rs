@@ -97,14 +97,14 @@ fn execute() {
 
     // Intermediate result is the same, so final result does
     // not need to be recomputed:
-    MyInput::set_field(input, &mut db).to(23);
+    MyInput::set_field(&mut outside, input, &mut db).to(23);
     assert_eq!(run(&mut outside, &db, input), 22);
     db.assert_logs(expect![[r#"
         [
             "intermediate_result(Id(0))",
         ]"#]]);
 
-    MyInput::set_field(input, &mut db).to(24);
+    MyInput::set_field(&mut outside, input, &mut db).to(24);
     assert_eq!(run(&mut outside, &db, input), 24);
     db.assert_logs(expect![[r#"
         [
@@ -130,7 +130,7 @@ fn red_herring() {
     // This will trigger a new revision in the database
     // but shouldn't actually invalidate our existing ones.
     let input2 = new_input(&mut outside, &db, 44);
-    MyInput::set_field(input2, &mut db).to(66);
+    MyInput::set_field(&mut outside, input2, &mut db).to(66);
 
     // Re-run the query on the original input. Nothing re-executes!
     assert_eq!(run(&mut outside, &db, input), 22);

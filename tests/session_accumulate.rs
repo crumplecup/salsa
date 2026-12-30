@@ -78,7 +78,7 @@ fn a_query_that_runs_again_replaces_what_it_accumulated_by_the_token() {
             session.detach(input)
         })
         .unwrap();
-    MyInput::set_count(input, &mut db).to(1);
+    MyInput::set_count(&mut outside, input, &mut db).to(1);
     outside
         .session(&db, |session| {
             assert_eq!(accumulated(session, session.attach(input).unwrap()), [0]);

@@ -357,7 +357,7 @@ fn a_shared_graph_is_saved() -> (String, Vec<usize>) {
         .collect();
     assert_eq!(EXECUTED.load(Ordering::SeqCst), PERSISTED);
 
-    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
 
     // Every persisted memo reads the same chain and cycle; they are walked once between
@@ -401,6 +401,7 @@ fn a_shared_graph_is_restored((saved, expected): (String, Vec<usize>)) {
     let (mut restored, mut outside) = Db::open();
     salsa::PersistenceExt::deserialize(
         &mut restored,
+        &mut outside,
         &mut serde_json::Deserializer::from_str(&saved),
     )
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
@@ -423,7 +424,8 @@ fn a_shared_graph_is_restored((saved, expected): (String, Vec<usize>)) {
 
     // ...and when the input changes, every one that reached it through the chain and the
     // cycle is computed again: the flattened edges cover what the queries between read.
-    Source::set_value(singleton!(outside, &restored, Source), &mut restored).to(2);
+    let hoisted0 = singleton!(outside, &restored, Source);
+    Source::set_value(&mut outside, hoisted0, &mut restored).to(2);
     let changed: Vec<usize> = (0..PERSISTED)
         .map(|k| {
             ask!(
@@ -485,8 +487,9 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
             assert_eq!(ask!(outside, &db, reads_both, key), 11);
             assert_eq!(ask!(outside, &db, reads_workspace, key), 1);
 
-            let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
-                .unwrap_or_else(|error| panic!("serializing: {error}"));
+            let saved =
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+                    .unwrap_or_else(|error| panic!("serializing: {error}"));
             // The library input is not an edge of its own: one edge stands for it, so a memo that
             // reads it carries two edges (the workspace input and the watermark), not thousands.
             assert!(
@@ -499,6 +502,7 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("deserializing: {error}"));
@@ -515,7 +519,8 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
             assert_eq!(EXECUTED_WORKSPACE.load(Ordering::SeqCst), workspace);
 
             // The workspace's input changes: only what read it is computed again.
-            Source::set_value(singleton!(outside, &restored, Source), &mut restored).to(2);
+            let hoisted0 = singleton!(outside, &restored, Source);
+            Source::set_value(&mut outside, hoisted0, &mut restored).to(2);
             let key = new_key(&mut outside, &restored, 0);
             assert_eq!(ask!(outside, &restored, reads_both, key), 12);
             assert_eq!(ask!(outside, &restored, reads_workspace, key), 2);
@@ -523,7 +528,8 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
             assert_eq!(EXECUTED_WORKSPACE.load(Ordering::SeqCst), workspace + 1);
 
             // The library's input changes: what read it is computed again, whichever of its inputs.
-            Library::set_value(singleton!(outside, &restored, Library), &mut restored).to(20);
+            let hoisted0 = singleton!(outside, &restored, Library);
+            Library::set_value(&mut outside, hoisted0, &mut restored).to(20);
             let key = new_key(&mut outside, &restored, 0);
             assert_eq!(ask!(outside, &restored, reads_both, key), 22);
             assert_eq!(EXECUTED_BOTH.load(Ordering::SeqCst), both + 2);
@@ -593,6 +599,7 @@ fn save_and_restore(test: &str, scenario: Scenario) {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("deserializing {scenario:?}: {error}"));
@@ -618,12 +625,12 @@ fn save_with_a_stale_key(scenario: Scenario) -> String {
     assert_eq!(ask!(outside, &db, reads_keyed_by_plain), 8);
 
     for step in 1..=4 {
-        Unrelated::set_value(unrelated, &mut db).to(step);
+        Unrelated::set_value(&mut outside, unrelated, &mut db).to(step);
     }
 
     // Saving looks at the memo of the query behind the interned key, which was last interned
     // revisions ago.
-    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
         .unwrap_or_else(|error| panic!("serializing {scenario:?}: {error}"))
 }
 
@@ -703,6 +710,7 @@ fn outer_runs_again(test: &str, before: BeforeSaving, again: bool, why: &'static
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("deserializing {before:?}: {error}"));
@@ -727,7 +735,8 @@ fn outer_is_saved(before: BeforeSaving) -> String {
 
     // The switch flips; `middle` is asked on its own and now depends on the other side. Its
     // answer is the same, so `outer` is as valid as it was, but nothing has verified it since.
-    Switch::set_value(singleton!(outside, &db, Switch), &mut db).to(1);
+    let hoisted0 = singleton!(outside, &db, Switch);
+    Switch::set_value(&mut outside, hoisted0, &mut db).to(1);
     assert_eq!(ask!(outside, &db, middle), 1);
     match before {
         BeforeSaving::SomethingToCatch => {}
@@ -735,7 +744,7 @@ fn outer_is_saved(before: BeforeSaving) -> String {
         BeforeSaving::VerifiedPersisted => salsa::PersistenceExt::verify_persisted_memos(&db),
     }
 
-    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
         .unwrap_or_else(|error| panic!("serializing {before:?}: {error}"))
 }
 
@@ -815,17 +824,19 @@ fn verify_restored(test: &str, pages: usize, readers: usize) {
             for n in 0..readers {
                 ask!(outside, &db, reader, new_key(&mut outside, &db, n));
             }
-            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+            serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
                 .unwrap_or_else(|error| panic!("serializing: {error}"))
         },
         |saved: String| {
             let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
+                &mut outside,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("deserializing: {error}"));
-            Unrelated::set_value(singleton!(outside, &restored, Unrelated), &mut restored).to(1);
+            let hoisted0 = singleton!(outside, &restored, Unrelated);
+            Unrelated::set_value(&mut outside, hoisted0, &mut restored).to(1);
             let executed = EXECUTED_READERS.load(Ordering::SeqCst);
             let started = std::time::Instant::now();
             for n in 0..readers {
@@ -1062,8 +1073,8 @@ impl Format {
 }
 
 /// What a database is saved as, in `format`.
-fn save_in(db: &mut Db, format: Format) -> Vec<u8> {
-    let saved = salsa::PersistenceExt::as_serialize(db);
+fn save_in(outside: &mut salsa::Outside<Db>, db: &mut Db, format: Format) -> Vec<u8> {
+    let saved = salsa::PersistenceExt::as_serialize(db, outside);
     match format {
         Format::Json | Format::JsonReader => serde_json::to_vec(&saved),
         Format::MessagePack | Format::MessagePackReader => {
@@ -1075,10 +1086,11 @@ fn save_in(db: &mut Db, format: Format) -> Vec<u8> {
 
 /// The database that `saved` restores into, in the storage of this process: the readers hand the bytes over a few at a time.
 fn restore_in(saved: &[u8], format: Format) -> (Db, salsa::Outside<Db>) {
-    let (mut restored, outside) = Db::open();
+    let (mut restored, mut outside) = Db::open();
     match format {
         Format::Json => salsa::PersistenceExt::deserialize(
             &mut restored,
+            &mut outside,
             &mut serde_json::Deserializer::from_str(
                 std::str::from_utf8(saved).expect("json is text"),
             ),
@@ -1086,16 +1098,19 @@ fn restore_in(saved: &[u8], format: Format) -> (Db, salsa::Outside<Db>) {
         .map_err(|error| error.to_string()),
         Format::MessagePack => salsa::PersistenceExt::deserialize(
             &mut restored,
+            &mut outside,
             &mut rmp_serde::Deserializer::from_read_ref(saved),
         )
         .map_err(|error| error.to_string()),
         Format::JsonReader => salsa::PersistenceExt::deserialize(
             &mut restored,
+            &mut outside,
             &mut serde_json::Deserializer::from_reader(std::io::BufReader::with_capacity(7, saved)),
         )
         .map_err(|error| error.to_string()),
         Format::MessagePackReader => salsa::PersistenceExt::deserialize(
             &mut restored,
+            &mut outside,
             &mut rmp_serde::Deserializer::new(std::io::BufReader::with_capacity(7, saved)),
         )
         .map_err(|error| error.to_string()),
@@ -1151,7 +1166,7 @@ where
             let (mut db, mut outside) = Db::open();
             let fixture = Fixture::new(&mut outside, &db);
             let made = made(&mut outside, &db, &fixture);
-            let saved = save_in(&mut db, format);
+            let saved = save_in(&mut outside, &mut db, format);
             return Carry {
                 sizes: vec![saved.len()],
                 saved,
@@ -1188,7 +1203,7 @@ where
                 result: vec![result],
             };
         }
-        let saved = save_in(&mut db, format);
+        let saved = save_in(&mut outside, &mut db, format);
         let mut sizes = carry.sizes;
         sizes.push(saved.len());
         Carry {
@@ -1252,25 +1267,25 @@ fn after(
                 match change {
                     Change::InTheFirstGroup => {
                         let cell = fixture.cells[0][CELLS / 2];
-                        Cell::set_value(cell, restored).to(900_000 + step);
+                        Cell::set_value(outside, cell, restored).to(900_000 + step);
                     }
                     Change::InTheSecondGroup => {
                         let cell = fixture.cells[1][CELLS / 3];
-                        Cell::set_value(cell, restored).to(800_000 + step);
+                        Cell::set_value(outside, cell, restored).to(800_000 + step);
                     }
                     Change::InTheCommonCells => {
                         let cell = fixture.cells[0][COMMON / 2];
-                        Cell::set_value(cell, restored).to(600_000 + step);
+                        Cell::set_value(outside, cell, restored).to(600_000 + step);
                     }
                     Change::InTheLibrary => {
-                        Library::set_value(singleton!(outside, &*restored, Library), restored)
-                            .to(700_000 + step);
+                        let hoisted0 = singleton!(outside, &*restored, Library);
+                        Library::set_value(outside, hoisted0, restored).to(700_000 + step);
                     }
                     Change::NothingToSee => {
                         make!(outside, &*restored, Cell, 7);
                     }
                     Change::InAnUnreadCell => {
-                        Cell::set_value(fixture.unread, restored).to(8_000 + step);
+                        Cell::set_value(outside, fixture.unread, restored).to(8_000 + step);
                     }
                 }
                 let actual = fixture.ask_all(outside, restored);
@@ -1417,7 +1432,7 @@ fn a_set_is_checked_once_for_all_the_memos_that_share_it_in_a_revision() {
             // After a change, every memo has to be verified: each refers to its group's set, and the two
             // sets are checked once each between all the memos, and a change inside one is found.
             let cell = fixture.cells[0][CELLS / 2];
-            Cell::set_value(cell, restored).to(424_242);
+            Cell::set_value(outside, cell, restored).to(424_242);
             let before = salsa::set_verifications();
             fixture.ask_all(outside, restored);
             let (references, checks) = set_work_since(before);
@@ -1574,13 +1589,13 @@ fn verified_after(change: Change, parts: usize, how: How) -> ([u64; 5], usize) {
     match change {
         Change::InTheFirstGroup => {
             let cell = fixture.cells[0][CELLS / 2];
-            Cell::set_value(cell, &mut db).to(31_337);
+            Cell::set_value(&mut outside, cell, &mut db).to(31_337);
         }
         Change::NothingToSee => {
             make!(outside, &db, Cell, 7);
         }
         Change::InAnUnreadCell => {
-            Cell::set_value(fixture.unread, &mut db).to(31_338);
+            Cell::set_value(&mut outside, fixture.unread, &mut db).to(31_338);
         }
         other => panic!("{other:?} is not one this test makes"),
     }
@@ -1831,7 +1846,7 @@ fn sized_after(test: &str, cutoff: Cutoff, format: Format, trips: Trips, edit: E
             ask_sizes(outside, restored, fixture);
             let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
             let cell = fixture.cells[0][CELLS / 2];
-            Cell::set_value(cell, restored).to(match edit {
+            Cell::set_value(outside, cell, restored).to(match edit {
                 Edit::LeavesTheShape => 7,
                 Edit::ChangesTheShape => LARGE + 1,
             });
@@ -1916,7 +1931,7 @@ fn sized_after_an_edit_to_the_second_group(test: &str, asked: Asked, format: For
             ask_sizes(outside, restored, fixture);
             let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
             let cell = fixture.cells[1][CELLS / 2];
-            Cell::set_value(cell, restored).to(7);
+            Cell::set_value(outside, cell, restored).to(7);
             ask_sizes(outside, restored, fixture);
             SIZED_EXECUTIONS.load(Ordering::SeqCst) - before
         },
@@ -2040,7 +2055,7 @@ fn read_through_a_struct_after(test: &str, cutoff: Cutoff, format: Format, edit:
             ask(outside, restored, fixture);
             let before = READ_THROUGH_A_STRUCT.load(Ordering::SeqCst);
             let cell = fixture.cells[0][CELLS / 2];
-            Cell::set_value(cell, restored).to(match edit {
+            Cell::set_value(outside, cell, restored).to(match edit {
                 Edit::LeavesTheShape => 7,
                 Edit::ChangesTheShape => LARGE + 1,
             });
@@ -2102,7 +2117,7 @@ fn sized_after_a_restore(test: &str) -> Option<usize> {
         |outside, restored, fixture, _| {
             let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
             let cell = fixture.cells[0][CELLS / 2];
-            Cell::set_value(cell, restored).to(7);
+            Cell::set_value(outside, cell, restored).to(7);
             let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 ask_sizes(outside, restored, fixture);
             }));

@@ -76,7 +76,7 @@ fn shallow_verification_preserves_accumulated_values() {
     };
     assert_eq!(values(&mut outside, &db), [10, 1]);
 
-    List::set_value(head, &mut db).to(11);
+    List::set_value(&mut outside, head, &mut db).to(11);
     outside
         .session(&db, |session| {
             compute_single::in_session(session, session.attach(tail).unwrap()).unwrap();

@@ -163,11 +163,11 @@ fn a_memo_of_an_item_of_a_module_that_is_gone_is_forgotten_and_not_run_again() {
     };
 
     // The switch goes off and the module `b` is not made again: it is deleted.
-    Switch::set_on(switch, &mut db).to(false);
+    Switch::set_on(&mut outside, switch, &mut db).to(false);
     assert_eq!(modules_of(&mut outside, &db, switch).len(), 1);
 
     // What was computed for the item of the module that is gone is forgotten, and nothing else.
-    let forgotten = salsa::Database::forget_memos_for_inputs(&mut db, &[gone]);
+    let forgotten = salsa::Database::forget_memos_for_inputs(&mut db, &mut outside, &[gone]);
     assert_eq!(forgotten, 1);
 
     // Verifying every persisted memo, as a save does, does not run the memo of the item that is gone.
@@ -194,12 +194,12 @@ fn a_tracked_struct_says_whether_it_exists_deleted_or_replaced_without_being_rea
     };
 
     // `b` is not made again: it is deleted, and asking says so; its fields are not read.
-    Switch::set_on(switch, &mut db).to(false);
+    Switch::set_on(&mut outside, switch, &mut db).to(false);
     assert_eq!(modules_of(&mut outside, &db, switch).len(), 1);
     assert_eq!(salsa::Database::existence(&db, b), Existence::Deleted);
 
     // Made again, it takes the slot back with the next generation: the old id is not the new struct.
-    Switch::set_on(switch, &mut db).to(true);
+    Switch::set_on(&mut outside, switch, &mut db).to(true);
     let again = modules_of(&mut outside, &db, switch)[1].id();
     assert_ne!(again, b);
     assert_eq!(salsa::Database::existence(&db, again), Existence::Exists);
@@ -219,7 +219,7 @@ fn a_query_says_which_keys_it_holds_a_memo_for() {
         describe_of(&mut outside, &db, items[2]);
         (vec![items[0], items[2]], items[1])
     };
-    let mut held = salsa::Database::memo_keys(&mut db, &["describe"]);
+    let mut held = salsa::Database::memo_keys(&mut db, &mut outside, &["describe"]);
     held.sort_by_key(|id| id.as_bits());
     let mut asked = asked;
     asked.sort_by_key(|id| id.as_bits());
@@ -253,7 +253,7 @@ fn what_changed_while_a_switch_was_on_is_forgotten_and_what_did_not_is_kept() {
     let before = salsa::plumbing::current_revision(&db);
 
     // The switch is on for a while: `b` exists, and what reads the switch is computed for it.
-    Switch::set_on(switch, &mut db).to(true);
+    Switch::set_on(&mut outside, switch, &mut db).to(true);
     let gone = {
         let all = modules_of(&mut outside, &db, switch);
         let gone = item_of(&mut outside, &db, all[1], 2);
@@ -264,30 +264,32 @@ fn what_changed_while_a_switch_was_on_is_forgotten_and_what_did_not_is_kept() {
         assert_eq!(describe_of(&mut outside, &db, kept), "a:1");
         gone
     };
-    Switch::set_on(switch, &mut db).to(false);
+    Switch::set_on(&mut outside, switch, &mut db).to(false);
     let _ = modules_of(&mut outside, &db, switch);
 
-    let held = |db: &mut Db, name: &str| salsa::Database::memo_keys(db, &[name]);
-    assert!(held(&mut db, "describe").contains(&gone));
-    let forgotten = salsa::Database::forget_memos_changed_after(&mut db, before);
+    let held = |outside: &mut salsa::Outside<Db>, db: &mut Db, name: &str| {
+        salsa::Database::memo_keys(db, outside, &[name])
+    };
+    assert!(held(&mut outside, &mut db, "describe").contains(&gone));
+    let forgotten = salsa::Database::forget_memos_changed_after(&mut db, &mut outside, before);
     assert!(
         forgotten >= 1,
         "what was made while the switch was on is forgotten"
     );
-    assert!(!held(&mut db, "describe").contains(&gone));
+    assert!(!held(&mut outside, &mut db, "describe").contains(&gone));
     assert!(
-        held(&mut db, "describe").contains(&kept),
+        held(&mut outside, &mut db, "describe").contains(&kept),
         "a value that did not change is kept"
     );
     assert!(
-        held(&mut db, "stable").contains(&gone),
+        held(&mut outside, &mut db, "stable").contains(&gone),
         "what was first made while the switch was on and read nothing of it is not the switch's, and is kept"
     );
-    assert!(held(&mut db, "stable").contains(&kept));
+    assert!(held(&mut outside, &mut db, "stable").contains(&kept));
     // What made tracked structs is not forgotten: the structs are what other things hold ids of, and are the
     // same ones when the query runs again, which they would not be without its memo.
     assert!(
-        !held(&mut db, "modules").is_empty(),
+        !held(&mut outside, &mut db, "modules").is_empty(),
         "a query that makes tracked structs keeps its memo"
     );
 }
@@ -300,7 +302,7 @@ fn a_handle_to_a_tracked_struct_that_is_gone_is_refused_where_it_is_attached_and
     // An item of the module that will be gone, which nothing has asked about yet.
     let all = modules_of(&mut outside, &db, switch);
     let (b, item) = (all[1], item_of(&mut outside, &db, all[1], 9));
-    Switch::set_on(switch, &mut db).to(false);
+    Switch::set_on(&mut outside, switch, &mut db).to(false);
     assert_eq!(modules_of(&mut outside, &db, switch).len(), 1);
     assert_eq!(
         salsa::Database::existence(&db, b.id()),

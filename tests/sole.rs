@@ -20,8 +20,8 @@ impl salsa::Database for TestDb {}
 
 #[test]
 fn sole_is_given_to_the_one_database() {
-    let (mut db, _outside) = TestDb::open();
-    let exclusive = db.exclusive();
+    let (mut db, mut outside) = TestDb::open();
+    let exclusive = db.exclusive(&mut outside);
     let _sole = exclusive.sole();
 }
 

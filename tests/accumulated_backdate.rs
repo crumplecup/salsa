@@ -90,7 +90,7 @@ fn backdate() {
     let input = file(&mut outside, &db, "0");
     expect![[r#"[]"#]].assert_eq(&logs(&mut outside, &db, input));
 
-    File::set_content(input, &mut db).to("a".to_string());
+    File::set_content(&mut outside, input, &mut db).to("a".to_string());
     expect![[r#"
         [
             Log(
@@ -113,6 +113,6 @@ fn backdate_no_diagnostics() {
         ]"#]]
     .assert_eq(&logs(&mut outside, &db, input));
 
-    File::set_content(input, &mut db).to("0".to_string());
+    File::set_content(&mut outside, input, &mut db).to("0".to_string());
     expect![[r#"[]"#]].assert_eq(&logs(&mut outside, &db, input));
 }

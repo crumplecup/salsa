@@ -119,14 +119,14 @@ fn nested_identity_and_memo_survive_restart() {
                 std::env::temp_dir().join(format!("salsa-layered-interned-{}", std::process::id()));
             std::fs::create_dir_all(&directory).unwrap();
             let path = directory.join("db.saved");
-            save(&mut db, b"", None, &path).unwrap();
+            save(&mut outside, &mut db, b"", None, &path).unwrap();
             path
         },
         |path: std::path::PathBuf| {
             let (mut db, mut outside) = Db::open();
             SavedFile::open(&path)
                 .unwrap()
-                .restore(&mut db, &|_| true)
+                .restore(&mut outside, &mut db, &|_| true)
                 .unwrap();
             assert_eq!(answer(&mut outside, &db), "saved");
             assert_eq!(RUNS.load(Ordering::Relaxed), 0, "the memo was restored");
@@ -214,7 +214,7 @@ fn identity_parameter_does_not_prevent_reclamation() {
         .unwrap();
     let mut reused = false;
     for value in 1..10 {
-        Input::set_value(input, &mut db).to(value);
+        Input::set_value(&mut outside, input, &mut db).to(value);
         outside
             .session(&db, |session| {
                 let current =

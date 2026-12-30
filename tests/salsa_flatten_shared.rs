@@ -128,7 +128,8 @@ fn ingredients_that_read_the_same_query_walk_it_once_between_them() {
             }
         })
         .unwrap();
-    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).expect("serializing");
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
+        .expect("serializing");
 
     let all = walks.0.lock().expect("walks");
     let of = |name: &str| {

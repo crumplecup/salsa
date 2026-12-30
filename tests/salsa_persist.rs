@@ -241,8 +241,9 @@ fn expected() -> Vec<Shaped> {
 }
 
 fn restored(file: &SavedFile) -> (Db, salsa::Outside<Db>) {
-    let (mut db, outside) = Db::open();
-    file.restore(&mut db, &|_| true).expect("the file restores");
+    let (mut db, mut outside) = Db::open();
+    file.restore(&mut outside, &mut db, &|_| true)
+        .expect("the file restores");
     (db, outside)
 }
 
@@ -256,7 +257,7 @@ fn a_derived_value_is_given_the_context_and_restores_as_it_was() {
             let path = directory.join("db.saved");
             let (mut db, mut outside) = live();
             assert_eq!(answers(&mut outside, &db), expected());
-            let stats = save(&mut db, b"", None, &path).expect("the database saves");
+            let stats = save(&mut outside, &mut db, b"", None, &path).expect("the database saves");
             assert!(
                 stats
                     .ingredients
@@ -305,7 +306,7 @@ fn an_edit_after_a_restore_is_saved_and_restored() {
             let directory = directory("edit");
             let (mut db, mut outside) = live();
             answers(&mut outside, &db);
-            save(&mut db, b"", None, &directory.join("1.saved")).unwrap();
+            save(&mut outside, &mut db, b"", None, &directory.join("1.saved")).unwrap();
             directory
         }
         1 => {
@@ -317,9 +318,16 @@ fn an_edit_after_a_restore_is_saved_and_restored() {
                     All::nodes_in(All::get_in(session).unwrap(), session)[NODES / 2]
                 })
                 .unwrap();
-            Node::set_value(node, &mut db).to(1_000_001);
+            Node::set_value(&mut outside, node, &mut db).to(1_000_001);
             assert_eq!(answers(&mut outside, &db), want);
-            save(&mut db, b"", Some(&file), &directory.join("2.saved")).unwrap();
+            save(
+                &mut outside,
+                &mut db,
+                b"",
+                Some(&file),
+                &directory.join("2.saved"),
+            )
+            .unwrap();
             directory
         }
         _ => {

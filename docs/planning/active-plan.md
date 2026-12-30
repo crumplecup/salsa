@@ -106,6 +106,13 @@ Then, in order (**done 2026-12-30** except 5):
   `Detachable`. A key is one id in every state (a model in `prototypes/iterate/exchange.rs`). What the tests built from plain structs,
   `Thing::Cell(plain)`, they now get from `cell.widen::<Thing>()`.
 - Done: `to_db` and `SetterKey for S` are deleted. The setter's proof holds: only a `Detached` names the input to set.
+- Done (the writers guarantee): every writer takes `&mut Outside<Db>`, so a query body, or anything it holds (a clone of the database),
+  can write nothing, evict nothing, cancel nothing, save nothing and restore nothing. `ZalsaDatabase::zalsa_mut`, `zalsa_mut_for_inspection`
+  and `zalsa_commit_restore` take the token, so the `debug_assert!(stack.is_empty())` in `cancel_others` is gone: the funnel is typed.
+  Methods: `db.synthetic_write(&mut outside, d)`, token after the receiver. Associated functions and free functions: token first,
+  `MyInput::set_field(&mut outside, key, &mut db)`, `salsa::save(&mut outside, &mut db, ..)`. `RestoreTransaction` holds the token for
+  its life. The setter's return type names its captures (`use<'db, Db, Key>`) so the token's borrow ends with the call.
+  Compile-fail: `a_query_body_cannot_write`. Open: `describe_keys` takes the token (`_outside`) but only registers through `&self`.
 
 How a batch is made (tools in `prototypes/migrate/outside/`, untracked):
 
@@ -246,6 +253,8 @@ is its own step, with instruction counts for the hit path before and after.
 - Cycle callbacks take `&salsa::Query` first, not the database.
 - A cycle with a query that cannot recover now converges where it used to fail.
 - Sessions are opened by an `Outside`, which comes with the storage; `with_query` goes.
+- Every write, cancel, save, restore, eviction and memo-layer call takes `&mut Outside`: `set_field(&mut outside, key, &mut db)`;
+  `db.synthetic_write(&mut outside, d)`. A closure that writes takes the token as a parameter, as it would hold the borrow otherwise.
 - (Step 2) `cycle_initial` is no longer offered the value of a member that left the cycle.
 - From earlier: a `.unwrap()` on a read panics under cancellation; `unwind_if_revision_cancelled` is `check_cancelled()?`;
   `Cancelled::catch` and `try_accumulated_in` are gone.

@@ -127,7 +127,7 @@ fn specify_preserves_current_derived_memo() {
         })
         .unwrap();
     // The values of what the query returned and what it stored.
-    let mut run = |db: &DiscardLoggerDatabase| {
+    let run = |outside: &mut salsa::Outside<_>, db: &DiscardLoggerDatabase| {
         outside
             .session(db, |session| {
                 let (returned, stored) =
@@ -138,17 +138,17 @@ fn specify_preserves_current_derived_memo() {
             .unwrap()
     };
 
-    assert_eq!(run(&db), (11, 11));
+    assert_eq!(run(&mut outside, &db), (11, 11));
     db.assert_logs(expect!["[]"]);
 
-    Input::set_specify(input, &mut db).to(true);
+    Input::set_specify(&mut outside, input, &mut db).to(true);
 
-    assert_eq!(run(&db), (99, 11));
+    assert_eq!(run(&mut outside, &db), (99, 11));
     db.assert_logs(expect!["[]"]);
 
-    db.synthetic_write(salsa::Durability::LOW);
+    db.synthetic_write(&mut outside, salsa::Durability::LOW);
 
-    assert_eq!(run(&db), (99, 11));
+    assert_eq!(run(&mut outside, &db), (99, 11));
     db.assert_logs(expect!["[]"]);
 }
 
@@ -161,7 +161,7 @@ fn unconditional_specify_retains_output_ownership() {
         })
         .unwrap();
     // Whether what `overridable` reads for the owner is the child that was specified.
-    let mut specified = |db: &DiscardLoggerDatabase| {
+    let specified = |outside: &mut salsa::Outside<_>, db: &DiscardLoggerDatabase| {
         outside
             .session(db, |session| {
                 let (owner, child) =
@@ -173,16 +173,16 @@ fn unconditional_specify_retains_output_ownership() {
             .unwrap()
     };
 
-    assert!(specified(&db));
+    assert!(specified(&mut outside, &db));
 
     // Validation marks `overridable` current before discovering that `later` changed.
     // Re-execution must be able to call `specify` unconditionally without replacing the memo,
     // while still recording that `assign_before_later_input` owns the specified output.
-    AssignInput::set_later(input, &mut db).to(1);
-    assert!(specified(&db));
+    AssignInput::set_later(&mut outside, input, &mut db).to(1);
+    assert!(specified(&mut outside, &db));
 
     // If the no-op `specify` above failed to re-record its output, validating the outer query
     // would not validate `overridable`, which would then execute its one-shot implementation.
-    db.synthetic_write(salsa::Durability::LOW);
-    assert!(specified(&db));
+    db.synthetic_write(&mut outside, salsa::Durability::LOW);
+    assert!(specified(&mut outside, &db));
 }

@@ -114,7 +114,7 @@ impl Db {
                 .map(|(name, value)| ((*name).to_owned(), *value))
                 .collect();
         });
-        self.synthetic_write(Durability::LOW);
+        self.synthetic_write(outside, Durability::LOW);
         for text in touched {
             salsa::keyed::touch(&*self, name_id(outside, self, text));
         }
@@ -274,7 +274,7 @@ fn reader_of_twice_after_adding_tests(whole: bool) -> Vec<String> {
     assert!(contains_of(&mut outside, &db, held, "twice", whole));
     let _ = RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()));
 
-    Held::set_names(held, &mut db).to(vec!["twice".to_owned(), "tests".to_owned()]);
+    Held::set_names(&mut outside, held, &mut db).to(vec!["twice".to_owned(), "tests".to_owned()]);
     salsa::keyed::touch(&db, name_id(&mut outside, &db, "tests"));
     assert!(contains_of(&mut outside, &db, held, "twice", whole));
     RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()))
@@ -300,7 +300,7 @@ fn when_what_changed_is_not_known_every_reader_runs_again() {
     assert_eq!(db.read(&mut outside, "twice"), Some(1));
     assert_eq!(db.read(&mut outside, "plain"), None);
     let _ = db.ran();
-    db.synthetic_write(Durability::LOW);
+    db.synthetic_write(&mut outside, Durability::LOW);
     salsa::keyed::touch_all(&db, scope_id(&mut outside, &db, "twice"));
     let _ = (
         db.read(&mut outside, "twice"),
@@ -321,7 +321,7 @@ fn when_what_changed_is_not_known_in_one_scope_only_the_readers_of_that_scope_ru
     assert_eq!(db.read(&mut outside, "b.twice"), Some(2));
     let _ = db.ran();
     // A scope is made for the first time, in a later revision.
-    db.synthetic_write(Durability::LOW);
+    db.synthetic_write(&mut outside, Durability::LOW);
     salsa::keyed::touch_all(&db, scope_id(&mut outside, &db, "b.twice"));
     let _ = (
         db.read(&mut outside, "twice"),
@@ -338,7 +338,7 @@ fn when_what_changed_is_not_known_in_one_scope_only_the_readers_of_that_scope_ru
 fn what_is_read_without_a_dependency_says_the_durability_of_what_it_read() {
     let (mut db, mut outside) = Db::open();
     let held = new_held(&mut outside, &db, vec![]);
-    Held::set_names(held, &mut db)
+    Held::set_names(&mut outside, held, &mut db)
         .with_durability(Durability::HIGH)
         .to(vec!["a".to_owned()]);
     let durability_of = |outside: &mut salsa::Outside<Db>,
@@ -392,15 +392,19 @@ fn saved_name_id(outside: &mut salsa::Outside<Db>, db: &Db, text: &str) -> salsa
         .unwrap()
 }
 
-fn save(mut db: Db) -> String {
+fn save(outside: &mut salsa::Outside<Db>, mut db: Db) -> String {
     let db = &mut db;
-    serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap()
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(db, outside)).unwrap()
 }
 
 fn restore(saved: &str) -> (Db, salsa::Outside<Db>) {
-    let (mut db, outside) = Db::open();
-    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(saved))
-        .unwrap();
+    let (mut db, mut outside) = Db::open();
+    salsa::PersistenceExt::deserialize(
+        &mut db,
+        &mut outside,
+        &mut serde_json::Deserializer::from_str(saved),
+    )
+    .unwrap();
     (db, outside)
 }
 
@@ -419,7 +423,7 @@ fn a_reader_of_a_key_that_was_saved_is_not_run_again_when_nothing_touched_the_ke
             assert_eq!(read_saved(&mut outside, &db, "twice"), Some(1));
             assert_eq!(read_saved(&mut outside, &db, "plain"), Some(2));
             assert_eq!(read_saved(&mut outside, &db, "tests"), None);
-            save(db)
+            save(&mut outside, db)
         },
         |saved: String| {
             let (restored, mut outside) = restore(&saved);
@@ -448,7 +452,7 @@ fn a_key_touched_after_a_restore_runs_its_reader_and_no_other() {
             for name in ["twice", "plain", "tests"] {
                 let _ = read_saved(&mut outside, &db, name);
             }
-            save(db)
+            save(&mut outside, db)
         },
         |saved: String| {
             let (mut restored, mut outside) = restore(&saved);
@@ -458,7 +462,7 @@ fn a_key_touched_after_a_restore_runs_its_reader_and_no_other() {
             let _ = restored.ran();
 
             SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
-            restored.synthetic_write(Durability::LOW);
+            restored.synthetic_write(&mut outside, Durability::LOW);
             salsa::keyed::touch(&restored, saved_name_id(&mut outside, &restored, "tests"));
             let found: Vec<_> = ["twice", "plain", "tests"]
                 .iter()
@@ -486,9 +490,9 @@ fn a_reader_that_was_stale_when_the_state_was_saved_is_not_taken_as_current_afte
 
             // `tests` is added and its key touched, and nothing reads it before the state is saved.
             SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
-            db.synthetic_write(Durability::LOW);
+            db.synthetic_write(&mut outside, Durability::LOW);
             salsa::keyed::touch(&db, saved_name_id(&mut outside, &db, "tests"));
-            save(db)
+            save(&mut outside, db)
         },
         |saved: String| {
             let (restored, mut outside) = restore(&saved);
@@ -552,14 +556,14 @@ fn a_reader_of_a_key_that_is_no_slot_is_verified_after_a_restore_by_the_key_and_
             let (db, mut outside) = Db::open();
             SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
             assert_eq!(far_lookup_of(&mut outside, &db, "twice"), Some(1));
-            save(db)
+            save(&mut outside, db)
         },
         |saved: String| {
             let (mut restored, mut outside) = restore(&saved);
             SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
             let _ = restored.ran();
 
-            restored.synthetic_write(Durability::LOW);
+            restored.synthetic_write(&mut outside, Durability::LOW);
             assert_eq!(far_lookup_of(&mut outside, &restored, "twice"), Some(1));
             assert_eq!(restored.ran(), Vec::<String>::new());
         },

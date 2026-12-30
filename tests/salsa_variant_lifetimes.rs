@@ -73,14 +73,14 @@ fn a_codec_panic_preserves_retained_variants_for_the_next_attempt() {
         })
         .unwrap();
     assert_eq!(answered(&mut outside, &db), "1");
-    salsa::Database::record_memo_layer(&mut db);
-    Setting::set_value(setting, &mut db).to(Value(2));
+    salsa::Database::record_memo_layer(&mut db, &mut outside);
+    Setting::set_value(&mut outside, setting, &mut db).to(Value(2));
     assert_eq!(answered(&mut outside, &db), "2");
     salsa::PersistenceExt::keep_variants(&db);
-    Setting::set_value(setting, &mut db).to(Value(1));
-    drop(salsa::Database::end_memo_layer(&mut db));
+    Setting::set_value(&mut outside, setting, &mut db).to(Value(1));
+    drop(salsa::Database::end_memo_layer(&mut db, &mut outside));
     assert_eq!(answered(&mut outside, &db), "1");
-    Setting::set_value(setting, &mut db).to(Value(2));
+    Setting::set_value(&mut outside, setting, &mut db).to(Value(2));
 
     PANIC_IN_CODEC.store(true, Ordering::SeqCst);
     let result =
