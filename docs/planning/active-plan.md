@@ -377,8 +377,9 @@ is its own step, with instruction counts for the hit path before and after.
 
 ## Working rules
 
-- Between edits run only the tests of what changed (`--lib`, `--test NAME`). The full suite when a change reaches every test, or at the
-  end of a step, not as insurance. Shuttle only when claim or waiting code changes.
+- Between edits run only the tests of what changed (`--lib`, `--test NAME`). The full suite once, at the end of the whole plan, or when
+  a change reaches every test: never at the end of a step (a step is hours, so that is constantly), and never as insurance. Shuttle
+  only when claim or waiting code changes.
 - Never two cargo runs at once. `CARGO_INCREMENTAL=0`. Gates before commits: run, read the output, then commit.
 - Lint the feature sets that compile what changed, and no more (never `cargo hack` unless asked). Changed test files: `--all-targets
   --all-features` and `--all-targets`. Changed `src/` that is gated by a feature, or a module declaration (`mod` lines carry the gates
