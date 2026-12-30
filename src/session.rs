@@ -963,6 +963,23 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
         })
     }
 
+    /// [`Self::attach`] for a struct whose slot is kept too, which what is read of it is read from. The door that lets the key in
+    /// proves the slot is there, so it is found with no second look.
+    #[inline]
+    pub fn attach_slot<S>(
+        &self,
+        detached: Detached<S::Static, <Db as crate::Identity>::Is, impl Maker>,
+    ) -> Result<Slotted<'s, 'b, S>, AttachError>
+    where
+        S: Detachable + SlotStruct + ResolveIn<Db>,
+    {
+        let key = self.attach::<S>(detached)?;
+        Ok(Slotted {
+            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, key.id),
+            key,
+        })
+    }
+
     /// Names a key of this movement with no borrow, to keep or to send.
     #[inline]
     pub fn detach<S: Detachable>(
@@ -1309,6 +1326,23 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         Ok(Slotted {
             key: self.adopt(key)?,
             resolved: <S as ResolveIn<Db>>::resolve_if_of(self.zalsa, id).ok_or(UnknownStruct)?,
+        })
+    }
+
+    /// [`Self::attach`] for a struct whose slot is kept too, which what is read of it is read from. The door that lets the key in
+    /// proves the slot is there, so it is found with no second look.
+    #[inline]
+    pub fn attach_slot<S>(
+        &self,
+        detached: Detached<S::Static, <Db as crate::Identity>::Is, impl Maker>,
+    ) -> Result<Slotted<'s, 'b, S>, AttachError>
+    where
+        S: Detachable + SlotStruct + ResolveIn<Db>,
+    {
+        let key = self.attach::<S>(detached)?;
+        Ok(Slotted {
+            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, key.id),
+            key,
         })
     }
 
