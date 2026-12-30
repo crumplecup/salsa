@@ -1206,16 +1206,6 @@ where
     ) -> Option<ProvisionalStatus<'db>> {
         let memo = self.get_memo_from_table_for(zalsa, input)?;
 
-        if !memo.holds_value() && memo.header.may_be_provisional() {
-            if memo.header.revisions.abandoned(zalsa.reading()) {
-                return Some(ProvisionalStatus::Abandoned);
-            }
-            return Some(ProvisionalStatus::Poisoned {
-                iteration: memo.header.revisions.iteration(zalsa.reading()),
-                verified_at: memo.header.verified_at.load(),
-            });
-        }
-
         Some(memo.header.provisional_status(zalsa.reading()))
     }
 
@@ -2005,11 +1995,13 @@ impl<Db: crate::Database> memo::MemoHeader<Db> {
             ProvisionalStatus::Final {
                 iteration,
                 verified_at,
+                attempt: self.revisions.attempt(reading),
             }
         } else {
             ProvisionalStatus::Provisional {
                 iteration,
                 verified_at,
+                attempt: self.revisions.attempt(reading),
                 cycle_heads: self.cycle_heads(reading),
             }
         }

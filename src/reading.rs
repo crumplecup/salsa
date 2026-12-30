@@ -156,7 +156,8 @@ impl<Db: crate::storage_layout::HasJars> Pools<Db> {
     }
 
     /// Publishes with the slots of a lane that is made for it and given back after: for a publisher that is not a thread running queries
-    /// (a restore, a poisoned memo, a kept result that is adopted), which has no slots of its own.
+    /// (a restore, a kept result that is adopted), which has no slots of its own.
+    #[cfg(any(test, feature = "persistence"))]
     pub(crate) fn publishing_once<R>(&self, f: impl FnOnce(Publishing<'_, Db>) -> R) -> R {
         let lanes = std::cell::RefCell::new(ExtraLanes::default());
         let out = f(Publishing {

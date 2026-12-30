@@ -128,6 +128,14 @@ impl Clone for CycleHead {
     }
 }
 
+/// Which read from outside every query a memo of a cycle was made for. A value that is not final is that read's alone: what one
+/// that failed, was cancelled or panicked left is nobody's, whatever iteration it says, and nothing has to be done to it.
+///
+/// The number is narrow enough to sit beside the iteration stamp. It comes round again after four billion attempts, and only a memo
+/// of the same revision left by the very same number would be taken for its own.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Attempt(pub(crate) u32);
+
 /// A stamp combining the fixpoint iteration with the within-revision cancellation count.
 ///
 /// The lower byte stores the fixpoint iteration and the upper byte stores the number of global
@@ -575,18 +583,13 @@ pub enum ProvisionalStatus<'db> {
     Provisional {
         iteration: IterationStamp,
         verified_at: Revision,
+        attempt: Attempt,
         cycle_heads: &'db CycleHeads,
     },
-    /// A provisional memo whose value was cleared while unwinding from a panic.
-    Poisoned {
-        iteration: IterationStamp,
-        verified_at: Revision,
-    },
-    /// A memo left by a run that a read gave no value: it holds none, is never final, and is computed afresh by whoever finds it.
-    Abandoned,
     Final {
         iteration: IterationStamp,
         verified_at: Revision,
+        attempt: Attempt,
     },
 }
 
@@ -594,17 +597,12 @@ impl<'db> ProvisionalStatus<'db> {
     pub(crate) fn cycle_heads(&self) -> &'db CycleHeads {
         match self {
             ProvisionalStatus::Provisional { cycle_heads, .. } => cycle_heads,
-            ProvisionalStatus::Poisoned { .. }
-            | ProvisionalStatus::Abandoned
-            | ProvisionalStatus::Final { .. } => empty_cycle_heads(),
+            ProvisionalStatus::Final { .. } => empty_cycle_heads(),
         }
     }
 
-    pub(crate) const fn is_not_final(&self) -> bool {
-        matches!(
-            self,
-            ProvisionalStatus::Provisional { .. } | ProvisionalStatus::Abandoned
-        )
+    pub(crate) const fn is_provisional(&self) -> bool {
+        matches!(self, ProvisionalStatus::Provisional { .. })
     }
 }
 

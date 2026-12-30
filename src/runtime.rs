@@ -38,6 +38,10 @@ pub struct Runtime {
     #[cfg_attr(feature = "persistence", serde(skip))]
     custody: CachePadded<Custody>,
 
+    /// How many reads from outside every query have set out to compute something.
+    #[cfg_attr(feature = "persistence", serde(skip))]
+    attempts: std::sync::atomic::AtomicU32,
+
     /// Data for instances
     #[cfg_attr(feature = "persistence", serde(skip))]
     table: Table,
@@ -63,6 +67,7 @@ impl Default for Runtime {
             revision_cancelled: Default::default(),
             cancellation_count: Default::default(),
             custody: Default::default(),
+            attempts: Default::default(),
             table: Default::default(),
         }
     }
@@ -166,6 +171,13 @@ impl Runtime {
         // Said as an execution is, so that the step of the program that asked for it is told.
         crate::tracing::diag!(INFO, target: "salsa::function::execute", "new_revision({r_new:?})");
         r_new
+    }
+
+    pub(crate) fn new_attempt(&self) -> crate::cycle::Attempt {
+        let before = self
+            .attempts
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::cycle::Attempt(before.wrapping_add(1))
     }
 
     #[inline]

@@ -50,6 +50,12 @@ The last two are still run-time facts, each with a test that fails without it. `
 committed) says step B's in types: a run that ends early saves nothing, a walk starts over only on something new, only settled
 values can be saved.
 
+**Step B, first part.** A value that is not final is its attempt's alone: a read from outside every query takes a number, a memo of
+a cycle is stamped with it where it is published, and only that attempt goes on from it, or a later one once the attempt has
+come to an end (a head it names is final and bears its number). So the poison of a panic and the abandonment of a stopped run are
+gone, and a later read computes afresh instead of being thrown at. Unsettled values are still in the slots: moving them out
+needs memos to move while they are borrowed, which the table cannot do without `unsafe`.
+
 The integration tests do not run under shuttle on this branch: each schedule makes a storage, and a process has one
 (`83e15bda`).
 

@@ -41,3 +41,5 @@ fast_path	no_eviction	queries claim by age	94305
 fill_and_evict	no_eviction	queries claim by age	489476
 fast_path	no_eviction	publishing takes a proof the claim is held	94305
 fill_and_evict	no_eviction	publishing takes a proof the claim is held	461004
+fast_path	no_eviction	an unsettled value is its attempt's alone	94305
+fill_and_evict	no_eviction	an unsettled value is its attempt's alone	465484

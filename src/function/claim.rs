@@ -74,8 +74,12 @@ impl<'db, C: Inputs> InCycle<'db, C> {
         &self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
+        zalsa_local: &DbLocal<C::DbView>,
     ) -> &'db Memo<C> {
         let key = ingredient.ingredient().function_key(self.at.tag);
+        memo.header
+            .revisions
+            .stamp_attempt(zalsa_local.attempt(), ingredient.zalsa().reading());
         #[cfg(feature = "persistence")]
         return ingredient.insert_memo_at(key, memo, &self.at.slot, MayPublish(()));
         #[cfg(not(feature = "persistence"))]
@@ -255,6 +259,10 @@ impl<'db, C: Inputs> Claim<'db, C> {
         memo: Memo<C>,
     ) -> &'db Memo<C> {
         let key = self.guard.database_key_index();
+        memo.header.revisions.stamp_attempt(
+            self.guard.zalsa_local().attempt(),
+            ingredient.zalsa().reading(),
+        );
         #[cfg(feature = "persistence")]
         return ingredient.insert_memo_at(key, memo, &self.at.slot, MayPublish(()));
         #[cfg(not(feature = "persistence"))]

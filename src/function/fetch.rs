@@ -378,6 +378,9 @@ where
         let at = Keyed::live(self, id);
         let zalsa = self.zalsa();
         let depth = zalsa_local.claims().depth();
+        if depth == 0 {
+            zalsa_local.begin_attempt(zalsa.runtime());
+        }
         loop {
             match self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, at) {
                 Ok(memo) => return Ok(memo),
@@ -385,6 +388,7 @@ where
                 Err(_) if zalsa_local.claims().lost_above(depth) => {
                     if depth == 0 {
                         start_again(zalsa, zalsa_local);
+                        zalsa_local.begin_attempt(zalsa.runtime());
                     }
                     continue;
                 }
@@ -495,21 +499,10 @@ where
         let last_provisional_memo = this.get_memo_from_table_for(zalsa, id).filter(|memo| {
             memo.header.verified_at.load() == zalsa.current_revision()
                 && memo.header.may_be_provisional()
-                && memo
-                    .header
-                    .revisions
-                    .iteration(zalsa.reading())
-                    .cancellation_count()
-                    == cancellation_count
-                && !memo.header.revisions.abandoned(zalsa.reading())
+                && memo.header.counts_for(zalsa, zalsa_local.attempt())
         });
         if let Some(memo) = last_provisional_memo {
             let revisions = &memo.header.revisions;
-            // Don't replace a poisoned memo from this execution with a new initial value.
-            if !memo.holds_value() {
-                Cancelled::propagate_panic();
-            }
-
             // An existing cycle head can reuse its memo directly. Otherwise, call
             // `cycle_initial` below so the callback can introduce a cycle marker or
             // choose to preserve the previous participant value.
@@ -580,6 +573,7 @@ where
                 revisions,
                 zalsa_local.publishing(zalsa),
             ),
+            zalsa_local,
         ))
     }
 }

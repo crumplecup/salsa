@@ -11,12 +11,11 @@ use crate::function::{ClaimGuard, IngredientImpl, Run};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
 use crate::ingredient_cache::Bound;
 use crate::plumbing::ZalsaLocal;
-use crate::sync::thread;
 use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{ActiveQueryGuard, DbLocal, QueryEdge, QueryEdgeKind, QueryRevisions};
-use crate::{Cancelled, Cycle, Failed, Stopped, tracing};
+use crate::{Cycle, Failed, Stopped, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 
 /// A kept result is given back as current: what it read is what its header says it read, and the
@@ -848,7 +847,8 @@ where
                 function_key,
                 cancellation_count,
                 old_memo.holds_value(),
-                zalsa.reading(),
+                claim.guard().zalsa_local().attempt(),
+                zalsa,
             ) {
                 Some(previous_iteration) => {
                     if previous_iteration.reuse_as_provisional {
@@ -860,10 +860,6 @@ where
                 None => opt_old_memo = None,
             }
         }
-
-        // From here a panic poisons the key, under the claim: the guard holds it, so the claim is not released before.
-        let mut poisoning = PoisonProvisionalIfPanicking::new(self, claim);
-        let claim = &mut *poisoning.claim;
 
         let outcome = loop {
             let active_query = claim.guard().zalsa_local().push_query(function_key);
@@ -1043,13 +1039,7 @@ where
             continue;
         };
 
-        let (new_value, completed_query, unlost) = match outcome {
-            Ok(outcome) => outcome,
-            Err(stopped) => {
-                poisoning.abandon();
-                return Err(stopped);
-            }
-        };
+        let (new_value, completed_query, unlost) = outcome?;
 
         tracing::debug!(
             "{database_key_index:?}: execute_maybe_iterate: result.revisions = {revisions:#?}",
@@ -1304,13 +1294,33 @@ enum QueryExecutionOutcome<'db, Db: crate::Database> {
 }
 
 impl<Db: crate::Database> MemoHeader<Db> {
+    /// Whether a memo of a cycle that is not final may still be gone on from: this attempt made it, or the attempt that made it
+    /// came to an end, which the final head it left says. A run that did not reach a member of its cycle in the last round leaves
+    /// such a memo, and what starts the cycle anew is offered its value. What a failed attempt left has no such head.
+    pub(super) fn counts_for(&self, zalsa: &Zalsa<Db>, attempt: crate::cycle::Attempt) -> bool {
+        let reading = zalsa.reading();
+        let made_by = self.revisions.attempt(reading);
+        made_by == attempt
+            || self.cycle_heads(reading).iter().any(|head| {
+                let key = head.database_key_index;
+                matches!(
+                    zalsa
+                        .ingredient_at(key.ingredient_index().erase())
+                        .provisional_status(key.key_index()),
+                    Some(ProvisionalStatus::Final { attempt, .. }) if attempt == made_by
+                )
+            })
+    }
+
     fn previous_iteration(
         &self,
         database_key_index: crate::cycle::FunctionKey,
         cancellation_count: u8,
         has_value: bool,
-        reading: crate::reading::Reading<'_, Db>,
+        attempt: crate::cycle::Attempt,
+        zalsa: &Zalsa<Db>,
     ) -> Option<PreviousIteration> {
+        let reading = zalsa.reading();
         if self.revisions.iteration(reading).cancellation_count() != cancellation_count {
             return None;
         }
@@ -1324,15 +1334,12 @@ impl<Db: crate::Database> MemoHeader<Db> {
         // That's why we simply propagate the panic here. It simplifies our lives and it also avoids duplicate panic messages.
         // A memo that is final and holds no value had its value dropped (see `drop_regenerable_values`): it is
         // computed again, as a query with no memo is. Only a provisional one with no value is a poisoned memo.
-        if !has_value && (!self.may_be_provisional() || self.revisions.abandoned(reading)) {
+        if !has_value {
             return None;
         }
-        if !has_value {
-            tracing::warn!(
-                query = ?database_key_index,
-                "Propagating panic for cycle head that panicked in an earlier execution in that revision"
-            );
-            Cancelled::propagate_panic();
+        // What a failed attempt left unfinished is nobody's.
+        if self.may_be_provisional() && !self.counts_for(zalsa, attempt) {
+            return None;
         }
 
         Some(PreviousIteration {
@@ -1454,90 +1461,6 @@ impl Drop for DisableLocalCancellationGuard<'_> {
     }
 }
 
-/// Replaces any inserted memo with a fixpoint initial memo without a value if the current thread panics.
-///
-/// A regular query doesn't insert any memo if it panics and the query
-/// simply gets re-executed if any later called query depends on the panicked query (and will panic again unless the query isn't deterministic).
-///
-/// Unfortunately, this isn't the case for cycle heads because Salsa first inserts the fixpoint initial memo and later inserts
-/// provisional memos for every iteration. Detecting whether a query has previously panicked
-/// in `fetch` (e.g., `validate_same_iteration`) and requires re-execution is probably possible but not very straightforward
-/// and it's easy to get it wrong, which results in infinite loops where `Memo::provisional_retry` keeps retrying to get the latest `Memo`
-/// but `fetch` doesn't re-execute the query for reasons.
-///
-/// Specifically, a Memo can linger after a panic, which is then incorrectly returned
-/// by `fetch_cold_cycle` because it passes the `shallow_verified_memo` check instead of inserting
-/// a new fix point initial value if that happens.
-///
-/// We could insert a fixpoint initial value here, but it seems unnecessary.
-struct PoisonProvisionalIfPanicking<'c, 'a, C: super::Inputs> {
-    ingredient: Bound<'a, IngredientImpl<C>, C::DbView>,
-    /// The claim of the query that runs, which is what the poison is published with on unwinding.
-    claim: &'c mut Claim<'a, C>,
-}
-
-impl<'c, 'a, C: super::Inputs> PoisonProvisionalIfPanicking<'c, 'a, C> {
-    fn new(
-        ingredient: Bound<'a, IngredientImpl<C>, C::DbView>,
-        claim: &'c mut Claim<'a, C>,
-    ) -> Self {
-        Self { ingredient, claim }
-    }
-}
-
-impl<C: super::Inputs> PoisonProvisionalIfPanicking<'_, '_, C> {
-    /// A read gave the run no value. A provisional value that the run was iterating from is nobody's: it is replaced by a memo that
-    /// says so. Where there is none, as for a query that was not a cycle head, what is in the slot stays.
-    fn abandon(&mut self) {
-        let zalsa = self.ingredient.zalsa();
-        let provisional = self
-            .ingredient
-            .get_memo_from_table_for(zalsa, self.claim.tag())
-            .is_some_and(|memo| {
-                memo.header.may_be_provisional()
-                    && memo.header.verified_at.load() == zalsa.current_revision()
-            });
-        if provisional {
-            let revisions = self.valueless_revisions().into_abandoned();
-            self.leave_valueless(revisions);
-        }
-    }
-
-    fn valueless_revisions(&self) -> crate::zalsa_local::Building<C::DbView> {
-        crate::zalsa_local::Building::empty().into_fixpoint_initial(
-            self.ingredient.function_key(self.claim.tag()),
-            IterationStamp::initial(self.ingredient.zalsa().runtime().cancellation_count()),
-        )
-    }
-
-    fn leave_valueless(&mut self, revisions: crate::zalsa_local::Building<C::DbView>) {
-        // What is in the slot of a claim that was taken is the work of the task that took it.
-        let Some(unlost) = self.claim.unlost() else {
-            return;
-        };
-        let zalsa = self.ingredient.zalsa();
-        let memo = zalsa.store.pools.publishing_once(|publishing| {
-            Memo::new(None, zalsa.current_revision(), revisions, publishing)
-        });
-        self.claim.publish_and_keep(&unlost, self.ingredient, memo);
-    }
-}
-
-impl<C: super::Inputs> Drop for PoisonProvisionalIfPanicking<'_, '_, C> {
-    fn drop(&mut self) {
-        if thread::panicking() {
-            let id = self.claim.guard().database_key_index().slot();
-            tracing::warn!(
-                query = ?self.ingredient.database_key_index(id),
-                thread = ?thread::current().name(),
-                "a query is unwound by a panic or a cancellation, and its memo is poisoned for the revision"
-            );
-            let revisions = self.valueless_revisions();
-            self.leave_valueless(revisions);
-        }
-    }
-}
-
 /// Returns the key of any potential outer cycle head or `None` if there is no outer cycle.
 ///
 /// That is, any query that's currently blocked on the result computed by this query (claiming it results in a cycle).
@@ -1616,21 +1539,10 @@ fn collect_all_cycle_heads<Db: Database>(
             .provisional_status(current_head.key_index())
             .expect("cycle head memo must have been created during the execution");
 
-        if let ProvisionalStatus::Poisoned {
-            iteration,
-            verified_at,
-        } = provisional_status
-        {
-            tracing::warn!(
-                "Propagating panic for poisoned cycle head {current_head:?} from {verified_at:?} at {iteration:?}"
-            );
-            Cancelled::propagate_panic();
-        }
-
         // A query should only ever depend on other heads that are provisional.
         // If this invariant is violated, it means that this query participates in a cycle,
         // but it wasn't executed in the last iteration of said cycle.
-        assert!(provisional_status.is_not_final());
+        assert!(provisional_status.is_provisional());
 
         for (head, known_head) in provisional_status.cycle_heads().left_join(query_heads) {
             let iteration = head.iteration.load();
