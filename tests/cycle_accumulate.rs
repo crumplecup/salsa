@@ -2,12 +2,11 @@
 
 //! Some historical tests related to accumulated values and fixpoint iteration.
 //!
-//! All these tests are currently expected to panic because accumulated values
-//! require preserving the query's dependency tree in full, but fixpoint iteration
-//! now flattens the cycle head dependencies, breaking accumulated values.
-//!
-//! We keep this tests around as they're a good starting point if we decide
-//! to support accumulated values in fixpoint queries.
+//! A fixpoint iteration that accumulated is refused (`Reason::Unsupported`, `Unmet::Accumulated`):
+//! accumulated values require preserving the query's dependency tree in full, but fixpoint
+//! iteration flattens the cycle head dependencies, breaking accumulated values. What the
+//! tests expected before it was refused is in the history of this file, and is a good starting
+//! point if we decide to support accumulated values in fixpoint queries.
 //!
 //! One test that should be added which is a case that was broken even before
 //! we migrated fixpoint iteration to flatten the cycle head dependencies is
@@ -117,6 +116,38 @@ fn diagnostics_of(
         .unwrap()
 }
 
+/// Asks what checking `file` accumulates, which a fixpoint iteration refuses to give.
+fn diagnostics_asked(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+    file: salsa::Detached<File, LoggerDatabase>,
+) -> Result<String, salsa::Failed> {
+    outside
+        .session(db, |session| {
+            check_file::accumulated_in::<Diagnostic, _>(session, session.attach(file).unwrap())
+                .map(|diagnostics| format!("{diagnostics:#?}"))
+                .map_err(|error| match error {
+                    salsa::AccumulatorReadError::Stopped { stopped, .. } => {
+                        session.why(stopped).expect("why it stopped")
+                    }
+                    other => panic!("{other:?}"),
+                })
+        })
+        .unwrap()
+}
+
+/// What a fixpoint iteration that accumulated is refused for.
+fn assert_refused(asked: Result<String, salsa::Failed>) {
+    let failed = asked.expect_err("a fixpoint iteration does not give accumulated values");
+    assert!(
+        matches!(
+            failed.reason(),
+            salsa::Reason::Unsupported(unsupported) if unsupported.kind() == salsa::Unmet::Accumulated
+        ),
+        "{failed}"
+    );
+}
+
 fn cycle_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
@@ -186,7 +217,6 @@ fn accumulate_with_dep() {
 }
 
 #[test]
-#[should_panic(expected = "doesn't support accumulated values")]
 fn accumulate_with_cycle() {
     let (mut db, mut outside) = LoggerDatabase::open();
 
@@ -194,35 +224,10 @@ fn accumulate_with_cycle() {
     let file_b = file(&mut outside, &db, "file_b", vec![file_a], vec![2]);
     File::set_dependencies(&mut outside, file_a, &mut db).to(vec![file_b]);
 
-    let diagnostics = diagnostics_of(&mut outside, &db, file_b);
-    db.assert_logs(expect![[r#"
-        [
-            "check_file(name = file_b, issues = [2])",
-            "check_file(name = file_a, issues = [1])",
-            "check_file(name = file_b, issues = [2])",
-            "check_file(name = file_a, issues = [1])",
-        ]"#]]);
-
-    expect![[r#"
-        [
-            Diagnostic(
-                "file file_b: issue 1",
-            ),
-            Diagnostic(
-                "file file_b: issue 2",
-            ),
-            Diagnostic(
-                "file file_a: issue 1",
-            ),
-            Diagnostic(
-                "file file_a: issue 2",
-            ),
-        ]"#]]
-    .assert_eq(&diagnostics);
+    assert_refused(diagnostics_asked(&mut outside, &db, file_b));
 }
 
 #[test]
-#[should_panic(expected = "doesn't support accumulated values")]
 fn accumulate_with_cycle_second_revision() {
     let (mut db, mut outside) = LoggerDatabase::open();
 
@@ -230,69 +235,14 @@ fn accumulate_with_cycle_second_revision() {
     let file_b = file(&mut outside, &db, "file_b", vec![file_a], vec![2]);
     File::set_dependencies(&mut outside, file_a, &mut db).to(vec![file_b]);
 
-    let diagnostics = diagnostics_of(&mut outside, &db, file_b);
-    db.assert_logs(expect![[r#"
-        [
-            "check_file(name = file_b, issues = [2])",
-            "check_file(name = file_a, issues = [1])",
-            "check_file(name = file_b, issues = [2])",
-            "check_file(name = file_a, issues = [1])",
-        ]"#]]);
-
-    expect![[r#"
-        [
-            Diagnostic(
-                "file file_b: issue 1",
-            ),
-            Diagnostic(
-                "file file_b: issue 2",
-            ),
-            Diagnostic(
-                "file file_a: issue 1",
-            ),
-            Diagnostic(
-                "file file_a: issue 2",
-            ),
-        ]"#]]
-    .assert_eq(&diagnostics);
+    assert_refused(diagnostics_asked(&mut outside, &db, file_b));
 
     File::set_issues(&mut outside, file_b, &mut db).to(vec![2, 3]);
 
-    let diagnostics = diagnostics_of(&mut outside, &db, file_a);
-    db.assert_logs(expect![[r#"
-        [
-            "check_file(name = file_a, issues = [1])",
-            "check_file(name = file_b, issues = [2, 3])",
-            "check_file(name = file_a, issues = [1])",
-            "check_file(name = file_b, issues = [2, 3])",
-        ]"#]]);
-
-    expect![[r#"
-        [
-            Diagnostic(
-                "file file_a: issue 1",
-            ),
-            Diagnostic(
-                "file file_a: issue 2",
-            ),
-            Diagnostic(
-                "file file_a: issue 3",
-            ),
-            Diagnostic(
-                "file file_b: issue 1",
-            ),
-            Diagnostic(
-                "file file_b: issue 2",
-            ),
-            Diagnostic(
-                "file file_b: issue 3",
-            ),
-        ]"#]]
-    .assert_eq(&diagnostics);
+    assert_refused(diagnostics_asked(&mut outside, &db, file_a));
 }
 
 #[test]
-#[should_panic(expected = "doesn't support accumulated values")]
 fn accumulate_add_cycle() {
     let (mut db, mut outside) = LoggerDatabase::open();
 
@@ -322,35 +272,10 @@ fn accumulate_add_cycle() {
 
     File::set_dependencies(&mut outside, file_a, &mut db).to(vec![file_b]);
 
-    let diagnostics = diagnostics_of(&mut outside, &db, file_a);
-    db.assert_logs(expect![[r#"
-        [
-            "check_file(name = file_a, issues = [1])",
-            "check_file(name = file_b, issues = [2])",
-            "check_file(name = file_a, issues = [1])",
-            "check_file(name = file_b, issues = [2])",
-        ]"#]]);
-
-    expect![[r#"
-        [
-            Diagnostic(
-                "file file_a: issue 1",
-            ),
-            Diagnostic(
-                "file file_a: issue 2",
-            ),
-            Diagnostic(
-                "file file_b: issue 1",
-            ),
-            Diagnostic(
-                "file file_b: issue 2",
-            ),
-        ]"#]]
-    .assert_eq(&diagnostics);
+    assert_refused(diagnostics_asked(&mut outside, &db, file_a));
 }
 
 #[test]
-#[should_panic(expected = "doesn't support accumulated values")]
 fn accumulate_remove_cycle() {
     let (mut db, mut outside) = LoggerDatabase::open();
 
@@ -358,41 +283,11 @@ fn accumulate_remove_cycle() {
     let file_b = file(&mut outside, &db, "file_b", vec![file_a], vec![2]);
     File::set_dependencies(&mut outside, file_a, &mut db).to(vec![file_b]);
 
-    let diagnostics = diagnostics_of(&mut outside, &db, file_b);
-    db.assert_logs(expect![[r#"
-        [
-            "check_file(name = file_b, issues = [2])",
-            "check_file(name = file_a, issues = [1])",
-            "check_file(name = file_b, issues = [2])",
-            "check_file(name = file_a, issues = [1])",
-        ]"#]]);
-
-    expect![[r#"
-        [
-            Diagnostic(
-                "file file_b: issue 1",
-            ),
-            Diagnostic(
-                "file file_b: issue 2",
-            ),
-            Diagnostic(
-                "file file_a: issue 1",
-            ),
-            Diagnostic(
-                "file file_a: issue 2",
-            ),
-        ]"#]]
-    .assert_eq(&diagnostics);
+    assert_refused(diagnostics_asked(&mut outside, &db, file_b));
 
     File::set_dependencies(&mut outside, file_a, &mut db).to(vec![]);
 
     let diagnostics = diagnostics_of(&mut outside, &db, file_b);
-    db.assert_logs(expect![[r#"
-        [
-            "check_file(name = file_b, issues = [2])",
-            "check_file(name = file_a, issues = [1])",
-        ]"#]]);
-
     expect![[r#"
         [
             Diagnostic(

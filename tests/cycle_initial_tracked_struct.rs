@@ -58,12 +58,22 @@ fn cycle<'db, 'b>(
 }
 
 #[test]
-#[should_panic(expected = "cycle initializers cannot directly create tracked structs")]
 fn initializer_cannot_create_tracked_structs() {
     let (db, mut outside) = TestDb::open();
-    outside
-        .session(&db, |session| cycle::in_session(session).unwrap())
-        .unwrap();
+    let failed = outside
+        .session(&db, |session| {
+            cycle::in_session(session)
+                .map_err(|stopped| session.why(stopped).expect("why it stopped"))
+        })
+        .unwrap()
+        .expect_err("a cycle initializer that makes tracked structs is refused");
+    assert!(
+        matches!(
+            failed.reason(),
+            salsa::Reason::Unsupported(unsupported) if unsupported.kind() == salsa::Unmet::TrackedInInitial
+        ),
+        "{failed}"
+    );
 }
 
 #[salsa::tracked(returns(copy), cycle_result = initial)]
@@ -74,12 +84,22 @@ fn fallback<'db, 'b>(
 }
 
 #[test]
-#[should_panic(expected = "cycle initializers cannot directly create tracked structs")]
 fn fallback_initializer_cannot_create_tracked_structs() {
     let (db, mut outside) = TestDb::open();
-    outside
-        .session(&db, |session| fallback::in_session(session).unwrap())
-        .unwrap();
+    let failed = outside
+        .session(&db, |session| {
+            fallback::in_session(session)
+                .map_err(|stopped| session.why(stopped).expect("why it stopped"))
+        })
+        .unwrap()
+        .expect_err("a cycle initializer that makes tracked structs is refused");
+    assert!(
+        matches!(
+            failed.reason(),
+            salsa::Reason::Unsupported(unsupported) if unsupported.kind() == salsa::Unmet::TrackedInInitial
+        ),
+        "{failed}"
+    );
 }
 
 #[salsa::input]

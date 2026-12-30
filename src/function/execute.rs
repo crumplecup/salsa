@@ -950,13 +950,16 @@ where
                             }
                         }
 
-                        let completed_query = complete_cycle_participant(
+                        let completed_query = match complete_cycle_participant(
                             &round,
                             active_query,
                             claim.guard_mut(),
                             cycle_heads,
                             iteration,
-                        );
+                        ) {
+                            Ok(completed_query) => completed_query,
+                            Err(stopped) => break Err(stopped),
+                        };
 
                         break Ok((
                             new_value,
@@ -1051,9 +1054,16 @@ where
             }
 
             let new_cycle_heads = active_query.take_cycle_heads();
-            assert_no_new_cycle_heads(&cycle_heads, new_cycle_heads, function_key);
+            if let Err(stopped) = no_new_cycle_heads(
+                claim.guard().zalsa_local(),
+                &cycle_heads,
+                new_cycle_heads,
+                function_key,
+            ) {
+                break Err(stopped);
+            }
 
-            let (mut completed_query, turn) = try_complete_cycle_head(
+            let completed = try_complete_cycle_head(
                 &round,
                 active_query,
                 claim.guard_mut(),
@@ -1064,6 +1074,10 @@ where
                 cycle_iteration,
                 value_converged,
             );
+            let (mut completed_query, turn) = match completed {
+                Ok(completed) => completed,
+                Err(stopped) => break Err(stopped),
+            };
             // It iterates again, from the stamp it says, or it is done.
             match turn {
                 Turn::Again(new_iteration) => iteration = new_iteration,
@@ -1672,7 +1686,7 @@ fn complete_cycle_participant<'db, 'r, Db: Database>(
     claim_guard: &mut ClaimGuard<'db, Db>,
     cycle_heads: CycleHeads<Db>,
     iteration: IterationStamp,
-) -> CompletedQuery<'db, Db> {
+) -> Result<CompletedQuery<'db, Db>, Stopped> {
     let zalsa = claim_guard.zalsa();
 
     let database_key_index = active_query.database_key_index;
@@ -1684,12 +1698,18 @@ fn complete_cycle_participant<'db, 'r, Db: Database>(
         panic!("{database_key_index:?}: execute: too many cycle iterations")
     });
 
-    let mut completed_query = complete_cycle_query(zalsa, Some(round), active_query, iteration);
+    let mut completed_query = complete_cycle_query(
+        zalsa,
+        claim_guard.zalsa_local(),
+        Some(round),
+        active_query,
+        iteration,
+    )?;
     completed_query
         .revisions
         .set_cycle_heads(cycle_heads, iteration);
 
-    completed_query
+    Ok(completed_query)
 }
 
 /// Tries to complete the cycle head if it has converged.
@@ -1706,11 +1726,17 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
     iteration: IterationStamp,
     max_iteration: IterationStamp,
     value_converged: bool,
-) -> (CompletedQuery<'db, Db>, Turn<'db, Db>) {
+) -> Result<(CompletedQuery<'db, Db>, Turn<'db, Db>), Stopped> {
     let me = active_query.database_key_index;
     let zalsa = claim_guard.zalsa();
 
-    let mut completed_query = complete_cycle_query(zalsa, Some(round), active_query, iteration);
+    let mut completed_query = complete_cycle_query(
+        zalsa,
+        claim_guard.zalsa_local(),
+        Some(round),
+        active_query,
+        iteration,
+    )?;
 
     // It's important to force a re-execution of the cycle if `changed_at` or `durability` has changed
     // to ensure the reduced durability and changed propagates to all queries depending on this head.
@@ -1736,7 +1762,7 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
             .revisions
             .set_cycle_converged(this_converged);
 
-        return (completed_query, Turn::Nested(outer.into_unfinished()));
+        return Ok((completed_query, Turn::Nested(outer.into_unfinished())));
     }
 
     // This is the outermost cycle, drive the cycle forward:
@@ -1778,7 +1804,7 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
             })
         });
 
-        return (completed_query, Turn::Converged(converged));
+        return Ok((completed_query, Turn::Converged(converged)));
     }
 
     // The fixpoint iteration hasn't converged. Iterate again...
@@ -1822,19 +1848,25 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
         .revisions
         .set_cycle_heads(cycle_heads, iteration);
 
-    (completed_query, Turn::Again(iteration))
+    Ok((completed_query, Turn::Again(iteration)))
 }
 
-fn assert_no_new_cycle_heads<Db: Database>(
+/// The function that recovers from a cycle reads no query that the cycle was not already waiting on: one that does is refused.
+fn no_new_cycle_heads<Db: Database>(
+    zalsa_local: Local<'_, Db>,
     cycle_heads: &CycleHeads<Db>,
     new_cycle_heads: CycleHeads<Db>,
     me: crate::cycle::FunctionKey,
-) {
-    if let Some(head) = new_cycle_heads.difference(cycle_heads).next() {
-        panic!(
-            "Cycle recovery function for {me:?} introduced a cycle, depending on {:?}. This is not allowed.",
-            head.key()
-        );
+) -> Result<(), Stopped> {
+    match new_cycle_heads.difference(cycle_heads).next() {
+        Some(head) => Err(zalsa_local.refused(crate::Failed::unsupported(
+            crate::Unmet::RecoveryCycled,
+            format!(
+                "Cycle recovery function for {me:?} introduced a cycle, depending on {:?}. This is not allowed.",
+                head.key()
+            ),
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -1847,10 +1879,11 @@ thread_local! {
 
 pub(super) fn complete_cycle_query<'db, 'r, Db: Database>(
     zalsa: &'db Zalsa<Db>,
+    zalsa_local: Local<'_, Db>,
     round: Option<&'r crate::round::Round<'r, Db>>,
     active_query: ActiveQueryGuard<'db, Db>,
     iteration: IterationStamp,
-) -> CompletedQuery<'db, Db> {
+) -> Result<CompletedQuery<'db, Db>, Stopped> {
     let (mut flattened, mut seen) = FLATTEN_MAPS.take().unwrap_or_default();
 
     debug_assert!(flattened.is_empty());
@@ -1873,17 +1906,21 @@ pub(super) fn complete_cycle_query<'db, 'r, Db: Database>(
         &mut flattened,
         (&zalsa.store.pools, &mut lanes.borrow_mut()),
     );
-    #[cfg(feature = "accumulator")]
-    assert!(
-        completed_query
-            .revisions
-            .accumulated_inputs()
-            .load()
-            .is_empty(),
-        "Fixpoint iteration doesn't support accumulated values because it doesn't preserve the original query dependency tree."
-    );
     FLATTEN_MAPS.set(Some((flattened, seen)));
-    completed_query
+    #[cfg(feature = "accumulator")]
+    if !completed_query
+        .revisions
+        .accumulated_inputs()
+        .load()
+        .is_empty()
+    {
+        return Err(zalsa_local.refused(crate::Failed::unsupported(
+            crate::Unmet::Accumulated,
+            "Fixpoint iteration doesn't support accumulated values because it doesn't preserve the original query dependency tree."
+                .to_owned(),
+        )));
+    }
+    Ok(completed_query)
 }
 
 /// Flattens the dependencies of `head` so that `head`'s origin only depends on finalized queries,

@@ -4571,24 +4571,29 @@ fn restore_preserves_upstreams_rejection_of_accumulators_in_fixpoint_cycles() {
                 }
                 let hoisted0 = singleton!(outside, &db, State);
                 State::set_bits(&mut outside, hoisted0, &mut db).to(1);
-                let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    accumulated!(
-                        outside,
-                        &db,
-                        cyclic,
-                        Diagnostic,
-                        new_key(&mut outside, &db, 0)
-                    );
-                }))
-                .expect_err("persistence must not bypass native cycle restrictions");
-                let message = panic
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| panic.downcast_ref::<&str>().copied())
-                    .unwrap_or("");
+                let key = new_key(&mut outside, &db, 0);
+                let failed = outside
+                    .session(&db, |session| {
+                        cyclic::accumulated_in::<Diagnostic, _>(
+                            session,
+                            session.attach(key).unwrap(),
+                        )
+                        .map(copies)
+                        .map_err(|error| match error {
+                            salsa::AccumulatorReadError::Stopped { stopped, .. } => {
+                                session.why(stopped).expect("why it stopped")
+                            }
+                            other => panic!("{other:?}"),
+                        })
+                    })
+                    .unwrap()
+                    .expect_err("persistence must not bypass native cycle restrictions");
                 assert!(
-                    message.contains("doesn't support accumulated values"),
-                    "{message}"
+                    matches!(
+                        failed.reason(),
+                        salsa::Reason::Unsupported(unsupported) if unsupported.kind() == salsa::Unmet::Accumulated
+                    ),
+                    "{failed}"
                 );
             },
         );

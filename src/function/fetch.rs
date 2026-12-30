@@ -594,9 +594,10 @@ where
             return Err(Stopped::new());
         }
 
-        let revisions = complete_cycle_query(zalsa, Some(round), active_query, iteration)
-            .into_revisions()
-            .into_fixpoint_initial(crate::cycle::HeadKey::of::<C>(id), iteration);
+        let revisions =
+            complete_cycle_query(zalsa, zalsa_local, Some(round), active_query, iteration)?
+                .into_revisions()
+                .into_fixpoint_initial(crate::cycle::HeadKey::of::<C>(id), iteration);
         #[cfg(feature = "persistence")]
         let revisions = {
             let mut revisions = revisions;
@@ -604,10 +605,13 @@ where
             revisions
         };
         // The initial memo is replaced without transferring ownership of tracked structs.
-        assert!(
-            revisions.tracked_struct_ids().is_empty(),
-            "cycle initializers cannot directly create tracked structs; call another tracked query instead"
-        );
+        if !revisions.tracked_struct_ids().is_empty() {
+            return Err(zalsa_local.refused(crate::Failed::unsupported(
+                crate::Unmet::TrackedInInitial,
+                "cycle initializers cannot directly create tracked structs; call another tracked query instead"
+                    .to_owned(),
+            )));
+        }
         Ok(cycle
             .put_initial(
                 round,

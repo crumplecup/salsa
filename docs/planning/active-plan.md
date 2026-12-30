@@ -275,13 +275,21 @@ attempt numbers, `settle_members`.
      **Left of it:** a run with heads that does not depend on itself and has no outer head still panics; it needs the heads a run
      collects to come with the round each is in (the cell an `Unsettled` was read from), so that every head has a round on the chain by
      construction. The walk `collect_recursive` expects the memo of a head in the chain (`expect`) for the same reason.
-  7. **Looked at: `Found` and `ErasedMemo`.** `ErasedMemo` is a `&MemoHeader<Db>` and whether it holds a value: the part of a memo
+  7. **Looked at: `Found` and `MemoRef`.** `MemoRef` is a `&MemoHeader<Db>` and whether it holds a value: the part of a memo
      that does not depend on the query, in one copy for all of them (a measured choice, see `verified`). It is never dispatched by
      a number, and nothing a walk needs is forgotten, so it is not an erasure that a proof is lost in. At most a rename (`MemoHeaderRef`).
      `Found` only says settled or in a round, which is a proof, not an erasure.
-  8. Tracked structs, accumulated values and the persistence ownership/layers of an unfinished member have no cells in the round.
-     `complete_cycle_query` asserts that a fixpoint iteration accumulated nothing: a limit of the design (the dependency tree is not
-     kept), which a type could state only by giving a query that may be in a cycle no `accumulate`, and that is a change of the API.
+  8. **Done: the misuse panics of a fixpoint are returned reasons.** A fixpoint that accumulated, a cycle initializer that made tracked
+     structs, and a recovery function that introduced a cycle are `Reason::Unsupported` (`Unmet::Accumulated`, `TrackedInInitial`,
+     `RecoveryCycled`), refused at the read that completes the query: a proof-bearing, public result that jung can match on, and not a
+     panic. (The earlier idea of removing `accumulate` from cycle-capable queries could not state it: a descendant that is not in
+     the cycle accumulates too.) **Left of it:** persistence ownership/layers of an unfinished member have no cells in the round.
+  9. **Done: `ErasedMemo` is `MemoRef`**: the reference to a memo's header, which is what it is.
+  10. **Next: the tokens the invariant needs.** A head in a run's heads is live while the round its query owns is on the run's chain and
+     holds its provisional memo. Three tokens: `Iterating<'r, C>` (made only by `Round::of`; a `HeadKey` is made from one or from another
+     head; the walk goes from head to round by it), `Hit<'r, C>` (the reader that found the head claimed deposits the initial
+     `Unsettled`, by depth like the heads, and the head takes it: replaces `depends_on_self` and the `unreachable!`), and `Outer` made
+     from an `Iterating`. They remove the `unreachable!`, the `expect` in `collect_recursive` and the participant panic.
 
 - The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
   is green only when none of those logs changed, except the one accepted above.

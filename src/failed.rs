@@ -38,6 +38,34 @@ pub enum Reason {
     Cycle(CycleFound),
     /// The read was not let go on: the handle was asked to stop, or a write is waiting.
     Cancelled(Cancelled),
+    /// A query did what a fixpoint iteration does not support.
+    Unsupported(Unsupported),
+}
+
+/// What a fixpoint iteration does not support, and was asked to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsupported {
+    kind: Unmet,
+    message: String,
+}
+
+impl Unsupported {
+    /// What was asked.
+    pub fn kind(&self) -> Unmet {
+        self.kind
+    }
+}
+
+/// What a fixpoint iteration does not support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unmet {
+    /// A query in the cycle accumulated values, or read a query that did: the dependency tree they are found by is not kept.
+    Accumulated,
+    /// The function that makes a cycle's first value made tracked structs: it is not a query, and has no ownership to give them.
+    TrackedInInitial,
+    /// The function that recovers from a cycle read a query, and so introduced a cycle of its own.
+    RecoveryCycled,
 }
 
 /// A cycle that nothing recovers from, as it was found.
@@ -57,6 +85,11 @@ impl Failed {
         Self(Box::new(Reason::Cancelled(cancelled)))
     }
 
+    #[cold]
+    pub(crate) fn unsupported(kind: Unmet, message: String) -> Self {
+        Self(Box::new(Reason::Unsupported(Unsupported { kind, message })))
+    }
+
     pub fn reason(&self) -> &Reason {
         &self.0
     }
@@ -67,6 +100,7 @@ impl std::fmt::Display for Failed {
         match self.reason() {
             Reason::Cycle(found) => f.write_str(&found.message),
             Reason::Cancelled(cancelled) => write!(f, "{cancelled}"),
+            Reason::Unsupported(unsupported) => f.write_str(&unsupported.message),
         }
     }
 }
