@@ -264,20 +264,24 @@ attempt numbers, `settle_members`.
      query, so a cycle that closed on a query below it had no round to put its value in and the read was refused
      (`parallel/cycle_nested_deep_panic`). A refused cycle is an event now (`lesson::found`) that says which rounds the reader runs under.
   5. **Left: the head's initial memo.** `put_initial` makes an `Unsettled` in user code deep below the head, and the head finds it again
-     by looking in its round (`unreachable!`). The head's body returns only its value; what is made below it comes back through the
-     round, whose cells are typed by query, so the proof needs a typed deposit that the head takes (the evidence the read left), not a
-     lookup by key.
+     by looking in its round (`unreachable!`). Looked at and not done, because the obvious fixes are wrong: "the round holds a memo for my
+     tag" cannot stand for "I depend on myself", since from the second iteration the round holds the memo the head put itself, whether
+     or not the body reached the cycle again; and `depends_on_self` is a bool from the walk, not tied to the cell. What is missing is a
+     typed deposit by the reader that hit the cycle (it holds the `Unsettled` and drops it), taken by the head: it is the same channel
+     as the heads (`DbLocal`, by depth), typed by the query, which a head's `Local` could hold for the query it is the head of.
   6. **Done: `Outer`.** The outer head of a cycle is found in the rounds the run is under (`Placed::outer`: the outermost round whose
      query is one of the run's heads), and what comes of it is the proof (`Outer`, which holds the `Unfinished` the run hands up with).
      The search of the stack and of the claims is gone, and so is `Finish::of_cycle`, which made a participant with no round final.
      **Left of it:** a run with heads that does not depend on itself and has no outer head still panics; it needs the heads a run
      collects to come with the round each is in (the cell an `Unsettled` was read from), so that every head has a round on the chain by
      construction. The walk `collect_recursive` expects the memo of a head in the chain (`expect`) for the same reason.
-  7. **Left: `Found` and `ErasedMemo`.** They are the memo's header, which is the part that does not depend on the query; with the head
-     typed by slot the arm can return the typed `Unsettled<C>` or `Settled<C>` where the walk needs the value, and the header where
-     it needs only the heads. Whatever stays should be named for what it is (a header view), not for what it forgets.
-  8. Tracked structs, accumulated values and the persistence ownership/layers of an unfinished member have no cells in the round
-     (`complete_cycle_query` still asserts there are no accumulated values).
+  7. **Looked at: `Found` and `ErasedMemo`.** `ErasedMemo` is a `&MemoHeader<Db>` and whether it holds a value: the part of a memo
+     that does not depend on the query, in one copy for all of them (a measured choice, see `verified`). It is never dispatched by
+     a number, and nothing a walk needs is forgotten, so it is not an erasure that a proof is lost in. At most a rename (`MemoHeaderRef`).
+     `Found` only says settled or in a round, which is a proof, not an erasure.
+  8. Tracked structs, accumulated values and the persistence ownership/layers of an unfinished member have no cells in the round.
+     `complete_cycle_query` asserts that a fixpoint iteration accumulated nothing: a limit of the design (the dependency tree is not
+     kept), which a type could state only by giving a query that may be in a cycle no `accumulate`, and that is a change of the API.
 
 - The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
   is green only when none of those logs changed, except the one accepted above.
