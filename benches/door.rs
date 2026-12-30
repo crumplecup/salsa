@@ -20,6 +20,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -47,22 +54,29 @@ fn node_of<'db, 'b>(
 }
 
 #[inline(never)]
-fn adopt_all(db: &impl Needs, cells: &[Cell], nodes: &[Node<'_>], rounds: usize) -> usize {
-    salsa::with_session(db, |session| {
-        let mut sum = 0;
-        for _ in 0..rounds {
-            for &cell in cells {
-                let key = session.adopt(black_box(cell)).unwrap();
-                sum += session.detach(key).id().index() as usize;
+fn adopt_all(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cells: &[Cell],
+    nodes: &[Node<'_>],
+    rounds: usize,
+) -> usize {
+    outside
+        .session(db, |session| {
+            let mut sum = 0;
+            for _ in 0..rounds {
+                for &cell in cells {
+                    let key = session.adopt(black_box(cell)).unwrap();
+                    sum += session.detach(key).id().index() as usize;
+                }
+                for &node in nodes {
+                    let key = session.adopt(black_box(node)).unwrap();
+                    sum += session.detach(key).id().index() as usize;
+                }
             }
-            for &node in nodes {
-                let key = session.adopt(black_box(node)).unwrap();
-                sum += session.detach(key).id().index() as usize;
-            }
-        }
-        sum
-    })
-    .unwrap()
+            sum
+        })
+        .unwrap()
 }
 
 fn main() {
@@ -70,23 +84,25 @@ fn main() {
         .nth(1)
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
-    let db = TestDb::default();
-    let cells: Vec<Cell> = salsa::with_session(&db, |session| {
-        (0..CELLS)
-            .map(|i| session.detach(Cell::new_in(session, i).key()).to_db(&db))
-            .collect()
-    })
-    .unwrap();
-    let nodes: Vec<Node<'_>> = salsa::with_session(&db, |session| {
-        cells
-            .iter()
-            .map(|&cell| {
-                node_of::in_session(session, session.adopt(cell).unwrap())
-                    .unwrap()
-                    .to_db(&db)
-            })
-            .collect()
-    })
-    .unwrap();
-    black_box(adopt_all(&db, &cells, &nodes, rounds));
+    let (db, mut outside) = TestDb::open();
+    let cells: Vec<Cell> = outside
+        .session(&db, |session| {
+            (0..CELLS)
+                .map(|i| session.detach(Cell::new_in(session, i).key()).to_db(&db))
+                .collect()
+        })
+        .unwrap();
+    let nodes: Vec<Node<'_>> = outside
+        .session(&db, |session| {
+            cells
+                .iter()
+                .map(|&cell| {
+                    node_of::in_session(session, session.adopt(cell).unwrap())
+                        .unwrap()
+                        .to_db(&db)
+                })
+                .collect()
+        })
+        .unwrap();
+    black_box(adopt_all(&mut outside, &db, &cells, &nodes, rounds));
 }

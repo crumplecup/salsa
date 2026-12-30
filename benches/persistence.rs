@@ -37,6 +37,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -54,9 +61,11 @@ fn main() {
     };
     let file = || args.get(2).expect("a file").as_str();
     match args.first().map(String::as_str).expect("a case") {
-        "snapshot" => std::fs::write(file(), save_whole(&mut computed(cells()))).expect("written"),
+        "snapshot" => {
+            std::fs::write(file(), save_whole(&mut computed(cells()).0)).expect("written")
+        }
         "snapshot_segments" => {
-            let saved = save_segmented(&mut computed(cells()));
+            let saved = save_segmented(&mut computed(cells()).0);
             let bytes = rmp_serde::to_vec(&(saved.header, saved.segments)).expect("encoded");
             std::fs::write(file(), bytes).expect("written");
         }
@@ -97,7 +106,7 @@ fn read_segments(file: &str) -> Segments {
 /// timed: snapshot -> MessagePack bytes
 /// ```
 fn save(cells: usize) {
-    let mut db = computed(cells);
+    let (mut db, _outside) = computed(cells);
     timed(|| black_box(save_whole(&mut db)));
 }
 
@@ -109,7 +118,7 @@ fn save(cells: usize) {
 /// timed: snapshot -> header and segments
 /// ```
 fn save_segments(cells: usize) {
-    let mut db = computed(cells);
+    let (mut db, _outside) = computed(cells);
     timed(|| black_box(save_segmented(&mut db)));
 }
 
@@ -120,7 +129,7 @@ fn save_segments(cells: usize) {
 /// timed: snapshot -> MessagePack bytes (values still encoded)
 /// ```
 fn save_restored_unread(saved: &[u8]) {
-    let mut db = restore_whole(saved);
+    let (mut db, _outside) = restore_whole(saved);
     timed(|| {
         let bytes = save_whole(&mut db);
         assert_eq!(bytes.len(), saved.len());
@@ -135,7 +144,7 @@ fn save_restored_unread(saved: &[u8]) {
 /// timed: MessagePack bytes -> database
 /// ```
 fn restore(saved: &[u8]) {
-    let mut db = TestDb::default();
+    let (mut db, _outside) = TestDb::open();
     timed(|| {
         salsa::PersistenceExt::try_deserialize(
             &mut db,
@@ -152,7 +161,7 @@ fn restore(saved: &[u8]) {
 /// timed: header -> begin restore -> each segment -> commit
 /// ```
 fn restore_segments(saved: &Segments) {
-    let mut db = TestDb::default();
+    let (mut db, _outside) = TestDb::open();
     timed(|| restore_segmented_into(&mut db, black_box(saved)));
 }
 
@@ -163,8 +172,8 @@ fn restore_segments(saved: &Segments) {
 /// timed: read render(0) render(1) ... (cached)
 /// ```
 fn read_live(cells: usize) {
-    let db = computed(cells);
-    timed(|| black_box(read_all(&db)));
+    let (db, mut outside) = computed(cells);
+    timed(|| black_box(read_all(&mut outside, &db)));
 }
 
 /// Reads every rendered cell of a restored database for the first time.
@@ -174,10 +183,10 @@ fn read_live(cells: usize) {
 /// timed: read render(0) render(1) ... (verify and decode each)
 /// ```
 fn first_read_after_restore(saved: &[u8]) {
-    let db = restore_whole(saved);
+    let (db, mut outside) = restore_whole(saved);
     timed(|| {
         let rendered = RENDERED.load(Ordering::Relaxed);
-        let total = read_all(&db);
+        let total = read_all(&mut outside, &db);
         assert_eq!(RENDERED.load(Ordering::Relaxed), rendered);
         black_box(total);
     });
@@ -191,7 +200,7 @@ fn first_read_after_restore(saved: &[u8]) {
 /// timed: verify every persisted memo (none runs)
 /// ```
 fn verify_after_restore(saved: &[u8]) {
-    let db = restore_whole(saved);
+    let (db, _outside) = restore_whole(saved);
     timed(|| {
         let rendered = RENDERED.load(Ordering::Relaxed);
         salsa::PersistenceExt::verify_persisted_memos(black_box(&db));
@@ -207,7 +216,7 @@ fn verify_after_restore(saved: &[u8]) {
 /// timed: verify every persisted memo (render(0) and the summary run again)
 /// ```
 fn verify_after_edit(saved: &[u8]) {
-    let db = restored_with_edit(saved);
+    let (db, _outside) = restored_with_edit(saved);
     timed(|| {
         let rendered = RENDERED.load(Ordering::Relaxed);
         salsa::PersistenceExt::verify_persisted_memos(black_box(&db));
@@ -226,7 +235,7 @@ fn verify_after_edit(saved: &[u8]) {
 /// Flattened verification compares each memo against the inputs it reads,
 /// without walking the queries in between.
 fn verify_by_closure_after_edit(saved: &[u8]) {
-    let db = restored_with_edit(saved);
+    let (db, _outside) = restored_with_edit(saved);
     timed(|| {
         let rendered = RENDERED.load(Ordering::Relaxed);
         let db = black_box(&db);
@@ -282,44 +291,48 @@ fn summary<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, 
         .sum::<Result<_, salsa::Stopped>>()
 }
 
-fn computed(cells: usize) -> TestDb {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        Style::new_in(session, 32);
-        let cells = (0..cells)
-            .map(|value| session.detach(Cell::new_in(session, value).key()))
-            .collect();
-        Sheet::new_in(session, cells);
-    })
-    .unwrap();
-    let summary =
-        salsa::with_session(&db, |session| summary::in_session(session).unwrap()).unwrap();
-    assert_eq!(summary, read_all(&db));
-    db
+fn computed(cells: usize) -> (TestDb, salsa::Outside<TestDb>) {
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            Style::new_in(session, 32);
+            let cells = (0..cells)
+                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .collect();
+            Sheet::new_in(session, cells);
+        })
+        .unwrap();
+    let summary = outside
+        .session(&db, |session| summary::in_session(session).unwrap())
+        .unwrap();
+    assert_eq!(summary, read_all(&mut outside, &db));
+    (db, outside)
 }
 
-fn read_all(db: &TestDb) -> usize {
-    salsa::with_session(db, |session| {
-        Sheet::cells_in(Sheet::get_in(session).unwrap(), session)
-            .iter()
-            .map(|&cell| {
-                render::in_session(session, session.attach(black_box(cell)).unwrap())
-                    .unwrap()
-                    .len()
-            })
-            .sum()
-    })
-    .unwrap()
+fn read_all(outside: &mut salsa::Outside<TestDb>, db: &TestDb) -> usize {
+    outside
+        .session(db, |session| {
+            Sheet::cells_in(Sheet::get_in(session).unwrap(), session)
+                .iter()
+                .map(|&cell| {
+                    render::in_session(session, session.attach(black_box(cell)).unwrap())
+                        .unwrap()
+                        .len()
+                })
+                .sum()
+        })
+        .unwrap()
 }
 
-fn restored_with_edit(saved: &[u8]) -> TestDb {
-    let mut db = restore_whole(saved);
-    let cell = salsa::with_session(&db, |session| {
-        Sheet::cells_in(Sheet::get_in(session).unwrap(), session)[0]
-    })
-    .unwrap();
+fn restored_with_edit(saved: &[u8]) -> (TestDb, salsa::Outside<TestDb>) {
+    let (mut db, mut outside) = restore_whole(saved);
+    let cell = outside
+        .session(&db, |session| {
+            Sheet::cells_in(Sheet::get_in(session).unwrap(), session)[0]
+        })
+        .unwrap();
     Cell::set_value(cell, &mut db).to(usize::MAX);
-    db
+    (db, outside)
 }
 
 fn save_whole(db: &mut TestDb) -> Vec<u8> {
@@ -327,11 +340,11 @@ fn save_whole(db: &mut TestDb) -> Vec<u8> {
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }
 
-fn restore_whole(saved: &[u8]) -> TestDb {
-    let mut db = TestDb::default();
+fn restore_whole(saved: &[u8]) -> (TestDb, salsa::Outside<TestDb>) {
+    let (mut db, outside) = TestDb::open();
     salsa::PersistenceExt::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved))
         .expect("the snapshot restores");
-    db
+    (db, outside)
 }
 
 /// A header and each ingredient, as the bytes files would hold.

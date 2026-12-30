@@ -29,6 +29,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -39,7 +46,7 @@ fn main() {
 
 #[divan::bench]
 fn interleaved_query_and_field_reads_same_revision(bencher: divan::Bencher) {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
     let modules: Vec<_> = (0..32).map(|i| format!("module{i}")).collect();
     let mut names: Vec<_> = (0..32).map(|i| format!("var{i}")).collect();
 
@@ -48,62 +55,67 @@ fn interleaved_query_and_field_reads_same_revision(bencher: divan::Bencher) {
         let literal = if i % 2 == 0 { "1" } else { "\"hello\"" };
         writeln!(source, "{name} = {literal}").unwrap();
     }
-    let (project, db) = salsa::with_session(&db, |session| {
-        let files = modules
-            .iter()
-            .map(|module| {
-                session.detach(File::new_in(session, format!("{module}.py"), source.clone()).key())
-            })
-            .collect();
-        session.detach(Project::new_in(session, files).key())
-    })
-    .map(|project| (project, db))
-    .unwrap();
+    let (project, db) = outside
+        .session(&db, |session| {
+            let files = modules
+                .iter()
+                .map(|module| {
+                    session
+                        .detach(File::new_in(session, format!("{module}.py"), source.clone()).key())
+                })
+                .collect();
+            session.detach(Project::new_in(session, files).key())
+        })
+        .map(|project| (project, db))
+        .unwrap();
 
     // Read the symbols in a reproducible shuffled order.
     fastrand::Rng::with_seed(0).shuffle(&mut names);
 
     // Populate every memo and interned key before timing the same request again.
-    inspect_symbols(&db, project, &modules, &names);
-    bencher.bench_local(|| inspect_symbols(&db, project, &modules, &names));
+    inspect_symbols(&mut outside, &db, project, &modules, &names);
+    bencher.bench_local(|| inspect_symbols(&mut outside, &db, project, &modules, &names));
 }
 
 fn inspect_symbols(
+    outside: &mut salsa::Outside<TestDb>,
     db: &TestDb,
     project: salsa::Detached<Project, TestDb>,
     modules: &[String],
     names: &[String],
 ) {
-    salsa::with_session(db, |session| {
-        let project = session.attach(project).unwrap();
-        for module in modules {
-            let module = session.detach(ModuleName::new_in(session, module.as_str()).key());
-            let file = resolve_module::in_session(session, project, module).unwrap();
-            let scope =
-                module_scope::in_session(session, session.attach::<File>(file).unwrap()).unwrap();
+    outside
+        .session(db, |session| {
+            let project = session.attach(project).unwrap();
+            for module in modules {
+                let module = session.detach(ModuleName::new_in(session, module.as_str()).key());
+                let file = resolve_module::in_session(session, project, module).unwrap();
+                let scope =
+                    module_scope::in_session(session, session.attach::<File>(file).unwrap())
+                        .unwrap();
 
-            for name in names {
-                let name = session.detach(Name::new_in(session, name.as_str()).key());
-                let symbol = Symbol::new_in(session, scope, name).key();
-                let definition = resolve_symbol::in_session(session, symbol).unwrap();
-                let definition =
-                    session.slotted(session.attach::<Definition<'static>>(definition).unwrap());
-                let ty = inferred_type::in_session(session, definition.key()).unwrap();
-                let scope_file = Scope::file_in(
-                    session.slotted(session.attach::<Scope<'static>>(scope).unwrap()),
-                    session,
-                );
-                let file = session.slotted(session.attach::<File>(scope_file).unwrap());
-                let ty = session.slotted(session.attach::<Name<'static>>(ty).unwrap());
-                black_box((
-                    File::path_in(file, session).as_str(),
-                    Definition::line_in(definition, session),
-                    Name::text_in(ty, session).as_str(),
-                ));
+                for name in names {
+                    let name = session.detach(Name::new_in(session, name.as_str()).key());
+                    let symbol = Symbol::new_in(session, scope, name).key();
+                    let definition = resolve_symbol::in_session(session, symbol).unwrap();
+                    let definition =
+                        session.slotted(session.attach::<Definition<'static>>(definition).unwrap());
+                    let ty = inferred_type::in_session(session, definition.key()).unwrap();
+                    let scope_file = Scope::file_in(
+                        session.slotted(session.attach::<Scope<'static>>(scope).unwrap()),
+                        session,
+                    );
+                    let file = session.slotted(session.attach::<File>(scope_file).unwrap());
+                    let ty = session.slotted(session.attach::<Name<'static>>(ty).unwrap());
+                    black_box((
+                        File::path_in(file, session).as_str(),
+                        Definition::line_in(definition, session),
+                        Name::text_in(ty, session).as_str(),
+                    ));
+                }
             }
-        }
-    })
-    .unwrap();
+        })
+        .unwrap();
 }
 
 #[salsa::input]

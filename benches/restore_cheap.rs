@@ -42,6 +42,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -88,30 +95,30 @@ fn main() {
             .expect("an argument is not a number")
     };
     let file = |at: usize| args.get(at).expect("a file").as_str();
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
     match args.first().map(String::as_str).expect("a case") {
         "snapshot" => {
             let leaves = leaves(1);
-            build(&mut db);
-            black_box(read_trees(&db, leaves));
+            build(&mut outside, &mut db);
+            black_box(read_trees(&mut outside, &db, leaves));
             let bytes = save(&mut db);
             eprintln!("{leaves:?}: snapshot {} bytes", bytes.len());
             std::fs::write(file(2), bytes).expect("the state is written");
         }
         "scratch" => {
             let leaves = leaves(1);
-            timed(|| black_box(compute(&mut db, leaves)));
+            timed(|| black_box(compute(&mut outside, &mut db, leaves)));
         }
         "scratch_work" => {
             WORK.store(number(1), Ordering::Relaxed);
-            timed(|| black_box(compute(&mut db, Leaves::Left)));
+            timed(|| black_box(compute(&mut outside, &mut db, Leaves::Left)));
         }
         "restore_read" => {
             let (leaves, snapshot) = (leaves(1), std::fs::read(file(2)).expect("read"));
             timed(|| {
                 let ran = RAN.load(Ordering::Relaxed);
                 restore(&mut db, &snapshot);
-                black_box(read_restored(&db, leaves));
+                black_box(read_restored(&mut outside, &db, leaves));
                 assert_eq!(RAN.load(Ordering::Relaxed), ran);
             });
         }
@@ -121,10 +128,10 @@ fn main() {
             timed(|| {
                 restore(&mut db, &snapshot);
                 // Upstream salsa needs the functions called once before a restored database is edited.
-                black_box(read_trees(&db, leaves));
+                black_box(read_trees(&mut outside, &db, leaves));
                 let ran = RAN.load(Ordering::Relaxed);
-                let edited = edit(&mut db, changed);
-                black_box(read_trees(&db, leaves));
+                let edited = edit(&mut outside, &mut db, changed);
+                black_box(read_trees(&mut outside, &db, leaves));
                 let ran = RAN.load(Ordering::Relaxed) - ran;
                 // Every changed tree runs its root, and the leaf that changed; with the leaves not
                 // saved, it runs the other leaves too.
@@ -211,60 +218,62 @@ fn total_left<'db, 'b>(
 /// Builds the forest and reads every root: what `scratch` measures, in a function of its own so that a
 /// profiler can pick it out from the snapshots `main` makes.
 #[inline(never)]
-fn compute(db: &mut TestDb, leaves: Leaves) -> usize {
-    build(db);
-    read_trees(db, leaves)
+fn compute(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, leaves: Leaves) -> usize {
+    build(outside, db);
+    read_trees(outside, db, leaves)
 }
 
 /// Reads every root of a restored database, in a function of its own for the same reason.
 #[inline(never)]
-fn read_restored(db: &TestDb, leaves: Leaves) -> usize {
-    read_trees(db, leaves)
+fn read_restored(outside: &mut salsa::Outside<TestDb>, db: &TestDb, leaves: Leaves) -> usize {
+    read_trees(outside, db, leaves)
 }
 
 #[inline(never)]
-fn build(db: &mut TestDb) {
-    salsa::with_session(&*db, |session| {
-        let mut next = 0;
-        let roots = (0..TREES)
-            .map(|_| {
-                let children = (0..WIDTH)
-                    .map(|_| {
-                        next += 1;
-                        session.detach(Node::new_in(session, next, Vec::new()).key())
-                    })
-                    .collect();
-                next += 1;
-                session.detach(Node::new_in(session, next, children).key())
-            })
-            .collect();
-        Forest::new_in(session, roots);
-    })
-    .unwrap();
+fn build(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) {
+    outside
+        .session(&*db, |session| {
+            let mut next = 0;
+            let roots = (0..TREES)
+                .map(|_| {
+                    let children = (0..WIDTH)
+                        .map(|_| {
+                            next += 1;
+                            session.detach(Node::new_in(session, next, Vec::new()).key())
+                        })
+                        .collect();
+                    next += 1;
+                    session.detach(Node::new_in(session, next, children).key())
+                })
+                .collect();
+            Forest::new_in(session, roots);
+        })
+        .unwrap();
 }
 
 #[inline(never)]
-fn read_trees(db: &TestDb, leaves: Leaves) -> usize {
-    salsa::with_session(db, |session| {
-        Forest::roots_in(Forest::get_in(session).unwrap(), session)
-            .iter()
-            .map(|&root| {
-                let root = session.attach(black_box(root)).unwrap();
-                match leaves {
-                    Leaves::Saved => total_saved::in_session(session, root).unwrap(),
-                    Leaves::Left => total_left::in_session(session, root).unwrap(),
-                }
-            })
-            .fold(0, usize::wrapping_add)
-    })
-    .unwrap()
+fn read_trees(outside: &mut salsa::Outside<TestDb>, db: &TestDb, leaves: Leaves) -> usize {
+    outside
+        .session(db, |session| {
+            Forest::roots_in(Forest::get_in(session).unwrap(), session)
+                .iter()
+                .map(|&root| {
+                    let root = session.attach(black_box(root)).unwrap();
+                    match leaves {
+                        Leaves::Saved => total_saved::in_session(session, root).unwrap(),
+                        Leaves::Left => total_left::in_session(session, root).unwrap(),
+                    }
+                })
+                .fold(0, usize::wrapping_add)
+        })
+        .unwrap()
 }
 
 /// Changes the first leaf of `changed` of every thousand trees, spread evenly, and says how many.
-fn edit(db: &mut TestDb, changed: usize) -> usize {
+fn edit(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, changed: usize) -> usize {
     let stride = 1000 / changed;
-    let leaves: Vec<(salsa::Detached<Node, TestDb>, usize)> =
-        salsa::with_session(&*db, |session| {
+    let leaves: Vec<(salsa::Detached<Node, TestDb>, usize)> = outside
+        .session(&*db, |session| {
             let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
             roots
                 .iter()

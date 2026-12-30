@@ -50,20 +50,29 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// A database with `count` values interned in a query.
-fn made(count: usize) -> Db {
-    let db = Db::default();
-    let seed = salsa::with_session(&db, |session| {
-        session.detach(Seed::new_in(session, count).key())
-    })
-    .unwrap();
-    salsa::with_session(&db, |session| {
-        black_box(intern_names::in_session(session, session.attach(seed).unwrap()).unwrap());
-    })
-    .unwrap();
-    db
+fn made(count: usize) -> (Db, salsa::Outside<Db>) {
+    let (db, mut outside) = Db::open();
+    let seed = outside
+        .session(&db, |session| {
+            session.detach(Seed::new_in(session, count).key())
+        })
+        .unwrap();
+    outside
+        .session(&db, |session| {
+            black_box(intern_names::in_session(session, session.attach(seed).unwrap()).unwrap());
+        })
+        .unwrap();
+    (db, outside)
 }
 
 #[inline(never)]
@@ -77,14 +86,14 @@ fn main() {
     let path = args.get(2).expect("a path of the state");
     match args.first().map(String::as_str).expect("a case") {
         "save" => {
-            let mut db = made(count);
+            let (mut db, _outside) = made(count);
             let bytes = timed(|| rmp_serde::to_vec(&db.as_serialize()).unwrap());
             std::fs::write(path, bytes).unwrap();
         }
         "restore" => {
             // A storage is one to a process, so the state is read from what a process of the case `save` wrote.
             let bytes = std::fs::read(path).unwrap();
-            let mut db = Db::default();
+            let (mut db, _outside) = Db::open();
             timed(|| {
                 db.deserialize(&mut rmp_serde::Deserializer::new(bytes.as_slice()))
                     .unwrap();

@@ -32,6 +32,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -50,7 +57,9 @@ fn main() {
     let file = || args.get(2).expect("a file").as_str();
     let read = || std::fs::read(file()).expect("the state is read");
     match args.first().map(String::as_str).expect("a case") {
-        "snapshot" => std::fs::write(file(), save_whole(&mut computed(cells()))).expect("written"),
+        "snapshot" => {
+            std::fs::write(file(), save_whole(&mut computed(cells()).0)).expect("written")
+        }
         "save" => save(cells()),
         "restore" => restore(&read()),
         "collect_live" => collect_live(cells()),
@@ -72,7 +81,7 @@ fn timed<R>(run: impl FnOnce() -> R) -> R {
 /// timed: snapshot (memos, contributions, diagnostics) -> MessagePack bytes
 /// ```
 fn save(cells: usize) {
-    let mut db = computed(cells);
+    let (mut db, _outside) = computed(cells);
     timed(|| black_box(save_whole(&mut db)));
 }
 
@@ -83,7 +92,7 @@ fn save(cells: usize) {
 /// timed: MessagePack bytes -> empty database
 /// ```
 fn restore(saved: &[u8]) {
-    let mut db = TestDb::default();
+    let (mut db, _outside) = TestDb::open();
     timed(|| {
         salsa::PersistenceExt::try_deserialize(
             &mut db,
@@ -102,8 +111,8 @@ fn restore(saved: &[u8]) {
 ///
 /// The baseline for `collect_after_restore`.
 fn collect_live(cells: usize) {
-    let db = computed(cells);
-    timed(|| assert_eq!(collect(&db), cells.div_ceil(4)));
+    let (db, mut outside) = computed(cells);
+    timed(|| assert_eq!(collect(&mut outside, &db), cells.div_ceil(4)));
 }
 
 /// Collects the diagnostics of a restored database for the first time.
@@ -116,10 +125,10 @@ fn collect_live(cells: usize) {
 /// The restored contributions are walked and their diagnostics decoded. No
 /// check runs again.
 fn collect_after_restore(cells: usize, saved: &[u8]) {
-    let db = restore_whole(saved);
+    let (db, mut outside) = restore_whole(saved);
     timed(|| {
         let checked = CHECKED.load(Ordering::Relaxed);
-        let diagnostics = collect(&db);
+        let diagnostics = collect(&mut outside, &db);
         assert_eq!(diagnostics, cells.div_ceil(4));
         assert_eq!(CHECKED.load(Ordering::Relaxed), checked);
     });
@@ -166,26 +175,28 @@ fn root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, sal
         .sum::<Result<_, salsa::Stopped>>()
 }
 
-fn computed(cells: usize) -> TestDb {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let cells = (0..cells)
-            .map(|value| session.detach(Cell::new_in(session, value).key()))
-            .collect();
-        Sheet::new_in(session, cells);
-        root::in_session(session).unwrap();
-    })
-    .unwrap();
-    db
+fn computed(cells: usize) -> (TestDb, salsa::Outside<TestDb>) {
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let cells = (0..cells)
+                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .collect();
+            Sheet::new_in(session, cells);
+            root::in_session(session).unwrap();
+        })
+        .unwrap();
+    (db, outside)
 }
 
-fn collect(db: &TestDb) -> usize {
-    salsa::with_session(black_box(db), |session| {
-        root::accumulated_in::<Diagnostic, _>(session)
-            .unwrap()
-            .len()
-    })
-    .unwrap()
+fn collect(outside: &mut salsa::Outside<TestDb>, db: &TestDb) -> usize {
+    outside
+        .session(black_box(db), |session| {
+            root::accumulated_in::<Diagnostic, _>(session)
+                .unwrap()
+                .len()
+        })
+        .unwrap()
 }
 
 fn save_whole(db: &mut TestDb) -> Vec<u8> {
@@ -193,9 +204,9 @@ fn save_whole(db: &mut TestDb) -> Vec<u8> {
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }
 
-fn restore_whole(saved: &[u8]) -> TestDb {
-    let mut db = TestDb::default();
+fn restore_whole(saved: &[u8]) -> (TestDb, salsa::Outside<TestDb>) {
+    let (mut db, outside) = TestDb::open();
     salsa::PersistenceExt::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved))
         .expect("the snapshot restores");
-    db
+    (db, outside)
 }

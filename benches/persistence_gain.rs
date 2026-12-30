@@ -50,6 +50,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -67,64 +74,64 @@ fn main() {
             .unwrap_or_else(|_| panic!("argument {at} is not a number"))
     };
     let file = |at: usize| args.get(at).unwrap_or_else(|| panic!("a file is missing"));
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
     let ran = RENDERED.load(Ordering::Relaxed);
     let rendered = || RENDERED.load(Ordering::Relaxed) - ran;
     match args.first().map(String::as_str).expect("a mode") {
         "scratch" => {
-            black_box(timed_scratch(&mut db, number(1), ROWS));
+            black_box(timed_scratch(&mut outside, &mut db, number(1), ROWS));
             assert_eq!(rendered(), CELLS);
         }
         "scratch_partial" => {
-            black_box(timed_scratch(&mut db, number(1), ROWS / 10));
+            black_box(timed_scratch(&mut outside, &mut db, number(1), ROWS / 10));
             assert_eq!(rendered(), CELLS / 10);
         }
         "snapshot" => {
-            build_and_read(&mut db, number(1), ROWS);
+            build_and_read(&mut outside, &mut db, number(1), ROWS);
             std::fs::write(file(2), save(&mut db)).expect("the state is written");
         }
         "scale_snapshot" => {
             let rows = number(1);
-            build_and_read_rows(&mut db, 0, rows, rows);
+            build_and_read_rows(&mut outside, &mut db, 0, rows, rows);
             std::fs::write(file(2), save(&mut db)).expect("the state is written");
         }
         "restore_unchanged" => {
             let snapshot = std::fs::read(file(2)).expect("the state is read");
-            black_box(timed_restored(&mut db, &snapshot, ROWS));
+            black_box(timed_restored(&mut outside, &mut db, &snapshot, ROWS));
             assert_eq!(rendered(), 0);
         }
         "restore_partial" => {
             let snapshot = std::fs::read(file(2)).expect("the state is read");
-            black_box(timed_restored(&mut db, &snapshot, ROWS / 10));
+            black_box(timed_restored(&mut outside, &mut db, &snapshot, ROWS / 10));
             assert_eq!(rendered(), 0);
         }
         "restore_then_edit" => {
             let snapshot = std::fs::read(file(3)).expect("the state is read");
             let ran = RENDERED.load(Ordering::Relaxed);
-            let (sum, edited) = timed_restored_edit(&mut db, &snapshot, number(2));
+            let (sum, edited) = timed_restored_edit(&mut outside, &mut db, &snapshot, number(2));
             assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, edited);
             black_box(sum);
         }
         "live_incremental" => {
-            build_and_read(&mut db, number(1), ROWS);
+            build_and_read(&mut outside, &mut db, number(1), ROWS);
             let ran = RENDERED.load(Ordering::Relaxed);
-            let (sum, edited) = timed_edit(&mut db, number(2));
+            let (sum, edited) = timed_edit(&mut outside, &mut db, number(2));
             assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, edited);
             black_box(sum);
         }
         "save_all" => {
-            build_and_read(&mut db, number(1), ROWS);
+            build_and_read(&mut outside, &mut db, number(1), ROWS);
             black_box(save(&mut db));
         }
         "scale_scratch" => {
             let rows = number(1);
-            black_box(build_and_read_rows(&mut db, 0, rows, rows));
+            black_box(build_and_read_rows(&mut outside, &mut db, 0, rows, rows));
         }
         "scale_restore" => {
             let rows = number(1);
             let snapshot = std::fs::read(file(2)).expect("the state is read");
             restore(&mut db, &snapshot);
-            black_box(read_rows(&db, rows));
+            black_box(read_rows(&mut outside, &db, rows));
         }
         other => panic!("unknown mode {other}"),
     }
@@ -189,53 +196,68 @@ fn row_sum<'db, 'b>(
 }
 
 /// The inputs of a new database, and the answers of the first `rows` rows.
-fn build_and_read(db: &mut TestDb, work: usize, rows: usize) -> usize {
-    build_and_read_rows(db, work, ROWS, rows)
+fn build_and_read(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    work: usize,
+    rows: usize,
+) -> usize {
+    build_and_read_rows(outside, db, work, ROWS, rows)
 }
 
 /// A sheet of `total` rows, and the answers of the first `read` of them.
-fn build_and_read_rows(db: &mut TestDb, work: usize, total: usize, read: usize) -> usize {
-    salsa::with_session(&*db, |session| {
-        Settings::new_in(session, work);
-        let cells = (0..total * WIDTH)
-            .map(|value| session.detach(Cell::new_in(session, value).key()))
-            .collect();
-        let row_inputs = (0..total)
-            .map(|row| session.detach(Row::new_in(session, row * WIDTH).key()))
-            .collect();
-        Sheet::new_in(session, cells, row_inputs);
-    })
-    .unwrap();
-    read_rows(db, read)
+fn build_and_read_rows(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    work: usize,
+    total: usize,
+    read: usize,
+) -> usize {
+    outside
+        .session(&*db, |session| {
+            Settings::new_in(session, work);
+            let cells = (0..total * WIDTH)
+                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .collect();
+            let row_inputs = (0..total)
+                .map(|row| session.detach(Row::new_in(session, row * WIDTH).key()))
+                .collect();
+            Sheet::new_in(session, cells, row_inputs);
+        })
+        .unwrap();
+    read_rows(outside, db, read)
 }
 
-fn read_rows(db: &TestDb, rows: usize) -> usize {
-    salsa::with_session(db, |session| {
-        let sheet = Sheet::get_in(session).unwrap();
-        (0..rows)
-            .map(|row| {
-                let row = Sheet::rows_in(sheet, session)[row];
-                row_sum::in_session(session, session.attach(black_box(row)).unwrap()).unwrap()
-            })
-            .fold(0, usize::wrapping_add)
-    })
-    .unwrap()
+fn read_rows(outside: &mut salsa::Outside<TestDb>, db: &TestDb, rows: usize) -> usize {
+    outside
+        .session(db, |session| {
+            let sheet = Sheet::get_in(session).unwrap();
+            (0..rows)
+                .map(|row| {
+                    let row = Sheet::rows_in(sheet, session)[row];
+                    row_sum::in_session(session, session.attach(black_box(row)).unwrap()).unwrap()
+                })
+                .fold(0, usize::wrapping_add)
+        })
+        .unwrap()
 }
 
 /// Changes `changed` of every thousand cells, spread evenly, and says how many.
-fn edit(db: &mut TestDb, changed: usize) -> usize {
+fn edit(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, changed: usize) -> usize {
     let stride = 1000 / changed;
-    let cells: Vec<(salsa::Detached<Cell, TestDb>, usize)> = salsa::with_session(&*db, |session| {
-        Sheet::cells_in(Sheet::get_in(session).unwrap(), session)
-            .iter()
-            .step_by(stride)
-            .map(|&cell| {
-                let value = Cell::value_in(session.slotted(session.attach(cell).unwrap()), session);
-                (cell, value)
-            })
-            .collect()
-    })
-    .unwrap();
+    let cells: Vec<(salsa::Detached<Cell, TestDb>, usize)> = outside
+        .session(&*db, |session| {
+            Sheet::cells_in(Sheet::get_in(session).unwrap(), session)
+                .iter()
+                .step_by(stride)
+                .map(|&cell| {
+                    let value =
+                        Cell::value_in(session.slotted(session.attach(cell).unwrap()), session);
+                    (cell, value)
+                })
+                .collect()
+        })
+        .unwrap();
     let mut edited = 0;
     for (cell, value) in cells {
         Cell::set_value(cell, db).to(value + 1_000_000);
@@ -251,40 +273,59 @@ fn save(db: &mut TestDb) -> Vec<u8> {
 
 /// What `scratch` times, in a function of its own so that a profiler can pick it out from what is built around it.
 #[inline(never)]
-fn timed_scratch(db: &mut TestDb, work: usize, rows: usize) -> usize {
-    build_and_read(db, work, rows)
+fn timed_scratch(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    work: usize,
+    rows: usize,
+) -> usize {
+    build_and_read(outside, db, work, rows)
 }
 
 /// What `restore_unchanged` and `restore_partial` time.
 #[inline(never)]
-fn timed_restored(db: &mut TestDb, snapshot: &[u8], rows: usize) -> usize {
+fn timed_restored(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    snapshot: &[u8],
+    rows: usize,
+) -> usize {
     restore(db, snapshot);
-    read_rows(db, rows)
+    read_rows(outside, db, rows)
 }
 
 /// What `restore_then_edit` times: the restore, the edit, and reading everything.
 #[inline(never)]
-fn timed_restored_edit(db: &mut TestDb, snapshot: &[u8], changed: usize) -> (usize, usize) {
+fn timed_restored_edit(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    snapshot: &[u8],
+    changed: usize,
+) -> (usize, usize) {
     restore(db, snapshot);
     // Upstream salsa cannot run a query again after a restore until the function has been called
     // by the program, which a restored database that verifies its memos never does for the queries
     // below the ones it reads: it panics on "calling `init`". Every build calls each of the two
     // functions once first, which is a tenth of a percent of what is read.
-    black_box(read_rows(db, 1));
-    black_box(salsa::with_session(&*db, |session| {
+    black_box(read_rows(outside, db, 1));
+    black_box(outside.session(&*db, |session| {
         let cell = Sheet::cells_in(Sheet::get_in(session).unwrap(), session)[0];
         render::in_session(session, session.attach(cell).unwrap()).unwrap()
     }))
     .unwrap();
-    let edited = edit(db, changed);
-    (read_rows(db, ROWS), edited)
+    let edited = edit(outside, db, changed);
+    (read_rows(outside, db, ROWS), edited)
 }
 
 /// What `live_incremental` times: the edit and reading everything.
 #[inline(never)]
-fn timed_edit(db: &mut TestDb, changed: usize) -> (usize, usize) {
-    let edited = edit(db, changed);
-    (read_rows(db, ROWS), edited)
+fn timed_edit(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    changed: usize,
+) -> (usize, usize) {
+    let edited = edit(outside, db, changed);
+    (read_rows(outside, db, ROWS), edited)
 }
 
 #[inline(never)]

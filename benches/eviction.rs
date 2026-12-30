@@ -99,9 +99,9 @@ struct Hits {
 
 impl Benchmark for Hits {
     fn run<I: Item>(self) {
-        let (db, items) = setup::<I>(self.capacity, 1_024);
-        prewarm(&db, &items);
-        timed(|| black_box(access_all(&db, items.iter().copied())));
+        let (db, items, mut outside) = setup::<I>(self.capacity, 1_024);
+        prewarm(&mut outside, &db, &items);
+        timed(|| black_box(access_all(&mut outside, &db, items.iter().copied())));
     }
 }
 
@@ -112,16 +112,16 @@ enum Sweep {
 
 impl Benchmark for Sweep {
     fn run<I: Item>(self) {
-        let (mut db, items) = match self {
+        let (mut db, items, mut outside) = match self {
             Self::Cold => setup::<I>(256, 320),
             Self::Prewarmed => {
-                let (db, items) = setup::<I>(1_024, 1_024);
-                prewarm(&db, &items);
-                (db, items)
+                let (db, items, mut outside) = setup::<I>(1_024, 1_024);
+                prewarm(&mut outside, &db, &items);
+                (db, items, outside)
             }
         };
         timed(|| {
-            let result = access_all(&db, items.iter().copied());
+            let result = access_all(&mut outside, &db, items.iter().copied());
             db.trigger_lru_eviction();
             black_box(result)
         });

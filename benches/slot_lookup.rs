@@ -15,6 +15,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 #[salsa::input]
@@ -35,28 +42,31 @@ fn main() {
         .filter(|arg| !arg.starts_with("--"));
     let mode = args.next().unwrap_or_else(|| "input_adopt_slot".into());
     let rounds: usize = args.next().map_or(1, |rounds| rounds.parse().unwrap());
-    let db = TestDb::default();
-    let (cells, names) = salsa::with_session(&db, |session| {
-        let cells: Vec<salsa::Detached<Cell, TestDb>> = (0..COUNT)
-            .map(|value| session.detach(Cell::new_in(session, value).key()))
-            .collect();
-        let names: Vec<salsa::Detached<Name<'static>, TestDb>> = (0..COUNT)
-            .map(|value| session.detach(Name::new_in(session, value).key()))
-            .collect();
-        (cells, names)
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    let (cells, names) = outside
+        .session(&db, |session| {
+            let cells: Vec<salsa::Detached<Cell, TestDb>> = (0..COUNT)
+                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .collect();
+            let names: Vec<salsa::Detached<Name<'static>, TestDb>> = (0..COUNT)
+                .map(|value| session.detach(Name::new_in(session, value).key()))
+                .collect();
+            (cells, names)
+        })
+        .unwrap();
     let expected = COUNT * (COUNT - 1) / 2 * rounds;
     let sum: usize = match mode.as_str() {
         "input_adopt_then_slotted" => (0..rounds)
-            .map(|_| run_input_adopt_then_slotted(&db, &cells))
+            .map(|_| run_input_adopt_then_slotted(&mut outside, &db, &cells))
             .sum(),
-        "input_adopt_slot" => (0..rounds).map(|_| run_input_adopt_slot(&db, &cells)).sum(),
+        "input_adopt_slot" => (0..rounds)
+            .map(|_| run_input_adopt_slot(&mut outside, &db, &cells))
+            .sum(),
         "interned_adopt_then_slotted" => (0..rounds)
-            .map(|_| run_interned_adopt_then_slotted(&db, &names))
+            .map(|_| run_interned_adopt_then_slotted(&mut outside, &db, &names))
             .sum(),
         "interned_adopt_slot" => (0..rounds)
-            .map(|_| run_interned_adopt_slot(&db, &names))
+            .map(|_| run_interned_adopt_slot(&mut outside, &db, &names))
             .sum(),
         other => panic!("no mode `{other}`"),
     };
@@ -64,55 +74,72 @@ fn main() {
 }
 
 #[inline(never)]
-fn run_input_adopt_then_slotted(db: &TestDb, cells: &[salsa::Detached<Cell, TestDb>]) -> usize {
-    salsa::with_session(black_box(db), |session| {
-        let mut sum = 0;
-        for &cell in cells {
-            let key = session.attach(black_box(cell)).unwrap();
-            sum += Cell::value_in(session.slotted(key), session);
-        }
-        sum
-    })
-    .unwrap()
+fn run_input_adopt_then_slotted(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cells: &[salsa::Detached<Cell, TestDb>],
+) -> usize {
+    outside
+        .session(black_box(db), |session| {
+            let mut sum = 0;
+            for &cell in cells {
+                let key = session.attach(black_box(cell)).unwrap();
+                sum += Cell::value_in(session.slotted(key), session);
+            }
+            sum
+        })
+        .unwrap()
 }
 
 #[inline(never)]
-fn run_input_adopt_slot(db: &TestDb, cells: &[salsa::Detached<Cell, TestDb>]) -> usize {
-    salsa::with_session(black_box(db), |session| {
-        let mut sum = 0;
-        for &cell in cells {
-            sum += Cell::value_in(session.attach_slot(black_box(cell)).unwrap(), session);
-        }
-        sum
-    })
-    .unwrap()
+fn run_input_adopt_slot(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cells: &[salsa::Detached<Cell, TestDb>],
+) -> usize {
+    outside
+        .session(black_box(db), |session| {
+            let mut sum = 0;
+            for &cell in cells {
+                sum += Cell::value_in(session.attach_slot(black_box(cell)).unwrap(), session);
+            }
+            sum
+        })
+        .unwrap()
 }
 
 #[inline(never)]
 fn run_interned_adopt_then_slotted(
+    outside: &mut salsa::Outside<TestDb>,
     db: &TestDb,
     names: &[salsa::Detached<Name<'static>, TestDb>],
 ) -> usize {
-    salsa::with_session(black_box(db), |session| {
-        let mut sum = 0;
-        for &name in names {
-            let key = session.attach::<Name>(black_box(name)).unwrap();
-            sum += Name::value_in(session.slotted(key), session);
-        }
-        sum
-    })
-    .unwrap()
+    outside
+        .session(black_box(db), |session| {
+            let mut sum = 0;
+            for &name in names {
+                let key = session.attach::<Name>(black_box(name)).unwrap();
+                sum += Name::value_in(session.slotted(key), session);
+            }
+            sum
+        })
+        .unwrap()
 }
 
 #[inline(never)]
-fn run_interned_adopt_slot(db: &TestDb, names: &[salsa::Detached<Name<'static>, TestDb>]) -> usize {
-    salsa::with_session(black_box(db), |session| {
-        let mut sum = 0;
-        for &name in names {
-            let plain = black_box(name);
-            sum += Name::value_in(session.attach_slot(plain).unwrap(), session);
-        }
-        sum
-    })
-    .unwrap()
+fn run_interned_adopt_slot(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    names: &[salsa::Detached<Name<'static>, TestDb>],
+) -> usize {
+    outside
+        .session(black_box(db), |session| {
+            let mut sum = 0;
+            for &name in names {
+                let plain = black_box(name);
+                sum += Name::value_in(session.attach_slot(plain).unwrap(), session);
+            }
+            sum
+        })
+        .unwrap()
 }

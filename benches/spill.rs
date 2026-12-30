@@ -29,6 +29,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -40,8 +47,8 @@ impl Needs for TestDb {}
 /// timed: spill -> encode, store, drop each value
 /// ```
 fn spill(keys: usize) {
-    let mut state = { computed(keys) };
-    let (db, _) = &mut state;
+    let mut state = computed(keys);
+    let (db, _items, _outside) = &mut state;
     timed(|| {
         let report = db.spill_persisted();
         assert_eq!(report.written, keys as u64);
@@ -57,12 +64,12 @@ fn spill(keys: usize) {
 /// ```
 fn spill_again(keys: usize) {
     let mut state = {
-        let (mut db, items) = computed(keys);
+        let (mut db, items, mut outside) = computed(keys);
         db.spill_persisted();
-        read_all(&db, &items);
-        (db, items)
+        read_all(&mut outside, &db, &items);
+        (db, items, outside)
     };
-    let (db, _) = &mut state;
+    let (db, _items, _outside) = &mut state;
     timed(|| {
         let report = db.spill_persisted();
         assert_eq!((report.written, report.dropped_again), (0, keys as u64));
@@ -79,10 +86,10 @@ fn spill_again(keys: usize) {
 ///
 /// The baseline for `read_back`.
 fn read_resident(keys: usize) {
-    let mut state = { computed(keys) };
-    let (db, items) = &mut state;
+    let mut state = computed(keys);
+    let (db, items, outside) = &mut state;
     timed(|| {
-        let total = read_all(db, items);
+        let total = read_all(outside, db, items);
         black_box(total);
     });
 }
@@ -97,14 +104,14 @@ fn read_resident(keys: usize) {
 /// No query runs again.
 fn read_back(keys: usize) {
     let mut state = {
-        let (mut db, items) = computed(keys);
+        let (mut db, items, outside) = computed(keys);
         db.spill_persisted();
-        (db, items)
+        (db, items, outside)
     };
-    let (db, items) = &mut state;
+    let (db, items, outside) = &mut state;
     timed(|| {
         let described = DESCRIBED.load(Ordering::Relaxed);
-        let total = read_all(db, items);
+        let total = read_all(outside, db, items);
         assert_eq!(DESCRIBED.load(Ordering::Relaxed), described);
         black_box(total);
     });
@@ -149,30 +156,42 @@ impl SpillStore for MemoryStore {
     }
 }
 
-fn computed(keys: usize) -> (TestDb, Vec<salsa::Detached<Item, TestDb>>) {
-    let db = TestDb::default();
-    let items: Vec<_> = salsa::with_session(&db, |session| {
-        (0..keys)
-            .map(|value| session.detach(Item::new_in(session, value).key()))
-            .collect()
-    })
-    .unwrap();
-    read_all(&db, &items);
-    (db, items)
+fn computed(
+    keys: usize,
+) -> (
+    TestDb,
+    Vec<salsa::Detached<Item, TestDb>>,
+    salsa::Outside<TestDb>,
+) {
+    let (db, mut outside) = TestDb::open();
+    let items: Vec<_> = outside
+        .session(&db, |session| {
+            (0..keys)
+                .map(|value| session.detach(Item::new_in(session, value).key()))
+                .collect()
+        })
+        .unwrap();
+    read_all(&mut outside, &db, &items);
+    (db, items, outside)
 }
 
-fn read_all(db: &TestDb, items: &[salsa::Detached<Item, TestDb>]) -> usize {
-    salsa::with_session(db, |session| {
-        items
-            .iter()
-            .map(|&item| {
-                described::in_session(session, session.attach(black_box(item)).unwrap())
-                    .unwrap()
-                    .len()
-            })
-            .sum()
-    })
-    .unwrap()
+fn read_all(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    items: &[salsa::Detached<Item, TestDb>],
+) -> usize {
+    outside
+        .session(db, |session| {
+            items
+                .iter()
+                .map(|&item| {
+                    described::in_session(session, session.attach(black_box(item)).unwrap())
+                        .unwrap()
+                        .len()
+                })
+                .sum()
+        })
+        .unwrap()
 }
 
 /// What is counted of a case: its setup is not.

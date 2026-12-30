@@ -24,6 +24,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -54,6 +61,7 @@ fn root<'db, 'b>(
 
 #[inline(never)]
 fn rerun(
+    outside: &mut salsa::Outside<TestDb>,
     db: &mut TestDb,
     round: salsa::Detached<Round, TestDb>,
     cells: &[salsa::Detached<Cell, TestDb>],
@@ -62,16 +70,18 @@ fn rerun(
     let mut sum = 0;
     for r in 0..rounds {
         Round::set_value(round, db).to(r + 1);
-        sum += salsa::with_session(&*db, |session| {
-            let round = session.attach(round).unwrap();
-            let mut sum = 0;
-            for &cell in cells {
-                sum += root::in_session(session, round, session.attach(black_box(cell)).unwrap())
-                    .unwrap();
-            }
-            sum
-        })
-        .unwrap();
+        sum += outside
+            .session(&*db, |session| {
+                let round = session.attach(round).unwrap();
+                let mut sum = 0;
+                for &cell in cells {
+                    sum +=
+                        root::in_session(session, round, session.attach(black_box(cell)).unwrap())
+                            .unwrap();
+                }
+                sum
+            })
+            .unwrap();
     }
     sum
 }
@@ -81,21 +91,23 @@ fn main() {
         .nth(1)
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
-    let mut db = TestDb::default();
-    let (round, cells) = salsa::with_session(&db, |session| {
-        let round = session.detach(Round::new_in(session, 0).key());
-        let cells: Vec<salsa::Detached<Cell, TestDb>> = (0..ROOTS)
-            .map(|i| session.detach(Cell::new_in(session, i).key()))
-            .collect();
-        (round, cells)
-    })
-    .unwrap();
-    salsa::with_session(&db, |session| {
-        let round = session.attach(round).unwrap();
-        for &cell in &cells {
-            root::in_session(session, round, session.attach(cell).unwrap()).unwrap();
-        }
-    })
-    .unwrap();
-    black_box(rerun(&mut db, round, &cells, rounds));
+    let (mut db, mut outside) = TestDb::open();
+    let (round, cells) = outside
+        .session(&db, |session| {
+            let round = session.detach(Round::new_in(session, 0).key());
+            let cells: Vec<salsa::Detached<Cell, TestDb>> = (0..ROOTS)
+                .map(|i| session.detach(Cell::new_in(session, i).key()))
+                .collect();
+            (round, cells)
+        })
+        .unwrap();
+    outside
+        .session(&db, |session| {
+            let round = session.attach(round).unwrap();
+            for &cell in &cells {
+                root::in_session(session, round, session.attach(cell).unwrap()).unwrap();
+            }
+        })
+        .unwrap();
+    black_box(rerun(&mut outside, &mut db, round, &cells, rounds));
 }

@@ -41,6 +41,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -61,30 +68,36 @@ fn main() {
         .expect("rows is a number");
     let file = || args.get(2).expect("a file").as_str();
     match args.first().map(String::as_str).expect("a case") {
-        "ordered" => timed_passes(&mut computed(rows, false), rows),
-        "shuffled" => timed_passes(&mut computed(rows, true), rows),
+        "ordered" => {
+            let (mut db, mut outside) = computed(rows, false);
+            timed_passes(&mut outside, &mut db, rows)
+        }
+        "shuffled" => {
+            let (mut db, mut outside) = computed(rows, true);
+            timed_passes(&mut outside, &mut db, rows)
+        }
         "snapshot" => {
-            std::fs::write(file(), save(&mut computed(rows, false))).expect("written");
+            std::fs::write(file(), save(&mut computed(rows, false).0)).expect("written");
         }
         "restored" => {
             let saved = std::fs::read(file()).expect("the state is read");
-            let mut db = TestDb::default();
+            let (mut db, mut outside) = TestDb::open();
             salsa::PersistenceExt::try_deserialize(
                 &mut db,
                 &mut rmp_serde::Deserializer::new(&saved[..]),
             )
             .expect("the snapshot restores");
             // What is read once is decoded, and verified.
-            read_rows(&db, rows);
-            timed_passes(&mut db, rows);
+            read_rows(&mut outside, &db, rows);
+            timed_passes(&mut outside, &mut db, rows);
         }
         other => panic!("unknown case {other}"),
     }
 }
 
 #[inline(never)]
-fn timed_passes(db: &mut TestDb, rows: usize) {
-    passes(db, rows);
+fn timed_passes(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, rows: usize) {
+    passes(outside, db, rows);
 }
 
 #[salsa::input(persist)]
@@ -135,19 +148,20 @@ fn row_sum<'db, 'b>(
         .sum::<Result<_, salsa::Stopped>>()
 }
 
-fn computed(rows: usize, shuffled: bool) -> TestDb {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        Unrelated::new_in(session, 0);
-        let cells = (0..rows * WIDTH)
-            .map(|value| session.detach(Cell::new_in(session, value).key()))
-            .collect();
-        let row_inputs = (0..rows)
-            .map(|row| session.detach(Row::new_in(session, row * WIDTH).key()))
-            .collect();
-        Sheet::new_in(session, cells, row_inputs);
-    })
-    .unwrap();
+fn computed(rows: usize, shuffled: bool) -> (TestDb, salsa::Outside<TestDb>) {
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            Unrelated::new_in(session, 0);
+            let cells = (0..rows * WIDTH)
+                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .collect();
+            let row_inputs = (0..rows)
+                .map(|row| session.detach(Row::new_in(session, row * WIDTH).key()))
+                .collect();
+            Sheet::new_in(session, cells, row_inputs);
+        })
+        .unwrap();
     if shuffled {
         let mut order: Vec<usize> = (0..rows).collect();
         // A fixed shuffle, so every sample is the same database.
@@ -158,42 +172,45 @@ fn computed(rows: usize, shuffled: bool) -> TestDb {
             state ^= state << 17;
             order.swap(i, (state % (i as u64 + 1)) as usize);
         }
-        salsa::with_session(&db, |session| {
-            let sheet = Sheet::get_in(session).unwrap();
-            for row in order {
-                let row = Sheet::rows_in(sheet, session)[row];
-                black_box(row_sum::in_session(session, session.attach(row).unwrap()).unwrap());
-            }
-        })
-        .unwrap();
+        outside
+            .session(&db, |session| {
+                let sheet = Sheet::get_in(session).unwrap();
+                for row in order {
+                    let row = Sheet::rows_in(sheet, session)[row];
+                    black_box(row_sum::in_session(session, session.attach(row).unwrap()).unwrap());
+                }
+            })
+            .unwrap();
     } else {
-        read_rows(&db, rows);
+        read_rows(&mut outside, &db, rows);
     }
-    db
+    (db, outside)
 }
 
-fn read_rows(db: &TestDb, rows: usize) -> usize {
-    salsa::with_session(db, |session| {
-        let sheet = Sheet::get_in(session).unwrap();
-        (0..rows)
-            .map(|row| {
-                let row = Sheet::rows_in(sheet, session)[row];
-                row_sum::in_session(session, session.attach(black_box(row)).unwrap()).unwrap()
-            })
-            .sum()
-    })
-    .unwrap()
+fn read_rows(outside: &mut salsa::Outside<TestDb>, db: &TestDb, rows: usize) -> usize {
+    outside
+        .session(db, |session| {
+            let sheet = Sheet::get_in(session).unwrap();
+            (0..rows)
+                .map(|row| {
+                    let row = Sheet::rows_in(sheet, session)[row];
+                    row_sum::in_session(session, session.attach(black_box(row)).unwrap()).unwrap()
+                })
+                .sum()
+        })
+        .unwrap()
 }
 
 /// Change what nothing reads and read every row, which verifies each query by its memos.
-fn passes(db: &mut TestDb, rows: usize) {
-    let unrelated = salsa::with_session(&*db, |session| {
-        session.detach(Unrelated::get_in(session).unwrap().key())
-    })
-    .unwrap();
+fn passes(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, rows: usize) {
+    let unrelated = outside
+        .session(&*db, |session| {
+            session.detach(Unrelated::get_in(session).unwrap().key())
+        })
+        .unwrap();
     for version in 1..=PASSES {
         Unrelated::set_version(unrelated, db).to(version);
-        black_box(read_rows(db, rows));
+        black_box(read_rows(outside, db, rows));
     }
 }
 

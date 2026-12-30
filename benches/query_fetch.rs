@@ -44,6 +44,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -55,16 +62,16 @@ const ROOTS: usize = 256;
 /// Fetches cached query results in the same revision (fetch_hot)
 fn cached_same_revision() {
     let mut state = {
-        let db = TestDb::default();
-        warm_db(&db);
-        let inputs = inputs(&db, Durability::LOW);
-        let expected = compute_roots(&db, &inputs);
+        let (db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
+        let inputs = inputs(&mut outside, &db, Durability::LOW);
+        let expected = compute_roots(&mut outside, &db, &inputs);
 
-        (db, inputs, expected)
+        (db, outside, inputs, expected)
     };
-    let (db, inputs, expected) = &mut state;
+    let (db, outside, inputs, expected) = &mut state;
     timed(|| {
-        let sum = compute_roots(db, inputs);
+        let sum = compute_roots(outside, db, inputs);
         assert_eq!(black_box(sum), *expected);
     });
 }
@@ -72,36 +79,37 @@ fn cached_same_revision() {
 /// Fetches cached results whose memo slot depends on the concrete input type.
 fn cached_same_revision_supertype() {
     let mut state = {
-        let db = TestDb::default();
-        warm_db(&db);
+        let (db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
         let inputs: Vec<_> = (0..ROOTS)
             .map(|value| {
-                salsa::with_session(&db, |session| {
-                    if value % 2 == 0 {
-                        SupertypeInput::A(
-                            session
-                                .detach(QueryInput::new_in(session, value).key())
-                                .to_db(&db),
-                        )
-                    } else {
-                        SupertypeInput::B(
-                            session
-                                .detach(OtherQueryInput::new_in(session, value).key())
-                                .to_db(&db),
-                        )
-                    }
-                })
-                .unwrap()
+                outside
+                    .session(&db, |session| {
+                        if value % 2 == 0 {
+                            SupertypeInput::A(
+                                session
+                                    .detach(QueryInput::new_in(session, value).key())
+                                    .to_db(&db),
+                            )
+                        } else {
+                            SupertypeInput::B(
+                                session
+                                    .detach(OtherQueryInput::new_in(session, value).key())
+                                    .to_db(&db),
+                            )
+                        }
+                    })
+                    .unwrap()
             })
             .collect();
         // Populate the memo for every key of both variants before timing.
-        let expected = compute_supertype_roots(&db, &inputs);
+        let expected = compute_supertype_roots(&mut outside, &db, &inputs);
 
-        (db, inputs, expected)
+        (db, outside, inputs, expected)
     };
-    let (db, inputs, expected) = &mut state;
+    let (db, outside, inputs, expected) = &mut state;
     timed(|| {
-        let sum = compute_supertype_roots(db, inputs);
+        let sum = compute_supertype_roots(outside, db, inputs);
         assert_eq!(black_box(sum), *expected);
     });
 }
@@ -109,16 +117,16 @@ fn cached_same_revision_supertype() {
 /// Executes a cold query without a cached value.
 fn cold_execute() {
     let mut state = {
-        let db = TestDb::default();
-        warm_db(&db);
-        let inputs = inputs(&db, Durability::LOW);
+        let (db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
+        let inputs = inputs(&mut outside, &db, Durability::LOW);
         let expected = expected_sum();
 
-        (db, inputs, expected)
+        (db, outside, inputs, expected)
     };
-    let (db, inputs, expected) = &mut state;
+    let (db, outside, inputs, expected) = &mut state;
     timed(|| {
-        let sum = compute_roots(db, inputs);
+        let sum = compute_roots(outside, db, inputs);
         assert_eq!(black_box(sum), *expected);
     });
 }
@@ -126,17 +134,17 @@ fn cold_execute() {
 /// Deeply verifies cached memos after an unrelated same-durability revision.
 fn deep_verify_memo() {
     let mut state = {
-        let mut db = TestDb::default();
-        warm_db(&db);
-        let inputs = inputs(&db, Durability::LOW);
-        let expected = compute_roots(&db, &inputs);
+        let (mut db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
+        let inputs = inputs(&mut outside, &db, Durability::LOW);
+        let expected = compute_roots(&mut outside, &db, &inputs);
         db.synthetic_write(Durability::LOW);
 
-        (db, inputs, expected)
+        (db, outside, inputs, expected)
     };
-    let (db, inputs, expected) = &mut state;
+    let (db, outside, inputs, expected) = &mut state;
     timed(|| {
-        let sum = compute_roots(db, inputs);
+        let sum = compute_roots(outside, db, inputs);
         assert_eq!(black_box(sum), *expected);
     });
 }
@@ -144,21 +152,21 @@ fn deep_verify_memo() {
 /// Deeply verifies cached memos, finds changed inputs, and re-executes the query tree.
 fn deep_verify_then_execute() {
     let mut state = {
-        let mut db = TestDb::default();
-        warm_db(&db);
-        let inputs = inputs(&db, Durability::LOW);
-        let old_expected = compute_roots(&db, &inputs);
+        let (mut db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
+        let inputs = inputs(&mut outside, &db, Durability::LOW);
+        let old_expected = compute_roots(&mut outside, &db, &inputs);
         assert_eq!(black_box(old_expected), expected_sum());
 
         for (value, input) in inputs.iter().copied().enumerate() {
             QueryInput::set_value(input, black_box(&mut db)).to(black_box(value * 2));
         }
 
-        (db, inputs, expected_sum_doubled_values())
+        (db, outside, inputs, expected_sum_doubled_values())
     };
-    let (db, inputs, expected) = &mut state;
+    let (db, outside, inputs, expected) = &mut state;
     timed(|| {
-        let sum = compute_roots(db, inputs);
+        let sum = compute_roots(outside, db, inputs);
         assert_eq!(black_box(sum), *expected);
     });
 }
@@ -166,64 +174,80 @@ fn deep_verify_then_execute() {
 /// Fetches cached query trees whose inputs outlive a lower-durability revision.
 fn validate_high_durability() {
     let mut state = {
-        let mut db = TestDb::default();
-        warm_db(&db);
-        let inputs = inputs(&db, Durability::HIGH);
-        let expected = compute_roots(&db, &inputs);
+        let (mut db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
+        let inputs = inputs(&mut outside, &db, Durability::HIGH);
+        let expected = compute_roots(&mut outside, &db, &inputs);
         db.synthetic_write(Durability::LOW);
 
-        (db, inputs, expected)
+        (db, outside, inputs, expected)
     };
-    let (db, inputs, expected) = &mut state;
+    let (db, outside, inputs, expected) = &mut state;
     timed(|| {
-        let sum = compute_roots(db, inputs);
+        let sum = compute_roots(outside, db, inputs);
         assert_eq!(black_box(sum), *expected);
     });
 }
 
-fn inputs(db: &TestDb, durability: Durability) -> Vec<QueryInput> {
-    salsa::with_session(db, |session| {
-        (0..ROOTS)
-            .map(|value| {
-                session
-                    .detach(
-                        QueryInput::builder(value)
-                            .durability(durability)
-                            .new_in(session)
-                            .key(),
-                    )
-                    .to_db(db)
-            })
-            .collect()
-    })
-    .unwrap()
+fn inputs(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    durability: Durability,
+) -> Vec<QueryInput> {
+    outside
+        .session(db, |session| {
+            (0..ROOTS)
+                .map(|value| {
+                    session
+                        .detach(
+                            QueryInput::builder(value)
+                                .durability(durability)
+                                .new_in(session)
+                                .key(),
+                        )
+                        .to_db(db)
+                })
+                .collect()
+        })
+        .unwrap()
 }
 
-fn compute_roots(db: &TestDb, inputs: &[QueryInput]) -> usize {
-    salsa::with_session(black_box(db), |session| {
-        let mut sum = 0;
+fn compute_roots(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    inputs: &[QueryInput],
+) -> usize {
+    outside
+        .session(black_box(db), |session| {
+            let mut sum = 0;
 
-        for input in inputs.iter().copied() {
-            sum += root::in_session(session, session.adopt(black_box(input)).unwrap()).unwrap();
-        }
+            for input in inputs.iter().copied() {
+                sum += root::in_session(session, session.adopt(black_box(input)).unwrap()).unwrap();
+            }
 
-        sum
-    })
-    .unwrap()
+            sum
+        })
+        .unwrap()
 }
 
-fn compute_supertype_roots(db: &TestDb, inputs: &[SupertypeInput]) -> usize {
-    salsa::with_session(black_box(db), |session| {
-        let mut sum = 0;
+fn compute_supertype_roots(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    inputs: &[SupertypeInput],
+) -> usize {
+    outside
+        .session(black_box(db), |session| {
+            let mut sum = 0;
 
-        for input in inputs.iter().copied() {
-            sum += supertype_root::in_session(session, session.adopt(black_box(input)).unwrap())
-                .unwrap();
-        }
+            for input in inputs.iter().copied() {
+                sum +=
+                    supertype_root::in_session(session, session.adopt(black_box(input)).unwrap())
+                        .unwrap();
+            }
 
-        sum
-    })
-    .unwrap()
+            sum
+        })
+        .unwrap()
 }
 
 fn expected_sum() -> usize {
@@ -238,12 +262,13 @@ fn expected_root(value: usize) -> usize {
     4 * value + 10
 }
 
-fn warm_db(db: &TestDb) {
-    let value = salsa::with_session(black_box(db), |session| {
-        let input = WarmupInput::new_in(session, black_box(13)).key();
-        warmup_query::in_session(session, input).unwrap()
-    })
-    .unwrap();
+fn warm_db(outside: &mut salsa::Outside<TestDb>, db: &TestDb) {
+    let value = outside
+        .session(black_box(db), |session| {
+            let input = WarmupInput::new_in(session, black_box(13)).key();
+            warmup_query::in_session(session, input).unwrap()
+        })
+        .unwrap();
     assert_eq!(black_box(value), 13);
 }
 

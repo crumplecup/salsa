@@ -29,6 +29,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -76,37 +83,54 @@ fn root<'db, 'b>(
 }
 
 /// The cell that holds `value`, as the plain handle that the benchmark keeps.
-fn new_cell(db: &TestDb, value: usize) -> salsa::Detached<Cell, TestDb> {
-    salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key())
-    })
-    .unwrap()
+fn new_cell(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    value: usize,
+) -> salsa::Detached<Cell, TestDb> {
+    outside
+        .session(db, |session| {
+            session.detach(Cell::new_in(session, value).key())
+        })
+        .unwrap()
 }
 
 /// Makes the memos; kept out of `fetch_cached`, which is what is counted.
 #[inline(never)]
-fn warm(db: &TestDb, cells: &[salsa::Detached<Cell, TestDb>]) -> usize {
-    salsa::with_session(db, |session| {
-        cells
-            .iter()
-            .map(|&cell| root::in_session(session, session.attach(cell).unwrap()).unwrap())
-            .sum()
-    })
-    .unwrap()
+fn warm(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cells: &[salsa::Detached<Cell, TestDb>],
+) -> usize {
+    outside
+        .session(db, |session| {
+            cells
+                .iter()
+                .map(|&cell| root::in_session(session, session.attach(cell).unwrap()).unwrap())
+                .sum()
+        })
+        .unwrap()
 }
 
 #[inline(never)]
-fn fetch_cached(db: &TestDb, cells: &[salsa::Detached<Cell, TestDb>], rounds: usize) -> usize {
+fn fetch_cached(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cells: &[salsa::Detached<Cell, TestDb>],
+    rounds: usize,
+) -> usize {
     let mut sum = 0;
     for _ in 0..rounds {
-        sum += salsa::with_session(black_box(db), |session| {
-            let mut sum = 0;
-            for &cell in cells {
-                sum += root::in_session(session, session.attach(black_box(cell)).unwrap()).unwrap();
-            }
-            sum
-        })
-        .unwrap();
+        sum += outside
+            .session(black_box(db), |session| {
+                let mut sum = 0;
+                for &cell in cells {
+                    sum += root::in_session(session, session.attach(black_box(cell)).unwrap())
+                        .unwrap();
+                }
+                sum
+            })
+            .unwrap();
     }
     sum
 }
@@ -114,6 +138,7 @@ fn fetch_cached(db: &TestDb, cells: &[salsa::Detached<Cell, TestDb>], rounds: us
 /// Each round makes `nested` run again, and fetch the memo of every cell from inside it.
 #[inline(never)]
 fn fetch_nested(
+    outside: &mut salsa::Outside<TestDb>,
     db: &mut TestDb,
     round: salsa::Detached<Round, TestDb>,
     cells: salsa::Detached<Cells, TestDb>,
@@ -122,15 +147,16 @@ fn fetch_nested(
     let mut sum = 0;
     for r in 0..rounds {
         Round::set_value(round, db).to(r + 1);
-        sum += salsa::with_session(&*db, |session| {
-            nested::in_session(
-                session,
-                session.attach(round).unwrap(),
-                session.attach(cells).unwrap(),
-            )
-            .unwrap()
-        })
-        .unwrap();
+        sum += outside
+            .session(&*db, |session| {
+                nested::in_session(
+                    session,
+                    session.attach(round).unwrap(),
+                    session.attach(cells).unwrap(),
+                )
+                .unwrap()
+            })
+            .unwrap();
     }
     sum
 }
@@ -140,35 +166,38 @@ fn main() {
         .nth(1)
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
-    let mut db = TestDb::default();
-    let cells: Vec<salsa::Detached<Cell, TestDb>> =
-        (0..ROOTS).map(|value| new_cell(&db, value)).collect();
+    let (mut db, mut outside) = TestDb::open();
+    let cells: Vec<salsa::Detached<Cell, TestDb>> = (0..ROOTS)
+        .map(|value| new_cell(&mut outside, &db, value))
+        .collect();
     let expected: usize = (0..ROOTS).map(|value| value + 1).sum();
     // Made once, so that every fetch that is counted is of a memo.
-    assert_eq!(warm(&db, &cells), expected);
+    assert_eq!(warm(&mut outside, &db, &cells), expected);
     // `NESTED=<cells>` runs the nested variant instead, with that many cells.
     if let Some(count) = std::env::var("NESTED")
         .ok()
         .and_then(|it| it.parse::<usize>().ok())
     {
-        let list: Vec<salsa::Detached<Cell, TestDb>> =
-            (0..count).map(|value| new_cell(&db, value)).collect();
-        warm(&db, &list);
-        let (round, cells) = salsa::with_session(&db, |session| {
-            let round = session.detach(Round::new_in(session, 0).key());
-            let list = list
-                .iter()
-                .map(|&cell| session.detach(session.attach::<Cell>(cell).unwrap()))
-                .collect();
-            let cells = session.detach(Cells::new_in(session, list).key());
-            (round, cells)
-        })
-        .unwrap();
-        black_box(fetch_nested(&mut db, round, cells, rounds));
+        let list: Vec<salsa::Detached<Cell, TestDb>> = (0..count)
+            .map(|value| new_cell(&mut outside, &db, value))
+            .collect();
+        warm(&mut outside, &db, &list);
+        let (round, cells) = outside
+            .session(&db, |session| {
+                let round = session.detach(Round::new_in(session, 0).key());
+                let list = list
+                    .iter()
+                    .map(|&cell| session.detach(session.attach::<Cell>(cell).unwrap()))
+                    .collect();
+                let cells = session.detach(Cells::new_in(session, list).key());
+                (round, cells)
+            })
+            .unwrap();
+        black_box(fetch_nested(&mut outside, &mut db, round, cells, rounds));
         return;
     }
     assert_eq!(
-        black_box(fetch_cached(&db, &cells, rounds)),
+        black_box(fetch_cached(&mut outside, &db, &cells, rounds)),
         expected * rounds
     );
 }

@@ -27,6 +27,13 @@ pub(crate) struct Db {
     storage: salsa::Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for Db {}
 
 impl Needs for Db {}
@@ -189,31 +196,37 @@ impl Policy {
     }
 }
 
-pub(crate) fn setup<I: Item>(capacity: usize, count: usize) -> (Db, Vec<I>) {
-    let mut db = Db::default();
+pub(crate) fn setup<I: Item>(capacity: usize, count: usize) -> (Db, Vec<I>, salsa::Outside<Db>) {
+    let (mut db, mut outside) = Db::open();
     I::set_capacity(&mut db, capacity);
-    let items = salsa::with_session(&db, |session| {
-        (0..count)
-            .map(|value| I::new_in(session, value as u64))
-            .collect()
-    })
-    .unwrap();
-    (db, items)
+    let items = outside
+        .session(&db, |session| {
+            (0..count)
+                .map(|value| I::new_in(session, value as u64))
+                .collect()
+        })
+        .unwrap();
+    (db, items, outside)
 }
 
-pub(crate) fn access_all<I: Item>(db: &Db, items: impl IntoIterator<Item = I>) -> Value {
-    salsa::with_session(black_box(db), |session| {
-        let mut sum = 0u64;
-        for item in items {
-            sum = sum.wrapping_add(black_box(item).fetch(session).0);
-        }
-        Value(sum)
-    })
-    .unwrap()
+pub(crate) fn access_all<I: Item>(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    items: impl IntoIterator<Item = I>,
+) -> Value {
+    outside
+        .session(black_box(db), |session| {
+            let mut sum = 0u64;
+            for item in items {
+                sum = sum.wrapping_add(black_box(item).fetch(session).0);
+            }
+            Value(sum)
+        })
+        .unwrap()
 }
 
-pub(crate) fn prewarm<I: Item>(db: &Db, items: &[I]) {
-    black_box(access_all(db, items.iter().copied()));
+pub(crate) fn prewarm<I: Item>(outside: &mut salsa::Outside<Db>, db: &Db, items: &[I]) {
+    black_box(access_all(outside, db, items.iter().copied()));
 }
 
 fn compute_value(_value: u64) -> Value {

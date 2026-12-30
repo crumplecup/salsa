@@ -30,6 +30,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -40,33 +47,34 @@ const TRACKED_FEW: usize = 32;
 /// Creates many input values directly.
 fn input_create_many(inputs: usize) {
     let mut state = {
-        let db = TestDb::default();
-        warm_db(&db);
-        db
+        let (db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
+        (db, outside)
     };
-    let db = &mut state;
+    let (db, outside) = &mut state;
     timed(|| {
-        salsa::with_session(black_box(&*db), |session| {
-            for value in 0..inputs {
-                let input = InputValue::new_in(session, black_box(value));
-                black_box(input);
-            }
-        })
-        .unwrap();
+        outside
+            .session(black_box(&*db), |session| {
+                for value in 0..inputs {
+                    let input = InputValue::new_in(session, black_box(value));
+                    black_box(input);
+                }
+            })
+            .unwrap();
     });
 }
 
 /// Interns many distinct values inside a query.
 fn intern_distinct_many() {
     let mut state = {
-        let db = TestDb::default();
-        warm_db(&db);
-        let input = new_intern_input(&db);
-        (db, input)
+        let (db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
+        let input = new_intern_input(&mut outside, &db);
+        (db, outside, input)
     };
-    let (db, input) = &mut state;
+    let (db, outside, input) = &mut state;
     timed(|| {
-        let sum = run_intern_distinct_values(black_box(db), black_box(*input));
+        let sum = run_intern_distinct_values(outside, black_box(db), black_box(*input));
         assert_eq!(black_box(sum), MANY);
     });
 }
@@ -74,19 +82,19 @@ fn intern_distinct_many() {
 /// Interns the same value many times inside a query.
 fn intern_same_many() {
     let mut state = {
-        let db = TestDb::default();
-        warm_db(&db);
-        let warm_input = new_intern_input(&db);
-        let sum = run_intern_same_value(black_box(&db), black_box(warm_input));
+        let (db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
+        let warm_input = new_intern_input(&mut outside, &db);
+        let sum = run_intern_same_value(&mut outside, black_box(&db), black_box(warm_input));
 
         assert_eq!(black_box(sum), MANY);
         // Create a new input, so that we get a fresh `intern_same_value` query key.
-        let input = new_intern_input(&db);
-        (db, input)
+        let input = new_intern_input(&mut outside, &db);
+        (db, outside, input)
     };
-    let (db, input) = &mut state;
+    let (db, outside, input) = &mut state;
     timed(|| {
-        let sum = run_intern_same_value(black_box(db), black_box(*input));
+        let sum = run_intern_same_value(outside, black_box(db), black_box(*input));
         assert_eq!(black_box(sum), MANY);
     });
 }
@@ -103,14 +111,14 @@ fn tracked_create_repeated() {
 
 fn bench_tracked_create(create: CreateFn) {
     let mut state = {
-        let db = TestDb::default();
-        warm_db(&db);
-        let input = new_tracked_input(&db);
-        (db, input)
+        let (db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
+        let input = new_tracked_input(&mut outside, &db);
+        (db, outside, input)
     };
-    let (db, input) = &mut state;
+    let (db, outside, input) = &mut state;
     timed(|| {
-        let sum = create(black_box(db), black_box(*input));
+        let sum = create(outside, black_box(db), black_box(*input));
         assert_eq!(black_box(sum), MANY);
     });
 }
@@ -127,17 +135,17 @@ fn tracked_reuse_repeated() {
 
 fn bench_tracked_reuse(create: CreateFn) {
     let mut state = {
-        let db = TestDb::default();
-        warm_db(&db);
-        let input = new_tracked_input(&db);
-        let sum = create(black_box(&db), black_box(input));
+        let (db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
+        let input = new_tracked_input(&mut outside, &db);
+        let sum = create(&mut outside, black_box(&db), black_box(input));
         assert_eq!(black_box(sum), MANY);
-        (db, input)
+        (db, outside, input)
     };
-    let (db, input) = &mut state;
+    let (db, outside, input) = &mut state;
     timed(|| {
         TrackedInput::set_value(*input, black_box(db)).to(black_box(2));
-        let sum = create(black_box(db), black_box(*input));
+        let sum = create(outside, black_box(db), black_box(*input));
         assert_eq!(black_box(sum), 2 * MANY);
     });
 }
@@ -145,74 +153,103 @@ fn bench_tracked_reuse(create: CreateFn) {
 /// Recreates a small prefix of previously-created tracked structs.
 fn tracked_reuse_few() {
     let mut state = {
-        let db = TestDb::default();
-        warm_db(&db);
-        let input = new_tracked_input(&db);
-        let sum = run_create_tracked(black_box(&db), black_box(input));
+        let (db, mut outside) = TestDb::open();
+        warm_db(&mut outside, &db);
+        let input = new_tracked_input(&mut outside, &db);
+        let sum = run_create_tracked(&mut outside, black_box(&db), black_box(input));
         assert_eq!(black_box(sum), MANY);
-        (db, input)
+        (db, outside, input)
     };
-    let (db, input) = &mut state;
+    let (db, outside, input) = &mut state;
     timed(|| {
         // Recreate only a small prefix of the original outputs. This measures the case where
         // some identities are reused and the rest become stale outputs.
         TrackedInput::set_count(*input, black_box(db)).to(black_box(TRACKED_FEW));
-        let sum = run_create_tracked(black_box(db), black_box(*input));
+        let sum = run_create_tracked(outside, black_box(db), black_box(*input));
         assert_eq!(black_box(sum), TRACKED_FEW);
     });
 }
 
-fn warm_db(db: &TestDb) {
-    let value = salsa::with_session(black_box(db), |session| {
-        let input = WarmupInput::new_in(session, black_box(13)).key();
-        warmup_query::in_session(session, input).unwrap()
-    })
-    .unwrap();
+fn warm_db(outside: &mut salsa::Outside<TestDb>, db: &TestDb) {
+    let value = outside
+        .session(black_box(db), |session| {
+            let input = WarmupInput::new_in(session, black_box(13)).key();
+            warmup_query::in_session(session, input).unwrap()
+        })
+        .unwrap();
     assert_eq!(black_box(value), 13);
 }
 
 /// The plain handle of an intern input that counts `MANY` and holds 1.
-fn new_intern_input(db: &TestDb) -> salsa::Detached<InternInput, TestDb> {
-    salsa::with_session(black_box(db), |session| {
-        session.detach(InternInput::new_in(session, black_box(MANY), black_box(1)).key())
-    })
-    .unwrap()
+fn new_intern_input(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+) -> salsa::Detached<InternInput, TestDb> {
+    outside
+        .session(black_box(db), |session| {
+            session.detach(InternInput::new_in(session, black_box(MANY), black_box(1)).key())
+        })
+        .unwrap()
 }
 
 /// The plain handle of a tracked input that counts `MANY` and holds 1.
-fn new_tracked_input(db: &TestDb) -> salsa::Detached<TrackedInput, TestDb> {
-    salsa::with_session(black_box(db), |session| {
-        session.detach(TrackedInput::new_in(session, black_box(MANY), black_box(1)).key())
-    })
-    .unwrap()
+fn new_tracked_input(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+) -> salsa::Detached<TrackedInput, TestDb> {
+    outside
+        .session(black_box(db), |session| {
+            session.detach(TrackedInput::new_in(session, black_box(MANY), black_box(1)).key())
+        })
+        .unwrap()
 }
 
-fn run_create_tracked(db: &TestDb, input: salsa::Detached<TrackedInput, TestDb>) -> usize {
-    salsa::with_session(db, |session| {
-        create_tracked::in_session(session, session.attach(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run_create_tracked(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    input: salsa::Detached<TrackedInput, TestDb>,
+) -> usize {
+    outside
+        .session(db, |session| {
+            create_tracked::in_session(session, session.attach(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
-fn run_create_repeated(db: &TestDb, input: salsa::Detached<TrackedInput, TestDb>) -> usize {
-    salsa::with_session(db, |session| {
-        create_repeated::in_session(session, session.attach(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run_create_repeated(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    input: salsa::Detached<TrackedInput, TestDb>,
+) -> usize {
+    outside
+        .session(db, |session| {
+            create_repeated::in_session(session, session.attach(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
-fn run_intern_distinct_values(db: &TestDb, input: salsa::Detached<InternInput, TestDb>) -> usize {
-    salsa::with_session(db, |session| {
-        intern_distinct_values::in_session(session, session.attach(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run_intern_distinct_values(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    input: salsa::Detached<InternInput, TestDb>,
+) -> usize {
+    outside
+        .session(db, |session| {
+            intern_distinct_values::in_session(session, session.attach(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
-fn run_intern_same_value(db: &TestDb, input: salsa::Detached<InternInput, TestDb>) -> usize {
-    salsa::with_session(db, |session| {
-        intern_same_value::in_session(session, session.attach(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run_intern_same_value(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    input: salsa::Detached<InternInput, TestDb>,
+) -> usize {
+    outside
+        .session(db, |session| {
+            intern_same_value::in_session(session, session.attach(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[salsa::input]
@@ -373,4 +410,5 @@ fn main() {
 }
 
 /// What makes the structs of a case.
-type CreateFn = fn(&TestDb, salsa::Detached<TrackedInput, TestDb>) -> usize;
+type CreateFn =
+    fn(&mut salsa::Outside<TestDb>, &TestDb, salsa::Detached<TrackedInput, TestDb>) -> usize;

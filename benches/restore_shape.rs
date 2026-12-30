@@ -47,6 +47,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -107,9 +114,9 @@ fn main() {
         }
         "scratch" => {
             let shape = shape();
-            let mut db = TestDb::default();
+            let (mut db, mut outside) = TestDb::open();
             let ran = RAN.load(Ordering::Relaxed);
-            black_box(timed_scratch(&mut db, shape));
+            black_box(timed_scratch(&mut outside, &mut db, shape));
             assert_eq!(RAN.load(Ordering::Relaxed) - ran, TREES * nodes(shape));
         }
         "restore_read" => {
@@ -122,18 +129,24 @@ fn main() {
                 / 1000;
             let spread = args.get(3).map(String::as_str) == Some("spread");
             let snapshot = std::fs::read(args.get(4).expect("a file")).expect("read");
-            let mut db = TestDb::default();
+            let (mut db, mut outside) = TestDb::open();
             let ran = RAN.load(Ordering::Relaxed);
-            black_box(timed_restored(&mut db, &snapshot, trees, spread));
+            black_box(timed_restored(
+                &mut outside,
+                &mut db,
+                &snapshot,
+                trees,
+                spread,
+            ));
             assert_eq!(RAN.load(Ordering::Relaxed), ran);
         }
         "allocations" => {
             let shape = shape();
             let snapshot = std::fs::read(args.get(2).expect("a file")).expect("read");
-            let mut db = TestDb::default();
+            let (mut db, mut outside) = TestDb::open();
             let restoring = counting(|| restore(&mut db, &snapshot));
             let reading = counting(|| {
-                black_box(read_trees(&db, TREES, false));
+                black_box(read_trees(&mut outside, &db, TREES, false));
             });
             eprintln!(
                 "{:>7}: snapshot {:>8} bytes; restoring {:>7} allocations {:>9} bytes (peak {:>9}); \
@@ -190,7 +203,7 @@ fn nodes(shape: Shape) -> usize {
         .sum()
 }
 
-fn build(db: &mut TestDb, shape: Shape) {
+fn build(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, shape: Shape) {
     fn grow(
         session: &salsa::Session<'_, '_, TestDb>,
         shape: Shape,
@@ -207,56 +220,69 @@ fn build(db: &mut TestDb, shape: Shape) {
         *next += 1;
         session.detach(Node::new_in(session, *next, children).key())
     }
-    salsa::with_session(&*db, |session| {
-        let mut next = 0;
-        let roots = (0..TREES)
-            .map(|_| grow(session, shape, 0, &mut next))
-            .collect();
-        Forest::new_in(session, roots);
-    })
-    .unwrap();
+    outside
+        .session(&*db, |session| {
+            let mut next = 0;
+            let roots = (0..TREES)
+                .map(|_| grow(session, shape, 0, &mut next))
+                .collect();
+            Forest::new_in(session, roots);
+        })
+        .unwrap();
 }
 
 /// The totals of `count` trees: the first ones, or ones spread evenly.
-fn read_trees(db: &TestDb, count: usize, spread: bool) -> usize {
-    salsa::with_session(db, |session| {
-        let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
-        let stride = if spread && count > 0 {
-            TREES / count
-        } else {
-            1
-        };
-        (0..count)
-            .map(|tree| {
-                let root = session.attach(black_box(roots[tree * stride])).unwrap();
-                total::in_session(session, root).unwrap()
-            })
-            .fold(0, usize::wrapping_add)
-    })
-    .unwrap()
+fn read_trees(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    count: usize,
+    spread: bool,
+) -> usize {
+    outside
+        .session(db, |session| {
+            let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
+            let stride = if spread && count > 0 {
+                TREES / count
+            } else {
+                1
+            };
+            (0..count)
+                .map(|tree| {
+                    let root = session.attach(black_box(roots[tree * stride])).unwrap();
+                    total::in_session(session, root).unwrap()
+                })
+                .fold(0, usize::wrapping_add)
+        })
+        .unwrap()
 }
 
 /// A database that computed everything, as the bytes that restore it.
 fn snapshot(shape: Shape) -> Vec<u8> {
-    let mut db = TestDb::default();
-    build(&mut db, shape);
-    black_box(read_trees(&db, TREES, false));
+    let (mut db, mut outside) = TestDb::open();
+    build(&mut outside, &mut db, shape);
+    black_box(read_trees(&mut outside, &db, TREES, false));
     let db = &mut db;
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }
 
 /// What `scratch` times, in a function of its own so that a profiler can pick it out from what is built around it.
 #[inline(never)]
-fn timed_scratch(db: &mut TestDb, shape: Shape) -> usize {
-    build(db, shape);
-    read_trees(db, TREES, false)
+fn timed_scratch(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, shape: Shape) -> usize {
+    build(outside, db, shape);
+    read_trees(outside, db, TREES, false)
 }
 
 /// What `restore_read` times.
 #[inline(never)]
-fn timed_restored(db: &mut TestDb, snapshot: &[u8], trees: usize, spread: bool) -> usize {
+fn timed_restored(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    snapshot: &[u8],
+    trees: usize,
+    spread: bool,
+) -> usize {
     restore(db, snapshot);
-    read_trees(db, trees, spread)
+    read_trees(outside, db, trees, spread)
 }
 
 #[inline(never)]

@@ -182,21 +182,29 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// Reads every memo of the restored database: the function to `--toggle-collect`.
 #[inline(never)]
-fn read_all(db: &Db) -> usize {
-    salsa::with_session(db, |session| {
-        let nodes = All::nodes_in(All::get_in(session).unwrap(), session);
-        let mut size = 0;
-        for &node in nodes {
-            let node = session.attach(node).unwrap();
-            size += matches!(typed::in_session(session, node).unwrap(), Tree::Pair(_)) as usize;
-        }
-        size
-    })
-    .unwrap()
+fn read_all(outside: &mut salsa::Outside<Db>, db: &Db) -> usize {
+    outside
+        .session(db, |session| {
+            let nodes = All::nodes_in(All::get_in(session).unwrap(), session);
+            let mut size = 0;
+            for &node in nodes {
+                let node = session.attach(node).unwrap();
+                size += matches!(typed::in_session(session, node).unwrap(), Tree::Pair(_)) as usize;
+            }
+            size
+        })
+        .unwrap()
 }
 
 /// One case to a process, as a storage is one to a process: `snapshot FILE [cached]` saves the database, and `read FILE` or
@@ -208,23 +216,24 @@ fn main() {
     // `cached` builds a row once and clones it after.
     let cached = mode == "cached" || args.get(2).map(String::as_str) == Some("cached");
     CACHED.store(cached, std::sync::atomic::Ordering::Relaxed);
-    let mut db = Db::default();
+    let (mut db, mut outside) = Db::open();
     match mode {
         "snapshot" => {
-            salsa::with_session(&db, |session| {
-                let nodes = (0..NODES as u32)
-                    .map(|n| session.detach(Node::new_in(session, n).key()))
-                    .collect();
-                All::new_in(session, nodes);
-            })
-            .unwrap();
-            read_all(&db);
+            outside
+                .session(&db, |session| {
+                    let nodes = (0..NODES as u32)
+                        .map(|n| session.detach(Node::new_in(session, n).key()))
+                        .collect();
+                    All::new_in(session, nodes);
+                })
+                .unwrap();
+            read_all(&mut outside, &db);
             save(&mut db, b"", None, &path).expect("the database saves");
         }
         "read" | "cached" => {
             let file = SavedFile::open(&path).expect("the file opens");
             file.restore(&mut db, &|_| true).expect("the file restores");
-            let size = black_box(read_all(&db));
+            let size = black_box(read_all(&mut outside, &db));
             assert_eq!(size, NODES);
         }
         other => panic!("unknown case {other}"),

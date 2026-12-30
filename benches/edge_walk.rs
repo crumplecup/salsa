@@ -28,6 +28,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -39,15 +46,15 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mode = args.next().expect("`save` or `restore`");
     let path = args.next().expect("a file");
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
     match mode.as_str() {
         "save" => {
-            build_and_read(&mut db, 0, ROWS);
+            build_and_read(&mut outside, &mut db, 0, ROWS);
             std::fs::write(&path, save(&mut db)).expect("the state is written");
         }
         "restore" => {
             let snapshot = std::fs::read(&path).expect("the state is read");
-            black_box(timed_restored(&mut db, &snapshot, ROWS));
+            black_box(timed_restored(&mut outside, &mut db, &snapshot, ROWS));
         }
         other => panic!("unknown mode {other}"),
     }
@@ -112,37 +119,50 @@ fn row_sum<'db, 'b>(
 }
 
 /// The inputs of a new database, and the answers of the first `rows` rows.
-fn build_and_read(db: &mut TestDb, work: usize, rows: usize) -> usize {
-    build_and_read_rows(db, work, ROWS, rows)
+fn build_and_read(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    work: usize,
+    rows: usize,
+) -> usize {
+    build_and_read_rows(outside, db, work, ROWS, rows)
 }
 
 /// A sheet of `total` rows, and the answers of the first `read` of them.
-fn build_and_read_rows(db: &mut TestDb, work: usize, total: usize, read: usize) -> usize {
-    salsa::with_session(&*db, |session| {
-        Settings::new_in(session, work);
-        let cells = (0..total * WIDTH)
-            .map(|value| session.detach(Cell::new_in(session, value).key()))
-            .collect();
-        let row_inputs = (0..total)
-            .map(|row| session.detach(Row::new_in(session, row * WIDTH).key()))
-            .collect();
-        Sheet::new_in(session, cells, row_inputs);
-    })
-    .unwrap();
-    read_rows(db, read)
+fn build_and_read_rows(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    work: usize,
+    total: usize,
+    read: usize,
+) -> usize {
+    outside
+        .session(&*db, |session| {
+            Settings::new_in(session, work);
+            let cells = (0..total * WIDTH)
+                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .collect();
+            let row_inputs = (0..total)
+                .map(|row| session.detach(Row::new_in(session, row * WIDTH).key()))
+                .collect();
+            Sheet::new_in(session, cells, row_inputs);
+        })
+        .unwrap();
+    read_rows(outside, db, read)
 }
 
-fn read_rows(db: &TestDb, rows: usize) -> usize {
-    salsa::with_session(db, |session| {
-        let sheet = Sheet::get_in(session).unwrap();
-        (0..rows)
-            .map(|row| {
-                let row = Sheet::rows_in(sheet, session)[row];
-                row_sum::in_session(session, session.attach(black_box(row)).unwrap()).unwrap()
-            })
-            .fold(0, usize::wrapping_add)
-    })
-    .unwrap()
+fn read_rows(outside: &mut salsa::Outside<TestDb>, db: &TestDb, rows: usize) -> usize {
+    outside
+        .session(db, |session| {
+            let sheet = Sheet::get_in(session).unwrap();
+            (0..rows)
+                .map(|row| {
+                    let row = Sheet::rows_in(sheet, session)[row];
+                    row_sum::in_session(session, session.attach(black_box(row)).unwrap()).unwrap()
+                })
+                .fold(0, usize::wrapping_add)
+        })
+        .unwrap()
 }
 
 fn save(db: &mut TestDb) -> Vec<u8> {
@@ -151,9 +171,14 @@ fn save(db: &mut TestDb) -> Vec<u8> {
 
 /// What `restore_unchanged` and `restore_partial` time.
 #[inline(never)]
-fn timed_restored(db: &mut TestDb, snapshot: &[u8], rows: usize) -> usize {
+fn timed_restored(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    snapshot: &[u8],
+    rows: usize,
+) -> usize {
     restore(db, snapshot);
-    read_rows(db, rows)
+    read_rows(outside, db, rows)
 }
 
 #[inline(never)]

@@ -19,6 +19,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -84,40 +91,45 @@ fn infer_expression<'db, 'b>(
 fn accumulator(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = TestDb::default();
+            let (db, mut outside) = TestDb::open();
             let expressions = 1_000;
             let expected_diagnostics = expressions / 10;
-            let inputs = salsa::with_session(&db, |session| {
-                (0..INPUTS)
-                    .map(|_| session.detach(Input::new_in(session, black_box(expressions)).key()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap();
+            let inputs = outside
+                .session(&db, |session| {
+                    (0..INPUTS)
+                        .map(|_| {
+                            session.detach(Input::new_in(session, black_box(expressions)).key())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap();
 
             // Pre-warm
             for input in inputs.iter().copied() {
-                salsa::with_session(black_box(&db), |session| {
-                    let result =
-                        root::in_session(session, session.attach(black_box(input)).unwrap())
-                            .unwrap();
-                    assert!(!black_box(result).is_empty());
-                })
-                .unwrap();
+                outside
+                    .session(black_box(&db), |session| {
+                        let result =
+                            root::in_session(session, session.attach(black_box(input)).unwrap())
+                                .unwrap();
+                        assert!(!black_box(result).is_empty());
+                    })
+                    .unwrap();
             }
 
-            (db, inputs, expected_diagnostics)
+            (db, outside, inputs, expected_diagnostics)
         })
-        .bench_local_refs(|(db, inputs, expected_diagnostics)| {
+        .bench_local_refs(|(db, outside, inputs, expected_diagnostics)| {
             // Measure the cost of collecting accumulators ignoring the cost of running the
             // query itself.
             for input in inputs.iter().copied() {
-                salsa::with_session(black_box(&*db), |session| {
-                    let input = session.attach(black_box(input)).unwrap();
-                    let diagnostics =
-                        root::accumulated_in::<Diagnostic, _>(session, input).unwrap();
-                    assert_eq!(black_box(diagnostics).len(), *expected_diagnostics);
-                })
-                .unwrap();
+                outside
+                    .session(black_box(&*db), |session| {
+                        let input = session.attach(black_box(input)).unwrap();
+                        let diagnostics =
+                            root::accumulated_in::<Diagnostic, _>(session, input).unwrap();
+                        assert_eq!(black_box(diagnostics).len(), *expected_diagnostics);
+                    })
+                    .unwrap();
             }
         });
 }

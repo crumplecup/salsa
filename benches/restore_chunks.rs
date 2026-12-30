@@ -46,6 +46,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -134,7 +141,7 @@ fn main() {
         rmp_serde::from_slice(&std::fs::read(word(at)).expect("the state is read"))
             .expect("the state decodes")
     };
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
     match word(0) {
         "snapshot" => {
             let shape = SHAPES
@@ -146,14 +153,14 @@ fn main() {
                 "interleaved" => Creation::Interleaved,
                 other => panic!("unknown creation {other}"),
             };
-            let saved = Saved::new(db, shape, creation);
+            let saved = Saved::new(&mut outside, db, shape, creation);
             std::fs::write(word(3), rmp_serde::to_vec(&saved).expect("encoded")).expect("written");
         }
         "whole" => {
             let saved = load(1);
             let segments = saved.everything();
             let ran = RAN.load(Ordering::Relaxed);
-            timed_restore(&mut db, &saved.header, &segments, TREES);
+            timed_restore(&mut outside, &mut db, &saved.header, &segments, TREES);
             assert_eq!(RAN.load(Ordering::Relaxed), ran);
         }
         "restore_read" | "restore_missing" => {
@@ -167,7 +174,7 @@ fn main() {
             let trees = TREES * read / 1000;
             let segments = saved.segments_for(&case);
             let ran = RAN.load(Ordering::Relaxed);
-            timed_restore(&mut db, &saved.header, &segments, trees);
+            timed_restore(&mut outside, &mut db, &saved.header, &segments, trees);
             if word(0) == "restore_read" {
                 assert_eq!(RAN.load(Ordering::Relaxed), ran);
             }
@@ -198,9 +205,15 @@ fn main() {
 
 /// What a case counts: restoring, and reading `trees` trees.
 #[inline(never)]
-fn timed_restore(db: &mut TestDb, header: &[u8], segments: &[(u32, Vec<u8>)], trees: usize) {
+fn timed_restore(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    header: &[u8],
+    segments: &[(u32, Vec<u8>)],
+    trees: usize,
+) {
     restore(db, header, segments);
-    black_box(read_trees(db, trees));
+    black_box(read_trees(outside, db, trees));
 }
 
 #[salsa::input(persist)]
@@ -254,7 +267,12 @@ fn plan(shape: Shape) -> Vec<Vec<usize>> {
 }
 
 /// Makes the forest, and says what each node of each tree is called.
-fn build(db: &mut TestDb, shape: Shape, creation: Creation) -> Vec<Vec<u64>> {
+fn build(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    shape: Shape,
+    creation: Creation,
+) -> Vec<Vec<u64>> {
     let plan = plan(shape);
     let order: Vec<(usize, usize)> = match creation {
         Creation::Together => (0..TREES)
@@ -264,34 +282,37 @@ fn build(db: &mut TestDb, shape: Shape, creation: Creation) -> Vec<Vec<u64>> {
             .flat_map(|node| (0..TREES).map(move |tree| (tree, node)))
             .collect(),
     };
-    let nodes = salsa::with_session(&*db, |session| {
-        let mut nodes: Vec<Vec<salsa::Detached<Node, TestDb>>> = vec![Vec::new(); TREES];
-        for (value, (tree, node)) in order.into_iter().enumerate() {
-            let children = plan[node].iter().map(|&child| nodes[tree][child]).collect();
-            let made = session.detach(Node::new_in(session, value, children).key());
-            nodes[tree].push(made);
-        }
-        let roots = nodes.iter().map(|tree| tree[plan.len() - 1]).collect();
-        Forest::new_in(session, roots);
-        nodes
-    })
-    .unwrap();
+    let nodes = outside
+        .session(&*db, |session| {
+            let mut nodes: Vec<Vec<salsa::Detached<Node, TestDb>>> = vec![Vec::new(); TREES];
+            for (value, (tree, node)) in order.into_iter().enumerate() {
+                let children = plan[node].iter().map(|&child| nodes[tree][child]).collect();
+                let made = session.detach(Node::new_in(session, value, children).key());
+                nodes[tree].push(made);
+            }
+            let roots = nodes.iter().map(|tree| tree[plan.len() - 1]).collect();
+            Forest::new_in(session, roots);
+            nodes
+        })
+        .unwrap();
     nodes
         .iter()
         .map(|tree| tree.iter().map(|node| node.id().as_bits()).collect())
         .collect()
 }
 
-fn read_trees(db: &TestDb, count: usize) -> usize {
-    salsa::with_session(db, |session| {
-        let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
-        (0..count)
-            .map(|tree| {
-                total::in_session(session, session.attach(black_box(roots[tree])).unwrap()).unwrap()
-            })
-            .fold(0, usize::wrapping_add)
-    })
-    .unwrap()
+fn read_trees(outside: &mut salsa::Outside<TestDb>, db: &TestDb, count: usize) -> usize {
+    outside
+        .session(db, |session| {
+            let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
+            (0..count)
+                .map(|tree| {
+                    total::in_session(session, session.attach(black_box(roots[tree])).unwrap())
+                        .unwrap()
+                })
+                .fold(0, usize::wrapping_add)
+        })
+        .unwrap()
 }
 
 #[inline(never)]
@@ -341,15 +362,20 @@ impl Saved {
         }
     }
 
-    fn new(mut db: TestDb, shape: usize, creation: Creation) -> Self {
+    fn new(
+        outside: &mut salsa::Outside<TestDb>,
+        mut db: TestDb,
+        shape: usize,
+        creation: Creation,
+    ) -> Self {
         let shape = SHAPES[shape];
-        let nodes = build(&mut db, shape, creation);
+        let nodes = build(outside, &mut db, shape, creation);
         let tree_by_id: std::collections::HashMap<u64, usize> = nodes
             .iter()
             .enumerate()
             .flat_map(|(tree, ids)| ids.iter().map(move |&id| (id, tree)))
             .collect();
-        black_box(read_trees(&db, TREES));
+        black_box(read_trees(outside, &db, TREES));
         let db = &mut db;
         db.verify_persisted_memos();
         let mut header = Vec::new();

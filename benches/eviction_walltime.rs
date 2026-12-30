@@ -88,19 +88,20 @@ impl Benchmark for Project {
         const CALLS_PER_FILE: usize = 64;
         const INCREMENTAL_REVISIONS: usize = 3;
 
-        let (mut db, files) = setup::<I>(CAPACITY, PROJECT_FILES);
+        let (mut db, files, mut outside) = setup::<I>(CAPACITY, PROJECT_FILES);
         let active_files = files
             .iter()
             .step_by(PROJECT_FILES / ACTIVE_FILES)
             .copied()
             .collect::<Vec<_>>();
         timed(|| {
-            let mut sum = access_each_repeatedly(&db, &files, CALLS_PER_FILE).0;
+            let mut sum = access_each_repeatedly(&mut outside, &db, &files, CALLS_PER_FILE).0;
 
             for _ in 0..INCREMENTAL_REVISIONS {
                 db.synthetic_write(salsa::Durability::LOW);
-                sum =
-                    sum.wrapping_add(access_each_repeatedly(&db, &active_files, CALLS_PER_FILE).0);
+                sum = sum.wrapping_add(
+                    access_each_repeatedly(&mut outside, &db, &active_files, CALLS_PER_FILE).0,
+                );
             }
 
             black_box(Value(sum))
@@ -203,19 +204,19 @@ impl Benchmark for Recurring {
             Self::Scan => (256, 192, 128),
             Self::OneHitWonders => (128, 64, 192),
         };
-        let (mut db, items) = setup::<I>(capacity, hot_count + 5 * cold_per_round);
+        let (mut db, items, mut outside) = setup::<I>(capacity, hot_count + 5 * cold_per_round);
         let (hot, cold) = items.split_at(hot_count);
         let mut rounds = cold
             .chunks_exact(cold_per_round)
             .map(|cold| self.round(hot, cold));
-        prewarm(&db, &rounds.next().unwrap());
+        prewarm(&mut outside, &db, &rounds.next().unwrap());
         // The final probe charges for hot entries displaced by the last round.
         let rounds = rounds.chain([hot.to_vec()]).collect::<Vec<_>>();
         timed(|| {
             let mut sum = 0u64;
             for round in &rounds {
                 db.synthetic_write(salsa::Durability::LOW);
-                sum = sum.wrapping_add(access_all(&db, round.iter().copied()).0);
+                sum = sum.wrapping_add(access_all(&mut outside, &db, round.iter().copied()).0);
             }
             black_box(Value(sum))
         });
@@ -286,11 +287,11 @@ impl Benchmark for Mixed {
     fn run<I: Item>(self) {
         // Start the trace with a fresh database. Charge each revision for
         // its sweep, including the last. Sequence generation is untimed.
-        let (mut db, items) = setup::<I>(self.capacity, KEYS);
+        let (mut db, items, mut outside) = setup::<I>(self.capacity, KEYS);
         let rounds = self.rounds(items, self.seed);
         timed(|| {
             for round in &rounds {
-                black_box(access_all(&db, round.iter().copied()));
+                black_box(access_all(&mut outside, &db, round.iter().copied()));
                 db.synthetic_write(salsa::Durability::LOW);
             }
         });
@@ -321,18 +322,19 @@ impl Benchmark for Parallel {
     fn run<I: Item>(self) {
         const ACCESSES_PER_WORKER: usize = 4_096;
 
-        let (db, items) = setup::<I>(PARALLEL_WORKERS, PARALLEL_WORKERS);
-        prewarm(&db, &items);
+        let (db, items, mut outside) = setup::<I>(PARALLEL_WORKERS, PARALLEL_WORKERS);
+        prewarm(&mut outside, &db, &items);
 
         // Each worker has a handle of the one storage, and its own item.
         let workers: Vec<_> = (0..PARALLEL_WORKERS)
-            .map(|worker| (db.clone(), items[worker % items.len()]))
+            .map(|worker| (db.clone(), outside.another(), items[worker % items.len()]))
             .collect();
         timed(|| {
             std::thread::scope(|scope| {
-                for (db, item) in workers {
+                for (db, mut outside, item) in workers {
                     scope.spawn(move || {
                         black_box(access_all(
+                            &mut outside,
                             &db,
                             std::iter::repeat_n(item, ACCESSES_PER_WORKER),
                         ))
@@ -343,8 +345,14 @@ impl Benchmark for Parallel {
     }
 }
 
-fn access_each_repeatedly<I: Item>(db: &Db, items: &[I], count: usize) -> Value {
+fn access_each_repeatedly<I: Item>(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    items: &[I],
+    count: usize,
+) -> Value {
     access_all(
+        outside,
         db,
         items
             .iter()

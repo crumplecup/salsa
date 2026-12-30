@@ -38,6 +38,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -52,14 +59,14 @@ const FLIPPED: usize = 2;
 /// timed: set flipped -> read all (run all) -> set base -> read all (run all)
 /// ```
 fn flip_by_running_again(keys: usize) {
-    let mut state = { computed(keys) };
-    let (db, setting, items) = &mut state;
+    let mut state = computed(keys);
+    let (db, outside, setting, items) = &mut state;
     timed(|| {
         let reported = REPORTED.load(Ordering::Relaxed);
         Setting::set_value(*setting, db).to(FLIPPED);
-        assert_eq!(read_all(db, items), expected(items.len(), FLIPPED));
+        assert_eq!(read_all(outside, db, items), expected(items.len(), FLIPPED));
         Setting::set_value(*setting, db).to(BASE);
-        assert_eq!(read_all(db, items), expected(items.len(), BASE));
+        assert_eq!(read_all(outside, db, items), expected(items.len(), BASE));
         assert_eq!(REPORTED.load(Ordering::Relaxed), reported + 2 * items.len());
     });
 }
@@ -74,10 +81,10 @@ fn flip_by_running_again(keys: usize) {
 /// The one-time cost of a layer: running the flipped queries while keeping the
 /// memos they replace, then putting the base memos back.
 fn record_layer(keys: usize) {
-    let mut state = { computed(keys) };
-    let (db, setting, items) = &mut state;
+    let mut state = computed(keys);
+    let (db, outside, setting, items) = &mut state;
     timed(|| {
-        let layer = record_flip(db, *setting, items);
+        let layer = record_flip(outside, db, *setting, items);
         black_box(layer);
     });
 }
@@ -94,19 +101,19 @@ fn record_layer(keys: usize) {
 /// queries run again to the values their memos hold and no report runs again.
 fn flip_by_swapping_layer(keys: usize) {
     let mut state = {
-        let (mut db, setting, items) = computed(keys);
-        let layer = record_flip(&mut db, setting, &items);
-        (db, setting, items, Some(layer))
+        let (mut db, mut outside, setting, items) = computed(keys);
+        let layer = record_flip(&mut outside, &mut db, setting, &items);
+        (db, outside, setting, items, Some(layer))
     };
-    let (db, setting, items, layer) = &mut state;
+    let (db, outside, setting, items, layer) = &mut state;
     timed(|| {
         let reported = REPORTED.load(Ordering::Relaxed);
         Setting::set_value(*setting, db).to(FLIPPED);
         let base = swap(db, layer.take().unwrap());
-        assert_eq!(read_all(db, items), expected(items.len(), FLIPPED));
+        assert_eq!(read_all(outside, db, items), expected(items.len(), FLIPPED));
         Setting::set_value(*setting, db).to(BASE);
         *layer = Some(swap(db, base));
-        assert_eq!(read_all(db, items), expected(items.len(), BASE));
+        assert_eq!(read_all(outside, db, items), expected(items.len(), BASE));
         assert_eq!(REPORTED.load(Ordering::Relaxed), reported);
     });
 }
@@ -149,49 +156,56 @@ fn render(scaled: usize) -> String {
     (0..16).map(|line| format!("{line}: {scaled}\n")).collect()
 }
 
-fn computed(keys: usize) -> (TestDb, Setting, Vec<Item>) {
-    let db = TestDb::default();
-    let (setting, items) = salsa::with_session(&db, |session| {
-        let setting = session
-            .detach(Setting::new_in(session, BASE).key())
-            .to_db(&db);
-        // Start at one: an item scaled to zero by either setting would be reused anyway.
-        let items: Vec<_> = (1..=keys)
-            .map(|value| {
-                session
-                    .detach(Item::new_in(session, value).key())
-                    .to_db(&db)
-            })
-            .collect();
-        (setting, items)
-    })
-    .unwrap();
-    assert_eq!(read_all(&db, &items), expected(keys, BASE));
-    (db, setting, items)
+fn computed(keys: usize) -> (TestDb, salsa::Outside<TestDb>, Setting, Vec<Item>) {
+    let (db, mut outside) = TestDb::open();
+    let (setting, items) = outside
+        .session(&db, |session| {
+            let setting = session
+                .detach(Setting::new_in(session, BASE).key())
+                .to_db(&db);
+            // Start at one: an item scaled to zero by either setting would be reused anyway.
+            let items: Vec<_> = (1..=keys)
+                .map(|value| {
+                    session
+                        .detach(Item::new_in(session, value).key())
+                        .to_db(&db)
+                })
+                .collect();
+            (setting, items)
+        })
+        .unwrap();
+    assert_eq!(read_all(&mut outside, &db, &items), expected(keys, BASE));
+    (db, outside, setting, items)
 }
 
-fn read_all(db: &TestDb, items: &[Item]) -> usize {
-    salsa::with_session(db, |session| {
-        items
-            .iter()
-            .map(|&item| {
-                report::in_session(session, session.adopt(black_box(item)).unwrap())
-                    .unwrap()
-                    .len()
-            })
-            .sum()
-    })
-    .unwrap()
+fn read_all(outside: &mut salsa::Outside<TestDb>, db: &TestDb, items: &[Item]) -> usize {
+    outside
+        .session(db, |session| {
+            items
+                .iter()
+                .map(|&item| {
+                    report::in_session(session, session.adopt(black_box(item)).unwrap())
+                        .unwrap()
+                        .len()
+                })
+                .sum()
+        })
+        .unwrap()
 }
 
 fn expected(keys: usize, setting: usize) -> usize {
     (1..=keys).map(|value| render(value * setting).len()).sum()
 }
 
-fn record_flip(db: &mut TestDb, setting: Setting, items: &[Item]) -> MemoLayer<TestDb> {
+fn record_flip(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    setting: Setting,
+    items: &[Item],
+) -> MemoLayer<TestDb> {
     salsa::Database::record_memo_layer(db);
     Setting::set_value(setting, db).to(FLIPPED);
-    assert_eq!(read_all(db, items), expected(items.len(), FLIPPED));
+    assert_eq!(read_all(outside, db, items), expected(items.len(), FLIPPED));
     Setting::set_value(setting, db).to(BASE);
     salsa::Database::end_memo_layer(db)
 }

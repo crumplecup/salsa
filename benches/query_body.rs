@@ -30,6 +30,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -93,19 +100,25 @@ fn nested_kept<'db, 'b>(
 }
 
 #[inline(never)]
-fn warm(db: &TestDb, cells: &[salsa::Detached<Cell, TestDb>]) -> usize {
-    salsa::with_session(db, |session| {
-        cells
-            .iter()
-            .map(|&cell| root::in_session(session, session.attach(cell).unwrap()).unwrap())
-            .sum()
-    })
-    .unwrap()
+fn warm(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cells: &[salsa::Detached<Cell, TestDb>],
+) -> usize {
+    outside
+        .session(db, |session| {
+            cells
+                .iter()
+                .map(|&cell| root::in_session(session, session.attach(cell).unwrap()).unwrap())
+                .sum()
+        })
+        .unwrap()
 }
 
 /// Each round makes the query run again, and fetch the memo of every cell from inside it: this is what is counted.
 #[inline(never)]
 fn rerun(
+    outside: &mut salsa::Outside<TestDb>,
     db: &mut TestDb,
     cells: salsa::Detached<Cells, TestDb>,
     rounds: usize,
@@ -114,14 +127,15 @@ fn rerun(
     let mut sum = 0;
     for r in 0..rounds {
         Cells::set_round(cells, db).to(r + 1);
-        sum += salsa::with_session(&*db, |session| {
-            let cells = session.attach(cells).unwrap();
-            match mode {
-                Mode::Proof => nested_proof::in_session(session, cells).unwrap(),
-                Mode::Kept => nested_kept::in_session(session, cells).unwrap(),
-            }
-        })
-        .unwrap();
+        sum += outside
+            .session(&*db, |session| {
+                let cells = session.attach(cells).unwrap();
+                match mode {
+                    Mode::Proof => nested_proof::in_session(session, cells).unwrap(),
+                    Mode::Kept => nested_kept::in_session(session, cells).unwrap(),
+                }
+            })
+            .unwrap();
     }
     sum
 }
@@ -140,28 +154,31 @@ fn main() {
     };
     let rounds: usize = args.next().and_then(|it| it.parse().ok()).unwrap_or(1);
     let count: usize = args.next().and_then(|it| it.parse().ok()).unwrap_or(ROOTS);
-    let mut db = TestDb::default();
-    let list: Vec<salsa::Detached<Cell, TestDb>> = salsa::with_session(&db, |session| {
-        (0..count)
-            .map(|value| session.detach(Cell::new_in(session, value).key()))
-            .collect()
-    })
-    .unwrap();
+    let (mut db, mut outside) = TestDb::open();
+    let list: Vec<salsa::Detached<Cell, TestDb>> = outside
+        .session(&db, |session| {
+            (0..count)
+                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .collect()
+        })
+        .unwrap();
     // Made once, so that every fetch that is counted is of a memo.
     let expected: usize = (0..count).map(|value| value + 1).sum();
-    assert_eq!(warm(&db, &list), expected);
-    let kept: Vec<salsa::Detached<Cell, TestDb>> = salsa::with_session(&db, |session| {
-        list.iter()
-            .map(|&cell| session.detach(session.attach::<Cell>(cell).unwrap()))
-            .collect()
-    })
-    .unwrap();
-    let cells = salsa::with_session(&db, |session| {
-        session.detach(Cells::new_in(session, list, 0, kept).key())
-    })
-    .unwrap();
+    assert_eq!(warm(&mut outside, &db, &list), expected);
+    let kept: Vec<salsa::Detached<Cell, TestDb>> = outside
+        .session(&db, |session| {
+            list.iter()
+                .map(|&cell| session.detach(session.attach::<Cell>(cell).unwrap()))
+                .collect()
+        })
+        .unwrap();
+    let cells = outside
+        .session(&db, |session| {
+            session.detach(Cells::new_in(session, list, 0, kept).key())
+        })
+        .unwrap();
     assert_eq!(
-        black_box(rerun(&mut db, cells, rounds, mode)),
+        black_box(rerun(&mut outside, &mut db, cells, rounds, mode)),
         expected * rounds
     );
 }
