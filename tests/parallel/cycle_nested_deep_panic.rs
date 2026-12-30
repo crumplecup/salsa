@@ -1,13 +1,11 @@
 // Shuttle doesn't like panics inside of its runtime.
 #![cfg(not(shuttle))]
 
-//! Tests that salsa doesn't get stuck after a panic in a nested cycle function.
-
+//! A nested cycle through a query that cannot recover, `query_c`, which threads ask from several ends at once: it converges
+//! whichever is asked first, since a query of the cycle that can recover is entered before it.
 use crate::KnobsDatabase;
 use crate::process;
 use crate::sync::thread;
-use std::fmt;
-use std::panic::catch_unwind;
 
 trait Needs:
     salsa::Database
@@ -83,15 +81,12 @@ fn initial(
     MIN
 }
 
-/// What a thread asks: a query that is stopped is a panic of the thread's, outside every query, which says why.
-macro_rules! ask_or_say_why {
+/// What a thread asks, which is the value the cycle converges to.
+macro_rules! ask {
     ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| {
-            $query::in_session(session)
-                .map_err(|stopped| session.why(stopped).expect("why it stopped"))
-        })
-        .unwrap()
-        .unwrap_or_else(|why| panic!("{why}"))
+        salsa::with_session($db, |session| $query::in_session(session))
+            .unwrap()
+            .unwrap()
     };
 }
 
@@ -104,37 +99,26 @@ fn run() {
 
     let t1 = thread::spawn(move || {
         let _span = tracing::debug_span!("t1", thread_id = ?thread::current().id()).entered();
-        catch_unwind(|| {
-            db_t1.wait_for(1);
-            ask_or_say_why!(&db_t1, query_a)
-        })
+        db_t1.wait_for(1);
+        ask!(&db_t1, query_a)
     });
     let t2 = thread::spawn(move || {
         let _span = tracing::debug_span!("t2", thread_id = ?thread::current().id()).entered();
-        catch_unwind(|| {
-            db_t2.wait_for(1);
-
-            ask_or_say_why!(&db_t2, query_b)
-        })
+        db_t2.wait_for(1);
+        ask!(&db_t2, query_b)
     });
     let t3 = thread::spawn(move || {
         let _span = tracing::debug_span!("t3", thread_id = ?thread::current().id()).entered();
-        catch_unwind(|| {
-            db_t3.signal(2);
-            ask_or_say_why!(&db_t3, query_d)
-        })
+        db_t3.signal(2);
+        ask!(&db_t3, query_d)
     });
 
-    let r_t1 = t1.join().unwrap();
-    let r_t2 = t2.join().unwrap();
-    let r_t3 = t3.join().unwrap();
+    assert_eq!(t1.join().unwrap(), MAX);
+    assert_eq!(t2.join().unwrap(), MAX);
+    assert_eq!(t3.join().unwrap(), MAX);
 
-    assert_is_set_cycle_error(r_t1);
-    assert_is_set_cycle_error(r_t2);
-    assert_is_set_cycle_error(r_t3);
-
-    // Pulling the cycle again at a later point should still result in a panic.
-    assert_is_set_cycle_error(catch_unwind(|| ask_or_say_why!(&db_t4, query_d)));
+    // And so does asking for the query that cannot recover, afterwards.
+    assert_eq!(ask!(&db_t4, query_c), MAX);
 }
 
 #[test_log::test]
@@ -145,29 +129,4 @@ fn the_test() {
     process::each(&process::exact(module_path!(), "the_test"), &runs, |()| {
         run()
     });
-}
-
-#[track_caller]
-fn assert_is_set_cycle_error<T>(result: Result<T, Box<dyn std::any::Any + Send>>)
-where
-    T: fmt::Debug,
-{
-    let err = result.expect_err("expected an error");
-
-    if let Some(message) = err.downcast_ref::<&str>() {
-        assert!(
-            message.contains("set cycle_fn/cycle_initial to fixpoint iterate"),
-            "Expected error message to contain 'set cycle_fn/cycle_initial to fixpoint iterate', but got: {message}"
-        );
-    } else if let Some(message) = err.downcast_ref::<String>() {
-        assert!(
-            message.contains("set cycle_fn/cycle_initial to fixpoint iterate"),
-            "Expected error message to contain 'set cycle_fn/cycle_initial to fixpoint iterate', but got: {message}"
-        );
-    } else if err.downcast_ref::<salsa::Cancelled>().is_some() {
-        // This is okay, because Salsa throws a Cancelled::PropagatedPanic when a panic occurs in a query
-        // that it blocks on.
-    } else {
-        std::panic::resume_unwind(err);
-    }
 }

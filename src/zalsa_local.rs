@@ -52,6 +52,15 @@ pub struct ZalsaLocal {
     /// The read from outside every query that this handle is computing for.
     attempt: std::cell::Cell<crate::cycle::Attempt>,
 
+    /// Whether that read has learnt anything about its cycles, which all but none ever do.
+    taught: std::cell::Cell<bool>,
+
+    /// What it has learnt: for each pair, the second is to be entered before the first.
+    lessons: RefCell<Vec<(crate::cycle::FunctionKey, crate::cycle::FunctionKey)>>,
+
+    /// That it has just learnt something, and can go back to the start.
+    learnt: std::cell::Cell<Option<Learnt>>,
+
     /// Stores the most recent page for a given ingredient.
     /// This is thread-local to avoid contention.
     ///
@@ -127,6 +136,9 @@ impl CancellationToken {
     }
 }
 
+/// That a read has learnt something new about a cycle: what going back to the start takes, so that it cannot be done for ever.
+pub(crate) struct Learnt(());
+
 impl ZalsaLocal {
     pub(crate) fn new() -> Self {
         ZalsaLocal {
@@ -134,6 +146,9 @@ impl ZalsaLocal {
             why: std::cell::Cell::new(None),
             claims: RefCell::default(),
             attempt: Default::default(),
+            taught: Default::default(),
+            lessons: RefCell::default(),
+            learnt: Default::default(),
             most_recent_pages: RefCell::new(FxHashMap::default()),
             cancelled: CancellationToken::default(),
             lanes: RefCell::new(crate::reading::Lanes::default()),
@@ -370,8 +385,68 @@ impl ZalsaLocal {
     }
 
     /// A read from outside every query sets out to compute: what an earlier one left that is not final is nobody's.
+    #[inline]
     pub(crate) fn begin_attempt(&self, runtime: &crate::runtime::Runtime) {
         self.attempt.set(runtime.new_attempt());
+        if self.taught.replace(false) {
+            self.lessons.borrow_mut().clear();
+            self.learnt.set(None);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_taught(&self) -> bool {
+        self.taught.get()
+    }
+
+    /// The same read sets out again, knowing what it has learnt. Only having learnt something is a reason to.
+    pub(crate) fn begin_again(&self, runtime: &crate::runtime::Runtime, _learnt: Learnt) {
+        self.attempt.set(runtime.new_attempt());
+    }
+
+    /// A cycle closed on `closing`, which cannot start, and `head` on the path to here can: it is to be entered first. Nothing is
+    /// learnt if that was known already, and going back would find the same.
+    pub(crate) fn learn(
+        &self,
+        closing: crate::cycle::FunctionKey,
+        head: crate::cycle::FunctionKey,
+    ) {
+        let mut lessons = self.lessons.borrow_mut();
+        if !lessons.contains(&(closing, head)) {
+            lessons.push((closing, head));
+            self.taught.set(true);
+            self.learnt.set(Some(Learnt(())));
+        }
+    }
+
+    pub(crate) fn take_learnt(&self) -> Option<Learnt> {
+        self.learnt.take()
+    }
+
+    /// The queries to be entered before `key`.
+    pub(crate) fn enter_before(
+        &self,
+        key: crate::cycle::FunctionKey,
+    ) -> Vec<crate::cycle::FunctionKey> {
+        let lessons = self.lessons.borrow();
+        lessons
+            .iter()
+            .filter(|(closing, _)| *closing == key)
+            .map(|&(_, head)| head)
+            .collect()
+    }
+
+    /// The queries that run, from the one for `key` to the one that runs now, if it is one of them.
+    pub(crate) fn path_from(
+        &self,
+        key: crate::cycle::FunctionKey,
+    ) -> Vec<crate::cycle::FunctionKey> {
+        let stack = self.query_stack.borrow();
+        stack
+            .iter()
+            .map(|query| query.database_key_index)
+            .skip_while(|&running| running != key)
+            .collect()
     }
 
     /// The claims of this handle, to be looked at or changed, and let go of before anything else is asked of the handle.

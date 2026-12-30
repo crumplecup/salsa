@@ -1,6 +1,6 @@
 # Cycle handling
 
-By default, when Salsa detects a cycle in the computation graph, Salsa will panic with a message naming the "cycle head"; this is the query that was called while it was also on the active query stack, creating a cycle.
+By default, when Salsa detects a cycle in the computation graph, the read is stopped, with a reason that names the query that was called while it was also on the active query stack, creating the cycle.
 
 Salsa also supports recovering from query cycles via fixed-point iteration, using `cycle_fn` and `cycle_initial` or explicitly defining a fallback value with `cycle_result`.
 
@@ -33,9 +33,11 @@ The cycle will iterate until it converges: that is, until the value returned by 
 
 If a cycle iterates more than 200 times, Salsa will panic rather than iterate forever.
 
-### All potential cycle heads must set `cycle_initial`
+### One query of a cycle that can recover is enough
 
-Consider a two-query cycle where `query_a` calls `query_b`, and `query_b` calls `query_a`. If `query_a` is called first, then it will become the "cycle head", but if `query_b` is called first, then `query_b` will be the cycle head. In order for a cycle to use fixed-point iteration instead of panicking, the cycle head must set `cycle_initial`. This means that in order to be robust against varying query execution order, both `query_a` and `query_b` must set `cycle_initial`.
+A cycle recovers if any query in it sets `cycle_initial` or `cycle_result`, whichever query was asked first. Where the cycle closes on a query that sets neither, the read from outside every query starts over, and this time enters a query that can recover before the other. The one that was entered first is the cycle head. A cycle in which no query can recover stops the read.
+
+Starting over runs again what the first try ran, and happens in each revision in which the cycle is found that way. Setting `cycle_initial` on the query that is usually asked first avoids it.
 
 ### Ensuring convergence
 

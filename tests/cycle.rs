@@ -497,14 +497,23 @@ fn two_indirect_iterate_converge_initial_value() {
     a.assert_value(&db, 255);
 }
 
-/// a:Xp(b) --> b:Np(c) --> c:Xi(b)
-///             ^                 |
-///             +-----------------+
+/// a:Np(b) --> b:Np(c) --> c:Xi(100, b)
+///             ^                     |
+///             +---------------------+
 ///
-/// Two-query cycle, enter indirectly at node without iteration, panic.
+/// Two-query cycle, entered indirectly at the node without iteration. It is what entering at the node that iterates gives: the
+/// cycle has a query that can recover, which is entered first whichever was asked.
 #[test]
-#[should_panic(expected = "dependency graph cycle")]
-fn two_indirect_panic() {
+fn two_indirect_recovers_when_the_passive_query_is_asked_first() {
+    two_indirect_recovers(false);
+}
+
+#[test]
+fn two_indirect_recovers_when_the_iterating_query_is_asked_first() {
+    two_indirect_recovers(true);
+}
+
+fn two_indirect_recovers(iterating_first: bool) {
     let mut db = LoggerDatabase::default();
     let a_in = make_inputs!(&db, vec![]);
     let b_in = make_inputs!(&db, vec![]);
@@ -513,10 +522,13 @@ fn two_indirect_panic() {
     let b = Input::MinPanic(b_in);
     let c = Input::MaxIterate(c_in);
     a_in.set_inputs(&mut db).to(vec![b.clone()]);
-    b_in.set_inputs(&mut db).to(vec![c]);
-    c_in.set_inputs(&mut db).to(vec![b]);
+    b_in.set_inputs(&mut db).to(vec![c.clone()]);
+    c_in.set_inputs(&mut db).to(vec![value(100), b]);
 
-    a.eval(&db);
+    if iterating_first {
+        c.assert_value(&db, 100);
+    }
+    a.assert_value(&db, 100);
 }
 
 /// a:Np(b) -> b:Ni(v200,c) -> c:Xp(b)

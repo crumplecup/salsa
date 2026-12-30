@@ -500,6 +500,17 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         None
     }
 
+    /// Whether a cycle can start from a query of this ingredient: it recovers from cycles.
+    fn recovers_from_cycles(&self) -> bool {
+        false
+    }
+
+    /// Computes the query at `key` if it has no current value, recording no read of it: it is to be entered before another.
+    #[doc(hidden)]
+    fn enter<'db>(&'db self, _db: &'db Db, _key: Id<Self::Key>) -> Result<(), crate::Stopped> {
+        Ok(())
+    }
+
     /// Whether this ingredient will be persisted with the database.
     fn is_persistable(&self) -> bool {
         false

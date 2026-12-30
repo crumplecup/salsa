@@ -1,3 +1,4 @@
+use crate::cycle::CycleRecoveryStrategy;
 use crate::cycle::IterationStamp;
 use crate::function::claim::{InCycle, Keyed, Tried};
 use crate::function::custody::Stop;
@@ -185,7 +186,7 @@ where
         crate::statistics::note_fetch_cold(this.index.erase());
         let visits = || this.memo_slot_at(zalsa, id).ok().map(|slot| slot.visits());
         loop {
-            let memo = match self.refresh_memo_cold::<true>(db, zalsa_local, id) {
+            let memo = match self.refresh::<true>(db, zalsa_local, id) {
                 Ok(memo) => memo,
                 // The query that is reading gets no value, and so publishes none.
                 Err(stopped) => {
@@ -281,7 +282,7 @@ where
         {
             return Ok(memo);
         }
-        this.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa_local, id)
+        this.refresh::<NEEDS_VALUE>(db, zalsa_local, id)
     }
 
     #[cfg(feature = "accumulator")]
@@ -367,21 +368,39 @@ impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
     C: super::Inputs,
 {
-    #[cold]
-    fn refresh_memo_cold<const NEEDS_VALUE: bool>(
+    /// A miss: the memo for `id`, in a new attempt if the read is from outside every query.
+    #[inline(always)]
+    fn refresh<const NEEDS_VALUE: bool>(
         self,
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<&'db Memo<C>, Stopped> {
+        let depth = zalsa_local.claims().depth();
+        if depth == 0 {
+            zalsa_local.begin_attempt(self.zalsa().runtime());
+        }
+        self.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa_local, id, depth)
+    }
+
+    /// The memo for `id`, within the attempt that the handle is on, which claimed `depth` keys down.
+    #[cold]
+    pub(super) fn refresh_memo_cold<const NEEDS_VALUE: bool>(
+        self,
+        db: &'db C::DbView,
+        zalsa_local: &'db DbLocal<C::DbView>,
+        id: Id<C::StructShape>,
+        depth: usize,
+    ) -> Result<&'db Memo<C>, Stopped> {
         // Found again, here: a hit is not given the slot, so it is never kept in memory for a miss that may not come.
         let at = Keyed::live(self, id);
         let zalsa = self.zalsa();
-        let depth = zalsa_local.claims().depth();
-        if depth == 0 {
-            zalsa_local.begin_attempt(zalsa.runtime());
-        }
         loop {
+            // Only a query that cannot recover is ever said to have another entered before it.
+            if matches!(C::CYCLE_STRATEGY, CycleRecoveryStrategy::Panic) && zalsa_local.is_taught()
+            {
+                self.enter_heads_of(db, zalsa_local, id)?;
+            }
             match self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, at) {
                 Ok(memo) => return Ok(memo),
                 // Claims taken for this read were lost, and none below it: it is asked again, of whoever has them now.
@@ -392,6 +411,15 @@ where
                     }
                     continue;
                 }
+                // Only the read from outside every query goes back to the start, for something learnt on the way.
+                Err(stopped) if depth == 0 => match zalsa_local.take_learnt() {
+                    // What was made on the way is not final, so it is this attempt's, which is over.
+                    Some(learnt) => {
+                        start_again(zalsa, zalsa_local);
+                        zalsa_local.begin_again(zalsa.runtime(), learnt);
+                    }
+                    None => return Err(stopped),
+                },
                 Err(stopped) => return Err(stopped),
             }
         }
@@ -465,6 +493,25 @@ where
         )
     }
 
+    /// Enters what a cycle has said is to be entered before the query for `id`, where it is not running already.
+    #[cold]
+    #[inline(never)]
+    fn enter_heads_of(
+        self,
+        db: &'db C::DbView,
+        zalsa_local: &'db DbLocal<C::DbView>,
+        id: Id<C::StructShape>,
+    ) -> Result<(), Stopped> {
+        for head in zalsa_local.enter_before(self.ingredient().function_key(id)) {
+            if !zalsa_local.claims().is_on_path(head) {
+                self.zalsa()
+                    .ingredient_at(head.ingredient_index().erase())
+                    .enter(db, head.key_index())?;
+            }
+        }
+        Ok(())
+    }
+
     /// A read in a cycle of a query that cannot recover from one: what the reader is given instead of a value.
     #[cold]
     pub(super) fn cycle_found(
@@ -472,6 +519,23 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         database_key_index: crate::cycle::FunctionKey,
     ) -> Stopped {
+        // Every cycle needs a query that can recover in it, and it makes no difference which of them was asked first: one on
+        // the path from here back to the closing key is entered before it, and the read starts over. A path with none stops.
+        let zalsa = self.zalsa();
+        let head = zalsa_local
+            .path_from(database_key_index)
+            .into_iter()
+            .skip(1)
+            .filter(|key| {
+                zalsa
+                    .ingredient_at(key.ingredient_index().erase())
+                    .recovers_from_cycles()
+            })
+            .min_by_key(|key| (key.ingredient_index(), key.key_index()));
+        if let Some(head) = head {
+            zalsa_local.learn(database_key_index, head);
+        }
+
         let stack = zalsa_local.query_stack_keys();
         zalsa_local.refused(Failed::cycle(format!(
             "dependency graph cycle when querying {database_key_index:#?}, \

@@ -56,6 +56,11 @@ come to an end (a head it names is final and bears its number). So the poison of
 gone, and a later read computes afresh instead of being thrown at. Unsettled values are still in the slots: moving them out
 needs memos to move while they are borrowed, which the table cannot do without `unsafe`.
 
+**The rule that does not depend on the asker**, built. A cycle that closes on a query that cannot recover, with one on the path
+that can, is a lesson: enter that one first. The read from outside every query begins a new attempt that keeps the lesson, which
+it can only do with the proof that one was learnt, so it ends. An attempt being its own, nothing has to be undone first. A hit and
+a recovering query pay nothing; a miss of another pays a flag.
+
 The integration tests do not run under shuttle on this branch: each schedule makes a storage, and a process has one
 (`83e15bda`).
 

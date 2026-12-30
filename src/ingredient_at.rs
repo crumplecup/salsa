@@ -2253,6 +2253,80 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
+    pub(crate) fn recovers_from_cycles(&self) -> bool {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, Db: Database> {
+            _o: Marker<'o, Db>,
+        }
+        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+            type Out<'a>
+                = bool
+            where
+                Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                ingredient.recovers_from_cycles()
+            }
+            fn absent<'a>(self) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                false
+            }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+                self.jars,
+                slot,
+                Op {
+                    _o: ::std::marker::PhantomData,
+                },
+            ),
+            None => false,
+        }
+    }
+
+    pub(crate) fn enter(&self, db: &'z Db, _key: Id) -> Result<(), crate::Stopped> {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, Db: Database> {
+            db: &'o Db,
+            _key: Id,
+            _o: Marker<'o, Db>,
+        }
+        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+            type Out<'a>
+                = Result<(), crate::Stopped>
+            where
+                Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                ingredient.enter(self.db, self._key.of_kind())
+            }
+            fn absent<'a>(self) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                Ok(())
+            }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+                self.jars,
+                slot,
+                Op {
+                    db,
+                    _key,
+                    _o: ::std::marker::PhantomData,
+                },
+            ),
+            None => Ok(()),
+        }
+    }
+
     #[cfg(feature = "persistence")]
     pub(crate) fn is_persistable(&self) -> bool {
         // The operation: what the visit does with the ingredient it is given.
