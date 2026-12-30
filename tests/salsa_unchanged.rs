@@ -120,12 +120,10 @@ fn populated() -> (Db, salsa::Outside<Db>) {
 }
 
 /// The input that the database has one of.
-fn source(outside: &mut salsa::Outside<Db>, db: &Db) -> Source {
+fn source(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Source, Db> {
     outside
         .session(db, |session| {
-            session
-                .detach(Source::get_in(session).unwrap().key())
-                .to_db(db)
+            session.detach(Source::get_in(session).unwrap().key())
         })
         .unwrap()
 }

@@ -84,7 +84,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -95,9 +95,7 @@ macro_rules! the {
     ($db:expr, $input:ident) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session
-                .detach($input::get_in(session).unwrap().key())
-                .to_db(db)
+            session.detach($input::get_in(session).unwrap().key())
         })
         .unwrap()
     }};
@@ -115,9 +113,9 @@ fn setting_value(query: &salsa::Query<'_, '_, impl Needs>) -> usize {
 }
 
 /// What the setting is now.
-fn setting_now(db: &Db, setting: Setting) -> usize {
+fn setting_now(db: &Db, setting: salsa::Detached<Setting, Db>) -> usize {
     salsa::with_session(db, |session| {
-        Setting::value_in(session.slotted(session.adopt(setting).unwrap()), session)
+        Setting::value_in(session.slotted(session.attach(setting).unwrap()), session)
     })
     .unwrap()
 }
@@ -445,7 +443,7 @@ fn name_id(db: &Db, n: usize) -> salsa::Id {
 }
 
 /// Write the table and say which names are not what they were, as the owner of keys does.
-fn write(db: &mut Db, names: Names, held: Vec<(usize, usize)>) {
+fn write(db: &mut Db, names: salsa::Detached<Names, Db>, held: Vec<(usize, usize)>) {
     let before = held_of(db, names);
     Names::set_held(names, db).to(held.clone());
     for n in 1..=3 {
@@ -461,9 +459,9 @@ fn write(db: &mut Db, names: Names, held: Vec<(usize, usize)>) {
 }
 
 /// What the table holds.
-fn held_of(db: &Db, names: Names) -> Vec<(usize, usize)> {
+fn held_of(db: &Db, names: salsa::Detached<Names, Db>) -> Vec<(usize, usize)> {
     salsa::with_session(db, |session| {
-        Names::held_in(session.slotted(session.adopt(names).unwrap()), session).clone()
+        Names::held_in(session.slotted(session.attach(names).unwrap()), session).clone()
     })
     .unwrap()
 }
@@ -731,7 +729,7 @@ fn something_is_held(_db: &Db, _scope: salsa::Id, _key: salsa::Id) -> Option<u64
 }
 
 /// Write the setting, as the owner of the key does: the key changes when what is held does.
-fn write_what_is_held(db: &mut Db, setting: Setting, value: usize) {
+fn write_what_is_held(db: &mut Db, setting: salsa::Detached<Setting, Db>, value: usize) {
     Setting::set_value(setting, db).to(value);
     let key = ask!(db, holder).id();
     salsa::keyed::touch(db, key);
@@ -1495,7 +1493,7 @@ fn what_read_a_struct_only_a_flip_makes_is_given_back_to_a_later_process() {
         || {
             let mut db = Db::default();
             let setting = make!(&db, Setting, 1);
-            let flip = |db: &mut Db, setting: Setting| -> (usize, usize) {
+            let flip = |db: &mut Db, setting: salsa::Detached<Setting, Db>| -> (usize, usize) {
                 salsa::Database::record_memo_layer(db);
                 Setting::set_value(setting, db).to(2);
                 let before = READS_OF_THE_MADE.load(Ordering::Relaxed);
@@ -1517,7 +1515,7 @@ fn what_read_a_struct_only_a_flip_makes_is_given_back_to_a_later_process() {
             save(db)
         },
         |saved: Saved| {
-            let flip = |db: &mut Db, setting: Setting| -> (usize, usize) {
+            let flip = |db: &mut Db, setting: salsa::Detached<Setting, Db>| -> (usize, usize) {
                 salsa::Database::record_memo_layer(db);
                 Setting::set_value(setting, db).to(2);
                 let before = READS_OF_THE_MADE.load(Ordering::Relaxed);
@@ -1664,9 +1662,9 @@ fn of_the_input<'db, 'b>(
 }
 
 /// What the query gives for an input.
-fn of_the_input_of(db: &Db, of: Of) -> usize {
+fn of_the_input_of(db: &Db, of: salsa::Detached<Of, Db>) -> usize {
     salsa::with_session(db, |session| {
-        of_the_input::in_session(session, session.adopt(of).unwrap()).unwrap()
+        of_the_input::in_session(session, session.attach(of).unwrap()).unwrap()
     })
     .unwrap()
 }

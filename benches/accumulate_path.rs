@@ -53,12 +53,12 @@ fn noting<'db, 'b>(
 
 /// Each round writes the seed, so that every `noting` runs again and pushes two values.
 #[inline(never)]
-fn accumulate_rerun(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
+fn accumulate_rerun(db: &mut TestDb, seed: salsa::Detached<Seed, TestDb>, rounds: usize) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
         Seed::set_value(seed, db).to(round + 1);
         sum += salsa::with_session(&*db, |session| {
-            let seed = session.adopt(seed).unwrap();
+            let seed = session.attach(seed).unwrap();
             let mut sum = 0;
             for index in 0..COUNT {
                 sum += *noting::in_session(session, seed, index).unwrap();
@@ -77,12 +77,12 @@ fn main() {
         .unwrap_or(1);
     let mut db = TestDb::default();
     let seed = salsa::with_session(&db, |session| {
-        session.detach(Seed::new_in(session, 0).key()).to_db(&db)
+        session.detach(Seed::new_in(session, 0).key())
     })
     .unwrap();
     // Every `noting` is run once first, so that the rounds that are counted run again a memo that holds values.
     salsa::with_session(&db, |session| {
-        let seed = session.adopt(seed).unwrap();
+        let seed = session.attach(seed).unwrap();
         for index in 0..COUNT {
             black_box(noting::in_session(session, seed, index).unwrap());
         }

@@ -28,7 +28,7 @@ struct Node {
 #[salsa::input(persist, singleton)]
 struct All {
     #[returns(ref)]
-    nodes: Vec<Node>,
+    nodes: Vec<salsa::Detached<Node, Db>>,
 }
 
 /// How many times `double` ran.
@@ -63,7 +63,7 @@ fn live() -> Db {
     let db = Db::default();
     salsa::with_session(&db, |session| {
         let nodes = (0..NODES)
-            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
+            .map(|n| session.detach(Node::new_in(session, n).key()))
             .collect();
         All::new_in(session, nodes);
     })
@@ -72,7 +72,7 @@ fn live() -> Db {
 }
 
 /// Every node, in the order that they were made.
-fn nodes(db: &Db) -> Vec<Node> {
+fn nodes(db: &Db) -> Vec<salsa::Detached<Node, Db>> {
     salsa::with_session(db, |session| {
         All::nodes_in(All::get_in(session).unwrap(), session).clone()
     })
@@ -84,7 +84,7 @@ fn answers(db: &Db) -> Vec<usize> {
     salsa::with_session(db, |session| {
         All::nodes_in(All::get_in(session).unwrap(), session)
             .iter()
-            .map(|&node| double::in_session(session, session.adopt(node).unwrap()).unwrap())
+            .map(|&node| double::in_session(session, session.attach(node).unwrap()).unwrap())
             .collect()
     })
     .unwrap()

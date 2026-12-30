@@ -78,22 +78,28 @@ fn create_tracked_struct<'db, 'b>(
     Ok(query.detach(made.slotted().key()))
 }
 
-fn new_input(outside: &mut salsa::Outside<TestDb>, db: &TestDb, identity: u32) -> MyInput {
+fn new_input(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    identity: u32,
+) -> salsa::Detached<MyInput, TestDb> {
     outside
         .session(db, |session| {
-            session
-                .detach(MyInput::new_in(session, identity).key())
-                .to_db(db)
+            session.detach(MyInput::new_in(session, identity).key())
         })
         .unwrap()
 }
 
 /// The identity of the bomb of the struct that the input creates.
-fn create(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: MyInput) -> u32 {
+fn create(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    input: salsa::Detached<MyInput, TestDb>,
+) -> u32 {
     outside
         .session(db, |session| {
             let tracked =
-                create_tracked_struct::in_session(session, session.adopt(input).unwrap()).unwrap();
+                create_tracked_struct::in_session(session, session.attach(input).unwrap()).unwrap();
             let tracked = session.slotted(session.attach::<MyTracked<'static>>(tracked).unwrap());
             MyTracked::field_in(tracked, session).identity
         })

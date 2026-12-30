@@ -72,27 +72,35 @@ fn new_cell(
     db: &Db,
     value: usize,
     durability: Durability,
-) -> Cell {
+) -> salsa::Detached<Cell, Db> {
     outside
         .session(db, |session| {
             let cell = Cell::builder(value).durability(durability).new_in(session);
-            session.detach(cell.key()).to_db(db)
+            session.detach(cell.key())
         })
         .unwrap()
 }
 
-fn reads_that_of(outside: &mut salsa::Outside<Db>, db: &Db, cell: Cell) -> usize {
+fn reads_that_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    cell: salsa::Detached<Cell, Db>,
+) -> usize {
     outside
         .session(db, |session| {
-            reads_that::in_session(session, session.adopt(cell).unwrap()).unwrap()
+            reads_that::in_session(session, session.attach(cell).unwrap()).unwrap()
         })
         .unwrap()
 }
 
-fn reads_only_the_cell_of(outside: &mut salsa::Outside<Db>, db: &Db, cell: Cell) -> usize {
+fn reads_only_the_cell_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    cell: salsa::Detached<Cell, Db>,
+) -> usize {
     outside
         .session(db, |session| {
-            reads_only_the_cell::in_session(session, session.adopt(cell).unwrap()).unwrap()
+            reads_only_the_cell::in_session(session, session.attach(cell).unwrap()).unwrap()
         })
         .unwrap()
 }

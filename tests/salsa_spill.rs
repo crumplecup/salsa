@@ -130,11 +130,9 @@ fn read_twice(between: Between) -> (usize, usize, usize, Vec<String>, Db, Arc<Co
 
 /// Spilled values come back from the store, and the queries that made them do not run again.
 /// The one `Source`, as the handle that a write takes.
-fn source_of(db: &Db) -> Source {
+fn source_of(db: &Db) -> salsa::Detached<Source, Db> {
     salsa::with_session(db, |session| {
-        session
-            .detach(Source::get_in(session).unwrap().key())
-            .to_db(db)
+        session.detach(Source::get_in(session).unwrap().key())
     })
     .unwrap()
 }

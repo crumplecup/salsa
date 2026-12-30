@@ -190,9 +190,7 @@ macro_rules! singleton {
     ($db:expr, $Struct:ident) => {{
         let db = &*$db;
         salsa::with_session(db, |session| {
-            session
-                .detach($Struct::get_in(session).unwrap().key())
-                .to_db(db)
+            session.detach($Struct::get_in(session).unwrap().key())
         })
         .unwrap()
     }};
@@ -216,7 +214,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $a:expr) => {{
         let a = $a;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(a).unwrap()).unwrap()
+            $query::in_session(session, session.attach(a).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -240,19 +238,16 @@ macro_rules! accumulated {
     ($db:expr, $query:ident, $A:ty, $a:expr) => {{
         let a = $a;
         salsa::with_session($db, |session| {
-            copies($query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap()).unwrap())
+            copies($query::accumulated_in::<$A, _>(session, session.attach(a).unwrap()).unwrap())
         })
         .unwrap()
     }};
 }
 
 /// The interned key of a number, as the database holds it.
-fn new_key(db: &Db, n: u32) -> Key<'_> {
-    let db_ref = db;
-    salsa::with_session(db, |session| {
-        session.detach(Key::new_in(session, n).key()).to_db(db_ref)
-    })
-    .unwrap()
+fn new_key(db: &Db, n: u32) -> salsa::Detached<Key<'static>, Db> {
+    let _db_ref = db;
+    salsa::with_session(db, |session| session.detach(Key::new_in(session, n).key())).unwrap()
 }
 
 impl TestDb for Db {
@@ -264,7 +259,7 @@ impl TestDb for Db {
 /// The key that `transient_key` made for the state input and a number, asked of a database.
 fn transient_key_of(db: &Db, n: u32) -> salsa::Detached<TransientKey<'static>, Db> {
     salsa::with_session(db, |session| {
-        let state = session.adopt(singleton!(db, State)).unwrap();
+        let state = session.attach(singleton!(db, State)).unwrap();
         transient_key::in_session(session, state, n).unwrap()
     })
     .unwrap()

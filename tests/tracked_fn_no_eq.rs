@@ -39,10 +39,14 @@ fn derived<'db, 'b>(
     Ok(x as u32)
 }
 
-fn run(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase, input: Input) -> u32 {
+fn run(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+    input: salsa::Detached<Input, LoggerDatabase>,
+) -> u32 {
     outside
         .session(db, |session| {
-            derived::in_session(session, session.adopt(input).unwrap()).unwrap()
+            derived::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -54,8 +58,7 @@ fn invoke() {
         .session(&db, |session| {
             session.detach(Input::new_in(session, 5).key())
         })
-        .unwrap()
-        .to_db(&db);
+        .unwrap();
     let x = run(&mut outside, &db, input);
     assert_eq!(x, 5);
 

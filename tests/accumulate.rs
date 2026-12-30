@@ -86,30 +86,28 @@ fn push_b_logs<'db, 'b>(
 }
 
 /// A new input, found again by what the test changes it with.
-fn input(db: &LoggerDatabase, a: u32, b: u32) -> MyInput {
+fn input(db: &LoggerDatabase, a: u32, b: u32) -> salsa::Detached<MyInput, LoggerDatabase> {
     salsa::with_session(db, |session| {
-        session
-            .detach(MyInput::new_in(session, a, b).key())
-            .to_db(db)
+        session.detach(MyInput::new_in(session, a, b).key())
     })
     .unwrap()
 }
 
 /// What `push_logs` accumulates, as the test prints it.
-fn logs_of(db: &LoggerDatabase, input: MyInput) -> String {
+fn logs_of(db: &LoggerDatabase, input: salsa::Detached<MyInput, LoggerDatabase>) -> String {
     salsa::with_session(db, |session| {
         let logs =
-            push_logs::accumulated_in::<Log, _>(session, session.adopt(input).unwrap()).unwrap();
+            push_logs::accumulated_in::<Log, _>(session, session.attach(input).unwrap()).unwrap();
         format!("{logs:#?}")
     })
     .unwrap()
 }
 
 /// What `push_a_logs` accumulates.
-fn a_logs(db: &LoggerDatabase, input: MyInput) -> String {
+fn a_logs(db: &LoggerDatabase, input: salsa::Detached<MyInput, LoggerDatabase>) -> String {
     salsa::with_session(db, |session| {
         let logs =
-            push_a_logs::accumulated_in::<Log, _>(session, session.adopt(input).unwrap()).unwrap();
+            push_a_logs::accumulated_in::<Log, _>(session, session.attach(input).unwrap()).unwrap();
         format!("{logs:#?}")
     })
     .unwrap()
@@ -121,7 +119,7 @@ fn fallible_reads_work_without_persistence_or_serde() {
     let input = input(&db, 2, 1);
     salsa::with_session(&db, |session| {
         let logs =
-            push_logs::accumulated_in::<Log, _>(session, session.adopt(input).unwrap()).unwrap();
+            push_logs::accumulated_in::<Log, _>(session, session.attach(input).unwrap()).unwrap();
         assert_eq!(
             logs.iter().map(|log| log.0.as_str()).collect::<Vec<_>>(),
             ["log_a(0 of 2)", "log_a(1 of 2)", "log_b(0 of 1)"]

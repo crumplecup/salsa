@@ -55,12 +55,10 @@ fn read_of(outside: &mut salsa::Outside<Db>, db: &Db) -> Value {
 }
 
 /// The setting, as the database holds it.
-fn setting(outside: &mut salsa::Outside<Db>, db: &Db) -> Setting {
+fn setting(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Setting, Db> {
     outside
         .session(db, |session| {
-            session
-                .detach(Setting::get_in(session).unwrap().key())
-                .to_db(db)
+            session.detach(Setting::get_in(session).unwrap().key())
         })
         .unwrap()
 }

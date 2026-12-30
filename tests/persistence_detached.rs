@@ -38,12 +38,10 @@ fn kept<'db, 'b>(
 }
 
 /// A new number, as the database holds it.
-fn number(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) -> Number {
+fn number(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) -> salsa::Detached<Number, Db> {
     outside
         .session(db, |session| {
-            session
-                .detach(Number::new_in(session, value).key())
-                .to_db(db)
+            session.detach(Number::new_in(session, value).key())
         })
         .unwrap()
 }
@@ -76,7 +74,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
             let number = number(&mut outside, &db, 7);
             let before = outside
                 .session(&db, |session| {
-                    *kept::in_session(session, session.adopt(number).unwrap()).unwrap()
+                    *kept::in_session(session, session.attach(number).unwrap()).unwrap()
                 })
                 .unwrap();
             assert_eq!(RUNS.load(Ordering::Relaxed), 1);
@@ -96,13 +94,13 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
                     let number = session
                         .adopt_id::<Number>(salsa::Id::from_bits(before))
                         .unwrap();
-                    session.detach(number).to_db(&restored)
+                    session.detach(number)
                 })
                 .unwrap();
             // The memo was restored, so the query does not run again, and what it gave is the handle it was.
             let after = outside
                 .session(&restored, |session| {
-                    *kept::in_session(session, session.adopt(number).unwrap()).unwrap()
+                    *kept::in_session(session, session.attach(number).unwrap()).unwrap()
                 })
                 .unwrap();
             assert_eq!(RUNS.load(Ordering::Relaxed), 0, "the memo was restored");
@@ -137,7 +135,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
             let number = number(&mut outside, &db, 9);
             let before = outside
                 .session(&db, |session| {
-                    *kept_in_segments::in_session(session, session.adopt(number).unwrap()).unwrap()
+                    *kept_in_segments::in_session(session, session.attach(number).unwrap()).unwrap()
                 })
                 .unwrap();
             let mut header = Vec::new();
@@ -170,12 +168,12 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
                     let number = session
                         .adopt_id::<Number>(salsa::Id::from_bits(before))
                         .unwrap();
-                    session.detach(number).to_db(&restored)
+                    session.detach(number)
                 })
                 .unwrap();
             let after = outside
                 .session(&restored, |session| {
-                    *kept_in_segments::in_session(session, session.adopt(number).unwrap()).unwrap()
+                    *kept_in_segments::in_session(session, session.attach(number).unwrap()).unwrap()
                 })
                 .unwrap();
             assert_eq!(

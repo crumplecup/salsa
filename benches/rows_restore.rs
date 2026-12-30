@@ -33,7 +33,7 @@ struct Node {
 #[salsa::input(persist, singleton)]
 struct All {
     #[returns(ref)]
-    nodes: Vec<Node>,
+    nodes: Vec<salsa::Detached<Node, Db>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,7 +191,7 @@ fn read_all(db: &Db) -> usize {
         let nodes = All::nodes_in(All::get_in(session).unwrap(), session);
         let mut size = 0;
         for &node in nodes {
-            let node = session.adopt(node).unwrap();
+            let node = session.attach(node).unwrap();
             size += matches!(typed::in_session(session, node).unwrap(), Tree::Pair(_)) as usize;
         }
         size
@@ -213,7 +213,7 @@ fn main() {
         "snapshot" => {
             salsa::with_session(&db, |session| {
                 let nodes = (0..NODES as u32)
-                    .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
+                    .map(|n| session.detach(Node::new_in(session, n).key()))
                     .collect();
                 All::new_in(session, nodes);
             })

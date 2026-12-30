@@ -58,19 +58,20 @@ fn extra<'db, 'b>(
 }
 
 /// A new input, as the database holds it.
-fn input(db: &TestDb, field: u32) -> MyInput {
+fn input(db: &TestDb, field: u32) -> salsa::Detached<MyInput, TestDb> {
     salsa::with_session(db, |session| {
-        session
-            .detach(MyInput::new_in(session, field).key())
-            .to_db(db)
+        session.detach(MyInput::new_in(session, field).key())
     })
     .unwrap()
 }
 
 /// What `tracked_fn` makes for the input.
-fn made(db: &TestDb, input: MyInput) -> Detached<MyTracked<'static>, TestDb> {
+fn made(
+    db: &TestDb,
+    input: salsa::Detached<MyInput, TestDb>,
+) -> Detached<MyTracked<'static>, TestDb> {
     salsa::with_session(db, |session| {
-        tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+        tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
     })
     .unwrap()
 }

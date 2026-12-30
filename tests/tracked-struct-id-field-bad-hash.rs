@@ -90,20 +90,22 @@ fn execute() {
     run(&mut outside, &db, input);
 }
 
-fn new_input(outside: &mut salsa::Outside<TestDb>, db: &TestDb, field: u64) -> MyInput {
+fn new_input(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    field: u64,
+) -> salsa::Detached<MyInput, TestDb> {
     outside
         .session(db, |session| {
-            session
-                .detach(MyInput::new_in(session, field).key())
-                .to_db(db)
+            session.detach(MyInput::new_in(session, field).key())
         })
         .unwrap()
 }
 
-fn run(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: MyInput) {
+fn run(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: salsa::Detached<MyInput, TestDb>) {
     outside
         .session(db, |session| {
-            the_fn::in_session(session, session.adopt(input).unwrap()).unwrap();
+            the_fn::in_session(session, session.attach(input).unwrap()).unwrap();
         })
         .unwrap()
 }
@@ -137,7 +139,7 @@ fn dependent_query() {
         outside
             .session(db, |session| {
                 let tracked =
-                    create_tracked::in_session(session, session.adopt(input).unwrap()).unwrap();
+                    create_tracked::in_session(session, session.attach(input).unwrap()).unwrap();
                 with_tracked::in_session(
                     session,
                     session.attach::<MyTracked<'static>>(tracked).unwrap(),

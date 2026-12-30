@@ -254,23 +254,19 @@ fn differing(
 /// Writing the right input and reading everything again changes what depends on it: the input, and
 /// the memos of the queries that read it. Every other entry, of every kind, is saved as it was.
 /// The one `Right`, as the handle that a write takes.
-fn right_of(outside: &mut salsa::Outside<Db>, db: &Db) -> Right {
+fn right_of(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Right, Db> {
     outside
         .session(db, |session| {
-            session
-                .detach(Right::get_in(session).unwrap().key())
-                .to_db(db)
+            session.detach(Right::get_in(session).unwrap().key())
         })
         .unwrap()
 }
 
 /// The one `Left`, as the handle that a write takes.
-fn left_of(outside: &mut salsa::Outside<Db>, db: &Db) -> Left {
+fn left_of(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Left, Db> {
     outside
         .session(db, |session| {
-            session
-                .detach(Left::get_in(session).unwrap().key())
-                .to_db(db)
+            session.detach(Left::get_in(session).unwrap().key())
         })
         .unwrap()
 }

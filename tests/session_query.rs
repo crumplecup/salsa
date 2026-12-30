@@ -48,10 +48,14 @@ struct Node<'db> {
 }
 
 /// A new cell, as the database holds it.
-fn cell(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Cell {
+fn cell(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    value: u32,
+) -> salsa::Detached<Cell, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Cell::new_in(session, value).key()).to_db(db)
+            session.detach(Cell::new_in(session, value).key())
         })
         .unwrap()
 }
@@ -124,7 +128,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $cell:expr) => {{
         let cell = $cell;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(cell).unwrap()).unwrap()
+            $query::in_session(session, session.attach(cell).unwrap()).unwrap()
         })
         .unwrap()
     }};

@@ -36,10 +36,14 @@ fn tracked_fn<'db, 'b>(
 }
 
 /// The entry from outside a query: the handle is admitted to the session, which says whether it is of this database.
-fn run(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: MyInput) -> u32 {
+fn run(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    input: salsa::Detached<MyInput, TestDb>,
+) -> u32 {
     outside
         .session(db, |session| {
-            tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+            tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -51,8 +55,7 @@ fn execute() {
         .session(&db, |session| {
             session.detach(MyInput::new_in(session, 0).key())
         })
-        .unwrap()
-        .to_db(&db);
+        .unwrap();
     MyInput::set_field(input_high, &mut db)
         .with_durability(Durability::HIGH)
         .to(2200);

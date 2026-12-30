@@ -56,10 +56,14 @@ fn eval<'db, 'b>(
 }
 
 /// What `eval` gives for the node that `make` gives for the input.
-fn run(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase, input: MyInput) -> u32 {
+fn run(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+    input: salsa::Detached<MyInput, LoggerDatabase>,
+) -> u32 {
     outside
         .session(db, |session| {
-            let node = make::in_session(session, session.adopt(input).unwrap()).unwrap();
+            let node = make::in_session(session, session.attach(input).unwrap()).unwrap();
             eval::in_session(session, session.attach::<Node<'static>>(node).unwrap()).unwrap()
         })
         .unwrap()
@@ -70,7 +74,7 @@ fn lru_does_not_evict_live_value_through_stale_generation() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
+            session.detach(MyInput::new_in(session, 1).key())
         })
         .unwrap();
 

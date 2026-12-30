@@ -58,11 +58,11 @@ fn execute() {
             [22, 44].map(|field| session.detach(MyInput::new_in(session, field).key()))
         })
         .unwrap()
-        .map(|input| input.to_db(&db));
-    let mut run = |db: &TestDb, input: MyInput| {
+        .map(|input| input);
+    let mut run = |db: &TestDb, input: salsa::Detached<MyInput, TestDb>| {
         outside
             .session(db, |session| {
-                tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+                tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

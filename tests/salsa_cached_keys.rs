@@ -7,7 +7,6 @@ mod process;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use salsa::plumbing::AsId;
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -106,16 +105,16 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
 }
 
 /// What `saved` gives for the source.
-fn saved_of(db: &Db, source: Source) -> Vec<u32> {
+fn saved_of(db: &Db, source: salsa::Detached<Source, Db>) -> Vec<u32> {
     salsa::with_session(db, |session| {
-        saved::in_session(session, session.adopt(source).unwrap())
+        saved::in_session(session, session.attach(source).unwrap())
             .unwrap()
             .clone()
     })
@@ -123,17 +122,17 @@ fn saved_of(db: &Db, source: Source) -> Vec<u32> {
 }
 
 /// What `transient` gives for the source.
-fn transient_of(db: &Db, source: Source) -> u32 {
+fn transient_of(db: &Db, source: salsa::Detached<Source, Db>) -> u32 {
     salsa::with_session(db, |session| {
-        transient::in_session(session, session.adopt(source).unwrap()).unwrap()
+        transient::in_session(session, session.attach(source).unwrap()).unwrap()
     })
     .unwrap()
 }
 
 /// What `composite` gives for the source and the offset.
-fn composite_of(db: &Db, source: Source, offset: u32) -> u32 {
+fn composite_of(db: &Db, source: salsa::Detached<Source, Db>, offset: u32) -> u32 {
     salsa::with_session(db, |session| {
-        composite::in_session(session, session.adopt(source).unwrap(), offset).unwrap()
+        composite::in_session(session, session.attach(source).unwrap(), offset).unwrap()
     })
     .unwrap()
 }
@@ -144,36 +143,30 @@ fn cached_keys_skip_missing_dropped_stale_and_composite_memos() {
     let selected = make!(&db, Source, 1);
     let other = make!(&db, Source, 2);
     let missing = make!(&db, Source, 3);
-    let unused = make!(&db, Unused, 4).as_id();
+    let unused = make!(&db, Unused, 4).id();
     let inputs = [
-        selected.as_id(),
-        other.as_id(),
-        selected.as_id(),
-        missing.as_id(),
+        selected.id(),
+        other.id(),
+        selected.id(),
+        missing.id(),
         unused,
     ];
     saved_of(&db, selected);
     transient_of(&db, other);
     composite_of(&db, missing, 5);
     let before = EXECUTIONS.load(Ordering::SeqCst);
-    assert_eq!(
-        db.cached_query_keys(&inputs, &["saved"]),
-        [selected.as_id()]
-    );
-    assert_eq!(
-        db.cached_query_keys(&inputs, &["transient"]),
-        [other.as_id()]
-    );
+    assert_eq!(db.cached_query_keys(&inputs, &["saved"]), [selected.id()]);
+    assert_eq!(db.cached_query_keys(&inputs, &["transient"]), [other.id()]);
     assert_eq!(
         db.cached_query_keys(&inputs, &[]),
-        [selected.as_id(), other.as_id()]
+        [selected.id(), other.id()]
     );
     assert!(db.cached_query_keys(&[], &[]).is_empty());
     assert!(db.cached_query_keys(&inputs, &["absent"]).is_empty());
     assert_eq!(EXECUTIONS.load(Ordering::SeqCst), before);
 
     db.drop_regenerable_values();
-    assert_eq!(db.cached_query_keys(&inputs, &[]), [selected.as_id()]);
+    assert_eq!(db.cached_query_keys(&inputs, &[]), [selected.id()]);
     Source::set_value(selected, &mut db).to(8);
     assert!(
         db.cached_query_keys(&inputs, &[]).is_empty(),
@@ -181,11 +174,11 @@ fn cached_keys_skip_missing_dropped_stale_and_composite_memos() {
     );
     assert_eq!(EXECUTIONS.load(Ordering::SeqCst), before);
     assert_eq!(saved_of(&db, selected), [8; 16]);
-    assert_eq!(db.cached_query_keys(&inputs, &[]), [selected.as_id()]);
+    assert_eq!(db.cached_query_keys(&inputs, &[]), [selected.id()]);
     transient_of(&db, other);
     assert_eq!(
         db.cached_query_keys(&inputs, &[]),
-        [selected.as_id(), other.as_id()]
+        [selected.id(), other.id()]
     );
 }
 
@@ -200,7 +193,7 @@ fn cached_keys_include_encoded_values_without_decoding_them() {
             saved_of(&db, source);
             transient_of(&db, source);
             let encoded = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-            (source.as_id().as_bits(), encoded)
+            (source.id().as_bits(), encoded)
         },
         |(bits, encoded)| {
             let mut restored = Db::default();
@@ -214,17 +207,17 @@ fn cached_keys_include_encoded_values_without_decoding_them() {
                 let key = session
                     .adopt_id::<Source>(salsa::Id::from_bits(bits))
                     .unwrap();
-                session.detach(key).to_db(&restored)
+                session.detach(key)
             })
             .unwrap();
             let before = EXECUTIONS.load(Ordering::SeqCst);
             assert_eq!(
-                restored.cached_query_keys(&[source.as_id()], &["saved"]),
-                [source.as_id()]
+                restored.cached_query_keys(&[source.id()], &["saved"]),
+                [source.id()]
             );
             assert!(
                 restored
-                    .cached_query_keys(&[source.as_id()], &["transient"])
+                    .cached_query_keys(&[source.id()], &["transient"])
                     .is_empty()
             );
             let mut held = 0;
@@ -246,7 +239,7 @@ fn repeated_storage_inspection_preserves_current_cached_values() {
     let source = make!(&db, Source, 7);
     saved_of(&db, source);
     transient_of(&db, source);
-    let inputs = [source.as_id()];
+    let inputs = [source.id()];
     let revision = salsa::plumbing::current_revision(&db);
     let executions = EXECUTIONS.load(Ordering::SeqCst);
 
@@ -297,8 +290,8 @@ fn storage_inspection_cancels_another_handle_before_reading_memos() {
         drop(other);
     });
     assert_eq!(
-        db.cached_query_keys(&[source.as_id()], &["saved"]),
-        [source.as_id()]
+        db.cached_query_keys(&[source.id()], &["saved"]),
+        [source.id()]
     );
     worker.join().unwrap();
     assert_eq!(saved_of(&db, source), [7; 16]);

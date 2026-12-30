@@ -37,10 +37,14 @@ struct Cell {
 }
 
 /// A new cell, as the database holds it.
-fn cell(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Cell {
+fn cell(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    value: u32,
+) -> salsa::Detached<Cell, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Cell::new_in(session, value).key()).to_db(db)
+            session.detach(Cell::new_in(session, value).key())
         })
         .unwrap()
 }
@@ -70,7 +74,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $cell:expr) => {{
         let cell = $cell;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(cell).unwrap()).unwrap()
+            $query::in_session(session, session.attach(cell).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -107,7 +111,7 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
     // A session reads the same memo, and its hits are hits.
     outside
         .session(&db, |session| {
-            let key = session.adopt(cell).unwrap();
+            let key = session.attach(cell).unwrap();
             assert_eq!(double::in_session(session, key).unwrap(), 6);
             assert_eq!(double::in_session(session, key).unwrap(), 6);
         })

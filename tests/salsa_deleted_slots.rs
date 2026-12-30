@@ -79,12 +79,14 @@ fn ids(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<u64> {
 }
 
 /// A new source, as the database holds it.
-fn new_source(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) -> Source {
+fn new_source(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    value: usize,
+) -> salsa::Detached<Source, Db> {
     outside
         .session(db, |session| {
-            session
-                .detach(Source::new_in(session, value).key())
-                .to_db(db)
+            session.detach(Source::new_in(session, value).key())
         })
         .unwrap()
 }

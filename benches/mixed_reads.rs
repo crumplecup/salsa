@@ -55,9 +55,7 @@ fn interleaved_query_and_field_reads_same_revision(bencher: divan::Bencher) {
                 session.detach(File::new_in(session, format!("{module}.py"), source.clone()).key())
             })
             .collect();
-        session
-            .detach(Project::new_in(session, files).key())
-            .to_db(&db)
+        session.detach(Project::new_in(session, files).key())
     })
     .map(|project| (project, db))
     .unwrap();
@@ -70,9 +68,14 @@ fn interleaved_query_and_field_reads_same_revision(bencher: divan::Bencher) {
     bencher.bench_local(|| inspect_symbols(&db, project, &modules, &names));
 }
 
-fn inspect_symbols(db: &TestDb, project: Project, modules: &[String], names: &[String]) {
+fn inspect_symbols(
+    db: &TestDb,
+    project: salsa::Detached<Project, TestDb>,
+    modules: &[String],
+    names: &[String],
+) {
     salsa::with_session(db, |session| {
-        let project = session.adopt(project).unwrap();
+        let project = session.attach(project).unwrap();
         for module in modules {
             let module = session.detach(ModuleName::new_in(session, module.as_str()).key());
             let file = resolve_module::in_session(session, project, module).unwrap();

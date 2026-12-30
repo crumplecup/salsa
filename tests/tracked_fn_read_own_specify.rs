@@ -70,12 +70,10 @@ fn new_input(
     outside: &mut salsa::Outside<LoggerDatabase>,
     db: &LoggerDatabase,
     field: u32,
-) -> MyInput {
+) -> salsa::Detached<MyInput, LoggerDatabase> {
     outside
         .session(db, |session| {
-            session
-                .detach(MyInput::new_in(session, field).key())
-                .to_db(db)
+            session.detach(MyInput::new_in(session, field).key())
         })
         .unwrap()
 }
@@ -87,7 +85,7 @@ fn execute() {
     let mut run = |db: &LoggerDatabase| {
         outside
             .session(db, |session| {
-                tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+                tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };
@@ -114,7 +112,7 @@ fn specify_twice_panics() {
     let input = new_input(&mut outside, &db, 22);
     outside
         .session(&db, |session| {
-            tracked_fn_specify_twice::in_session(session, session.adopt(input).unwrap()).unwrap();
+            tracked_fn_specify_twice::in_session(session, session.attach(input).unwrap()).unwrap();
         })
         .unwrap();
 }

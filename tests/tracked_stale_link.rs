@@ -99,11 +99,11 @@ macro_rules! after_the_child_is_gone {
             );
             let mut db = TestDb::default();
             let input = salsa::with_session(&db, |session| {
-                session.detach(Input::new_in(session, 5).key()).to_db(&db)
+                session.detach(Input::new_in(session, 5).key())
             })
             .unwrap();
             let holder = salsa::with_session(&db, |session| {
-                make::in_session(session, session.adopt(input).unwrap()).unwrap()
+                make::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
             .unwrap();
@@ -120,7 +120,7 @@ macro_rules! after_the_child_is_gone {
             Input::set_value(input, &mut db).to(0);
             salsa::with_session(&db, |session| {
                 assert_eq!(
-                    make::in_session(session, session.adopt(input).unwrap()).unwrap(),
+                    make::in_session(session, session.attach(input).unwrap()).unwrap(),
                     None
                 );
             })

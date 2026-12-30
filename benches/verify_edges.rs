@@ -74,12 +74,17 @@ fn top<'db, 'b>(
 }
 
 #[inline(never)]
-fn verify_rounds(db: &mut TestDb, tick: Tick, cells: Cells, rounds: usize) -> usize {
+fn verify_rounds(
+    db: &mut TestDb,
+    tick: salsa::Detached<Tick, TestDb>,
+    cells: salsa::Detached<Cells, TestDb>,
+    rounds: usize,
+) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
         Tick::set_value(tick, db).to(round + 1);
         sum += salsa::with_session(black_box(&*db), |session| {
-            top::in_session(session, session.adopt(black_box(cells)).unwrap()).unwrap()
+            top::in_session(session, session.attach(black_box(cells)).unwrap()).unwrap()
         })
         .unwrap();
     }
@@ -96,10 +101,8 @@ fn main() {
         let list = (0..MIDDLE)
             .map(|value| session.detach(Cell::new_in(session, value).key()))
             .collect();
-        let cells = session
-            .detach(Cells::new_in(session, list).key())
-            .to_db(&db);
-        let tick = session.detach(Tick::new_in(session, 0).key()).to_db(&db);
+        let cells = session.detach(Cells::new_in(session, list).key());
+        let tick = session.detach(Tick::new_in(session, 0).key());
         (cells, tick)
     })
     .unwrap();
@@ -108,7 +111,7 @@ fn main() {
     assert_eq!(
         salsa::with_session(&db, |session| top::in_session(
             session,
-            session.adopt(cells).unwrap()
+            session.attach(cells).unwrap()
         )
         .unwrap())
         .unwrap(),

@@ -221,18 +221,18 @@ fn unrecorded_durability<'db, 'b>(
 }
 
 /// A new input of the names.
-fn new_held(db: &Db, names: Vec<String>) -> Held {
+fn new_held(db: &Db, names: Vec<String>) -> salsa::Detached<Held, Db> {
     salsa::with_session(db, |session| {
-        session.detach(Held::new_in(session, names).key()).to_db(db)
+        session.detach(Held::new_in(session, names).key())
     })
     .unwrap()
 }
 
 /// What `contains` gives for the name.
-fn contains_of(db: &Db, held: Held, text: &str, whole: bool) -> bool {
+fn contains_of(db: &Db, held: salsa::Detached<Held, Db>, text: &str, whole: bool) -> bool {
     salsa::with_session(db, |session| {
         let name = session.detach(Name::new_in(session, text.to_owned()).key());
-        *contains::in_session(session, session.adopt(held).unwrap(), name, whole).unwrap()
+        *contains::in_session(session, session.attach(held).unwrap(), name, whole).unwrap()
     })
     .unwrap()
 }
@@ -305,9 +305,9 @@ fn what_is_read_without_a_dependency_says_the_durability_of_what_it_read() {
     Held::set_names(held, &mut db)
         .with_durability(Durability::HIGH)
         .to(vec!["a".to_owned()]);
-    let durability_of = |db: &Db, held: Held| {
+    let durability_of = |db: &Db, held: salsa::Detached<Held, Db>| {
         salsa::with_session(db, |session| {
-            unrecorded_durability::in_session(session, session.adopt(held).unwrap()).unwrap()
+            unrecorded_durability::in_session(session, session.attach(held).unwrap()).unwrap()
         })
         .unwrap()
     };

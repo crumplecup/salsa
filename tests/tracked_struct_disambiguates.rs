@@ -44,7 +44,7 @@ struct MyInput {
 #[salsa::input]
 struct MyInputs {
     #[returns(clone)]
-    field: Vec<MyInput>,
+    field: Vec<salsa::Detached<MyInput, TestDb>>,
 }
 
 #[salsa::tracked]
@@ -105,7 +105,7 @@ fn batch<'db, 'b>(
     Ok(MyInputs::field_in(query.slotted(inputs), query)
         .iter()
         .map(|input| {
-            let input = query.slotted(query.adopt(*input).unwrap());
+            let input = query.slotted(query.attach(*input).unwrap());
             match alternate(query, input) {
                 Either::Left(made) => Either::Left(query.detach(made.slotted().key())),
                 Either::Right(made) => Either::Right(query.detach(made.slotted().key())),
@@ -120,17 +120,17 @@ fn execute() {
 
     let (inputs, inner) = outside
         .session(&db, |session| {
-            let inner: Vec<MyInput> = (0..64)
-                .map(|i| session.detach(MyInput::new_in(session, i).key()).to_db(&db))
+            let inner: Vec<salsa::Detached<MyInput, TestDb>> = (0..64)
+                .map(|i| session.detach(MyInput::new_in(session, i).key()))
                 .collect();
             let inputs = MyInputs::new_in(session, inner.clone()).key();
-            (session.detach(inputs).to_db(&db), inner)
+            (session.detach(inputs), inner)
         })
         .unwrap();
     let mut run = |db: &TestDb| {
         outside
             .session(db, |session| {
-                batch::in_session(session, session.adopt(inputs).unwrap()).unwrap()
+                batch::in_session(session, session.attach(inputs).unwrap()).unwrap()
             })
             .unwrap()
     };

@@ -103,9 +103,9 @@ struct Row {
 #[salsa::input(persist, singleton)]
 struct Sheet {
     #[returns(ref)]
-    cells: Vec<Cell>,
+    cells: Vec<salsa::Detached<Cell, TestDb>>,
     #[returns(ref)]
-    rows: Vec<Row>,
+    rows: Vec<salsa::Detached<Row, TestDb>>,
 }
 
 /// What changes, and what no query reads.
@@ -131,7 +131,7 @@ fn row_sum<'db, 'b>(
     let first = Row::first_in(query.slotted(row), query);
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)[first..first + WIDTH]
         .iter()
-        .map(|&cell| render::in_query(query, query.adopt(cell).unwrap()).map(|value| *value))
+        .map(|&cell| render::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
         .sum::<Result<_, salsa::Stopped>>()
 }
 
@@ -140,18 +140,10 @@ fn computed(rows: usize, shuffled: bool) -> TestDb {
     salsa::with_session(&db, |session| {
         Unrelated::new_in(session, 0);
         let cells = (0..rows * WIDTH)
-            .map(|value| {
-                session
-                    .detach(Cell::new_in(session, value).key())
-                    .to_db(&db)
-            })
+            .map(|value| session.detach(Cell::new_in(session, value).key()))
             .collect();
         let row_inputs = (0..rows)
-            .map(|row| {
-                session
-                    .detach(Row::new_in(session, row * WIDTH).key())
-                    .to_db(&db)
-            })
+            .map(|row| session.detach(Row::new_in(session, row * WIDTH).key()))
             .collect();
         Sheet::new_in(session, cells, row_inputs);
     })
@@ -170,7 +162,7 @@ fn computed(rows: usize, shuffled: bool) -> TestDb {
             let sheet = Sheet::get_in(session).unwrap();
             for row in order {
                 let row = Sheet::rows_in(sheet, session)[row];
-                black_box(row_sum::in_session(session, session.adopt(row).unwrap()).unwrap());
+                black_box(row_sum::in_session(session, session.attach(row).unwrap()).unwrap());
             }
         })
         .unwrap();
@@ -186,7 +178,7 @@ fn read_rows(db: &TestDb, rows: usize) -> usize {
         (0..rows)
             .map(|row| {
                 let row = Sheet::rows_in(sheet, session)[row];
-                row_sum::in_session(session, session.adopt(black_box(row)).unwrap()).unwrap()
+                row_sum::in_session(session, session.attach(black_box(row)).unwrap()).unwrap()
             })
             .sum()
     })

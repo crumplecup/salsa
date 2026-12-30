@@ -29,7 +29,7 @@ macro_rules! make {
     ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -103,11 +103,11 @@ fn describe<'db, 'b>(
 fn modules_of(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    switch: Switch,
+    switch: salsa::Detached<Switch, Db>,
 ) -> Vec<salsa::Detached<Module<'static>, Db>> {
     outside
         .session(db, |session| {
-            modules::in_session(session, session.adopt(switch).unwrap())
+            modules::in_session(session, session.attach(switch).unwrap())
                 .unwrap()
                 .clone()
         })

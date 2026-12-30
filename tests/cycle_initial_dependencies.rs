@@ -115,10 +115,10 @@ fn initial<D: Needs>(
     }
 }
 
-fn new_input(outside: &mut salsa::Outside<TestDb>, db: &TestDb) -> Input {
+fn new_input(outside: &mut salsa::Outside<TestDb>, db: &TestDb) -> salsa::Detached<Input, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Input::new_in(session, 0, 0).key()).to_db(db)
+            session.detach(Input::new_in(session, 0, 0).key())
         })
         .unwrap()
 }
@@ -129,7 +129,7 @@ fn initial_value_is_validated_before_its_consumer() {
     let input = new_input(&mut outside, &db);
     outside
         .session(&db, |session| {
-            head::in_session(session, session.adopt(input).unwrap()).unwrap();
+            head::in_session(session, session.attach(input).unwrap()).unwrap();
         })
         .unwrap();
 
@@ -138,7 +138,7 @@ fn initial_value_is_validated_before_its_consumer() {
     assert_eq!(
         outside
             .session(&db, |session| {
-                reader::in_session(session, session.adopt(input).unwrap()).unwrap()
+                reader::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap(),
         0
@@ -151,7 +151,7 @@ fn initial_value_changes_invalidate_other_cycle_heads() {
     let input = new_input(&mut outside, &db);
     outside
         .session(&db, |session| {
-            head::in_session(session, session.adopt(input).unwrap()).unwrap();
+            head::in_session(session, session.attach(input).unwrap()).unwrap();
         })
         .unwrap();
 
@@ -159,7 +159,7 @@ fn initial_value_changes_invalidate_other_cycle_heads() {
     assert_eq!(
         outside
             .session(&db, |session| {
-                reader::in_session(session, session.adopt(input).unwrap()).unwrap()
+                reader::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap(),
         9

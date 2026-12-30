@@ -137,12 +137,14 @@ fn explodes<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Stopped>
     panic!("a bug")
 }
 
-fn input(outside: &mut salsa::Outside<TestDb>, db: &TestDb, field: u32) -> MyInput {
+fn input(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    field: u32,
+) -> salsa::Detached<MyInput, TestDb> {
     outside
         .session(db, |session| {
-            session
-                .detach(MyInput::new_in(session, field).key())
-                .to_db(db)
+            session.detach(MyInput::new_in(session, field).key())
         })
         .unwrap()
 }
@@ -158,7 +160,7 @@ macro_rules! ask {
     };
     ($db:expr, $query:ident, $input:expr) => {
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt($input).unwrap())
+            $query::in_session(session, session.attach($input).unwrap())
                 .map_err(|stopped| session.why(stopped).expect("why it stopped"))
         })
         .unwrap()

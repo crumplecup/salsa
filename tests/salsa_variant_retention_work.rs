@@ -43,7 +43,7 @@ impl Serialize for Value {
 #[salsa::input(persist)]
 struct Input {
     value: Value,
-    previous: Option<Input>,
+    previous: Option<salsa::Detached<Input, Db>>,
 }
 
 #[salsa::tracked(persist)]
@@ -64,7 +64,7 @@ fn native<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     let input = query.slotted(input);
     let previous = match *Input::previous_in(input, query) {
-        Some(previous) => *native::in_query(query, query.adopt(previous).unwrap())?,
+        Some(previous) => *native::in_query(query, query.attach(previous).unwrap())?,
         None => 0,
     };
     let output = Output::new_in(query, previous + Input::value_in(input, query).0);
@@ -72,10 +72,14 @@ fn native<'db, 'b>(
 }
 
 /// What `native` gives for the input.
-fn native_of(outside: &mut salsa::Outside<Db>, db: &Db, input: Input) -> usize {
+fn native_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    input: salsa::Detached<Input, Db>,
+) -> usize {
     outside
         .session(db, |session| {
-            native::in_session(session, session.adopt(input).unwrap()).unwrap()
+            native::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -109,9 +113,7 @@ fn keeping(count: usize, chain: bool) -> (usize, salsa::plumbing::KeepWork) {
         inputs.push(
             outside
                 .session(&db, |session| {
-                    session
-                        .detach(Input::new_in(session, Value(1), previous).key())
-                        .to_db(&db)
+                    session.detach(Input::new_in(session, Value(1), previous).key())
                 })
                 .unwrap(),
         );

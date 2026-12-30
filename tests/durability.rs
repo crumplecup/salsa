@@ -48,10 +48,16 @@ fn add<'db, 'b>(
 }
 
 /// The entry from outside a query: the arguments are found live in the session, and it interns them.
-fn run(outside: &mut salsa::Outside<TestDb>, db: &TestDb, a: N, b: N, c: N) -> u32 {
+fn run(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    a: salsa::Detached<N, TestDb>,
+    b: salsa::Detached<N, TestDb>,
+    c: salsa::Detached<N, TestDb>,
+) -> u32 {
     outside
         .session(db, |session| {
-            let [a, b, c] = [a, b, c].map(|key| session.adopt(key).unwrap());
+            let [a, b, c] = [a, b, c].map(|key| session.attach(key).unwrap());
             add3::in_session(session, a, b, c).unwrap()
         })
         .unwrap()
@@ -71,7 +77,7 @@ fn durable_to_less_durable() {
             })
         })
         .unwrap()
-        .map(|detached| detached.to_db(&db));
+        .map(|detached| detached);
 
     // Here, `add3` invokes `add(a, b)`, which yields 33.
     assert_eq!(run(&mut outside, &db, a, b, c), 66);

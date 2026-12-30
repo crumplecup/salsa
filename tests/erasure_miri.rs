@@ -64,7 +64,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $input:expr) => {{
         let input = $input;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(input).unwrap())
+            $query::in_session(session, session.attach(input).unwrap())
                 .unwrap()
                 .clone()
         })
@@ -78,9 +78,7 @@ macro_rules! make_input {
         let db = &*$db;
         $outside
             .session(db, |session| {
-                session
-                    .detach(Input::new_in(session, $n, $text).key())
-                    .to_db(db)
+                session.detach(Input::new_in(session, $n, $text).key())
             })
             .unwrap()
     }};
@@ -204,7 +202,7 @@ macro_rules! specified_of_made {
     ($db:expr, $input:expr) => {{
         let input = $input;
         salsa::with_session($db, |session| {
-            let made = maker::in_session(session, session.adopt(input).unwrap()).unwrap();
+            let made = maker::in_session(session, session.attach(input).unwrap()).unwrap();
             let made = session.attach::<Made<'static>>(made).unwrap();
             specified::in_session(session, made).unwrap().clone()
         })

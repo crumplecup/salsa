@@ -123,12 +123,14 @@ fn cycle_initial(
 }
 
 /// A new thing, as the database holds it.
-fn thing(outside: &mut salsa::Outside<TestDb>, db: &TestDb, detailed: bool) -> Thing {
+fn thing(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    detailed: bool,
+) -> salsa::Detached<Thing, TestDb> {
     outside
         .session(db, |session| {
-            session
-                .detach(Thing::new_in(session, detailed).key())
-                .to_db(db)
+            session.detach(Thing::new_in(session, detailed).key())
         })
         .unwrap()
 }
@@ -138,7 +140,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $thing:expr) => {{
         let thing = $thing;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(thing).unwrap()).unwrap()
+            $query::in_session(session, session.attach(thing).unwrap()).unwrap()
         })
         .unwrap()
     }};

@@ -163,11 +163,9 @@ fn run_unsaved_parent(db: &Db) -> u32 {
 }
 
 /// The singleton, as a plain handle to set it with.
-fn state_of(db: &Db) -> State {
+fn state_of(db: &Db) -> salsa::Detached<State, Db> {
     salsa::with_session(db, |session| {
-        session
-            .detach(State::get_in(session).unwrap().key())
-            .to_db(db)
+        session.detach(State::get_in(session).unwrap().key())
     })
     .unwrap()
 }

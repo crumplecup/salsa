@@ -61,7 +61,7 @@ macro_rules! ask_cancellable {
     ($db:expr, $query:ident $(, $key:expr)*) => {
         // The value is taken once the session says it was not cancelled: a cancelled read gives an error.
         salsa::with_session($db, |session| {
-            $query::in_session(session $(, session.adopt($key).unwrap())*)
+            $query::in_session(session $(, session.attach($key).unwrap())*)
         })
         .map(|got| got.unwrap())
     };
@@ -143,9 +143,7 @@ fn cancellation_token() {
     let db = EventLoggerDatabase::default();
     let token = db.cancellation_token();
     let input = salsa::with_session(&db, |session| {
-        session
-            .detach(MyInput::new_in(session, 22).key())
-            .to_db(&db)
+        session.detach(MyInput::new_in(session, 22).key())
     })
     .unwrap();
     let res = thread::scope(|s| {

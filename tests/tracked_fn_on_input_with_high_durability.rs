@@ -30,11 +30,11 @@ fn tracked_fn<'db, 'b>(
 fn run(
     outside: &mut salsa::Outside<EventLoggerDatabase>,
     db: &EventLoggerDatabase,
-    input: MyInput,
+    input: salsa::Detached<MyInput, EventLoggerDatabase>,
 ) -> u32 {
     outside
         .session(db, |session| {
-            tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+            tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -53,7 +53,7 @@ fn execute() {
             .map(|input| session.detach(input.key()))
         })
         .unwrap()
-        .map(|detached| detached.to_db(&db));
+        .map(|detached| detached);
 
     assert_eq!(run(&mut outside, &db, input_low), 44);
     assert_eq!(run(&mut outside, &db, input_high), 4400);

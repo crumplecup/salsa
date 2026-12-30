@@ -246,7 +246,7 @@ struct Cell {
 #[salsa::input(persist, singleton)]
 struct Sheet {
     #[returns(ref)]
-    cells: Vec<Cell>,
+    cells: Vec<salsa::Detached<Cell, TestDb>>,
 }
 
 /// An input every rendered cell reads, which rarely changes.
@@ -278,7 +278,7 @@ fn render<'db, 'b>(
 fn summary<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Stopped> {
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)
         .iter()
-        .map(|&cell| render::in_query(query, query.adopt(cell).unwrap()).map(|line| line.len()))
+        .map(|&cell| render::in_query(query, query.attach(cell).unwrap()).map(|line| line.len()))
         .sum::<Result<_, salsa::Stopped>>()
 }
 
@@ -287,11 +287,7 @@ fn computed(cells: usize) -> TestDb {
     salsa::with_session(&db, |session| {
         Style::new_in(session, 32);
         let cells = (0..cells)
-            .map(|value| {
-                session
-                    .detach(Cell::new_in(session, value).key())
-                    .to_db(&db)
-            })
+            .map(|value| session.detach(Cell::new_in(session, value).key()))
             .collect();
         Sheet::new_in(session, cells);
     })
@@ -307,7 +303,7 @@ fn read_all(db: &TestDb) -> usize {
         Sheet::cells_in(Sheet::get_in(session).unwrap(), session)
             .iter()
             .map(|&cell| {
-                render::in_session(session, session.adopt(black_box(cell)).unwrap())
+                render::in_session(session, session.attach(black_box(cell)).unwrap())
                     .unwrap()
                     .len()
             })

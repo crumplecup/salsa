@@ -36,10 +36,14 @@ struct Cell {
 }
 
 /// A new cell, as the database holds it.
-fn cell(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Cell {
+fn cell(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    value: u32,
+) -> salsa::Detached<Cell, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Cell::new_in(session, value).key()).to_db(db)
+            session.detach(Cell::new_in(session, value).key())
         })
         .unwrap()
 }
@@ -87,7 +91,7 @@ fn reading_each_time_repeats_the_read_and_holding_does_not() {
 
     let read = outside
         .session(&db, |session| {
-            read_each_time::in_session(session, session.adopt(cell).unwrap()).unwrap()
+            read_each_time::in_session(session, session.attach(cell).unwrap()).unwrap()
         })
         .unwrap();
     assert_eq!(read, 200);
@@ -101,7 +105,7 @@ fn holding_the_value_is_one_read() {
 
     let read = outside
         .session(&db, |session| {
-            read_once::in_session(session, session.adopt(cell).unwrap()).unwrap()
+            read_once::in_session(session, session.attach(cell).unwrap()).unwrap()
         })
         .unwrap();
     assert_eq!(read, 200);
@@ -139,7 +143,7 @@ fn hits_are_counted_for_the_line_that_made_them() {
 
     outside
         .session(&db, |session| {
-            let key = session.adopt(cell).unwrap();
+            let key = session.attach(cell).unwrap();
             // The first call runs the query, and the rest are hits: three from one line and one from the other.
             double::in_session(session, key).unwrap();
             for _ in 0..3 {
@@ -159,7 +163,7 @@ fn hits_of_a_method_are_counted_for_the_line_that_called_the_method() {
 
     outside
         .session(&db, |session| {
-            let key = session.adopt(cell).unwrap();
+            let key = session.attach(cell).unwrap();
             Cell_tripled::in_session(session, key).unwrap();
             for _ in 0..5 {
                 Cell_tripled::in_session(session, key).unwrap();

@@ -53,7 +53,7 @@ struct NotSalsa {
 #[salsa::input(debug)]
 struct ComplexStruct {
     #[returns(copy)]
-    my_input: MyInput,
+    my_input: salsa::Detached<MyInput, TestDb>,
     not_salsa: NotSalsa,
 }
 
@@ -65,12 +65,12 @@ fn input() {
         let not_salsa = NotSalsa {
             field: "it's salsa time".to_string(),
         };
-        let input_plain = session.detach(input.key()).to_db(&db);
+        let input_plain = session.detach(input.key());
         let complex_struct = ComplexStruct::new_in(session, input_plain, not_salsa);
 
         // debug includes all fields of the struct (a salsa struct inside one is shown by its id)
         let actual = format!("{:?}", ComplexStruct::debug_in(complex_struct, session));
-        let expected = expect![[r#"ComplexStruct { [salsa id]: Id(80), my_input: MyInput { [salsa id]: Id(0) }, not_salsa: NotSalsa { field: "it's salsa time" } }"#]];
+        let expected = expect![[r#"ComplexStruct { [salsa id]: Id(80), my_input: Detached(Id(0)), not_salsa: NotSalsa { field: "it's salsa time" } }"#]];
         expected.assert_eq(&actual);
     })
     .unwrap();
@@ -87,12 +87,14 @@ fn leak_debug_string<'db, 'b>(
     ))
 }
 
-fn new_input(outside: &mut salsa::Outside<TestDb>, db: &TestDb, field: u32) -> MyInput {
+fn new_input(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    field: u32,
+) -> salsa::Detached<MyInput, TestDb> {
     outside
         .session(db, |session| {
-            session
-                .detach(MyInput::new_in(session, field).key())
-                .to_db(db)
+            session.detach(MyInput::new_in(session, field).key())
         })
         .unwrap()
 }
@@ -107,7 +109,7 @@ fn untracked_dependencies() {
     let mut leak = |db: &TestDb| {
         outside
             .session(db, |session| {
-                leak_debug_string::in_session(session, session.adopt(input).unwrap()).unwrap()
+                leak_debug_string::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };
@@ -173,9 +175,9 @@ fn debug_branch_can_trip_backdate_assertion() {
             .session(db, |session| {
                 debug_branch_query::in_session(
                     session,
-                    session.adopt(selector).unwrap(),
-                    session.adopt(a).unwrap(),
-                    session.adopt(b).unwrap(),
+                    session.attach(selector).unwrap(),
+                    session.attach(a).unwrap(),
+                    session.attach(b).unwrap(),
                 )
                 .unwrap()
             })

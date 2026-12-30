@@ -205,12 +205,10 @@ fn markers_and_written(saved: &Saved) -> (usize, usize) {
 }
 
 /// The one `Source`, as the handle that a write takes.
-fn source_of(outside: &mut salsa::Outside<Db>, db: &Db) -> Source {
+fn source_of(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Source, Db> {
     outside
         .session(db, |session| {
-            session
-                .detach(Source::get_in(session).unwrap().key())
-                .to_db(db)
+            session.detach(Source::get_in(session).unwrap().key())
         })
         .unwrap()
 }

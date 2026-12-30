@@ -90,12 +90,12 @@ fn db_field_branch_query<'db, 'b>(
 fn branch(
     outside: &mut salsa::Outside<ExtraFieldDatabase>,
     db: &ExtraFieldDatabase,
-    a: MyInput,
-    b: MyInput,
+    a: salsa::Detached<MyInput, ExtraFieldDatabase>,
+    b: salsa::Detached<MyInput, ExtraFieldDatabase>,
 ) -> u32 {
     outside
         .session(db, |session| {
-            let (a, b) = (session.adopt(a).unwrap(), session.adopt(b).unwrap());
+            let (a, b) = (session.attach(a).unwrap(), session.attach(b).unwrap());
             db_field_branch_query::in_session(session, a, b).unwrap()
         })
         .unwrap()
@@ -112,7 +112,7 @@ fn db_field_branch_can_trip_backdate_assertion() {
             [0, 0].map(|field| session.detach(MyInput::new_in(session, field).key()))
         })
         .unwrap()
-        .map(|input| input.to_db(&db));
+        .map(|input| input);
 
     // R1: depends on `a`, returns 0
     assert_eq!(branch(&mut outside, &db, a, b), 0);

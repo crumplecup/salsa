@@ -177,12 +177,10 @@ fn run(test: &str, read_count: usize) -> Run {
 
 /// Restoring decodes no value; a value is decoded when a query reads it, and no query runs again.
 /// The one `Source`, as the handle that a write takes.
-fn source(outside: &mut salsa::Outside<Db>, db: &Db) -> Source {
+fn source(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Source, Db> {
     outside
         .session(db, |session| {
-            session
-                .detach(Source::get_in(session).unwrap().key())
-                .to_db(db)
+            session.detach(Source::get_in(session).unwrap().key())
         })
         .unwrap()
 }

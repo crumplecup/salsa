@@ -143,9 +143,9 @@ fn read_links<'db, 'b>(
 }
 
 /// The seed as the plain handle that the modes keep.
-fn plain_seed(db: &TestDb, value: usize) -> Seed {
+fn plain_seed(db: &TestDb, value: usize) -> salsa::Detached<Seed, TestDb> {
     salsa::with_session(db, |session| {
-        session.detach(Seed::new_in(session, value).key()).to_db(db)
+        session.detach(Seed::new_in(session, value).key())
     })
     .unwrap()
 }
@@ -263,13 +263,13 @@ fn intern_hit_far(db: &TestDb, rounds: usize) -> usize {
 /// Each round is a new revision in which the query interns its values again: every one is found, and (the first time in the
 /// revision) moved to the front of the LRU list.
 #[inline(never)]
-fn lru_bump(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
+fn lru_bump(db: &mut TestDb, seed: salsa::Detached<Seed, TestDb>, rounds: usize) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
         Seed::set_value(seed, db).to(round + 1);
         sum += salsa::with_session(&*db, |session| {
             let mut sum = 0;
-            for name in make_names::in_session(session, session.adopt(seed).unwrap()).unwrap() {
+            for name in make_names::in_session(session, session.attach(seed).unwrap()).unwrap() {
                 let name = session.attach::<Name<'static>>(name).unwrap();
                 sum += Name::value_in(session.slotted(name), session) + 1;
             }
@@ -283,15 +283,21 @@ fn lru_bump(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
 /// Each round writes the trigger, so that a query runs again that opens (`held`) or attaches the links of a memo that does not: the
 /// function to `--toggle-collect` is this one.
 #[inline(never)]
-fn held_rounds(db: &mut TestDb, trigger: Seed, seed: Seed, held: bool, rounds: usize) -> usize {
+fn held_rounds(
+    db: &mut TestDb,
+    trigger: salsa::Detached<Seed, TestDb>,
+    seed: salsa::Detached<Seed, TestDb>,
+    held: bool,
+    rounds: usize,
+) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
         Seed::set_value(trigger, db).to(round + 1);
         sum += salsa::with_session(&*db, |session| {
             read_links::in_session(
                 session,
-                session.adopt(trigger).unwrap(),
-                session.adopt(seed).unwrap(),
+                session.attach(trigger).unwrap(),
+                session.attach(seed).unwrap(),
                 held,
             )
             .unwrap()
@@ -304,12 +310,12 @@ fn held_rounds(db: &mut TestDb, trigger: Seed, seed: Seed, held: bool, rounds: u
 /// Each round deletes every struct that has a memo (the seed says none) and makes them again, each with its memo: the deletion is in the
 /// revision that reads the empty list, so the rounds are what is counted, in `discard`, the function to `--toggle-collect`.
 #[inline(never)]
-fn discard(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
+fn discard(db: &mut TestDb, seed: salsa::Detached<Seed, TestDb>, rounds: usize) -> usize {
     let mut sum = 0;
     for _ in 0..rounds {
         Seed::set_value(seed, db).to(0);
         sum += salsa::with_session(&*db, |session| {
-            make_some::in_session(session, session.adopt(seed).unwrap())
+            make_some::in_session(session, session.attach(seed).unwrap())
                 .unwrap()
                 .len()
         })
@@ -317,7 +323,7 @@ fn discard(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
         Seed::set_value(seed, db).to(COUNT);
         sum += salsa::with_session(&*db, |session| {
             let mut sum = 0;
-            for made in make_some::in_session(session, session.adopt(seed).unwrap()).unwrap() {
+            for made in make_some::in_session(session, session.attach(seed).unwrap()).unwrap() {
                 sum +=
                     read_made::in_session(session, session.attach::<Made<'static>>(made).unwrap())
                         .unwrap();
@@ -332,13 +338,13 @@ fn discard(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
 /// Each round writes the seed, so that the structs that `make` returns have a new field and every query of them runs again, and its memo
 /// displaces the one before: what a query that is run again ends with is in `rerun`, the function to `--toggle-collect`.
 #[inline(never)]
-fn rerun(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
+fn rerun(db: &mut TestDb, seed: salsa::Detached<Seed, TestDb>, rounds: usize) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
         Seed::set_value(seed, db).to(round + 1);
         sum += salsa::with_session(&*db, |session| {
             let mut sum = 0;
-            for made in make::in_session(session, session.adopt(seed).unwrap()).unwrap() {
+            for made in make::in_session(session, session.attach(seed).unwrap()).unwrap() {
                 sum +=
                     read_made::in_session(session, session.attach::<Made<'static>>(made).unwrap())
                         .unwrap();
@@ -380,7 +386,7 @@ fn main() {
     let seed = plain_seed(&db, 0);
     let (made, names, warm, warm_names): (Vec<MadeKey>, Vec<NameKey>, usize, usize) =
         salsa::with_session(&db, |session| {
-            let made = make::in_session(session, session.adopt(seed).unwrap()).unwrap();
+            let made = make::in_session(session, session.attach(seed).unwrap()).unwrap();
             let names: Vec<NameKey> = (0..COUNT)
                 .map(|i| session.detach(Name::new_in(session, i).key()))
                 .collect();
@@ -415,7 +421,7 @@ fn main() {
             drop(made);
             // The memos are made once, so that every round displaces some.
             let _ = salsa::with_session(&db, |session| {
-                make::in_session(session, session.adopt(seed).unwrap())
+                make::in_session(session, session.attach(seed).unwrap())
                     .unwrap()
                     .iter()
                     .map(|&m| read_made::in_session(session, session.attach(m).unwrap()).unwrap())
@@ -438,7 +444,7 @@ fn main() {
             let trigger = plain_seed(&db, 0);
             // The links are made once, so that what a round runs again is the query that opens them.
             salsa::with_session(&db, |session| {
-                make_names::in_session(session, session.adopt(seed).unwrap())
+                make_names::in_session(session, session.attach(seed).unwrap())
                     .unwrap()
                     .len()
             })

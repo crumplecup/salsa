@@ -135,7 +135,7 @@ struct Cell {
 #[salsa::input(persist, singleton)]
 struct Sheet {
     #[returns(ref)]
-    cells: Vec<Cell>,
+    cells: Vec<salsa::Detached<Cell, TestDb>>,
 }
 
 #[salsa::accumulator(persist)]
@@ -162,7 +162,7 @@ fn check<'db, 'b>(
 fn root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Stopped> {
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)
         .iter()
-        .map(|&cell| check::in_query(query, query.adopt(cell).unwrap()).map(|value| *value))
+        .map(|&cell| check::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
         .sum::<Result<_, salsa::Stopped>>()
 }
 
@@ -170,11 +170,7 @@ fn computed(cells: usize) -> TestDb {
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
         let cells = (0..cells)
-            .map(|value| {
-                session
-                    .detach(Cell::new_in(session, value).key())
-                    .to_db(&db)
-            })
+            .map(|value| session.detach(Cell::new_in(session, value).key()))
             .collect();
         Sheet::new_in(session, cells);
         root::in_session(session).unwrap();

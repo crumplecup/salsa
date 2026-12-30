@@ -51,10 +51,14 @@ struct Cell {
 }
 
 /// A new cell, as the database holds it.
-fn cell(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Cell {
+fn cell(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    value: u32,
+) -> salsa::Detached<Cell, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Cell::new_in(session, value).key()).to_db(db)
+            session.detach(Cell::new_in(session, value).key())
         })
         .unwrap()
 }
@@ -83,7 +87,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $cell:expr) => {{
         let cell = $cell;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(cell).unwrap()).unwrap()
+            $query::in_session(session, session.attach(cell).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -179,7 +183,7 @@ fn a_method_is_called_with_all_its_keys() {
     let cell = cell(&mut outside, &db, 5);
     outside
         .session(&db, |session| {
-            let key = session.adopt(cell).unwrap();
+            let key = session.attach(cell).unwrap();
             assert_eq!(Cell_scaled::in_session(session, key, 7).unwrap(), 35);
             assert_eq!(Cell_tripled::in_session(session, key).unwrap(), 15);
         })

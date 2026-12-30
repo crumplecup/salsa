@@ -69,12 +69,10 @@ fn new_input(
     outside: &mut salsa::Outside<LoggerDatabase>,
     db: &LoggerDatabase,
     field: u32,
-) -> MyInput {
+) -> salsa::Detached<MyInput, LoggerDatabase> {
     outside
         .session(db, |session| {
-            session
-                .detach(MyInput::new_in(session, field).key())
-                .to_db(db)
+            session.detach(MyInput::new_in(session, field).key())
         })
         .unwrap()
 }
@@ -83,11 +81,11 @@ fn new_input(
 fn result(
     outside: &mut salsa::Outside<LoggerDatabase>,
     db: &LoggerDatabase,
-    input: MyInput,
+    input: salsa::Detached<MyInput, LoggerDatabase>,
 ) -> u32 {
     outside
         .session(db, |session| {
-            final_result::in_session(session, session.adopt(input).unwrap()).unwrap()
+            final_result::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }

@@ -57,22 +57,28 @@ fn parse<'db, 'b>(
 }
 
 /// A file, and what is accumulated by compiling it.
-fn logs(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase, input: File) -> String {
+fn logs(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+    input: salsa::Detached<File, LoggerDatabase>,
+) -> String {
     outside
         .session(db, |session| {
             let logs =
-                compile::accumulated_in::<Log, _>(session, session.adopt(input).unwrap()).unwrap();
+                compile::accumulated_in::<Log, _>(session, session.attach(input).unwrap()).unwrap();
             format!("{logs:#?}")
         })
         .unwrap()
 }
 
-fn file(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase, content: &str) -> File {
+fn file(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+    content: &str,
+) -> salsa::Detached<File, LoggerDatabase> {
     outside
         .session(db, |session| {
-            session
-                .detach(File::new_in(session, content.to_string()).key())
-                .to_db(db)
+            session.detach(File::new_in(session, content.to_string()).key())
         })
         .unwrap()
 }

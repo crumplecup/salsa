@@ -36,7 +36,7 @@ struct Node {
 #[salsa::input(persist, singleton)]
 struct All {
     #[returns(ref)]
-    nodes: Vec<Node>,
+    nodes: Vec<salsa::Detached<Node, Db>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,7 +217,7 @@ fn live() -> (Db, salsa::Outside<Db>) {
     outside
         .session(&db, |session| {
             let nodes = (0..NODES as u32)
-                .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
+                .map(|n| session.detach(Node::new_in(session, n).key()))
                 .collect();
             All::new_in(session, nodes);
         })
@@ -230,7 +230,7 @@ fn answers(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<Shaped> {
         .session(db, |session| {
             All::nodes_in(All::get_in(session).unwrap(), session)
                 .iter()
-                .map(|&node| shape::in_session(session, session.adopt(node).unwrap()).unwrap())
+                .map(|&node| shape::in_session(session, session.attach(node).unwrap()).unwrap())
                 .collect()
         })
         .unwrap()

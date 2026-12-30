@@ -180,9 +180,7 @@ macro_rules! make_input {
     ($db:expr, $field:expr) => {{
         let db = &*$db;
         salsa::with_session(db, |session| {
-            session
-                .detach(MyInput::new_in(session, $field).key())
-                .to_db(db)
+            session.detach(MyInput::new_in(session, $field).key())
         })
         .unwrap()
     }};
@@ -193,7 +191,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $key:expr) => {{
         let key = $key;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(key).unwrap()).unwrap()
+            $query::in_session(session, session.attach(key).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -624,14 +622,12 @@ fn cancellation_does_not_allocate_extra_for_ordinary_memos() {
 fn never_change_query_discards_edges() {
     let mut db = TestDb::default();
     let never_change = salsa::with_session(&db, |session| {
-        session
-            .detach(
-                MyInput::builder("a".repeat(50))
-                    .durability(salsa::Durability::NEVER_CHANGE)
-                    .new_in(session)
-                    .key(),
-            )
-            .to_db(&db)
+        session.detach(
+            MyInput::builder("a".repeat(50))
+                .durability(salsa::Durability::NEVER_CHANGE)
+                .new_in(session)
+                .key(),
+        )
     })
     .unwrap();
     let mutable = make_input!(&db, "a".repeat(150));
@@ -653,14 +649,12 @@ fn never_change_query_discards_edges() {
 fn never_change_cycle_query_discards_edges_after_converging() {
     let mut db = TestDb::default();
     let never_change = salsa::with_session(&db, |session| {
-        session
-            .detach(
-                MyInput::builder("a".repeat(50))
-                    .durability(salsa::Durability::NEVER_CHANGE)
-                    .new_in(session)
-                    .key(),
-            )
-            .to_db(&db)
+        session.detach(
+            MyInput::builder("a".repeat(50))
+                .durability(salsa::Durability::NEVER_CHANGE)
+                .new_in(session)
+                .key(),
+        )
     })
     .unwrap();
     let mutable = make_input!(&db, "a".repeat(150));

@@ -39,9 +39,9 @@ fn outer<'db, 'b>(
 }
 
 /// A new cell, as the database holds it.
-fn new_cell(db: &TestDb, value: u32) -> Cell {
+fn new_cell(db: &TestDb, value: u32) -> salsa::Detached<Cell, TestDb> {
     salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
+        session.detach(Cell::new_in(session, value).key())
     })
     .unwrap()
 }
@@ -98,13 +98,13 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Executions {
     }
 }
 
-fn said_by_running(db: &TestDb, cell: Cell) -> Vec<Said> {
+fn said_by_running(db: &TestDb, cell: salsa::Detached<Cell, TestDb>) -> Vec<Said> {
     use tracing_subscriber::layer::SubscriberExt;
     let executions = Executions::default();
     let subscriber = tracing_subscriber::registry().with(executions.clone());
     tracing::subscriber::with_default(subscriber, || {
         salsa::with_session(db, |session| {
-            outer::in_session(session, session.adopt(cell).unwrap()).unwrap();
+            outer::in_session(session, session.attach(cell).unwrap()).unwrap();
         })
         .unwrap();
     });

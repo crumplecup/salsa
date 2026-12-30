@@ -38,7 +38,7 @@ macro_rules! make {
     ($db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         salsa::with_session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -49,14 +49,12 @@ macro_rules! make_durable {
     ($db:expr, $value:expr, $durability:expr) => {{
         let db = &*$db;
         salsa::with_session(db, |session| {
-            session
-                .detach(
-                    Input::builder($value)
-                        .durability($durability)
-                        .new_in(session)
-                        .key(),
-                )
-                .to_db(db)
+            session.detach(
+                Input::builder($value)
+                    .durability($durability)
+                    .new_in(session)
+                    .key(),
+            )
         })
         .unwrap()
     }};
@@ -68,7 +66,7 @@ macro_rules! ask {
         let db = &*$db;
         let input = $input;
         salsa::with_session(db, |session| {
-            $query::in_session(session, session.adopt(input).unwrap() $(, $arg)*).unwrap()
+            $query::in_session(session, session.attach(input).unwrap() $(, $arg)*).unwrap()
         })
         .unwrap()
     }};
@@ -80,7 +78,7 @@ macro_rules! ask_keyed {
         let db = &*$db;
         let input = $input;
         salsa::with_session(db, |session| {
-            $query::in_session(session, session.adopt(input).unwrap() $(, $arg)*).unwrap()
+            $query::in_session(session, session.attach(input).unwrap() $(, $arg)*).unwrap()
         })
         .unwrap()
     }};

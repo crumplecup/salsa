@@ -40,14 +40,14 @@ impl Needs for EventLoggerDatabase {}
 struct ClassNode {
     name: String,
     #[returns(copy)]
-    type_params: Option<TypeParamNode>,
+    type_params: Option<salsa::Detached<TypeParamNode, EventLoggerDatabase>>,
 }
 
 #[salsa::input(debug)]
 struct TypeParamNode {
     name: String,
     #[returns(copy)]
-    constraint: Option<ClassNode>,
+    constraint: Option<salsa::Detached<ClassNode, EventLoggerDatabase>>,
 }
 
 #[salsa::interned(debug)]
@@ -89,7 +89,7 @@ fn infer_class<'db, 'b>(
     let type_params = match ClassNode::type_params_in(node, query) {
         Some(tp) => Some(*infer_type_param::in_query(
             query,
-            query.adopt(tp).unwrap(),
+            query.attach(tp).unwrap(),
         )?),
         None => None,
     };
@@ -119,7 +119,7 @@ fn infer_type_param<'db, 'b>(
             // that this query doesn't re-create the `TypeParam` tracked struct in the second iteration
             // and instead returns the one from the first iteration which
             // then is returned in the overall result (Class).
-            match *infer_class::in_query(query, query.adopt(constraint).unwrap())? {
+            match *infer_class::in_query(query, query.attach(constraint).unwrap())? {
                 Type::Class(class) => {
                     let class = query.slotted(query.attach::<Class<'static>>(class).unwrap());
                     match Class::type_params_in(class, query) {
@@ -153,12 +153,10 @@ fn main() {
     // class Test[T: Test]: ...
     let (class_node, type_param_node) = outside
         .session(&db, |session| {
-            let class_node = session
-                .detach(ClassNode::new_in(session, "Test".to_string(), None).key())
-                .to_db(&db);
+            let class_node =
+                session.detach(ClassNode::new_in(session, "Test".to_string(), None).key());
             let type_param_node = session
-                .detach(TypeParamNode::new_in(session, "T".to_string(), Some(class_node)).key())
-                .to_db(&db);
+                .detach(TypeParamNode::new_in(session, "T".to_string(), Some(class_node)).key());
             (class_node, type_param_node)
         })
         .unwrap();
@@ -166,7 +164,7 @@ fn main() {
 
     let ty = outside
         .session(&db, |session| {
-            infer_class::in_session(session, session.adopt(class_node).unwrap()).unwrap()
+            infer_class::in_session(session, session.attach(class_node).unwrap()).unwrap()
         })
         .unwrap();
     db.assert_logs(expect![[r#"

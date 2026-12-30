@@ -64,19 +64,20 @@ fn reuse_publishes_durability_after_memo_cleanup() {
 }
 
 /// A new input of the value.
-fn new_input(db: &TestDb, value: u32) -> Input {
+fn new_input(db: &TestDb, value: u32) -> salsa::Detached<Input, TestDb> {
     salsa::with_session(db, |session| {
-        session
-            .detach(Input::new_in(session, value).key())
-            .to_db(db)
+        session.detach(Input::new_in(session, value).key())
     })
     .unwrap()
 }
 
 /// What `intern` gives for the input.
-fn intern_of(db: &TestDb, input: Input) -> salsa::Detached<Value<'static>, TestDb> {
+fn intern_of(
+    db: &TestDb,
+    input: salsa::Detached<Input, TestDb>,
+) -> salsa::Detached<Value<'static>, TestDb> {
     salsa::with_session(db, |session| {
-        intern::in_session(session, session.adopt(input).unwrap()).unwrap()
+        intern::in_session(session, session.attach(input).unwrap()).unwrap()
     })
     .unwrap()
 }

@@ -141,12 +141,10 @@ fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
 }
 
 /// The one `Edited`, as the handle that a write takes.
-fn edited(outside: &mut salsa::Outside<Db>, db: &Db) -> Edited {
+fn edited(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Edited, Db> {
     outside
         .session(db, |session| {
-            session
-                .detach(Edited::get_in(session).unwrap().key())
-                .to_db(db)
+            session.detach(Edited::get_in(session).unwrap().key())
         })
         .unwrap()
 }

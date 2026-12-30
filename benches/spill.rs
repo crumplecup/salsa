@@ -149,15 +149,11 @@ impl SpillStore for MemoryStore {
     }
 }
 
-fn computed(keys: usize) -> (TestDb, Vec<Item>) {
+fn computed(keys: usize) -> (TestDb, Vec<salsa::Detached<Item, TestDb>>) {
     let db = TestDb::default();
     let items: Vec<_> = salsa::with_session(&db, |session| {
         (0..keys)
-            .map(|value| {
-                session
-                    .detach(Item::new_in(session, value).key())
-                    .to_db(&db)
-            })
+            .map(|value| session.detach(Item::new_in(session, value).key()))
             .collect()
     })
     .unwrap();
@@ -165,12 +161,12 @@ fn computed(keys: usize) -> (TestDb, Vec<Item>) {
     (db, items)
 }
 
-fn read_all(db: &TestDb, items: &[Item]) -> usize {
+fn read_all(db: &TestDb, items: &[salsa::Detached<Item, TestDb>]) -> usize {
     salsa::with_session(db, |session| {
         items
             .iter()
             .map(|&item| {
-                described::in_session(session, session.adopt(black_box(item)).unwrap())
+                described::in_session(session, session.attach(black_box(item)).unwrap())
                     .unwrap()
                     .len()
             })
