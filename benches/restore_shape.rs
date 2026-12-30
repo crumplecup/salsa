@@ -156,13 +156,13 @@ struct Node {
     #[returns(copy)]
     value: usize,
     #[returns(ref)]
-    children: Vec<Node>,
+    children: Vec<salsa::Detached<Node, TestDb>>,
 }
 
 #[salsa::input(persist, singleton)]
 struct Forest {
     #[returns(ref)]
-    roots: Vec<Node>,
+    roots: Vec<salsa::Detached<Node, TestDb>>,
 }
 
 /// How many times `total` ran.
@@ -178,7 +178,7 @@ fn total<'db, 'b>(
     Node::children_in(node, query)
         .iter()
         .try_fold(Node::value_in(node, query), |all, &child| {
-            total::in_query(query, query.adopt(child).unwrap())
+            total::in_query(query, query.attach(child).unwrap())
                 .map(|value| all.wrapping_add(*value))
         })
 }
@@ -196,7 +196,7 @@ fn build(db: &mut TestDb, shape: Shape) {
         shape: Shape,
         level: usize,
         next: &mut usize,
-    ) -> Node {
+    ) -> salsa::Detached<Node, TestDb> {
         let children = if level == shape.depth {
             Vec::new()
         } else {
@@ -205,9 +205,7 @@ fn build(db: &mut TestDb, shape: Shape) {
                 .collect()
         };
         *next += 1;
-        session
-            .detach(Node::new_in(session, *next, children).key())
-            .to_db(session.db())
+        session.detach(Node::new_in(session, *next, children).key())
     }
     salsa::with_session(&*db, |session| {
         let mut next = 0;
@@ -230,7 +228,7 @@ fn read_trees(db: &TestDb, count: usize, spread: bool) -> usize {
         };
         (0..count)
             .map(|tree| {
-                let root = session.adopt(black_box(roots[tree * stride])).unwrap();
+                let root = session.attach(black_box(roots[tree * stride])).unwrap();
                 total::in_session(session, root).unwrap()
             })
             .fold(0, usize::wrapping_add)

@@ -6,6 +6,7 @@ use salsa::{Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Database>
     + Db
     + salsa::Has<Output<'static>>
     + salsa::Has<InputValue>
@@ -95,13 +96,13 @@ fn query_d<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, sa
     Ok(query
         .db()
         .get_input()
-        .map(|input| InputValue::value_in(query.slotted(query.adopt(input).unwrap()), query))
+        .map(|input| InputValue::value_in(query.slotted(query.attach(input).unwrap()), query))
         .unwrap_or(0))
 }
 
 trait HasOptionInput {
-    fn get_input(&self) -> Option<InputValue>;
-    fn set_input(&mut self, input: InputValue);
+    fn get_input(&self) -> Option<salsa::Detached<InputValue, Database>>;
+    fn set_input(&mut self, input: salsa::Detached<InputValue, Database>);
 }
 
 trait Db: HasOptionInput + salsa::Database {}
@@ -111,7 +112,7 @@ trait Db: HasOptionInput + salsa::Database {}
 struct Database {
     storage: salsa::Storage<Self>,
     logger: Logger,
-    input: Option<InputValue>,
+    input: Option<salsa::Detached<InputValue, Database>>,
 }
 
 impl HasLogger for Database {
@@ -147,11 +148,11 @@ impl Default for Database {
 }
 
 impl HasOptionInput for Database {
-    fn get_input(&self) -> Option<InputValue> {
+    fn get_input(&self) -> Option<salsa::Detached<InputValue, Database>> {
         self.input
     }
 
-    fn set_input(&mut self, input: InputValue) {
+    fn set_input(&mut self, input: salsa::Detached<InputValue, Database>) {
         self.input.replace(input);
     }
 }
@@ -169,25 +170,23 @@ fn stable_input(db: &Database) {
     .unwrap();
 }
 
-fn new_input(db: &Database, value: u32) -> InputValue {
+fn new_input(db: &Database, value: u32) -> salsa::Detached<InputValue, Database> {
     salsa::with_session(db, |session| {
-        session
-            .detach(InputValue::new_in(session, value).key())
-            .to_db(db)
+        session.detach(InputValue::new_in(session, value).key())
     })
     .unwrap()
 }
 
-fn run_b(db: &Database, input: InputValue) -> u32 {
+fn run_b(db: &Database, input: salsa::Detached<InputValue, Database>) -> u32 {
     salsa::with_session(db, |session| {
-        query_b::in_session(session, session.adopt(input).unwrap()).unwrap()
+        query_b::in_session(session, session.attach(input).unwrap()).unwrap()
     })
     .unwrap()
 }
 
-fn run_c(db: &Database, input: InputValue) -> u32 {
+fn run_c(db: &Database, input: salsa::Detached<InputValue, Database>) -> u32 {
     salsa::with_session(db, |session| {
-        query_c::in_session(session, session.adopt(input).unwrap()).unwrap()
+        query_c::in_session(session, session.attach(input).unwrap()).unwrap()
     })
     .unwrap()
 }

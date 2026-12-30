@@ -208,13 +208,13 @@ struct Node {
     #[returns(copy)]
     value: usize,
     #[returns(ref)]
-    children: Vec<Node>,
+    children: Vec<salsa::Detached<Node, TestDb>>,
 }
 
 #[salsa::input(persist, singleton)]
 struct Forest {
     #[returns(ref)]
-    roots: Vec<Node>,
+    roots: Vec<salsa::Detached<Node, TestDb>>,
 }
 
 /// How many times `total` ran.
@@ -230,7 +230,7 @@ fn total<'db, 'b>(
     Node::children_in(node, query)
         .iter()
         .try_fold(Node::value_in(node, query), |all, &child| {
-            total::in_query(query, query.adopt(child).unwrap())
+            total::in_query(query, query.attach(child).unwrap())
                 .map(|value| all.wrapping_add(*value))
         })
 }
@@ -255,7 +255,6 @@ fn plan(shape: Shape) -> Vec<Vec<usize>> {
 
 /// Makes the forest, and says what each node of each tree is called.
 fn build(db: &mut TestDb, shape: Shape, creation: Creation) -> Vec<Vec<u64>> {
-    use salsa::plumbing::AsId;
     let plan = plan(shape);
     let order: Vec<(usize, usize)> = match creation {
         Creation::Together => (0..TREES)
@@ -266,12 +265,10 @@ fn build(db: &mut TestDb, shape: Shape, creation: Creation) -> Vec<Vec<u64>> {
             .collect(),
     };
     let nodes = salsa::with_session(&*db, |session| {
-        let mut nodes: Vec<Vec<Node>> = vec![Vec::new(); TREES];
+        let mut nodes: Vec<Vec<salsa::Detached<Node, TestDb>>> = vec![Vec::new(); TREES];
         for (value, (tree, node)) in order.into_iter().enumerate() {
             let children = plan[node].iter().map(|&child| nodes[tree][child]).collect();
-            let made = session
-                .detach(Node::new_in(session, value, children).key())
-                .to_db(session.db());
+            let made = session.detach(Node::new_in(session, value, children).key());
             nodes[tree].push(made);
         }
         let roots = nodes.iter().map(|tree| tree[plan.len() - 1]).collect();
@@ -281,7 +278,7 @@ fn build(db: &mut TestDb, shape: Shape, creation: Creation) -> Vec<Vec<u64>> {
     .unwrap();
     nodes
         .iter()
-        .map(|tree| tree.iter().map(|node| node.as_id().as_bits()).collect())
+        .map(|tree| tree.iter().map(|node| node.id().as_bits()).collect())
         .collect()
 }
 
@@ -290,7 +287,7 @@ fn read_trees(db: &TestDb, count: usize) -> usize {
         let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
         (0..count)
             .map(|tree| {
-                total::in_session(session, session.adopt(black_box(roots[tree])).unwrap()).unwrap()
+                total::in_session(session, session.attach(black_box(roots[tree])).unwrap()).unwrap()
             })
             .fold(0, usize::wrapping_add)
     })

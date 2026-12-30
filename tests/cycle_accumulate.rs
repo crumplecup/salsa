@@ -33,7 +33,12 @@ use salsa::{Accumulator, Setter};
 use test_log::test;
 
 trait Needs:
-    salsa::Database + LogDatabase + salsa::Has<File> + salsa::Has<Diagnostic> + salsa::Has<check_file>
+    salsa::Database
+    + salsa::Identity<Is = LoggerDatabase>
+    + LogDatabase
+    + salsa::Has<File>
+    + salsa::Has<Diagnostic>
+    + salsa::Has<check_file>
 {
 }
 
@@ -44,7 +49,7 @@ impl Needs for LoggerDatabase {}
 #[salsa::input(debug)]
 struct File {
     name: String,
-    dependencies: Vec<File>,
+    dependencies: Vec<salsa::Detached<File, LoggerDatabase>>,
     issues: Vec<u32>,
 }
 
@@ -67,7 +72,7 @@ fn check_file<'db, 'b>(
     let mut collected_issues = HashSet::<u32>::from_iter(issues.iter().copied());
 
     for &dep in File::dependencies_in(file, query) {
-        let issues = check_file::in_query(query, query.adopt(dep).unwrap())?;
+        let issues = check_file::in_query(query, query.attach(dep).unwrap())?;
         collected_issues.extend(issues.iter().copied());
     }
 
@@ -86,14 +91,12 @@ fn file(
     outside: &mut salsa::Outside<LoggerDatabase>,
     db: &LoggerDatabase,
     name: &str,
-    dependencies: Vec<File>,
+    dependencies: Vec<salsa::Detached<File, LoggerDatabase>>,
     issues: Vec<u32>,
-) -> File {
+) -> salsa::Detached<File, LoggerDatabase> {
     outside
         .session(db, |session| {
-            session
-                .detach(File::new_in(session, name.to_string(), dependencies, issues).key())
-                .to_db(db)
+            session.detach(File::new_in(session, name.to_string(), dependencies, issues).key())
         })
         .unwrap()
 }
@@ -102,12 +105,12 @@ fn file(
 fn diagnostics_of(
     outside: &mut salsa::Outside<LoggerDatabase>,
     db: &LoggerDatabase,
-    file: File,
+    file: salsa::Detached<File, LoggerDatabase>,
 ) -> String {
     outside
         .session(db, |session| {
             let diagnostics =
-                check_file::accumulated_in::<Diagnostic, _>(session, session.adopt(file).unwrap())
+                check_file::accumulated_in::<Diagnostic, _>(session, session.attach(file).unwrap())
                     .unwrap();
             format!("{diagnostics:#?}")
         })

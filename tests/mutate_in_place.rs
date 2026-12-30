@@ -32,8 +32,7 @@ fn execute() {
         .session(&db, |session| {
             session.detach(MyInput::new_in(session, "Hello".to_string()).key())
         })
-        .unwrap()
-        .to_db(&db);
+        .unwrap();
 
     // Overwrite field with an empty String
     // and store the old value in my_string
@@ -47,7 +46,7 @@ fn execute() {
     // Check if the stored String is the one we expected
     outside
         .session(&db, |session| {
-            let slot = session.adopt_slot(input).unwrap();
+            let slot = session.attach_slot(input).unwrap();
             assert_eq!(MyInput::field_in(slot, session), "Hello World!");
         })
         .unwrap();

@@ -7,6 +7,7 @@ use salsa::{Accumulator, Branded, Query, Setter};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = LoggerDatabase>
     + LogDatabase
     + salsa::Has<List>
     + salsa::Has<Values>
@@ -24,7 +25,7 @@ struct List {
     #[returns(copy)]
     value: u32,
     #[returns(copy)]
-    next: Option<List>,
+    next: Option<salsa::Detached<List, LoggerDatabase>>,
 }
 
 #[salsa::accumulator]
@@ -46,7 +47,7 @@ fn compute<'db, 'b>(
 ) -> Result<(), salsa::Stopped> {
     compute_single::in_query(query, input)?;
     if let Some(next) = List::next_in(query.slotted(input), query) {
-        compute::in_query(query, query.adopt(next).unwrap())?;
+        compute::in_query(query, query.attach(next).unwrap())?;
     };
     Ok(())
 }
@@ -56,16 +57,13 @@ fn shallow_verification_preserves_accumulated_values() {
     let mut db = LoggerDatabase::default();
     let (tail, head) = salsa::with_session(&db, |session| {
         let tail = session.detach(List::new_in(session, 1, None).key());
-        let head = List::new_in(session, 10, Some(tail.to_db(session.db())));
-        (
-            tail.to_db(session.db()),
-            session.detach(head.key()).to_db(session.db()),
-        )
+        let head = List::new_in(session, 10, Some(tail));
+        (tail, session.detach(head.key()))
     })
     .unwrap();
     let values = |db: &LoggerDatabase| {
         salsa::with_session(db, |session| {
-            let head = session.adopt(head).unwrap();
+            let head = session.attach(head).unwrap();
             compute::accumulated_in::<Values, _>(session, head)
                 .unwrap()
                 .iter()
@@ -78,7 +76,7 @@ fn shallow_verification_preserves_accumulated_values() {
 
     List::set_value(head, &mut db).to(11);
     salsa::with_session(&db, |session| {
-        compute_single::in_session(session, session.adopt(tail).unwrap()).unwrap();
+        compute_single::in_session(session, session.attach(tail).unwrap()).unwrap();
     })
     .unwrap();
     assert_eq!(values(&db), [11, 1]);

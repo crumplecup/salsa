@@ -172,49 +172,45 @@ fn warm_db(db: &TestDb) {
 }
 
 /// The plain handle of an intern input that counts `MANY` and holds 1.
-fn new_intern_input(db: &TestDb) -> InternInput {
+fn new_intern_input(db: &TestDb) -> salsa::Detached<InternInput, TestDb> {
     salsa::with_session(black_box(db), |session| {
-        session
-            .detach(InternInput::new_in(session, black_box(MANY), black_box(1)).key())
-            .to_db(db)
+        session.detach(InternInput::new_in(session, black_box(MANY), black_box(1)).key())
     })
     .unwrap()
 }
 
 /// The plain handle of a tracked input that counts `MANY` and holds 1.
-fn new_tracked_input(db: &TestDb) -> TrackedInput {
+fn new_tracked_input(db: &TestDb) -> salsa::Detached<TrackedInput, TestDb> {
     salsa::with_session(black_box(db), |session| {
-        session
-            .detach(TrackedInput::new_in(session, black_box(MANY), black_box(1)).key())
-            .to_db(db)
+        session.detach(TrackedInput::new_in(session, black_box(MANY), black_box(1)).key())
     })
     .unwrap()
 }
 
-fn run_create_tracked(db: &TestDb, input: TrackedInput) -> usize {
+fn run_create_tracked(db: &TestDb, input: salsa::Detached<TrackedInput, TestDb>) -> usize {
     salsa::with_session(db, |session| {
-        create_tracked::in_session(session, session.adopt(input).unwrap()).unwrap()
+        create_tracked::in_session(session, session.attach(input).unwrap()).unwrap()
     })
     .unwrap()
 }
 
-fn run_create_repeated(db: &TestDb, input: TrackedInput) -> usize {
+fn run_create_repeated(db: &TestDb, input: salsa::Detached<TrackedInput, TestDb>) -> usize {
     salsa::with_session(db, |session| {
-        create_repeated::in_session(session, session.adopt(input).unwrap()).unwrap()
+        create_repeated::in_session(session, session.attach(input).unwrap()).unwrap()
     })
     .unwrap()
 }
 
-fn run_intern_distinct_values(db: &TestDb, input: InternInput) -> usize {
+fn run_intern_distinct_values(db: &TestDb, input: salsa::Detached<InternInput, TestDb>) -> usize {
     salsa::with_session(db, |session| {
-        intern_distinct_values::in_session(session, session.adopt(input).unwrap()).unwrap()
+        intern_distinct_values::in_session(session, session.attach(input).unwrap()).unwrap()
     })
     .unwrap()
 }
 
-fn run_intern_same_value(db: &TestDb, input: InternInput) -> usize {
+fn run_intern_same_value(db: &TestDb, input: salsa::Detached<InternInput, TestDb>) -> usize {
     salsa::with_session(db, |session| {
-        intern_same_value::in_session(session, session.adopt(input).unwrap()).unwrap()
+        intern_same_value::in_session(session, session.attach(input).unwrap()).unwrap()
     })
     .unwrap()
 }
@@ -377,4 +373,4 @@ fn main() {
 }
 
 /// What makes the structs of a case.
-type CreateFn = fn(&TestDb, TrackedInput) -> usize;
+type CreateFn = fn(&TestDb, salsa::Detached<TrackedInput, TestDb>) -> usize;

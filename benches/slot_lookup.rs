@@ -37,12 +37,8 @@ fn main() {
     let rounds: usize = args.next().map_or(1, |rounds| rounds.parse().unwrap());
     let db = TestDb::default();
     let (cells, names) = salsa::with_session(&db, |session| {
-        let cells: Vec<Cell> = (0..COUNT)
-            .map(|value| {
-                session
-                    .detach(Cell::new_in(session, value).key())
-                    .to_db(&db)
-            })
+        let cells: Vec<salsa::Detached<Cell, TestDb>> = (0..COUNT)
+            .map(|value| session.detach(Cell::new_in(session, value).key()))
             .collect();
         let names: Vec<salsa::Detached<Name<'static>, TestDb>> = (0..COUNT)
             .map(|value| session.detach(Name::new_in(session, value).key()))
@@ -68,11 +64,11 @@ fn main() {
 }
 
 #[inline(never)]
-fn run_input_adopt_then_slotted(db: &TestDb, cells: &[Cell]) -> usize {
+fn run_input_adopt_then_slotted(db: &TestDb, cells: &[salsa::Detached<Cell, TestDb>]) -> usize {
     salsa::with_session(black_box(db), |session| {
         let mut sum = 0;
         for &cell in cells {
-            let key = session.adopt(black_box(cell)).unwrap();
+            let key = session.attach(black_box(cell)).unwrap();
             sum += Cell::value_in(session.slotted(key), session);
         }
         sum
@@ -81,11 +77,11 @@ fn run_input_adopt_then_slotted(db: &TestDb, cells: &[Cell]) -> usize {
 }
 
 #[inline(never)]
-fn run_input_adopt_slot(db: &TestDb, cells: &[Cell]) -> usize {
+fn run_input_adopt_slot(db: &TestDb, cells: &[salsa::Detached<Cell, TestDb>]) -> usize {
     salsa::with_session(black_box(db), |session| {
         let mut sum = 0;
         for &cell in cells {
-            sum += Cell::value_in(session.adopt_slot(black_box(cell)).unwrap(), session);
+            sum += Cell::value_in(session.attach_slot(black_box(cell)).unwrap(), session);
         }
         sum
     })
@@ -113,8 +109,8 @@ fn run_interned_adopt_slot(db: &TestDb, names: &[salsa::Detached<Name<'static>, 
     salsa::with_session(black_box(db), |session| {
         let mut sum = 0;
         for &name in names {
-            let plain = black_box(name).to_db(db);
-            sum += Name::value_in(session.adopt_slot(plain).unwrap(), session);
+            let plain = black_box(name);
+            sum += Name::value_in(session.attach_slot(plain).unwrap(), session);
         }
         sum
     })

@@ -32,14 +32,14 @@ fn reads_what_was_set() {
         .session(&db, |session| {
             let input = Input::new_in(session, 1);
             assert_eq!(*Input::x_in(input, session), 1);
-            session.detach(input.key()).to_db(&db)
+            session.detach(input.key())
         })
         .unwrap();
 
     Input::set_x(input, &mut db).to(2);
     outside
         .session(&db, |session| {
-            let input = session.adopt_slot(input).unwrap();
+            let input = session.attach_slot(input).unwrap();
             assert_eq!(*Input::x_in(input, session), 2);
         })
         .unwrap();
@@ -99,13 +99,13 @@ fn queries_recompute_after_writes() {
         .session(&db, |session| {
             let a = Input::new_in(session, 1).key();
             let b = Input::new_in(session, 2).key();
-            (session.detach(a).to_db(&db), session.detach(b).to_db(&db))
+            (session.detach(a), session.detach(b))
         })
         .unwrap();
     let mut run = |db: &TestDb| {
         outside
             .session(db, |session| {
-                let (a, b) = (session.adopt(a).unwrap(), session.adopt(b).unwrap());
+                let (a, b) = (session.attach(a).unwrap(), session.attach(b).unwrap());
                 (
                     *double::in_session(session, a).unwrap(),
                     *sum::in_session(session, a, b).unwrap(),
@@ -140,13 +140,13 @@ fn tracked_structs_are_made_in_queries() {
     let (mut db, mut outside) = TestDb::open();
     let a = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 5).key()).to_db(&db)
+            session.detach(Input::new_in(session, 5).key())
         })
         .unwrap();
     let mut run = |db: &TestDb| {
         outside
             .session(db, |session| {
-                let out = *make_out::in_session(session, session.adopt(a).unwrap()).unwrap();
+                let out = *make_out::in_session(session, session.attach(a).unwrap()).unwrap();
                 let out = session.slotted(session.attach::<Out<'static>>(out).unwrap());
                 *Out::v_in(out, session)
             })

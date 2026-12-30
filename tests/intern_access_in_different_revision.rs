@@ -40,7 +40,7 @@ fn the_test() {
             (session.detach(input.key()), session.detach(interned.key()))
         })
         .unwrap();
-    let (input, interned) = (input.to_db(&db), interned.to_db(&db));
+    let (input, interned) = (input, interned);
     // Trigger a new revision.
     Input::set_field(input, &mut db)
         .with_durability(Durability::HIGH)
@@ -48,7 +48,7 @@ fn the_test() {
     // Read the interned value
     outside
         .session(&db, |session| {
-            let interned = session.adopt_slot(interned).unwrap();
+            let interned = session.attach_slot(interned).unwrap();
             Interned::field_in(interned, session);
         })
         .unwrap();

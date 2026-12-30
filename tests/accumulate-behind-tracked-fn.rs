@@ -12,6 +12,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<List>
     + salsa::Has<Integers>
     + salsa::Has<compute>
@@ -41,7 +42,7 @@ struct List {
     #[returns(copy)]
     value: u32,
     #[returns(copy)]
-    next: Option<List>,
+    next: Option<salsa::Detached<List, TestDb>>,
 }
 
 #[allow(unused)]
@@ -57,7 +58,7 @@ fn compute<'db, 'b>(
 ) -> Result<(), salsa::Stopped> {
     compute_single::in_query(query, input)?;
     if let Some(next) = List::next_in(query.slotted(input), query) {
-        compute::in_query(query, query.adopt(next).unwrap())?;
+        compute::in_query(query, query.attach(next).unwrap())?;
     };
     Ok(())
 }
@@ -78,17 +79,15 @@ fn accumulated_values_not_lost_after_partial_reuse() {
 
     let l1 = outside
         .session(&db, |session| {
-            let l0 = session
-                .detach(List::new_in(session, 1, None).key())
-                .to_db(session.db());
+            let l0 = session.detach(List::new_in(session, 1, None).key());
             let l1 = List::new_in(session, 10, Some(l0));
-            session.detach(l1.key()).to_db(session.db())
+            session.detach(l1.key())
         })
         .unwrap();
     let mut accumulated = |db: &TestDb| {
         outside
             .session(db, |session| {
-                let l1 = session.adopt(l1).unwrap();
+                let l1 = session.attach(l1).unwrap();
                 compute::in_session(session, l1).unwrap();
                 compute::accumulated_in::<Integers, _>(session, l1)
                     .unwrap()

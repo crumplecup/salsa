@@ -12,6 +12,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = LoggerDatabase>
     + LogDatabase
     + salsa::Has<List>
     + salsa::Has<Integers>
@@ -29,7 +30,7 @@ struct List {
     #[returns(copy)]
     value: u32,
     #[returns(copy)]
-    next: Option<List>,
+    next: Option<salsa::Detached<List, LoggerDatabase>>,
 }
 
 #[salsa::accumulator]
@@ -49,7 +50,7 @@ fn compute<'db, 'b>(
 
     // return value changes
     Ok(if let Some(next) = List::next_in(input, query) {
-        let next_integers = accumulated::in_query(query, query.adopt(next).unwrap())?;
+        let next_integers = accumulated::in_query(query, query.attach(next).unwrap())?;
         List::value_in(input, query) + next_integers.iter().sum::<u32>()
     } else {
         List::value_in(input, query)
@@ -77,17 +78,15 @@ fn test1() {
 
     let [l1, l2] = outside
         .session(&db, |session| {
-            let l1 = session
-                .detach(List::new_in(session, 1, None).key())
-                .to_db(session.db());
+            let l1 = session.detach(List::new_in(session, 1, None).key());
             let l2 = List::new_in(session, 2, Some(l1));
-            [l1, session.detach(l2.key()).to_db(session.db())]
+            [l1, session.detach(l2.key())]
         })
         .unwrap();
     let mut run = |db: &LoggerDatabase| {
         outside
             .session(db, |session| {
-                compute::in_session(session, session.adopt(l2).unwrap()).unwrap()
+                compute::in_session(session, session.attach(l2).unwrap()).unwrap()
             })
             .unwrap()
     };

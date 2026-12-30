@@ -69,9 +69,9 @@ struct Row {
 #[salsa::input(persist, singleton)]
 struct Sheet {
     #[returns(ref)]
-    cells: Vec<Cell>,
+    cells: Vec<salsa::Detached<Cell, TestDb>>,
     #[returns(ref)]
-    rows: Vec<Row>,
+    rows: Vec<salsa::Detached<Row, TestDb>>,
 }
 
 /// What a `render` costs.
@@ -106,7 +106,7 @@ fn row_sum<'db, 'b>(
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)[first..first + WIDTH]
         .iter()
         .try_fold(0, |all: usize, &cell| {
-            render::in_query(query, query.adopt(cell).unwrap())
+            render::in_query(query, query.attach(cell).unwrap())
                 .map(|value| all.wrapping_add(*value))
         })
 }
@@ -121,18 +121,10 @@ fn build_and_read_rows(db: &mut TestDb, work: usize, total: usize, read: usize) 
     salsa::with_session(&*db, |session| {
         Settings::new_in(session, work);
         let cells = (0..total * WIDTH)
-            .map(|value| {
-                session
-                    .detach(Cell::new_in(session, value).key())
-                    .to_db(session.db())
-            })
+            .map(|value| session.detach(Cell::new_in(session, value).key()))
             .collect();
         let row_inputs = (0..total)
-            .map(|row| {
-                session
-                    .detach(Row::new_in(session, row * WIDTH).key())
-                    .to_db(session.db())
-            })
+            .map(|row| session.detach(Row::new_in(session, row * WIDTH).key()))
             .collect();
         Sheet::new_in(session, cells, row_inputs);
     })
@@ -146,7 +138,7 @@ fn read_rows(db: &TestDb, rows: usize) -> usize {
         (0..rows)
             .map(|row| {
                 let row = Sheet::rows_in(sheet, session)[row];
-                row_sum::in_session(session, session.adopt(black_box(row)).unwrap()).unwrap()
+                row_sum::in_session(session, session.attach(black_box(row)).unwrap()).unwrap()
             })
             .fold(0, usize::wrapping_add)
     })

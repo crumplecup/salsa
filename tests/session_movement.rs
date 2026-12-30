@@ -39,10 +39,14 @@ struct Cell {
 }
 
 /// A new cell, as the database holds it.
-fn cell(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Cell {
+fn cell(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    value: u32,
+) -> salsa::Detached<Cell, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Cell::new_in(session, value).key()).to_db(db)
+            session.detach(Cell::new_in(session, value).key())
         })
         .unwrap()
 }
@@ -80,12 +84,13 @@ fn weight_of<'db, 'b>(
 #[test]
 fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
     let (db, mut outside) = TestDb::open();
-    let cells: Vec<Cell> = (1..=4).map(|n| cell(&mut outside, &db, n)).collect();
+    let cells: Vec<salsa::Detached<Cell, TestDb>> =
+        (1..=4).map(|n| cell(&mut outside, &db, n)).collect();
 
     let got = salsa::with_movement(&db, |movement| {
         let keys: Vec<_> = cells
             .iter()
-            .map(|&cell| movement.adopt(cell).unwrap())
+            .map(|&cell| movement.attach(cell).unwrap())
             .collect();
         thread::scope(|scope| {
             let players: Vec<_> = keys
@@ -116,7 +121,7 @@ fn a_key_goes_from_one_player_of_the_movement_to_the_next() {
     let got = salsa::with_movement(&db, |movement| {
         // What a player gives back may be a key of the movement, and another player takes it.
         let key = movement
-            .player(&db, |session| session.adopt(cell).unwrap())
+            .player(&db, |session| session.attach(cell).unwrap())
             .unwrap();
         movement
             .player(&db, |session| double::in_session(session, key).unwrap())
@@ -131,13 +136,11 @@ fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
     let cell = cell(&mut outside, &db, 5);
     let node = outside
         .session(&db, |session| {
-            node_of::in_session(session, session.adopt(cell).unwrap())
-                .unwrap()
-                .to_db(&db)
+            node_of::in_session(session, session.attach(cell).unwrap()).unwrap()
         })
         .unwrap();
     let got = salsa::with_movement(&db, |movement| {
-        let key = movement.adopt_slot(node).unwrap().key();
+        let key = movement.attach_slot(node).unwrap().key();
         let handle = db.clone();
         thread::scope(|scope| {
             scope
@@ -164,7 +167,7 @@ fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does(
     let (db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 4);
     let got = salsa::with_movement(&db, |movement| {
-        let key = movement.adopt(cell).unwrap();
+        let key = movement.attach(cell).unwrap();
         let handle = db.clone();
         // Only this handle is asked to cancel; it runs on another thread, which the conductor's own
         // thread does not see.
@@ -187,7 +190,7 @@ fn a_movement_none_of_whose_players_was_cancelled_is_ok() {
     let (db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 4);
     let got = salsa::with_movement(&db, |movement| {
-        let key = movement.adopt(cell).unwrap();
+        let key = movement.attach(cell).unwrap();
         let handle = db.clone();
         thread::scope(|scope| {
             scope

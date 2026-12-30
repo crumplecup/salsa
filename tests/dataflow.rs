@@ -9,6 +9,7 @@ use salsa::{Database as Db, Setter};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + Db
     + salsa::Has<Use>
     + salsa::Has<Definition>
@@ -37,14 +38,14 @@ impl Needs for TestDb {}
 /// A Use of a symbol.
 #[salsa::input]
 struct Use {
-    reaching_definitions: Vec<Definition>,
+    reaching_definitions: Vec<salsa::Detached<Definition, TestDb>>,
 }
 
 /// A Definition of a symbol, either of the form `base + increment` or `0 + increment`.
 #[salsa::input]
 struct Definition {
     #[returns(copy)]
-    base: Option<Use>,
+    base: Option<salsa::Detached<Use, TestDb>>,
     #[returns(copy)]
     increment: usize,
 }
@@ -82,17 +83,21 @@ macro_rules! make {
     ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
 }
 
 /// The type of a use, asked of the database.
-fn use_type(outside: &mut salsa::Outside<TestDb>, db: &TestDb, u: Use) -> Type {
+fn use_type(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    u: salsa::Detached<Use, TestDb>,
+) -> Type {
     outside
         .session(db, |session| {
-            infer_use::in_session(session, session.adopt(u).unwrap()).unwrap()
+            infer_use::in_session(session, session.attach(u).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -103,8 +108,8 @@ fn infer_use<'db, 'b>(
     u: salsa::Branded<'db, 'b, Use>,
 ) -> Result<Type, salsa::Stopped> {
     let defs = Use::reaching_definitions_in(query.slotted(u), query);
-    let infer = |def: Definition| {
-        (*infer_definition::in_query(query, query.adopt(def).unwrap()).unwrap()).clone()
+    let infer = |def: salsa::Detached<Definition, TestDb>| {
+        (*infer_definition::in_query(query, query.attach(def).unwrap()).unwrap()).clone()
     };
     Ok(match defs[..] {
         [] => Type::Bottom,
@@ -121,7 +126,7 @@ fn infer_definition<'db, 'b>(
     let def = query.slotted(def);
     let increment_ty = Type::Values(Box::from([Definition::increment_in(def, query)]));
     Ok(if let Some(base) = Definition::base_in(def, query) {
-        let base_ty = (*infer_use::in_query(query, query.adopt(base).unwrap())?).clone();
+        let base_ty = (*infer_use::in_query(query, query.attach(base).unwrap())?).clone();
         add(&base_ty, &increment_ty)
     } else {
         increment_ty

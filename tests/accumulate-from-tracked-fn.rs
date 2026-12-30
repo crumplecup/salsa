@@ -8,7 +8,14 @@ use expect_test::expect;
 use salsa::{Accumulator, Branded, Query, Setter};
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<List> + salsa::Has<Integers> + salsa::Has<compute> {}
+trait Needs:
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<List>
+    + salsa::Has<Integers>
+    + salsa::Has<compute>
+{
+}
 
 #[salsa::db(jars(List, Integers, compute))]
 #[derive(Default, Clone)]
@@ -32,7 +39,7 @@ struct List {
     #[returns(copy)]
     value: u32,
     #[returns(copy)]
-    next: Option<List>,
+    next: Option<salsa::Detached<List, TestDb>>,
 }
 
 #[salsa::accumulator]
@@ -49,7 +56,7 @@ fn compute<'db, 'b>(
     eprintln!("{:?}(value={value:?}, next={next:?})", slot.id());
     let result = if let Some(next) = next {
         let next_integers =
-            compute::accumulated_in::<Integers, _>(query, query.adopt(next).unwrap()).unwrap();
+            compute::accumulated_in::<Integers, _>(query, query.attach(next).unwrap()).unwrap();
         eprintln!("{next_integers:?}");
         let v = value + next_integers.iter().map(|a| a.0).sum::<u32>();
         eprintln!("input={value:?} v={v:?}");
@@ -68,17 +75,15 @@ fn test1() {
 
     let [l0, l1] = outside
         .session(&db, |session| {
-            let l0 = session
-                .detach(List::new_in(session, 1, None).key())
-                .to_db(session.db());
+            let l0 = session.detach(List::new_in(session, 1, None).key());
             let l1 = List::new_in(session, 10, Some(l0));
-            [l0, session.detach(l1.key()).to_db(session.db())]
+            [l0, session.detach(l1.key())]
         })
         .unwrap();
     let mut accumulated = |db: &TestDb| {
         outside
             .session(db, |session| {
-                let l1 = session.adopt(l1).unwrap();
+                let l1 = session.attach(l1).unwrap();
                 compute::in_session(session, l1).unwrap();
                 compute::accumulated_in::<Integers, _>(session, l1)
                     .unwrap()

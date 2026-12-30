@@ -188,9 +188,7 @@ fn read_rows(db: &TestDb, rows: usize) -> usize {
 /// Change what nothing reads and read every row, which verifies each query by its memos.
 fn passes(db: &mut TestDb, rows: usize) {
     let unrelated = salsa::with_session(&*db, |session| {
-        session
-            .detach(Unrelated::get_in(session).unwrap().key())
-            .to_db(session.db())
+        session.detach(Unrelated::get_in(session).unwrap().key())
     })
     .unwrap();
     for version in 1..=PASSES {
