@@ -48,6 +48,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// Saved: its memo lists the module `1`, and runs again whenever the source changes.
@@ -95,12 +102,17 @@ macro_rules! modules {
 }
 
 /// The size of a module, as the database holds it.
-fn size_of(db: &Db, module: salsa::Detached<Module<'static>, Db>) -> usize {
-    salsa::with_session(db, |session| {
-        let module = session.attach::<Module<'static>>(module).unwrap();
-        Module::size_in(session.slotted(module), session)
-    })
-    .unwrap()
+fn size_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    module: salsa::Detached<Module<'static>, Db>,
+) -> usize {
+    outside
+        .session(db, |session| {
+            let module = session.attach::<Module<'static>>(module).unwrap();
+            Module::size_in(session.slotted(module), session)
+        })
+        .unwrap()
 }
 
 /// Whether the slot the saved memo lists is taken by another query's struct before the owner makes its module again.
@@ -120,18 +132,19 @@ fn after(test: &str, slot: Slot) -> (Option<usize>, usize, bool) {
 }
 
 fn save() -> String {
-    let mut db = Db::default();
-    salsa::with_session(&db, |session| {
-        Source::new_in(session, 1);
-    })
-    .unwrap();
+    let (mut db, mut outside) = Db::open();
+    outside
+        .session(&db, |session| {
+            Source::new_in(session, 1);
+        })
+        .unwrap();
     modules!(&db, owner);
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .expect("the database is saved")
 }
 
 fn restored_after(slot: Slot, saved: &str) -> (Option<usize>, usize, bool) {
-    let mut restored = Db::default();
+    let (mut restored, mut outside) = Db::open();
     salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(saved),
@@ -140,12 +153,13 @@ fn restored_after(slot: Slot, saved: &str) -> (Option<usize>, usize, bool) {
 
     // The module `1` is taken from the saved state by `thief`, then deleted when `thief` does not make it.
     let listed = modules!(&restored, thief)[0].id();
-    let source = salsa::with_session(&restored, |session| {
-        session
-            .detach(Source::get_in(session).unwrap().key())
-            .to_db(&restored)
-    })
-    .unwrap();
+    let source = outside
+        .session(&restored, |session| {
+            session
+                .detach(Source::get_in(session).unwrap().key())
+                .to_db(&restored)
+        })
+        .unwrap();
     source.set_value(&mut restored).to(2);
     assert!(modules!(&restored, thief).is_empty());
     let others = matches!(slot, Slot::ReusedByAnother).then(|| {
@@ -160,10 +174,11 @@ fn restored_after(slot: Slot, saved: &str) -> (Option<usize>, usize, bool) {
     });
     // The owner's memo is of the revision before: it runs again and makes the module `1` again.
     let mine = modules!(&restored, owner)[0];
-    let others_size = others.map(|_| size_of(&restored, modules!(&restored, other)[0]));
+    let others_size =
+        others.map(|_| size_of(&mut outside, &restored, modules!(&restored, other)[0]));
     (
         others_size,
-        size_of(&restored, mine),
+        size_of(&mut outside, &restored, mine),
         others.is_some_and(|taken| taken.index() == mine.id().index()),
     )
 }

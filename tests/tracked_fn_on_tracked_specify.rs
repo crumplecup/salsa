@@ -18,6 +18,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -56,18 +63,19 @@ fn tracked_fn_extra<'db, 'b>(
 
 /// What the function made for an input with the field, and what is specified of it.
 fn run(field: u32) -> (u32, u32) {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let input = MyInput::new_in(session, field).key();
-        let tracked = session
-            .attach::<MyTracked<'static>>(tracked_fn::in_session(session, input).unwrap())
-            .unwrap();
-        (
-            MyTracked::field_in(session.slotted(tracked), session),
-            tracked_fn_extra::in_session(session, tracked).unwrap(),
-        )
-    })
-    .unwrap()
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = MyInput::new_in(session, field).key();
+            let tracked = session
+                .attach::<MyTracked<'static>>(tracked_fn::in_session(session, input).unwrap())
+                .unwrap();
+            (
+                MyTracked::field_in(session.slotted(tracked), session),
+                tracked_fn_extra::in_session(session, tracked).unwrap(),
+            )
+        })
+        .unwrap()
 }
 
 #[test]

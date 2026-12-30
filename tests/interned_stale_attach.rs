@@ -45,35 +45,47 @@ fn reclaimed_interned_handle_is_rejected() {
     struct GcDb {
         storage: salsa::Storage<Self>,
     }
+
+    impl GcDb {
+        fn open() -> (Self, salsa::Outside<Self>) {
+            let (storage, outside) = salsa::Storage::open();
+            (Self { storage }, outside)
+        }
+    }
     impl salsa::Database for GcDb {}
     impl Needs for GcDb {}
 
-    let mut db = GcDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 0).key()).to_db(&db)
-    })
-    .unwrap();
-    let first = salsa::with_session(&db, |session| {
-        intern_value::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap();
+    let (mut db, mut outside) = GcDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 0).key()).to_db(&db)
+        })
+        .unwrap();
+    let first = outside
+        .session(&db, |session| {
+            intern_value::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap();
     let mut reused = false;
     for value in 1..10 {
         input.set_value(&mut db).to(value);
-        salsa::with_session(&db, |session| {
-            let current = intern_value::in_session(session, session.adopt(input).unwrap()).unwrap();
-            reused |= first.id().index() == current.id().index();
-            let slot = session.slotted(session.attach(current).unwrap());
-            assert_eq!(Value::value_in(slot, session).0, value);
-        })
-        .unwrap();
+        outside
+            .session(&db, |session| {
+                let current =
+                    intern_value::in_session(session, session.adopt(input).unwrap()).unwrap();
+                reused |= first.id().index() == current.id().index();
+                let slot = session.slotted(session.attach(current).unwrap());
+                assert_eq!(Value::value_in(slot, session).0, value);
+            })
+            .unwrap();
     }
     assert!(reused, "the first slot was reused");
-    salsa::with_session(&db, |session| {
-        assert!(
-            session.attach::<Value<'_>>(first).is_err(),
-            "the old generation was reclaimed"
-        );
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            assert!(
+                session.attach::<Value<'_>>(first).is_err(),
+                "the old generation was reclaimed"
+            );
+        })
+        .unwrap();
 }

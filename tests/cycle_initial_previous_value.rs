@@ -12,6 +12,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -45,18 +52,19 @@ fn conditional<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u8,
 fn every_entry_query_converges() {
     // Each entry is asked of a storage of its own: what is asked first is what the cycle starts from.
     process::each("every_entry_query_converges", &[0, 1, 2], |&entry| {
-        let db = TestDb::default();
-        salsa::with_session(&db, |session| {
-            let entry = match entry {
-                0 => outer::in_session(session).unwrap(),
-                1 => successor::in_session(session).unwrap(),
-                _ => conditional::in_session(session).unwrap(),
-            };
-            assert_eq!(entry, 2);
-            assert_eq!(outer::in_session(session).unwrap(), 2);
-            assert_eq!(successor::in_session(session).unwrap(), 2);
-            assert_eq!(conditional::in_session(session).unwrap(), 2);
-        })
-        .unwrap();
+        let (db, mut outside) = TestDb::open();
+        outside
+            .session(&db, |session| {
+                let entry = match entry {
+                    0 => outer::in_session(session).unwrap(),
+                    1 => successor::in_session(session).unwrap(),
+                    _ => conditional::in_session(session).unwrap(),
+                };
+                assert_eq!(entry, 2);
+                assert_eq!(outer::in_session(session).unwrap(), 2);
+                assert_eq!(successor::in_session(session).unwrap(), 2);
+                assert_eq!(conditional::in_session(session).unwrap(), 2);
+            })
+            .unwrap();
     });
 }

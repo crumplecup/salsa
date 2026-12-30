@@ -9,6 +9,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -41,13 +48,14 @@ fn second(_db: &impl Needs, _key: Key) -> Result<Value, salsa::Stopped> {
 
 #[test]
 fn database_drop_cleans_up_memos_on_unwind() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let key = Key::new_in(session).key();
-        first::in_session(session, key).unwrap();
-        second::in_session(session, key).unwrap();
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let key = Key::new_in(session).key();
+            first::in_session(session, key).unwrap();
+            second::in_session(session, key).unwrap();
+        })
+        .unwrap();
 
     // Whichever result drops first panics. The other must still drop,
     // and Miri checks that the pointer array is freed as well.

@@ -18,25 +18,30 @@ impl Needs for MyDbImpl {}
 
 #[test_log::test]
 fn low_durability_cycle_enter_from_different_head() {
-    let mut db = MyDbImpl::default();
+    let (mut db, mut outside) = MyDbImpl::open();
     // Start with 0, the same as returned by cycle initial
-    let input = salsa::with_session(&db, |session| {
-        session
-            .detach(Input::builder(0).new_in(session).key())
-            .to_db(&db)
-    })
-    .unwrap();
+    let input = outside
+        .session(&db, |session| {
+            session
+                .detach(Input::builder(0).new_in(session).key())
+                .to_db(&db)
+        })
+        .unwrap();
     db.input = Some(input);
 
     assert_eq!(
-        salsa::with_session(&db, |session| query_a::in_session(session).unwrap()).unwrap(),
+        outside
+            .session(&db, |session| query_a::in_session(session).unwrap())
+            .unwrap(),
         0
     ); // Prime the Db
 
     input.set_value(&mut db).to(10);
 
     assert_eq!(
-        salsa::with_session(&db, |session| query_b::in_session(session).unwrap()).unwrap(),
+        outside
+            .session(&db, |session| query_b::in_session(session).unwrap())
+            .unwrap(),
         10
     );
 }
@@ -56,6 +61,19 @@ trait MyDb: salsa::Database {
 struct MyDbImpl {
     storage: salsa::Storage<Self>,
     input: Option<Input>,
+}
+
+impl MyDbImpl {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (
+            Self {
+                storage,
+                input: Default::default(),
+            },
+            outside,
+        )
+    }
 }
 
 impl salsa::Database for MyDbImpl {}

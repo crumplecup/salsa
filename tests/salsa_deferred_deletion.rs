@@ -40,6 +40,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// Makes the modules the source says: the second of four is not made when the source is 2.
@@ -72,36 +79,41 @@ enum Read {
 }
 
 /// How many modules there are, as the query gives them in a session of the database.
-fn count(db: &Db) -> usize {
-    salsa::with_session(db, |session| modules::in_session(session).unwrap().len()).unwrap()
+fn count(outside: &mut salsa::Outside<Db>, db: &Db) -> usize {
+    outside
+        .session(db, |session| modules::in_session(session).unwrap().len())
+        .unwrap()
 }
 
 /// How many modules there are after the change, and after a further change that makes them all again, with the module
 /// that goes read or not in between.
 fn modules_after_a_change(read: Read) -> (usize, usize) {
-    let mut db = Db::default();
-    let source = salsa::with_session(&db, |session| {
-        session.detach(Source::new_in(session, 1).key()).to_db(&db)
-    })
-    .unwrap();
-    let doomed =
-        salsa::with_session(&db, |session| modules::in_session(session).unwrap()[1]).unwrap();
+    let (mut db, mut outside) = Db::open();
+    let source = outside
+        .session(&db, |session| {
+            session.detach(Source::new_in(session, 1).key()).to_db(&db)
+        })
+        .unwrap();
+    let doomed = outside
+        .session(&db, |session| modules::in_session(session).unwrap()[1])
+        .unwrap();
 
     source.set_value(&mut db).to(2);
 
     if matches!(read, Read::SomethingToCatch) {
         // Held by something that is not a query, as the snapshot of another map's modules is: it names a struct of the
         // revision before, which is still there.
-        salsa::with_session(&db, |session| {
-            let held = session.slotted(session.attach::<Module<'static>>(doomed).unwrap());
-            assert_eq!(Module::name_in(held, session), 1);
-        })
-        .unwrap();
+        outside
+            .session(&db, |session| {
+                let held = session.slotted(session.attach::<Module<'static>>(doomed).unwrap());
+                assert_eq!(Module::name_in(held, session), 1);
+            })
+            .unwrap();
     }
-    let after_the_change = count(&db);
+    let after_the_change = count(&mut outside, &db);
 
     source.set_value(&mut db).to(1);
-    (after_the_change, count(&db))
+    (after_the_change, count(&mut outside, &db))
 }
 
 #[test]

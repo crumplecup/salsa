@@ -18,6 +18,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -47,20 +54,21 @@ fn create_tracked<'db, 'b>(
 
 #[test]
 fn execute() {
-    let db = TestDb::default();
-    let (input1, input2, t0, t1) = salsa::with_session(&db, |session| {
-        let input1 = Input::new_in(session, 20);
-        let input2 = Input::new_in(session, 10);
-        let t0 = create_tracked::in_session(session, input1.key()).unwrap();
-        let t1 = create_tracked::in_session(session, input2.key()).unwrap();
-        (
-            session.detach(input1.key()),
-            session.detach(input2.key()),
-            t0,
-            t1,
-        )
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    let (input1, input2, t0, t1) = outside
+        .session(&db, |session| {
+            let input1 = Input::new_in(session, 20);
+            let input2 = Input::new_in(session, 10);
+            let t0 = create_tracked::in_session(session, input1.key()).unwrap();
+            let t1 = create_tracked::in_session(session, input2.key()).unwrap();
+            (
+                session.detach(input1.key()),
+                session.detach(input2.key()),
+                t0,
+                t1,
+            )
+        })
+        .unwrap();
     let (input1, input2): (Input, Input) = (input1.to_db(&db), input2.to_db(&db));
 
     // Compares by ID and not by value.

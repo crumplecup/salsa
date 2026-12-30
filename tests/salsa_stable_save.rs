@@ -64,6 +64,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
@@ -161,16 +168,17 @@ macro_rules! from_key {
     };
 }
 
-fn populate(db: &Db) {
-    salsa::with_session(db, |session| {
-        for &key in keys::in_session(session).unwrap() {
-            let key = session.attach::<Key<'static>>(key).unwrap();
-            from_left::in_session(session, key).unwrap();
-            from_right::in_session(session, key).unwrap();
-        }
-        sized::in_session(session).unwrap();
-    })
-    .unwrap();
+fn populate(outside: &mut salsa::Outside<Db>, db: &Db) {
+    outside
+        .session(db, |session| {
+            for &key in keys::in_session(session).unwrap() {
+                let key = session.attach::<Key<'static>>(key).unwrap();
+                from_left::in_session(session, key).unwrap();
+                from_right::in_session(session, key).unwrap();
+            }
+            sized::in_session(session).unwrap();
+        })
+        .unwrap();
 }
 
 /// The state as text, for a restore, and as entries, for a comparison.
@@ -208,14 +216,14 @@ fn entries_of(text: &str) -> BTreeMap<String, BTreeMap<String, serde_json::Value
         .collect()
 }
 
-fn restore_text(text: &str) -> Db {
-    let mut restored = Db::default();
+fn restore_text(text: &str) -> (Db, salsa::Outside<Db>) {
+    let (mut restored, outside) = Db::open();
     salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(text),
     )
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
-    restored
+    (restored, outside)
 }
 
 /// The entries that differ between two saves, by ingredient and key.
@@ -246,23 +254,25 @@ fn differing(
 /// Writing the right input and reading everything again changes what depends on it: the input, and
 /// the memos of the queries that read it. Every other entry, of every kind, is saved as it was.
 /// The one `Right`, as the handle that a write takes.
-fn right_of(db: &Db) -> Right {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Right::get_in(session).unwrap().key())
-            .to_db(db)
-    })
-    .unwrap()
+fn right_of(outside: &mut salsa::Outside<Db>, db: &Db) -> Right {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Right::get_in(session).unwrap().key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 /// The one `Left`, as the handle that a write takes.
-fn left_of(db: &Db) -> Left {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Left::get_in(session).unwrap().key())
-            .to_db(db)
-    })
-    .unwrap()
+fn left_of(outside: &mut salsa::Outside<Db>, db: &Db) -> Left {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Left::get_in(session).unwrap().key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 #[test]
@@ -271,18 +281,20 @@ fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
     process::across_restart(
         TEST,
         || {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             make!(&db, Left, 1);
             make!(&db, Right, 1);
-            populate(&db);
+            populate(&mut outside, &db);
             let (first_text, first) = saved(&mut db);
 
             (first_text, first)
         },
         |(first_text, first)| {
-            let mut restored = restore_text(&first_text);
-            right_of(&restored).set_value(&mut restored).to(2);
-            populate(&restored);
+            let (mut restored, mut outside) = restore_text(&first_text);
+            right_of(&mut outside, &restored)
+                .set_value(&mut restored)
+                .to(2);
+            populate(&mut outside, &restored);
             let (_, second) = saved(&mut restored);
 
             // The right input's slot, and the memo of each `from_right`: nothing else.
@@ -304,22 +316,24 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
     // Three processes: one saves; one restores that, changes an input, and saves without verifying; one restores that.
     process::across_restarts::<String>(TEST, 3, |stage, carried| match stage {
         0 => {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             make!(&db, Left, 1);
             make!(&db, Right, 1);
-            populate(&db);
+            populate(&mut outside, &db);
             saved(&mut db).0
         }
         1 => {
-            let mut restored = restore_text(&carried.unwrap());
-            left_of(&restored).set_value(&mut restored).to(2);
+            let (mut restored, mut outside) = restore_text(&carried.unwrap());
+            left_of(&mut outside, &restored)
+                .set_value(&mut restored)
+                .to(2);
             // Saved without verifying: the memos that read the left input are out of date.
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored))
                 .expect("serializing")
         }
         _ => {
             let stale_text = carried.unwrap();
-            let again = restore_text(&stale_text);
+            let (again, _outside) = restore_text(&stale_text);
             let executed = EXECUTED.load(Ordering::SeqCst);
             let value = from_key!(&again, from_left, 3);
             assert_eq!(value, "3:2", "the memo is out of date, and runs again");
@@ -341,18 +355,20 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
     process::across_restart(
         TEST,
         || {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             make!(&db, Left, 1);
             make!(&db, Right, 1);
-            populate(&db);
+            populate(&mut outside, &db);
             let expected_before = ask!(&db, sized);
             let (text, _) = saved(&mut db);
 
             (expected_before, text)
         },
         |(expected_before, text)| {
-            let mut restored = restore_text(&text);
-            left_of(&restored).set_value(&mut restored).to(2);
+            let (mut restored, mut outside) = restore_text(&text);
+            left_of(&mut outside, &restored)
+                .set_value(&mut restored)
+                .to(2);
             let executed = EXECUTED.load(Ordering::SeqCst);
             assert_eq!(
                 from_key!(&restored, from_left, 3),

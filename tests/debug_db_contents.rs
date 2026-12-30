@@ -16,6 +16,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -49,16 +56,17 @@ fn tracked_fn<'db, 'b>(
 fn execute() {
     use salsa::plumbing::ZalsaDatabase;
 
-    let db = TestDb::default();
-    let (interned1, interned2) = salsa::with_session(&db, |session| {
-        let interned1 = InternedStruct::new_in(session, "Salsa".to_string());
-        let interned2 = InternedStruct::new_in(session, "Salsa2".to_string());
-        (
-            session.detach(interned1.key()),
-            session.detach(interned2.key()),
-        )
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    let (interned1, interned2) = outside
+        .session(&db, |session| {
+            let interned1 = InternedStruct::new_in(session, "Salsa".to_string());
+            let interned2 = InternedStruct::new_in(session, "Salsa2".to_string());
+            (
+                session.detach(interned1.key()),
+                session.detach(interned2.key()),
+            )
+        })
+        .unwrap();
 
     // test interned structs
     let interned = salsa::plumbing::interned::IngredientImpl::entries(
@@ -72,24 +80,26 @@ fn execute() {
     assert_eq!(interned[1].fields().0, "Salsa2");
 
     // test input structs
-    let input1 = salsa::with_session(&db, |session| {
-        session
-            .detach(InputStruct::new_in(session, 22).key())
-            .to_db(&db)
-    })
-    .unwrap();
+    let input1 = outside
+        .session(&db, |session| {
+            session
+                .detach(InputStruct::new_in(session, 22).key())
+                .to_db(&db)
+        })
+        .unwrap();
     let inputs = InputStruct::ingredient(&db).entries().collect::<Vec<_>>();
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0].as_struct(), input1);
     assert_eq!(inputs[0].value().fields().0, 22);
 
     // test tracked structs
-    let (tracked1, field) = salsa::with_session(&db, |session| {
-        let tracked1 = tracked_fn::in_session(session, session.adopt(input1).unwrap()).unwrap();
-        let slot = session.slotted(session.attach::<TrackedStruct<'static>>(tracked1).unwrap());
-        (tracked1.to_db(&db), TrackedStruct::field_in(slot, session))
-    })
-    .unwrap();
+    let (tracked1, field) = outside
+        .session(&db, |session| {
+            let tracked1 = tracked_fn::in_session(session, session.adopt(input1).unwrap()).unwrap();
+            let slot = session.slotted(session.attach::<TrackedStruct<'static>>(tracked1).unwrap());
+            (tracked1.to_db(&db), TrackedStruct::field_in(slot, session))
+        })
+        .unwrap();
     assert_eq!(field, 44);
     let tracked = salsa::plumbing::tracked_struct::IngredientImpl::entries(
         TrackedStruct::ingredient_bound(db.zalsa()),

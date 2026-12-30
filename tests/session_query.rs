@@ -24,6 +24,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -41,11 +48,12 @@ struct Node<'db> {
 }
 
 /// A new cell, as the database holds it.
-fn cell(db: &TestDb, value: u32) -> Cell {
-    salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
-    })
-    .unwrap()
+fn cell(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Cell {
+    outside
+        .session(db, |session| {
+            session.detach(Cell::new_in(session, value).key()).to_db(db)
+        })
+        .unwrap()
 }
 
 /// What rust-analyzer does with a lifetime-erased id: makes the struct and keeps the name of it as data.
@@ -125,8 +133,8 @@ macro_rules! ask {
 /// What is read is never a struct that its maker stopped making: the maker's output changed, so the reader ran again.
 #[test]
 fn a_struct_that_its_maker_stopped_making_is_not_opened_by_what_read_it() {
-    let mut db = TestDb::default();
-    let cell = cell(&db, 2);
+    let (mut db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 2);
     assert_eq!(ask!(&db, read_node_if_even, cell), Some(2));
     for value in [3, 4, 5, 6, 8, 9] {
         cell.set_value(&mut db).to(value);
@@ -137,8 +145,8 @@ fn a_struct_that_its_maker_stopped_making_is_not_opened_by_what_read_it() {
 
 #[test]
 fn a_handle_in_a_value_that_the_query_read_is_opened_with_no_check() {
-    let mut db = TestDb::default();
-    let cell = cell(&db, 5);
+    let (mut db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 5);
     assert_eq!(ask!(&db, read_node_held, cell), 105);
     cell.set_value(&mut db).to(8);
     assert_eq!(ask!(&db, read_node_held, cell), 108);
@@ -146,23 +154,24 @@ fn a_handle_in_a_value_that_the_query_read_is_opened_with_no_check() {
 
 #[test]
 fn a_query_makes_a_struct_and_gives_back_a_handle_that_is_found_again() {
-    let db = TestDb::default();
-    let cell = cell(&db, 5);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 5);
     let handle = ask!(&db, make_node, cell);
 
     // Found again in a session, where it is a key.
-    let got = salsa::with_session(&db, |session| {
-        let slot = session.slotted(session.attach::<Node<'_>>(handle).unwrap());
-        *Node::weight_in(slot, session)
-    })
-    .unwrap();
+    let got = outside
+        .session(&db, |session| {
+            let slot = session.slotted(session.attach::<Node<'_>>(handle).unwrap());
+            *Node::weight_in(slot, session)
+        })
+        .unwrap();
     assert_eq!(got, 105);
 }
 
 #[test]
 fn a_query_that_reads_what_another_made_is_run_again_when_its_input_changes() {
-    let mut db = TestDb::default();
-    let cell = cell(&db, 5);
+    let (mut db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 5);
     MADE.store(0, Ordering::SeqCst);
     assert_eq!(ask!(&db, read_node, cell), 105);
     assert_eq!(ask!(&db, read_node, cell), 105);
@@ -175,7 +184,7 @@ fn a_query_that_reads_what_another_made_is_run_again_when_its_input_changes() {
 
 #[test]
 fn a_query_is_not_what_a_plain_call_has() {
-    let db = TestDb::default();
+    let (db, _outside) = TestDb::open();
     assert_eq!(
         salsa::with_query(&db, |_query| ()),
         Err(salsa::NoQueryRunning)

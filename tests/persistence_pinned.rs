@@ -72,60 +72,73 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// Children are interned around the restored one for many revisions: it is not reused, and is read through its parent.
-fn churn_and_read(db: &mut Db, parent: u64, other: u64) {
-    let (parent, other) = salsa::with_session(db, |session| {
-        (
-            session.detach(
-                session
-                    .adopt_id::<Parent<'static>>(salsa::Id::from_bits(parent))
-                    .unwrap(),
-            ),
-            session
-                .detach(
+fn churn_and_read(outside: &mut salsa::Outside<Db>, db: &mut Db, parent: u64, other: u64) {
+    let (parent, other) = outside
+        .session(db, |session| {
+            (
+                session.detach(
                     session
-                        .adopt_id::<Input>(salsa::Id::from_bits(other))
+                        .adopt_id::<Parent<'static>>(salsa::Id::from_bits(parent))
                         .unwrap(),
-                )
-                .to_db(db),
-        )
-    })
-    .unwrap();
-    for step in 1..40u32 {
-        other.set_value(db).to(step);
-        salsa::with_session(db, |session| {
-            churn::in_session(session, session.adopt(other).unwrap()).unwrap();
+                ),
+                session
+                    .detach(
+                        session
+                            .adopt_id::<Input>(salsa::Id::from_bits(other))
+                            .unwrap(),
+                    )
+                    .to_db(db),
+            )
         })
         .unwrap();
+    for step in 1..40u32 {
+        other.set_value(db).to(step);
+        outside
+            .session(db, |session| {
+                churn::in_session(session, session.adopt(other).unwrap()).unwrap();
+            })
+            .unwrap();
         if step % 4 != 0 {
             continue;
         }
-        salsa::with_session(db, |session| {
-            let parent = session.slotted(session.attach::<Parent<'static>>(parent).unwrap());
-            let child = session
-                .slotted(session.open_pinned::<Child<'static>>(Parent::child_in(parent, session)));
-            assert_eq!(Child::value_in(child, session).0, 7, "step {step}");
-        })
-        .unwrap();
+        outside
+            .session(db, |session| {
+                let parent = session.slotted(session.attach::<Parent<'static>>(parent).unwrap());
+                let child = session.slotted(
+                    session.open_pinned::<Child<'static>>(Parent::child_in(parent, session)),
+                );
+                assert_eq!(Child::value_in(child, session).0, 7, "step {step}");
+            })
+            .unwrap();
     }
 }
 
 /// A database with a parent that pins a child, made in a query.
 fn made() -> (Db, u64, u64) {
-    let db = Db::default();
-    let (input, other) = salsa::with_session(&db, |session| {
-        (
-            session.detach(Input::new_in(session, 7).key()),
-            session.detach(Input::new_in(session, 0).key()),
-        )
-    })
-    .unwrap();
-    let parent = salsa::with_session(&db, |session| {
-        make::in_session(session, session.adopt(input.to_db(&db)).unwrap()).unwrap()
-    })
-    .unwrap();
+    let (db, mut outside) = Db::open();
+    let (input, other) = outside
+        .session(&db, |session| {
+            (
+                session.detach(Input::new_in(session, 7).key()),
+                session.detach(Input::new_in(session, 0).key()),
+            )
+        })
+        .unwrap();
+    let parent = outside
+        .session(&db, |session| {
+            make::in_session(session, session.adopt(input.to_db(&db)).unwrap()).unwrap()
+        })
+        .unwrap();
     (db, parent.id().as_bits(), other.id().as_bits())
 }
 
@@ -140,13 +153,13 @@ fn a_pin_is_restored_with_the_slot_it_is_on() {
             (json, parent, other)
         },
         |(json, parent, other): (String, u64, u64)| {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
                 &mut serde_json::Deserializer::from_str(&json),
             )
             .unwrap();
-            churn_and_read(&mut db, parent, other);
+            churn_and_read(&mut outside, &mut db, parent, other);
         },
     );
 }
@@ -162,13 +175,13 @@ fn a_pin_is_restored_in_a_format_of_sequences() {
             (bytes, parent, other)
         },
         |(bytes, parent, other): (Vec<u8>, u64, u64)| {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
                 &mut rmp_serde::Deserializer::new(bytes.as_slice()),
             )
             .unwrap();
-            churn_and_read(&mut db, parent, other);
+            churn_and_read(&mut outside, &mut db, parent, other);
         },
     );
 }
@@ -221,7 +234,7 @@ fn a_pin_is_restored_in_segments() {
             (header, segments, parent, other)
         },
         |(header, segments, parent, other): (Vec<u8>, Vec<Segment>, u64, u64)| {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
             // The parent's segment first, and the child's after: the pin is taken at the end, not as the parent is read.
             for (index, bytes) in segments.iter().rev() {
@@ -234,7 +247,7 @@ fn a_pin_is_restored_in_segments() {
                 .unwrap();
             }
             salsa::PersistenceExt::finish_segments(&mut db, header);
-            churn_and_read(&mut db, parent, other);
+            churn_and_read(&mut outside, &mut db, parent, other);
         },
     );
 }

@@ -38,19 +38,27 @@ fn kept<'db, 'b>(
 }
 
 /// A new number, as the database holds it.
-fn number(db: &Db, value: usize) -> Number {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Number::new_in(session, value).key())
-            .to_db(db)
-    })
-    .unwrap()
+fn number(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) -> Number {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Number::new_in(session, value).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 #[salsa::db(jars(Number, kept, kept_in_segments))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
+}
+
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl Database for Db {}
@@ -64,39 +72,42 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
     process::across_restart(
         "a_detached_handle_in_a_memo_is_the_restored_storages_own",
         || {
-            let mut db = Db::default();
-            let number = number(&db, 7);
-            let before = salsa::with_session(&db, |session| {
-                *kept::in_session(session, session.adopt(number).unwrap()).unwrap()
-            })
-            .unwrap();
+            let (mut db, mut outside) = Db::open();
+            let number = number(&mut outside, &db, 7);
+            let before = outside
+                .session(&db, |session| {
+                    *kept::in_session(session, session.adopt(number).unwrap()).unwrap()
+                })
+                .unwrap();
             assert_eq!(RUNS.load(Ordering::Relaxed), 1);
             let json =
                 serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
             (json, before.id().as_bits())
         },
         |(json, before): (String, u64)| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&json),
             )
             .unwrap();
-            let number = salsa::with_session(&restored, |session| {
-                let number = session
-                    .adopt_id::<Number>(salsa::Id::from_bits(before))
-                    .unwrap();
-                session.detach(number).to_db(&restored)
-            })
-            .unwrap();
+            let number = outside
+                .session(&restored, |session| {
+                    let number = session
+                        .adopt_id::<Number>(salsa::Id::from_bits(before))
+                        .unwrap();
+                    session.detach(number).to_db(&restored)
+                })
+                .unwrap();
             // The memo was restored, so the query does not run again, and what it gave is the handle it was.
-            let after = salsa::with_session(&restored, |session| {
-                *kept::in_session(session, session.adopt(number).unwrap()).unwrap()
-            })
-            .unwrap();
+            let after = outside
+                .session(&restored, |session| {
+                    *kept::in_session(session, session.adopt(number).unwrap()).unwrap()
+                })
+                .unwrap();
             assert_eq!(RUNS.load(Ordering::Relaxed), 0, "the memo was restored");
             assert_eq!(after.id().as_bits(), before);
-            let value = salsa::with_session(&restored, |session| {
+            let value = outside.session(&restored, |session| {
                 let slot = session.slotted(session.attach::<Number>(after).unwrap());
                 *Number::value_in(slot, session)
             });
@@ -122,12 +133,13 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
     process::across_restart(
         "a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_segments",
         || {
-            let mut db = Db::default();
-            let number = number(&db, 9);
-            let before = salsa::with_session(&db, |session| {
-                *kept_in_segments::in_session(session, session.adopt(number).unwrap()).unwrap()
-            })
-            .unwrap();
+            let (mut db, mut outside) = Db::open();
+            let number = number(&mut outside, &db, 9);
+            let before = outside
+                .session(&db, |session| {
+                    *kept_in_segments::in_session(session, session.adopt(number).unwrap()).unwrap()
+                })
+                .unwrap();
             let mut header = Vec::new();
             let mut segments = Vec::new();
             salsa::PersistenceExt::save_segments(
@@ -141,7 +153,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
             (before.id().as_bits(), header, segments)
         },
         |(before, header, segments): (u64, Vec<u8>, Vec<Segment>)| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
             for (index, bytes) in &segments {
                 salsa::PersistenceExt::restore_segment(
@@ -153,24 +165,26 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
                 .unwrap();
             }
             salsa::PersistenceExt::finish_segments(&mut restored, header);
-            let number = salsa::with_session(&restored, |session| {
-                let number = session
-                    .adopt_id::<Number>(salsa::Id::from_bits(before))
-                    .unwrap();
-                session.detach(number).to_db(&restored)
-            })
-            .unwrap();
-            let after = salsa::with_session(&restored, |session| {
-                *kept_in_segments::in_session(session, session.adopt(number).unwrap()).unwrap()
-            })
-            .unwrap();
+            let number = outside
+                .session(&restored, |session| {
+                    let number = session
+                        .adopt_id::<Number>(salsa::Id::from_bits(before))
+                        .unwrap();
+                    session.detach(number).to_db(&restored)
+                })
+                .unwrap();
+            let after = outside
+                .session(&restored, |session| {
+                    *kept_in_segments::in_session(session, session.adopt(number).unwrap()).unwrap()
+                })
+                .unwrap();
             assert_eq!(
                 SEGMENT_RUNS.load(Ordering::Relaxed),
                 0,
                 "the memo was restored"
             );
             assert_eq!(after.id().as_bits(), before);
-            let value = salsa::with_session(&restored, |session| {
+            let value = outside.session(&restored, |session| {
                 let slot = session.slotted(session.attach::<Number>(after).unwrap());
                 *Number::value_in(slot, session)
             });

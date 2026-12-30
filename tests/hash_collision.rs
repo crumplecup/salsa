@@ -44,23 +44,32 @@ fn hello() {
         storage: salsa::Storage<Self>,
     }
 
+    impl TestDb {
+        fn open() -> (Self, salsa::Outside<Self>) {
+            let (storage, outside) = salsa::Storage::open();
+            (Self { storage }, outside)
+        }
+    }
+
     impl Database for TestDb {}
 
     impl Needs for TestDb {}
 
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Bool::new_in(session, false).key())
-    })
-    .unwrap()
-    .to_db(&db);
-    let run = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            hello::in_session(session, session.adopt(input).unwrap()).unwrap()
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Bool::new_in(session, false).key())
         })
         .unwrap()
+        .to_db(&db);
+    let run = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
+        outside
+            .session(db, |session| {
+                hello::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
-    run(&db);
+    run(&mut outside, &db);
     input.set_value(&mut db).to(true);
-    run(&db);
+    run(&mut outside, &db);
 }

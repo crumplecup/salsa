@@ -9,6 +9,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -30,10 +37,11 @@ fn foo(
 
 #[test]
 fn the_test() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let i = session.detach(Interned::new_in(session, 123).key());
-        foo::in_session(session, i, i).unwrap();
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let i = session.detach(Interned::new_in(session, 123).key());
+            foo::in_session(session, i, i).unwrap();
+        })
+        .unwrap();
 }

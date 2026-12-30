@@ -24,6 +24,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -64,26 +71,28 @@ fn tracked_text<'db, 'b>(
 /// The names that the attributes give are the names of the session forms, which are named after them.
 #[test]
 fn execute() {
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        let input = MyInput::from_string_in(session, "input".to_string());
-        assert_eq!(MyInput::text_in(input, session), "input");
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            let input = MyInput::from_string_in(session, "input".to_string());
+            assert_eq!(MyInput::text_in(input, session), "input");
 
-        let interned = MyInterned::from_string_in(session, "interned".to_string());
-        assert_eq!(MyInterned::text_in(interned, session), "interned");
+            let interned = MyInterned::from_string_in(session, "interned".to_string());
+            assert_eq!(MyInterned::text_in(interned, session), "interned");
 
-        assert_eq!(
-            tracked_text::in_session(session, input.key()).unwrap(),
-            "tracked".len()
-        );
+            assert_eq!(
+                tracked_text::in_session(session, input.key()).unwrap(),
+                "tracked".len()
+            );
 
-        session.detach(input.key()).to_db(&db)
-    })
-    .unwrap();
+            session.detach(input.key()).to_db(&db)
+        })
+        .unwrap();
     input.set_text(&mut db).to("changed".to_string());
-    salsa::with_session(&db, |session| {
-        let input = session.slotted(session.adopt(input).unwrap());
-        assert_eq!(MyInput::text_in(input, session), "changed");
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            let input = session.slotted(session.adopt(input).unwrap());
+            assert_eq!(MyInput::text_in(input, session), "changed");
+        })
+        .unwrap();
 }

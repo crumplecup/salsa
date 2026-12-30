@@ -14,6 +14,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -37,13 +44,14 @@ struct Node<'db> {
 
 #[test]
 fn names_with_a_trailing_underscore_compile_under_deny() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let input = Input::new__in(session, 1, 2);
-        assert_eq!(*Input::count_in(input, session), 1);
-        assert_eq!(*Input::size__in(input, session), 2);
-        let name = Name::new__in(session, "a".to_string());
-        assert_eq!(Name::text__in(name, session), "a");
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = Input::new__in(session, 1, 2);
+            assert_eq!(*Input::count_in(input, session), 1);
+            assert_eq!(*Input::size__in(input, session), 2);
+            let name = Name::new__in(session, "a".to_string());
+            assert_eq!(Name::text__in(name, session), "a");
+        })
+        .unwrap();
 }

@@ -11,6 +11,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -41,31 +48,33 @@ fn add<'db, 'b>(
 }
 
 /// The entry from outside a query: the arguments are found live in the session, and it interns them.
-fn run(db: &TestDb, a: N, b: N, c: N) -> u32 {
-    salsa::with_session(db, |session| {
-        let [a, b, c] = [a, b, c].map(|key| session.adopt(key).unwrap());
-        add3::in_session(session, a, b, c).unwrap()
-    })
-    .unwrap()
+fn run(outside: &mut salsa::Outside<TestDb>, db: &TestDb, a: N, b: N, c: N) -> u32 {
+    outside
+        .session(db, |session| {
+            let [a, b, c] = [a, b, c].map(|key| session.adopt(key).unwrap());
+            add3::in_session(session, a, b, c).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 fn durable_to_less_durable() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let [a, b, c] = salsa::with_session(&db, |session| {
-        [11, 22, 33].map(|value| {
-            let input = N::builder(value)
-                .value_durability(Durability::HIGH)
-                .new_in(session);
-            session.detach(input.key())
+    let [a, b, c] = outside
+        .session(&db, |session| {
+            [11, 22, 33].map(|value| {
+                let input = N::builder(value)
+                    .value_durability(Durability::HIGH)
+                    .new_in(session);
+                session.detach(input.key())
+            })
         })
-    })
-    .unwrap()
-    .map(|detached| detached.to_db(&db));
+        .unwrap()
+        .map(|detached| detached.to_db(&db));
 
     // Here, `add3` invokes `add(a, b)`, which yields 33.
-    assert_eq!(run(&db, a, b, c), 66);
+    assert_eq!(run(&mut outside, &db, a, b, c), 66);
 
     a.set_value(&mut db).with_durability(Durability::LOW).to(11);
 
@@ -74,12 +83,12 @@ fn durable_to_less_durable() {
     // preserve `add3` unchanged, not noticing that it is no longer
     // of high durability.
 
-    assert_eq!(run(&db, a, b, c), 66);
+    assert_eq!(run(&mut outside, &db, a, b, c), 66);
 
     // In that case, we would not get the correct result here, when
     // 'a' changes *again*.
 
     a.set_value(&mut db).to(22);
 
-    assert_eq!(run(&db, a, b, c), 77);
+    assert_eq!(run(&mut outside, &db, a, b, c), 77);
 }

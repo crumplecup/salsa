@@ -38,6 +38,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 static DECODED: AtomicUsize = AtomicUsize::new(0);
@@ -77,25 +84,27 @@ fn described<'db, 'b>(
 }
 
 /// A new source, as the database holds it.
-fn new_source(db: &Db, value: usize) {
-    salsa::with_session(db, |session| {
-        Source::new_in(session, value);
-    })
-    .unwrap();
+fn new_source(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) {
+    outside
+        .session(db, |session| {
+            Source::new_in(session, value);
+        })
+        .unwrap();
 }
 
 const KEYS: usize = 25;
 
-fn read(db: &Db, count: usize) -> Vec<String> {
+fn read(outside: &mut salsa::Outside<Db>, db: &Db, count: usize) -> Vec<String> {
     (0..count)
         .map(|n| {
-            salsa::with_session(db, |session| {
-                described::in_session(session, Key::new_in(session, n).key())
-                    .unwrap()
-                    .0
-                    .clone()
-            })
-            .unwrap()
+            outside
+                .session(db, |session| {
+                    described::in_session(session, Key::new_in(session, n).key())
+                        .unwrap()
+                        .0
+                        .clone()
+                })
+                .unwrap()
         })
         .collect()
 }
@@ -106,14 +115,14 @@ fn save(mut db: Db) -> String {
         .unwrap_or_else(|error| panic!("serializing: {error}"))
 }
 
-fn restore(saved: &str) -> Db {
-    let mut restored = Db::default();
+fn restore(saved: &str) -> (Db, salsa::Outside<Db>) {
+    let (mut restored, outside) = Db::open();
     salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(saved),
     )
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
-    restored
+    (restored, outside)
 }
 
 /// Everything a test needs to know of one save, restore, read, save again.
@@ -137,9 +146,9 @@ fn run(test: &str, read_count: usize) -> Run {
     process::across_restart(
         test,
         || {
-            let db = Db::default();
-            new_source(&db, 1);
-            read(&db, KEYS);
+            let (db, mut outside) = Db::open();
+            new_source(&mut outside, &db, 1);
+            read(&mut outside, &db, KEYS);
             save(db)
         },
         |first: String| {
@@ -147,9 +156,9 @@ fn run(test: &str, read_count: usize) -> Run {
                 DECODED.load(Ordering::SeqCst),
                 EXECUTED.load(Ordering::SeqCst),
             );
-            let restored = restore(&first);
+            let (restored, mut outside) = restore(&first);
             let decoded_by_restore = DECODED.load(Ordering::SeqCst) - decoded;
-            let values = read(&restored, read_count);
+            let values = read(&mut outside, &restored, read_count);
             let decoded_after_reading = DECODED.load(Ordering::SeqCst) - decoded;
             let encoded = ENCODED.load(Ordering::SeqCst);
             let second = save(restored);
@@ -168,13 +177,14 @@ fn run(test: &str, read_count: usize) -> Run {
 
 /// Restoring decodes no value; a value is decoded when a query reads it, and no query runs again.
 /// The one `Source`, as the handle that a write takes.
-fn source(db: &Db) -> Source {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Source::get_in(session).unwrap().key())
-            .to_db(db)
-    })
-    .unwrap()
+fn source(outside: &mut salsa::Outside<Db>, db: &Db) -> Source {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Source::get_in(session).unwrap().key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 #[test]
@@ -207,17 +217,19 @@ fn an_edit_reaches_a_value_that_was_never_decoded() {
     process::across_restart(
         "an_edit_reaches_a_value_that_was_never_decoded",
         || {
-            let db = Db::default();
-            new_source(&db, 1);
-            read(&db, KEYS);
+            let (db, mut outside) = Db::open();
+            new_source(&mut outside, &db, 1);
+            read(&mut outside, &db, KEYS);
             save(db)
         },
         |saved: String| {
-            let mut restored = restore(&saved);
+            let (mut restored, mut outside) = restore(&saved);
             let before = EXECUTED.load(Ordering::SeqCst);
-            source(&restored).set_value(&mut restored).to(2);
+            source(&mut outside, &restored)
+                .set_value(&mut restored)
+                .to(2);
             assert_eq!(
-                read(&restored, 3)[1],
+                read(&mut outside, &restored, 3)[1],
                 "1:2",
                 "the edit reached the saved memo"
             );
@@ -237,9 +249,9 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
     process::across_restart(
         TEST,
         || {
-            let mut db = Db::default();
-            new_source(&db, 1);
-            read(&db, KEYS);
+            let (mut db, mut outside) = Db::open();
+            new_source(&mut outside, &db, 1);
+            read(&mut outside, &db, KEYS);
 
             rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"))
@@ -248,7 +260,7 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
             let decoded = DECODED.load(Ordering::SeqCst);
             let executed = EXECUTED.load(Ordering::SeqCst);
             let encoded = ENCODED.load(Ordering::SeqCst);
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             let reader = std::io::BufReader::with_capacity(7, saved.as_slice());
             salsa::PersistenceExt::deserialize(
                 &mut restored,
@@ -258,7 +270,7 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
             assert_eq!(DECODED.load(Ordering::SeqCst), decoded);
             assert_eq!(EXECUTED.load(Ordering::SeqCst), executed);
 
-            assert_eq!(read(&restored, 5)[3], "3:1");
+            assert_eq!(read(&mut outside, &restored, 5)[3], "3:1");
             assert_eq!(DECODED.load(Ordering::SeqCst) - decoded, 5);
             assert_eq!(EXECUTED.load(Ordering::SeqCst), executed);
             let again = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut restored))
@@ -266,8 +278,10 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
             assert_eq!(ENCODED.load(Ordering::SeqCst), encoded);
             assert_eq!(again, saved);
 
-            source(&restored).set_value(&mut restored).to(2);
-            assert_eq!(read(&restored, 3)[1], "1:2");
+            source(&mut outside, &restored)
+                .set_value(&mut restored)
+                .to(2);
+            assert_eq!(read(&mut outside, &restored, 3)[1], "1:2");
             assert_eq!(EXECUTED.load(Ordering::SeqCst) - executed, 3);
         },
     );

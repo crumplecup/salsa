@@ -27,6 +27,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -43,13 +50,14 @@ struct Value<'db> {
 }
 
 /// A new input, as the database holds it.
-fn new_input(db: &TestDb, value: u32) -> Input {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Input::new_in(session, value).key())
-            .to_db(db)
-    })
-    .unwrap()
+fn new_input(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Input {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Input::new_in(session, value).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 /// What a saved state keeps of an input, and what is carried to the process that restores it: the handle is not carried, its number is.
@@ -58,14 +66,15 @@ fn bits_of(input: &Input) -> u64 {
 }
 
 /// The handle for the input that `bits` names in `db`, a storage that a state was restored into.
-fn reseat(db: &TestDb, bits: u64) -> Input {
-    salsa::with_session(db, |session| {
-        let key = session
-            .adopt_id::<Input>(salsa::Id::from_bits(bits))
-            .unwrap();
-        session.detach(key).to_db(db)
-    })
-    .unwrap()
+fn reseat(outside: &mut salsa::Outside<TestDb>, db: &TestDb, bits: u64) -> Input {
+    outside
+        .session(db, |session| {
+            let key = session
+                .adopt_id::<Input>(salsa::Id::from_bits(bits))
+                .unwrap();
+            session.detach(key).to_db(db)
+        })
+        .unwrap()
 }
 
 /// What a query that is keyed on an input gives for it.
@@ -80,23 +89,24 @@ macro_rules! ask {
 }
 
 /// What `payload` gives for the value that `create` made for the input.
-fn payload_of(db: &TestDb, input: Input) -> u32 {
-    salsa::with_session(db, |session| {
-        let value = session
-            .attach::<Value<'static>>(
-                create::in_session(session, session.adopt(input).unwrap()).unwrap(),
-            )
-            .unwrap();
-        payload::in_session(session, value).unwrap()
-    })
-    .unwrap()
+fn payload_of(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: Input) -> u32 {
+    outside
+        .session(db, |session| {
+            let value = session
+                .attach::<Value<'static>>(
+                    create::in_session(session, session.adopt(input).unwrap()).unwrap(),
+                )
+                .unwrap();
+            payload::in_session(session, value).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 fn serialize_stale_interned_query_key() {
-    let mut db = TestDb::default();
-    let input = new_input(&db, 1);
-    assert_eq!(payload_of(&db, input), 1);
+    let (mut db, mut outside) = TestDb::open();
+    let input = new_input(&mut outside, &db, 1);
+    assert_eq!(payload_of(&mut outside, &db, input), 1);
 
     db.synthetic_write(salsa::Durability::LOW);
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
@@ -108,8 +118,8 @@ fn serialize_through_stale_nonpersistent_key() {
     process::across_restart(
         TEST,
         || {
-            let mut db = TestDb::default();
-            let input = new_input(&db, 1);
+            let (mut db, mut outside) = TestDb::open();
+            let input = new_input(&mut outside, &db, 1);
             assert_eq!(ask!(&db, outer, input), 1);
             db.synthetic_write(salsa::Durability::LOW);
 
@@ -120,14 +130,14 @@ fn serialize_through_stale_nonpersistent_key() {
             (bits_of(&input), serialized)
         },
         |(input, serialized)| {
-            let mut restored = TestDb::default();
+            let (mut restored, mut outside) = TestDb::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&serialized),
             )
             .unwrap();
 
-            let input = reseat(&restored, input);
+            let input = reseat(&mut outside, &restored, input);
             assert_eq!(ask!(&restored, outer, input), 1);
             input.set_value(&mut restored).to(2);
             assert_eq!(ask!(&restored, outer, input), 2);
@@ -142,22 +152,22 @@ fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_m
     process::across_restart(
         TEST,
         || {
-            let mut db = TestDb::default();
-            let input = new_input(&db, 1);
+            let (mut db, mut outside) = TestDb::open();
+            let input = new_input(&mut outside, &db, 1);
             assert_eq!(ask!(&db, flattened_value, input), 1);
             let serialized =
                 serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
             (bits_of(&input), serialized)
         },
         |(input, serialized)| {
-            let mut db = TestDb::default();
+            let (mut db, mut outside) = TestDb::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
                 &mut serde_json::Deserializer::from_str(&serialized),
             )
             .unwrap();
 
-            let input = reseat(&db, input);
+            let input = reseat(&mut outside, &db, input);
             db.synthetic_write(salsa::Durability::LOW);
             // The flattened set is unordered: its query is verified before its interned
             // key edge. A new revision has made the key's validation idle, not invalid.
@@ -174,16 +184,16 @@ fn restore_into_a_later_revision() {
     process::across_restart(
         TEST,
         || {
-            let mut source = TestDb::default();
-            let input = new_input(&source, 1);
-            assert_eq!(payload_of(&source, input), 1);
+            let (mut source, mut outside) = TestDb::open();
+            let input = new_input(&mut outside, &source, 1);
+            assert_eq!(payload_of(&mut outside, &source, input), 1);
             let serialized =
                 serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
 
             (bits_of(&input), serialized)
         },
         |(input, serialized)| {
-            let mut restored = TestDb::default();
+            let (mut restored, mut outside) = TestDb::open();
             restored.synthetic_write(salsa::Durability::LOW);
             // Memos are restored before the saved runtime revision replaces the destination's revision.
             salsa::PersistenceExt::deserialize(
@@ -192,8 +202,8 @@ fn restore_into_a_later_revision() {
             )
             .unwrap();
 
-            let input = reseat(&restored, input);
-            assert_eq!(payload_of(&restored, input), 1);
+            let input = reseat(&mut outside, &restored, input);
+            assert_eq!(payload_of(&mut outside, &restored, input), 1);
         },
     );
 }

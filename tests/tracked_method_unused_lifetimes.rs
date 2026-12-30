@@ -14,6 +14,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -44,11 +51,12 @@ impl Call {
 
 #[test]
 fn a_persisted_tracked_method_with_no_lifetime_of_its_own_compiles_under_deny() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let call = Call::new_in(session, 1).key();
-        assert_eq!(Call_big::in_session(session, call).unwrap().len(), 1);
-        assert_eq!(*Call_small::in_session(session, call).unwrap(), 1);
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let call = Call::new_in(session, 1).key();
+            assert_eq!(Call_big::in_session(session, call).unwrap().len(), 1);
+            assert_eq!(*Call_small::in_session(session, call).unwrap(), 1);
+        })
+        .unwrap();
 }

@@ -8,6 +8,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 #[salsa::input]
@@ -22,16 +29,17 @@ struct MyInput {
 
 #[test]
 fn execute() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let input = salsa::with_session(&db, |session| {
-        let input = MyInput::builder(true)
-            .required_field_durability(Durability::HIGH)
-            .new_in(session);
-        session.detach(input.key())
-    })
-    .unwrap()
-    .to_db(&db);
+    let input = outside
+        .session(&db, |session| {
+            let input = MyInput::builder(true)
+                .required_field_durability(Durability::HIGH)
+                .new_in(session);
+            session.detach(input.key())
+        })
+        .unwrap()
+        .to_db(&db);
 
     // Change the field value. It should preserve high durability.
     input.set_required_field(&mut db).to(false);

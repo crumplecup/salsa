@@ -20,6 +20,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -133,11 +140,12 @@ fn initial_zero(
 
 #[test]
 fn run() {
-    let db = TestDb::default();
-    let result = salsa::with_session(&db, |session| {
-        let input = Input::new_in(session, 50).key();
-        query_e::in_session(session, input).unwrap()
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    let result = outside
+        .session(&db, |session| {
+            let input = Input::new_in(session, 50).key();
+            query_e::in_session(session, input).unwrap()
+        })
+        .unwrap();
     assert_eq!(result, 0);
 }

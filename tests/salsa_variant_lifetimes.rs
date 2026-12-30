@@ -16,6 +16,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -51,35 +58,39 @@ fn answer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<String, 
 }
 
 /// What `answer` gives.
-fn answered(db: &TestDb) -> String {
-    salsa::with_session(db, |session| answer::in_session(session).unwrap().clone()).unwrap()
+fn answered(outside: &mut salsa::Outside<TestDb>, db: &TestDb) -> String {
+    outside
+        .session(db, |session| answer::in_session(session).unwrap().clone())
+        .unwrap()
 }
 
 #[test]
 fn a_codec_panic_preserves_retained_variants_for_the_next_attempt() {
-    let mut db = TestDb::default();
-    let setting = salsa::with_session(&db, |session| {
-        session
-            .detach(Setting::new_in(session, Value(1)).key())
-            .to_db(&db)
-    })
-    .unwrap();
-    assert_eq!(answered(&db), "1");
+    let (mut db, mut outside) = TestDb::open();
+    let setting = outside
+        .session(&db, |session| {
+            session
+                .detach(Setting::new_in(session, Value(1)).key())
+                .to_db(&db)
+        })
+        .unwrap();
+    assert_eq!(answered(&mut outside, &db), "1");
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(Value(2));
-    assert_eq!(answered(&db), "2");
+    assert_eq!(answered(&mut outside, &db), "2");
     salsa::PersistenceExt::keep_variants(&db);
     setting.set_value(&mut db).to(Value(1));
     drop(salsa::Database::end_memo_layer(&mut db));
-    assert_eq!(answered(&db), "1");
+    assert_eq!(answered(&mut outside, &db), "1");
     setting.set_value(&mut db).to(Value(2));
 
     PANIC_IN_CODEC.store(true, Ordering::SeqCst);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answered(&db)));
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answered(&mut outside, &db)));
     PANIC_IN_CODEC.store(false, Ordering::SeqCst);
     assert!(result.is_err());
     let runs = RUNS.load(Ordering::SeqCst);
-    let value = answered(&db);
+    let value = answered(&mut outside, &db);
     assert_eq!(value, "2");
     assert_eq!(
         RUNS.load(Ordering::SeqCst),

@@ -47,6 +47,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref), persist)]
@@ -87,37 +94,40 @@ fn keys<'db, 'b>(
         .collect())
 }
 
-fn populate(db: &Db) {
-    salsa::with_session(db, |session| {
-        for key in keys::in_session(session).unwrap() {
-            let key = session.attach::<Key<'static>>(*key).unwrap();
-            derived::in_session(session, key).unwrap();
-            independent::in_session(session, key).unwrap();
-        }
-    })
-    .unwrap();
+fn populate(outside: &mut salsa::Outside<Db>, db: &Db) {
+    outside
+        .session(db, |session| {
+            for key in keys::in_session(session).unwrap() {
+                let key = session.attach::<Key<'static>>(*key).unwrap();
+                derived::in_session(session, key).unwrap();
+                independent::in_session(session, key).unwrap();
+            }
+        })
+        .unwrap();
 }
 
 /// A database with the two inputs, and what is derived of the keys.
-fn populated() -> Db {
-    let db = Db::default();
-    salsa::with_session(&db, |session| {
-        Source::new_in(session, 1);
-        Other::new_in(session, 1);
-    })
-    .unwrap();
-    populate(&db);
-    db
+fn populated() -> (Db, salsa::Outside<Db>) {
+    let (db, mut outside) = Db::open();
+    outside
+        .session(&db, |session| {
+            Source::new_in(session, 1);
+            Other::new_in(session, 1);
+        })
+        .unwrap();
+    populate(&mut outside, &db);
+    (db, outside)
 }
 
 /// The input that the database has one of.
-fn source(db: &Db) -> Source {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Source::get_in(session).unwrap().key())
-            .to_db(db)
-    })
-    .unwrap()
+fn source(outside: &mut salsa::Outside<Db>, db: &Db) -> Source {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Source::get_in(session).unwrap().key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -142,8 +152,8 @@ fn save(db: &mut Db) -> Saved {
     Saved { header, segments }
 }
 
-fn restore(saved: &Saved) -> Db {
-    let mut db = Db::default();
+fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
+    let (mut db, outside) = Db::open();
     let header: salsa::SegmentHeader = rmp_serde::from_slice(&saved.header).expect("a header");
     for (index, name, _, bytes) in &saved.segments {
         salsa::PersistenceExt::restore_segment(
@@ -155,7 +165,7 @@ fn restore(saved: &Saved) -> Db {
         .unwrap_or_else(|error| panic!("restoring {name}: {error}"));
     }
     salsa::PersistenceExt::finish_segments(&mut db, header);
-    db
+    (db, outside)
 }
 
 fn unchanged(saved: &Saved, name: &str) -> bool {
@@ -201,12 +211,12 @@ fn a_restored_database_that_changed_nothing_says_every_ingredient_is_unchanged()
     process::across_restart(
         TEST,
         || {
-            let mut db = populated();
+            let (mut db, _outside) = populated();
 
             save(&mut db)
         },
         |first| {
-            let mut restored = restore(&first);
+            let (mut restored, _outside) = restore(&first);
             let second = save(&mut restored);
             assert!(
                 second.segments.iter().all(|(_, _, said, _)| *said),
@@ -228,15 +238,17 @@ fn a_write_changes_the_ingredients_it_reaches_and_no_others() {
     process::across_restart(
         TEST,
         || {
-            let mut db = populated();
+            let (mut db, _outside) = populated();
 
             save(&mut db)
         },
         |first| {
-            let mut restored = restore(&first);
-            source(&restored).set_value(&mut restored).to(2);
+            let (mut restored, mut outside) = restore(&first);
+            source(&mut outside, &restored)
+                .set_value(&mut restored)
+                .to(2);
             // Run the queries again: the ones that read what was written run again, and the others are as they were.
-            populate(&restored);
+            populate(&mut outside, &restored);
             let second = save(&mut restored);
 
             assert!(!unchanged(&second, "Source"), "the input was written");
@@ -258,17 +270,18 @@ fn a_new_value_in_an_interner_changes_it() {
     process::across_restart(
         TEST,
         || {
-            let mut db = populated();
+            let (mut db, _outside) = populated();
 
             save(&mut db)
         },
         |first| {
-            let mut restored = restore(&first);
-            populate(&restored);
-            salsa::with_session(&restored, |session| {
-                Key::new_in(session, 99);
-            })
-            .unwrap();
+            let (mut restored, mut outside) = restore(&first);
+            populate(&mut outside, &restored);
+            outside
+                .session(&restored, |session| {
+                    Key::new_in(session, 99);
+                })
+                .unwrap();
             let second = save(&mut restored);
             assert!(!unchanged(&second, "Key"));
             assert!(unchanged(&second, "Source"));
@@ -279,7 +292,7 @@ fn a_new_value_in_an_interner_changes_it() {
 
 #[test]
 fn a_save_after_a_save_says_unchanged_what_nothing_was_done_in_since_the_first() {
-    let mut db = populated();
+    let (mut db, mut outside) = populated();
     let first = save(&mut db);
     assert!(
         !unchanged(&first, "derived"),
@@ -287,8 +300,8 @@ fn a_save_after_a_save_says_unchanged_what_nothing_was_done_in_since_the_first()
     );
     salsa::Database::mark_saved(&mut db);
 
-    source(&db).set_value(&mut db).to(2);
-    populate(&db);
+    source(&mut outside, &db).set_value(&mut db).to(2);
+    populate(&mut outside, &db);
     let second = save(&mut db);
     assert!(!unchanged(&second, "Source"), "the input was written");
     assert!(!unchanged(&second, "derived"), "its memos ran again");

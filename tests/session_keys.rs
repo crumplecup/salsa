@@ -20,6 +20,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -97,67 +104,74 @@ impl<'db> Node<'db> {
 
 #[test]
 fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let cell = Cell::new_in(session, 5);
-        let node = make::in_session(session, cell.key()).unwrap();
-        let name = Name::new_in(session, "hello".to_string());
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let cell = Cell::new_in(session, 5);
+            let node = make::in_session(session, cell.key()).unwrap();
+            let name = Name::new_in(session, "hello".to_string());
 
-        // Handles that name the same things, which a supertype is made of.
-        let plain_cell = session.detach(cell.key()).to_db(&db);
-        let plain_node = node.to_db(&db);
-        let plain_name = session.detach(name.key()).to_db(&db);
+            // Handles that name the same things, which a supertype is made of.
+            let plain_cell = session.detach(cell.key()).to_db(&db);
+            let plain_node = node.to_db(&db);
+            let plain_name = session.detach(name.key()).to_db(&db);
 
-        let answers = (
-            weight_of::in_session(session, session.attach::<Node<'static>>(node).unwrap()).unwrap(),
-            length_of::in_session(session, name.key()).unwrap(),
-            describe::in_session(session, session.adopt(Thing::Cell(plain_cell)).unwrap()).unwrap(),
-            describe::in_session(session, session.adopt(Thing::Name(plain_name)).unwrap()).unwrap(),
-            describe::in_session(session, session.adopt(Thing::Node(plain_node)).unwrap()).unwrap(),
-        );
-        assert_eq!(answers, (210, 5, 5, 5, 105));
-    })
-    .unwrap();
+            let answers = (
+                weight_of::in_session(session, session.attach::<Node<'static>>(node).unwrap())
+                    .unwrap(),
+                length_of::in_session(session, name.key()).unwrap(),
+                describe::in_session(session, session.adopt(Thing::Cell(plain_cell)).unwrap())
+                    .unwrap(),
+                describe::in_session(session, session.adopt(Thing::Name(plain_name)).unwrap())
+                    .unwrap(),
+                describe::in_session(session, session.adopt(Thing::Node(plain_node)).unwrap())
+                    .unwrap(),
+            );
+            assert_eq!(answers, (210, 5, 5, 5, 105));
+        })
+        .unwrap();
 }
 
 #[test]
 fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let cell = Cell::new_in(session, 5);
-        let node = make::in_session(session, cell.key()).unwrap();
-        let made_name = Name::new_in(session, "hello".to_string());
-        let name = session.detach(made_name.key()).to_db(&db);
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let cell = Cell::new_in(session, 5);
+            let node = make::in_session(session, cell.key()).unwrap();
+            let made_name = Name::new_in(session, "hello".to_string());
+            let name = session.detach(made_name.key()).to_db(&db);
 
-        // An interned struct that was made elsewhere is adopted, and one made in the session is not.
-        let adopted = session.adopt_slot(name).unwrap();
-        assert_eq!(Name::text_in(adopted, session), "hello");
-        let made = Name::new_in(session, "hello".to_string());
-        assert_eq!(Name::text_in(made, session), "hello");
-        // The same value interns to the same key, so the queries share their memos.
-        assert_eq!(made.id(), adopted.id());
-        assert_eq!(length_of::in_session(session, made.key()).unwrap(), 5);
-        let other = Name::new_in(session, "hi".to_string());
-        assert_eq!(Name::text_in(other, session), "hi");
-        assert_ne!(other.id(), made.id());
+            // An interned struct that was made elsewhere is adopted, and one made in the session is not.
+            let adopted = session.adopt_slot(name).unwrap();
+            assert_eq!(Name::text_in(adopted, session), "hello");
+            let made = Name::new_in(session, "hello".to_string());
+            assert_eq!(Name::text_in(made, session), "hello");
+            // The same value interns to the same key, so the queries share their memos.
+            assert_eq!(made.id(), adopted.id());
+            assert_eq!(length_of::in_session(session, made.key()).unwrap(), 5);
+            let other = Name::new_in(session, "hi".to_string());
+            assert_eq!(Name::text_in(other, session), "hi");
+            assert_ne!(other.id(), made.id());
 
-        // A tracked struct's fields, tracked and not.
-        let slot = session.adopt_slot(node.to_db(&db)).unwrap();
-        assert_eq!(*Node::weight_in(slot, session), 105);
-        assert_eq!(weight_of::in_session(session, slot.key()).unwrap(), 210);
-    })
-    .unwrap();
+            // A tracked struct's fields, tracked and not.
+            let slot = session.adopt_slot(node.to_db(&db)).unwrap();
+            assert_eq!(*Node::weight_in(slot, session), 105);
+            assert_eq!(weight_of::in_session(session, slot.key()).unwrap(), 210);
+        })
+        .unwrap();
 }
 
 /// A tracked method is a query of a session like any other, named by its type and the method.
 #[test]
 fn a_tracked_method_is_a_query_of_a_session() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let cell = Cell::new_in(session, 5);
-        let node = make::in_session(session, cell.key()).unwrap();
-        let node = session.attach::<Node<'static>>(node).unwrap();
-        assert_eq!(Node_tripled::in_session(session, node).unwrap(), 315);
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let cell = Cell::new_in(session, 5);
+            let node = make::in_session(session, cell.key()).unwrap();
+            let node = session.attach::<Node<'static>>(node).unwrap();
+            assert_eq!(Node_tripled::in_session(session, node).unwrap(), 315);
+        })
+        .unwrap();
 }

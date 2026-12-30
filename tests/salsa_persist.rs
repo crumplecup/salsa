@@ -196,6 +196,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 fn directory(test: &str) -> PathBuf {
@@ -205,36 +212,38 @@ fn directory(test: &str) -> PathBuf {
     directory
 }
 
-fn live() -> Db {
-    let db = Db::default();
-    salsa::with_session(&db, |session| {
-        let nodes = (0..NODES as u32)
-            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
-            .collect();
-        All::new_in(session, nodes);
-    })
-    .unwrap();
-    db
+fn live() -> (Db, salsa::Outside<Db>) {
+    let (db, mut outside) = Db::open();
+    outside
+        .session(&db, |session| {
+            let nodes = (0..NODES as u32)
+                .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
+                .collect();
+            All::new_in(session, nodes);
+        })
+        .unwrap();
+    (db, outside)
 }
 
-fn answers(db: &Db) -> Vec<Shaped> {
-    salsa::with_session(db, |session| {
-        All::nodes_in(All::get_in(session).unwrap(), session)
-            .iter()
-            .map(|&node| shape::in_session(session, session.adopt(node).unwrap()).unwrap())
-            .collect()
-    })
-    .unwrap()
+fn answers(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<Shaped> {
+    outside
+        .session(db, |session| {
+            All::nodes_in(All::get_in(session).unwrap(), session)
+                .iter()
+                .map(|&node| shape::in_session(session, session.adopt(node).unwrap()).unwrap())
+                .collect()
+        })
+        .unwrap()
 }
 
 fn expected() -> Vec<Shaped> {
     (0..NODES as u32).map(shaped_of).collect()
 }
 
-fn restored(file: &SavedFile) -> Db {
-    let mut db = Db::default();
+fn restored(file: &SavedFile) -> (Db, salsa::Outside<Db>) {
+    let (mut db, outside) = Db::open();
     file.restore(&mut db, &|_| true).expect("the file restores");
-    db
+    (db, outside)
 }
 
 #[test]
@@ -245,8 +254,8 @@ fn a_derived_value_is_given_the_context_and_restores_as_it_was() {
         || {
             let directory = directory("round_trip");
             let path = directory.join("db.saved");
-            let mut db = live();
-            assert_eq!(answers(&db), expected());
+            let (mut db, mut outside) = live();
+            assert_eq!(answers(&mut outside, &db), expected());
             let stats = save(&mut db, b"", None, &path).expect("the database saves");
             assert!(
                 stats
@@ -278,8 +287,8 @@ fn a_derived_value_is_given_the_context_and_restores_as_it_was() {
         },
         |directory| {
             let file = SavedFile::open(&directory.join("db.saved")).expect("the file opens");
-            let db = restored(&file);
-            assert_eq!(answers(&db), expected());
+            let (db, mut outside) = restored(&file);
+            assert_eq!(answers(&mut outside, &db), expected());
             std::fs::remove_dir_all(directory).ok();
         },
     );
@@ -294,28 +303,29 @@ fn an_edit_after_a_restore_is_saved_and_restored() {
     process::across_restarts::<PathBuf>(TEST, 3, |stage, carried| match stage {
         0 => {
             let directory = directory("edit");
-            let mut db = live();
-            answers(&db);
+            let (mut db, mut outside) = live();
+            answers(&mut outside, &db);
             save(&mut db, b"", None, &directory.join("1.saved")).unwrap();
             directory
         }
         1 => {
             let directory = carried.unwrap();
             let file = SavedFile::open(&directory.join("1.saved")).unwrap();
-            let mut db = restored(&file);
-            let node = salsa::with_session(&db, |session| {
-                All::nodes_in(All::get_in(session).unwrap(), session)[NODES / 2]
-            })
-            .unwrap();
+            let (mut db, mut outside) = restored(&file);
+            let node = outside
+                .session(&db, |session| {
+                    All::nodes_in(All::get_in(session).unwrap(), session)[NODES / 2]
+                })
+                .unwrap();
             node.set_value(&mut db).to(1_000_001);
-            assert_eq!(answers(&db), want);
+            assert_eq!(answers(&mut outside, &db), want);
             save(&mut db, b"", Some(&file), &directory.join("2.saved")).unwrap();
             directory
         }
         _ => {
             let directory = carried.unwrap();
-            let db = restored(&SavedFile::open(&directory.join("2.saved")).unwrap());
-            assert_eq!(answers(&db), want);
+            let (db, mut outside) = restored(&SavedFile::open(&directory.join("2.saved")).unwrap());
+            assert_eq!(answers(&mut outside, &db), want);
             std::fs::remove_dir_all(&directory).ok();
             directory
         }

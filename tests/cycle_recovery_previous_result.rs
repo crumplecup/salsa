@@ -37,6 +37,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -177,36 +184,39 @@ fn recovery_validates_previous_inputs_before_tracked_reads() {
 }
 
 fn check_recovery_retains_inputs(read_previous_in_recovery: bool) {
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session
-            .detach(Input::new_in(session, 1, 666, read_previous_in_recovery).key())
-            .to_db(&db)
-    })
-    .unwrap();
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session
+                .detach(Input::new_in(session, 1, 666, read_previous_in_recovery).key())
+                .to_db(&db)
+        })
+        .unwrap();
 
     // Warm from u, then enter the old cycle from w through a.
-    salsa::with_session(&db, |session| {
-        u::in_session(session, session.adopt(input).unwrap()).unwrap();
-    })
-    .unwrap();
-    input.set_phase(&mut db).to(3);
-    let a = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            a::in_session(session, session.adopt(input).unwrap())
-                .unwrap()
-                .map(|literal| {
-                    Literal::value_in(
-                        session.slotted(session.attach::<Literal<'static>>(literal).unwrap()),
-                        session,
-                    )
-                })
+    outside
+        .session(&db, |session| {
+            u::in_session(session, session.adopt(input).unwrap()).unwrap();
         })
-        .unwrap()
+        .unwrap();
+    input.set_phase(&mut db).to(3);
+    let a = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
+        outside
+            .session(db, |session| {
+                a::in_session(session, session.adopt(input).unwrap())
+                    .unwrap()
+                    .map(|literal| {
+                        Literal::value_in(
+                            session.slotted(session.attach::<Literal<'static>>(literal).unwrap()),
+                            session,
+                        )
+                    })
+            })
+            .unwrap()
     };
-    assert!(a(&db).is_some());
+    assert!(a(&mut outside, &db).is_some());
 
     // Recovery retained the old literal; its dependency must be revalidated.
     input.set_payload(&mut db).to(444);
-    assert_eq!(a(&db), None);
+    assert_eq!(a(&mut outside, &db), None);
 }

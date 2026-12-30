@@ -9,6 +9,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 #[salsa::input]
@@ -22,35 +29,38 @@ struct MyInput {
 
 #[test]
 fn new_constructor() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let input = MyInput::new_in(session, true);
-        assert!(MyInput::required_in(input, session));
-        assert_eq!(MyInput::optional_in(input, session), 0);
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = MyInput::new_in(session, true);
+            assert!(MyInput::required_in(input, session));
+            assert_eq!(MyInput::optional_in(input, session), 0);
+        })
+        .unwrap();
 }
 
 #[test]
 fn builder_specify_optional() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let input = MyInput::builder(true).optional(20).new_in(session);
-        assert!(MyInput::required_in(input, session));
-        assert_eq!(MyInput::optional_in(input, session), 20);
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = MyInput::builder(true).optional(20).new_in(session);
+            assert!(MyInput::required_in(input, session));
+            assert_eq!(MyInput::optional_in(input, session), 20);
+        })
+        .unwrap();
 }
 
 #[test]
 fn builder_default_optional_value() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let input = MyInput::builder(true)
-            .required_durability(Durability::HIGH)
-            .new_in(session);
-        assert!(MyInput::required_in(input, session));
-        assert_eq!(MyInput::optional_in(input, session), 0);
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = MyInput::builder(true)
+                .required_durability(Durability::HIGH)
+                .new_in(session);
+            assert!(MyInput::required_in(input, session));
+            assert_eq!(MyInput::optional_in(input, session), 0);
+        })
+        .unwrap();
 }

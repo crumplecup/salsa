@@ -32,6 +32,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -44,11 +51,12 @@ struct Cell {
 }
 
 /// A new cell, as the database holds it.
-fn cell(db: &TestDb, value: u32) -> Cell {
-    salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
-    })
-    .unwrap()
+fn cell(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Cell {
+    outside
+        .session(db, |session| {
+            session.detach(Cell::new_in(session, value).key()).to_db(db)
+        })
+        .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -83,16 +91,16 @@ macro_rules! ask {
 
 #[test]
 fn a_value_that_a_query_read_is_used_without_being_read_again() {
-    let db = TestDb::default();
-    let cell = cell(&db, 4);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 4);
     assert_eq!(ask!(&db, many_doubles, cell), 8 * 1000);
     assert_eq!(DOUBLED.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn a_query_depends_on_a_value_that_it_read_and_held() {
-    let mut db = TestDb::default();
-    let cell = cell(&db, 4);
+    let (mut db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 4);
     assert_eq!(ask!(&db, many_doubles, cell), 8_000);
 
     // The dependency was recorded, so a change runs it again: a value that it had held without reading
@@ -149,16 +157,16 @@ fn many_triples<'db, 'b>(
 
 #[test]
 fn a_tracked_method_is_read_and_held() {
-    let db = TestDb::default();
-    let cell = cell(&db, 2);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 2);
     assert_eq!(ask!(&db, many_triples, cell), 100 * (6 + 8));
     assert_eq!(TRIPLED.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn a_query_depends_on_a_method_it_read() {
-    let mut db = TestDb::default();
-    let cell = cell(&db, 2);
+    let (mut db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 2);
     assert_eq!(ask!(&db, many_triples, cell), 1400);
 
     cell.set_value(&mut db).to(3);
@@ -167,12 +175,13 @@ fn a_query_depends_on_a_method_it_read() {
 
 #[test]
 fn a_method_is_called_with_all_its_keys() {
-    let db = TestDb::default();
-    let cell = cell(&db, 5);
-    salsa::with_session(&db, |session| {
-        let key = session.adopt(cell).unwrap();
-        assert_eq!(Cell_scaled::in_session(session, key, 7).unwrap(), 35);
-        assert_eq!(Cell_tripled::in_session(session, key).unwrap(), 15);
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 5);
+    outside
+        .session(&db, |session| {
+            let key = session.adopt(cell).unwrap();
+            assert_eq!(Cell_scaled::in_session(session, key, 7).unwrap(), 35);
+            assert_eq!(Cell_tripled::in_session(session, key).unwrap(), 15);
+        })
+        .unwrap();
 }

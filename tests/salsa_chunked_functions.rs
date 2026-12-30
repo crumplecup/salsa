@@ -46,6 +46,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref), persist)]
@@ -74,21 +81,23 @@ fn keys<'db, 'b>(
 }
 
 /// Every memo asked for, as the queries of a run that uses what it restored do.
-fn read_all(db: &Db) {
-    salsa::with_session(db, |session| {
-        for &key in keys::in_session(session).unwrap() {
-            derived::in_session(session, session.attach::<Key<'static>>(key).unwrap()).unwrap();
-        }
-    })
-    .unwrap();
+fn read_all(outside: &mut salsa::Outside<Db>, db: &Db) {
+    outside
+        .session(db, |session| {
+            for &key in keys::in_session(session).unwrap() {
+                derived::in_session(session, session.attach::<Key<'static>>(key).unwrap()).unwrap();
+            }
+        })
+        .unwrap();
 }
 
 /// A source, as the database holds it.
-fn new_source(db: &Db, value: usize) {
-    salsa::with_session(db, |session| {
-        Source::new_in(session, value);
-    })
-    .unwrap();
+fn new_source(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) {
+    outside
+        .session(db, |session| {
+            Source::new_in(session, value);
+        })
+        .unwrap();
 }
 
 /// The entries of a map in the order they were written: what a chunk is cut from.
@@ -150,8 +159,8 @@ fn save(mut db: Db) -> Saved {
     Saved { header, segments }
 }
 
-fn restore(saved: &Saved) -> Db {
-    let mut db = Db::default();
+fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
+    let (mut db, outside) = Db::open();
     let header: salsa::SegmentHeader =
         serde_json::from_str(&saved.header).expect("the header reads back");
     for (segment, text) in &saved.segments {
@@ -164,7 +173,7 @@ fn restore(saved: &Saved) -> Db {
         .expect("the ingredient is restored");
     }
     salsa::PersistenceExt::finish_segments(&mut db, header);
-    db
+    (db, outside)
 }
 
 fn plan_of(entries: &Ordered) -> Vec<salsa::PlannedChunk> {
@@ -196,13 +205,14 @@ fn markers_and_written(saved: &Saved) -> (usize, usize) {
 }
 
 /// The one `Source`, as the handle that a write takes.
-fn source_of(db: &Db) -> Source {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Source::get_in(session).unwrap().key())
-            .to_db(db)
-    })
-    .unwrap()
+fn source_of(outside: &mut salsa::Outside<Db>, db: &Db) -> Source {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Source::get_in(session).unwrap().key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 #[test]
@@ -211,9 +221,9 @@ fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again
     let second = process::across_restart(
         "memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again",
         || {
-            let db = Db::default();
-            new_source(&db, 1);
-            read_all(&db);
+            let (db, mut outside) = Db::open();
+            new_source(&mut outside, &db, 1);
+            read_all(&mut outside, &db);
             save(db)
         },
         |first: Saved| {
@@ -235,9 +245,11 @@ fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again
             );
 
             // Restored, the source written, and every memo asked for: the one that reads the source runs again, and the rest are verified.
-            let mut restored = restore(&first);
-            source_of(&restored).set_value(&mut restored).to(2);
-            read_all(&restored);
+            let (mut restored, mut outside) = restore(&first);
+            source_of(&mut outside, &restored)
+                .set_value(&mut restored)
+                .to(2);
+            read_all(&mut outside, &restored);
             salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
             save(restored)
         },
@@ -296,9 +308,9 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
     let seen = process::across_restart(
         "the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why",
         || {
-            let db = Db::default();
-            new_source(&db, 1);
-            read_all(&db);
+            let (db, mut outside) = Db::open();
+            new_source(&mut outside, &db, 1);
+            read_all(&mut outside, &db);
             save(db)
         },
         |first: Saved| {
@@ -313,9 +325,11 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
                 let entries: Ordered = serde_json::from_str(text).expect("the entries read back");
                 let plan = plan_of(&Ordered(entries.0.into_iter().skip(2).collect()));
                 let index = segment.index;
-                let mut restored = restore(&first);
-                source_of(&restored).set_value(&mut restored).to(2);
-                read_all(&restored);
+                let (mut restored, mut outside) = restore(&first);
+                source_of(&mut outside, &restored)
+                    .set_value(&mut restored)
+                    .to(2);
+                read_all(&mut outside, &restored);
                 salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
                 save(restored);
             });

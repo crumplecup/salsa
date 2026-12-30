@@ -26,6 +26,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -70,11 +77,12 @@ fn push_d_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa:
 
 #[test]
 fn accumulate_execution_order() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let logs = push_logs::accumulated_in::<Log, _>(session).unwrap();
-        // Check that we get logs in execution order
-        expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let logs = push_logs::accumulated_in::<Log, _>(session).unwrap();
+            // Check that we get logs in execution order
+            expect![[r#"
             [
                 Log(
                     "log a",
@@ -89,7 +97,7 @@ fn accumulate_execution_order() {
                     "log c",
                 ),
             ]"#]]
-        .assert_eq(&format!("{logs:#?}"));
-    })
-    .unwrap();
+            .assert_eq(&format!("{logs:#?}"));
+        })
+        .unwrap();
 }

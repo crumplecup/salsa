@@ -28,6 +28,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// Not persisted: what the persisted query reads goes through it.
@@ -113,13 +120,14 @@ fn a_save_says_what_its_flattening_holds() {
     let subscriber = tracing_subscriber::registry().with(reports.clone());
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    let mut db = Db::default();
-    salsa::with_session(&db, |session| {
-        for value in 0..CELLS {
-            total::in_session(session, Cell::new_in(session, value as usize).key()).unwrap();
-        }
-    })
-    .unwrap();
+    let (mut db, mut outside) = Db::open();
+    outside
+        .session(&db, |session| {
+            for value in 0..CELLS {
+                total::in_session(session, Cell::new_in(session, value as usize).key()).unwrap();
+            }
+        })
+        .unwrap();
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).expect("serializing");
 
     let reports = reports.0.lock().expect("reports");

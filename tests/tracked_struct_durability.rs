@@ -147,6 +147,19 @@ struct Database {
     files: Vec<File>,
 }
 
+impl Database {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (
+            Self {
+                storage,
+                files: Default::default(),
+            },
+            outside,
+        )
+    }
+}
+
 impl salsa::Database for Database {}
 
 impl Needs for Database {}
@@ -158,34 +171,38 @@ impl Db for Database {
 }
 
 /// What checking the file gives: the field of the file of the definition that it was inferred of.
-fn checked(db: &Database, file: File) -> usize {
-    salsa::with_session(db, |session| {
-        let inference = check::in_session(session, session.adopt(file).unwrap()).unwrap();
-        let inference = session.slotted(session.attach::<Inference<'static>>(inference).unwrap());
-        let definition = Inference::definition_in(inference, session);
-        let definition =
-            session.slotted(session.attach::<Definition<'static>>(definition).unwrap());
-        let file = Definition::file_in(definition, session);
-        File::field_in(session.slotted(session.adopt(file).unwrap()), session)
-    })
-    .unwrap()
+fn checked(outside: &mut salsa::Outside<Database>, db: &Database, file: File) -> usize {
+    outside
+        .session(db, |session| {
+            let inference = check::in_session(session, session.adopt(file).unwrap()).unwrap();
+            let inference =
+                session.slotted(session.attach::<Inference<'static>>(inference).unwrap());
+            let definition = Inference::definition_in(inference, session);
+            let definition =
+                session.slotted(session.attach::<Definition<'static>>(definition).unwrap());
+            let file = Definition::file_in(definition, session);
+            File::field_in(session.slotted(session.adopt(file).unwrap()), session)
+        })
+        .unwrap()
 }
 
 #[test]
 fn execute() {
-    let mut db = Database::default();
+    let (mut db, mut outside) = Database::open();
 
     // Create a file 0 with low durability, and a file 1 with high durability.
-    let file0 = salsa::with_session(&db, |session| {
-        session.detach(File::new_in(session, 0).key()).to_db(&db)
-    })
-    .unwrap();
+    let file0 = outside
+        .session(&db, |session| {
+            session.detach(File::new_in(session, 0).key()).to_db(&db)
+        })
+        .unwrap();
     db.files.push(file0);
 
-    let file1 = salsa::with_session(&db, |session| {
-        session.detach(File::new_in(session, 1).key()).to_db(&db)
-    })
-    .unwrap();
+    let file1 = outside
+        .session(&db, |session| {
+            session.detach(File::new_in(session, 1).key()).to_db(&db)
+        })
+        .unwrap();
     file1
         .set_field(&mut db)
         .with_durability(Durability::HIGH)
@@ -194,7 +211,7 @@ fn execute() {
 
     // check(0) -> infer(0) -> definitions(0) -> index(0)
     //                     \-> infer(1) -> definitions(1) -> index(1)
-    assert_eq!(checked(&db, file0), 1);
+    assert_eq!(checked(&mut outside, &db, file0), 1);
 
     // update the low durability file 0
     file0.set_field(&mut db).to(0);
@@ -204,5 +221,5 @@ fn execute() {
     // Definition(1), so we never validate Definition(1) in R2, so when we try to verify
     // Definition.file(1) (as an input of infer(1) ) we hit a panic for trying to use a struct that
     // isn't validated in R2.
-    checked(&db, file0);
+    checked(&mut outside, &db, file0);
 }

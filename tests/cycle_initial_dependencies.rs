@@ -39,6 +39,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -108,48 +115,53 @@ fn initial<D: Needs>(
     }
 }
 
-fn new_input(db: &TestDb) -> Input {
-    salsa::with_session(db, |session| {
-        session.detach(Input::new_in(session, 0, 0).key()).to_db(db)
-    })
-    .unwrap()
+fn new_input(outside: &mut salsa::Outside<TestDb>, db: &TestDb) -> Input {
+    outside
+        .session(db, |session| {
+            session.detach(Input::new_in(session, 0, 0).key()).to_db(db)
+        })
+        .unwrap()
 }
 
 #[test]
 fn initial_value_is_validated_before_its_consumer() {
-    let mut db = TestDb::default();
-    let input = new_input(&db);
-    salsa::with_session(&db, |session| {
-        head::in_session(session, session.adopt(input).unwrap()).unwrap();
-    })
-    .unwrap();
+    let (mut db, mut outside) = TestDb::open();
+    let input = new_input(&mut outside, &db);
+    outside
+        .session(&db, |session| {
+            head::in_session(session, session.adopt(input).unwrap()).unwrap();
+        })
+        .unwrap();
 
     // The initial payload stays unchanged; only its consumer is invalidated.
     input.set_revision(&mut db).to(1);
     assert_eq!(
-        salsa::with_session(&db, |session| {
-            reader::in_session(session, session.adopt(input).unwrap()).unwrap()
-        })
-        .unwrap(),
+        outside
+            .session(&db, |session| {
+                reader::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap(),
         0
     );
 }
 
 #[test]
 fn initial_value_changes_invalidate_other_cycle_heads() {
-    let mut db = TestDb::default();
-    let input = new_input(&db);
-    salsa::with_session(&db, |session| {
-        head::in_session(session, session.adopt(input).unwrap()).unwrap();
-    })
-    .unwrap();
+    let (mut db, mut outside) = TestDb::open();
+    let input = new_input(&mut outside, &db);
+    outside
+        .session(&db, |session| {
+            head::in_session(session, session.adopt(input).unwrap()).unwrap();
+        })
+        .unwrap();
 
     input.set_value(&mut db).to(9);
     assert_eq!(
-        salsa::with_session(&db, |session| {
-            reader::in_session(session, session.adopt(input).unwrap()).unwrap()
-        })
-        .unwrap(),
+        outside
+            .session(&db, |session| {
+                reader::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap(),
         9
     );
 }

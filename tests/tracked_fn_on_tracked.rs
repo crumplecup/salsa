@@ -17,6 +17,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -43,15 +50,17 @@ fn tracked_fn<'db, 'b>(
 
 #[test]
 fn execute() {
-    let db = TestDb::default();
-    let made = salsa::with_session(&db, |session| {
-        let input = MyInput::new_in(session, 22);
-        tracked_fn::in_session(session, input.key()).unwrap()
-    })
-    .unwrap();
-    salsa::with_session(&db, |session| {
-        let node = session.slotted(session.attach::<MyTracked<'_>>(made).unwrap());
-        assert_eq!(MyTracked::field_in(node, session), 44);
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    let made = outside
+        .session(&db, |session| {
+            let input = MyInput::new_in(session, 22);
+            tracked_fn::in_session(session, input.key()).unwrap()
+        })
+        .unwrap();
+    outside
+        .session(&db, |session| {
+            let node = session.slotted(session.attach::<MyTracked<'_>>(made).unwrap());
+            assert_eq!(MyTracked::field_in(node, session), 44);
+        })
+        .unwrap();
 }

@@ -34,6 +34,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -115,13 +122,14 @@ fn push_e_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<(), salsa:
 
 #[test]
 fn accumulate_no_duplicates() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let logs = push_logs::accumulated_in::<Log, _>(session).unwrap();
-        // Test that there aren't duplicate B logs.
-        // Note that log A appears twice, because they both come
-        // from different inputs.
-        expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let logs = push_logs::accumulated_in::<Log, _>(session).unwrap();
+            // Test that there aren't duplicate B logs.
+            // Note that log A appears twice, because they both come
+            // from different inputs.
+            expect![[r#"
             [
                 Log(
                     "log a",
@@ -142,7 +150,7 @@ fn accumulate_no_duplicates() {
                     "log e",
                 ),
             ]"#]]
-        .assert_eq(&format!("{logs:#?}"));
-    })
-    .unwrap();
+            .assert_eq(&format!("{logs:#?}"));
+        })
+        .unwrap();
 }

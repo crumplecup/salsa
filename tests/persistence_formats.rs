@@ -41,6 +41,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
@@ -62,27 +69,29 @@ fn shout<'db, 'b>(
 }
 
 /// What `shout` gives for the source and the key of the number, which is interned if it is not.
-fn shouted(db: &Db, source: Source, n: usize) -> String {
-    salsa::with_session(db, |session| {
-        let key = session.detach(Key::new_in(session, n).key());
-        shout::in_session(session, session.adopt(source).unwrap(), key)
-            .unwrap()
-            .clone()
-    })
-    .unwrap()
+fn shouted(outside: &mut salsa::Outside<Db>, db: &Db, source: Source, n: usize) -> String {
+    outside
+        .session(db, |session| {
+            let key = session.detach(Key::new_in(session, n).key());
+            shout::in_session(session, session.adopt(source).unwrap(), key)
+                .unwrap()
+                .clone()
+        })
+        .unwrap()
 }
 
 /// A database that has computed `shout` of three keys.
 fn populated() -> (Db, Source) {
-    let db = Db::default();
-    let source = salsa::with_session(&db, |session| {
-        session
-            .detach(Source::new_in(session, "hi".to_owned()).key())
-            .to_db(&db)
-    })
-    .unwrap();
+    let (db, mut outside) = Db::open();
+    let source = outside
+        .session(&db, |session| {
+            session
+                .detach(Source::new_in(session, "hi".to_owned()).key())
+                .to_db(&db)
+        })
+        .unwrap();
     for n in 0..3 {
-        shouted(&db, source, n);
+        shouted(&mut outside, &db, source, n);
     }
     (db, source)
 }
@@ -126,16 +135,17 @@ macro_rules! read_as {
 }
 
 /// What a restored database does when it is asked for the three keys again: nothing ran if its memos were restored.
-fn executions_after(restored: &Db) -> usize {
-    let source = salsa::with_session(restored, |session| {
-        session
-            .detach(Source::get_in(session).unwrap().key())
-            .to_db(restored)
-    })
-    .unwrap();
+fn executions_after(outside: &mut salsa::Outside<Db>, restored: &Db) -> usize {
+    let source = outside
+        .session(restored, |session| {
+            session
+                .detach(Source::get_in(session).unwrap().key())
+                .to_db(restored)
+        })
+        .unwrap();
     let before = EXECUTED.load(Ordering::SeqCst);
     for n in 0..3 {
-        assert_eq!(shouted(restored, source, n), format!("HI{n}"));
+        assert_eq!(shouted(outside, restored, source, n), format!("HI{n}"));
     }
     EXECUTED.load(Ordering::SeqCst) - before
 }
@@ -160,7 +170,7 @@ fn a_state_restores_through_a_deserializer_of_either_kind() {
                     .expect("the state is saved")
             },
             |bytes| {
-                let mut restored = Db::default();
+                let (mut restored, mut outside) = Db::open();
                 read_as!(
                     &bytes[..],
                     read_as,
@@ -170,7 +180,7 @@ fn a_state_restores_through_a_deserializer_of_either_kind() {
                     panic!("saved as {saved_as:?}, read as {read_as:?}: {error}")
                 });
                 assert_eq!(
-                    executions_after(&restored),
+                    executions_after(&mut outside, &restored),
                     0,
                     "saved as {saved_as:?}, read as {read_as:?}"
                 );
@@ -213,7 +223,7 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                 (header, segments)
             },
             |(header, segments)| {
-                let mut restored = Db::default();
+                let (mut restored, mut outside) = Db::open();
                 let header: salsa::SegmentHeader =
                     rmp_serde::from_slice(&header).expect("the header restores");
                 for (index, bytes) in &segments {
@@ -229,7 +239,7 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                 }
                 salsa::PersistenceExt::finish_segments(&mut restored, header);
                 assert_eq!(
-                    executions_after(&restored),
+                    executions_after(&mut outside, &restored),
                     0,
                     "header {header_as:?}, segments {segments_as:?}, read as {read_as:?}"
                 );

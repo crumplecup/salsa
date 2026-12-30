@@ -30,6 +30,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -116,13 +123,14 @@ fn cycle_initial(
 }
 
 /// A new thing, as the database holds it.
-fn thing(db: &TestDb, detailed: bool) -> Thing {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Thing::new_in(session, detailed).key())
-            .to_db(db)
-    })
-    .unwrap()
+fn thing(outside: &mut salsa::Outside<TestDb>, db: &TestDb, detailed: bool) -> Thing {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Thing::new_in(session, detailed).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 /// What a query that is keyed on a thing gives for it.
@@ -138,9 +146,9 @@ macro_rules! ask {
 
 #[test]
 fn backtrace_works() {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
 
-    let backtrace = ask!(&db, query_a, thing(&db, false)).replace("\\", "/");
+    let backtrace = ask!(&db, query_a, thing(&mut outside, &db, false)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(0))
@@ -151,7 +159,7 @@ fn backtrace_works() {
     "#]]
     .assert_eq(&backtrace);
 
-    let backtrace = ask!(&db, query_a, thing(&db, true)).replace("\\", "/");
+    let backtrace = ask!(&db, query_a, thing(&mut outside, &db, true)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(1)) -> (R1, Durability::LOW)
@@ -162,7 +170,7 @@ fn backtrace_works() {
     "#]]
     .assert_eq(&backtrace);
 
-    let backtrace = ask!(&db, query_f, thing(&db, false)).replace("\\", "/");
+    let backtrace = ask!(&db, query_f, thing(&mut outside, &db, false)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(2))
@@ -172,7 +180,7 @@ fn backtrace_works() {
     "#]]
     .assert_eq(&backtrace);
 
-    let backtrace = ask!(&db, query_f, thing(&db, true)).replace("\\", "/");
+    let backtrace = ask!(&db, query_f, thing(&mut outside, &db, true)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(3)) -> (R1, Durability::LOW)

@@ -81,6 +81,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -116,8 +123,8 @@ fn save(db: &mut Db) -> Saved {
     }
 }
 
-fn restore(saved: &Saved) -> Db {
-    let mut db = Db::default();
+fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
+    let (mut db, outside) = Db::open();
     let header: salsa::SegmentHeader = rmp_serde::from_slice(&saved.header).expect("a header");
     for (index, bytes) in &saved.segments {
         salsa::PersistenceExt::restore_segment(
@@ -130,17 +137,18 @@ fn restore(saved: &Saved) -> Db {
     }
     salsa::PersistenceExt::finish_segments(&mut db, header);
     // A restored memo is verified before anything has called its function, which has to be set up first.
-    db
+    (db, outside)
 }
 
 /// The one `Edited`, as the handle that a write takes.
-fn edited(db: &Db) -> Edited {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Edited::get_in(session).unwrap().key())
-            .to_db(db)
-    })
-    .unwrap()
+fn edited(outside: &mut salsa::Outside<Db>, db: &Db) -> Edited {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Edited::get_in(session).unwrap().key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 #[test]
@@ -150,7 +158,7 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
     // Four processes, each of which restores what the one before saved.
     process::across_restarts::<Saved>(TEST, 4, |stage, carried| match stage {
         0 => {
-            let mut db = Db::default();
+            let (mut db, _outside) = Db::open();
             make!(&db, Edited, 1);
             make!(&db, Untouched, 1);
             assert_eq!(
@@ -161,8 +169,8 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
         }
         1 => {
             // This process writes one input and asks nothing before it saves.
-            let mut second = restore(&carried.unwrap());
-            edited(&second).set_value(&mut second).to(2);
+            let (mut second, mut outside) = restore(&carried.unwrap());
+            edited(&mut outside, &second).set_value(&mut second).to(2);
             let runs = RUNS.load(Ordering::Relaxed);
             let after_the_write = save(&mut second);
             assert_eq!(RUNS.load(Ordering::Relaxed), runs, "the save ran a query");
@@ -181,12 +189,12 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
         }
         2 => {
             // And the one after that asks nothing either, and saves what it holds.
-            let mut third = restore(&carried.unwrap());
+            let (mut third, _outside) = restore(&carried.unwrap());
             save(&mut third)
         }
         _ => {
             let passed_on = carried.unwrap();
-            let fourth = restore(&passed_on);
+            let (fourth, _outside) = restore(&passed_on);
             let runs = RUNS.load(Ordering::Relaxed);
             assert_eq!(ask!(&fourth, of_the_untouched), 10);
             assert_eq!(
@@ -244,14 +252,15 @@ fn what_it_says<'db, 'b>(
 }
 
 /// The field a flip writes, as the struct that `make` gives has it.
-fn says_of_made(db: &Db) -> usize {
-    salsa::with_session(db, |session| {
-        let made = session
-            .attach::<Made<'static>>(make::in_session(session).unwrap())
-            .unwrap();
-        *Made::says_in(session.slotted(made), session)
-    })
-    .unwrap()
+fn says_of_made(outside: &mut salsa::Outside<Db>, db: &Db) -> usize {
+    outside
+        .session(db, |session| {
+            let made = session
+                .attach::<Made<'static>>(make::in_session(session).unwrap())
+                .unwrap();
+            *Made::says_in(session.slotted(made), session)
+        })
+        .unwrap()
 }
 
 /// A flip writes a field of the struct, and the swap that ends it leaves the maker to be run again. A save that runs nothing, with nothing having asked for the maker since,
@@ -263,18 +272,18 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
     process::across_restart(
         TEST,
         || {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             make!(&db, Edited, 1);
             make!(&db, Untouched, 1);
             assert_eq!(ask!(&db, what_it_says), 1);
             salsa::Database::record_memo_layer(&mut db);
-            edited(&db).set_value(&mut db).to(2);
+            edited(&mut outside, &db).set_value(&mut db).to(2);
             assert_eq!(
                 ask!(&db, what_it_says),
                 2,
                 "not vacuous: the flip makes the struct again"
             );
-            edited(&db).set_value(&mut db).to(1);
+            edited(&mut outside, &db).set_value(&mut db).to(1);
             let layer = salsa::Database::end_memo_layer(&mut db);
             assert!(
                 format!("{layer:?}").contains("made_out_of_date: 1"),
@@ -284,7 +293,7 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
             save(&mut db)
         },
         |saved| {
-            let restored = restore(&saved);
+            let (restored, _outside) = restore(&saved);
             assert_eq!(
                 ask!(&restored, what_it_says),
                 1,
@@ -302,7 +311,7 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
     process::across_restart(
         TEST,
         || {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             salsa::PersistenceExt::keep_fields_over_layers::<Made<'static>, (usize, usize)>(
                 &mut db,
             );
@@ -310,13 +319,13 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
             make!(&db, Untouched, 1);
             assert_eq!(ask!(&db, what_it_says), 1);
             salsa::Database::record_memo_layer(&mut db);
-            edited(&db).set_value(&mut db).to(2);
+            edited(&mut outside, &db).set_value(&mut db).to(2);
             assert_eq!(
                 ask!(&db, what_it_says),
                 2,
                 "not vacuous: the flip makes the struct again"
             );
-            edited(&db).set_value(&mut db).to(1);
+            edited(&mut outside, &db).set_value(&mut db).to(1);
             let layer = salsa::Database::end_memo_layer(&mut db);
             assert!(
                 format!("{layer:?}").contains("made_out_of_date: 0"),
@@ -330,10 +339,14 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
                 "the reader ran again in the process of the flip"
             );
             // The other way: the flip swapped in again holds the flip's field, and swapped out the ordinary one.
-            edited(&db).set_value(&mut db).to(2);
+            edited(&mut outside, &db).set_value(&mut db).to(2);
             let ordinary = salsa::Database::swap_memo_layer(&mut db, layer);
-            assert_eq!(says_of_made(&db), 2, "the flip's field is swapped in");
-            edited(&db).set_value(&mut db).to(1);
+            assert_eq!(
+                says_of_made(&mut outside, &db),
+                2,
+                "the flip's field is swapped in"
+            );
+            edited(&mut outside, &db).set_value(&mut db).to(1);
             let _flip = salsa::Database::swap_memo_layer(&mut db, ordinary);
             assert_eq!(ask!(&db, what_it_says), 1, "and the ordinary one back");
             assert_eq!(
@@ -345,7 +358,7 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
             save(&mut db)
         },
         |saved| {
-            let restored = restore(&saved);
+            let (restored, _outside) = restore(&saved);
             assert_eq!(ask!(&restored, what_it_says), 1);
             assert_eq!(
                 READS.load(Ordering::Relaxed),

@@ -8,6 +8,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -24,10 +31,12 @@ fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, sals
 
 #[test_log::test]
 fn the_test() {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
 
     assert_eq!(
-        salsa::with_session(&db, |session| query::in_session(session).unwrap()).unwrap(),
+        outside
+            .session(&db, |session| query::in_session(session).unwrap())
+            .unwrap(),
         10
     );
 }

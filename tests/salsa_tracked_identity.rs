@@ -48,6 +48,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// How the creating query names what it makes.
@@ -112,25 +119,33 @@ macro_rules! asked {
 }
 
 /// A new source, as the database holds it.
-fn new_source(db: &Db, value: usize) {
-    salsa::with_session(db, |session| {
-        Source::new_in(session, value);
-    })
-    .unwrap();
+fn new_source(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) {
+    outside
+        .session(db, |session| {
+            Source::new_in(session, value);
+        })
+        .unwrap();
 }
 
 /// The size of a module, as the database holds it.
-fn size_of_module(db: &Db, module: salsa::Detached<Module<'static>, Db>) -> usize {
-    salsa::with_session(db, |session| {
-        let module = session.attach::<Module<'static>>(module).unwrap();
-        Module::size_in(session.slotted(module), session)
-    })
-    .unwrap()
+fn size_of_module(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    module: salsa::Detached<Module<'static>, Db>,
+) -> usize {
+    outside
+        .session(db, |session| {
+            let module = session.attach::<Module<'static>>(module).unwrap();
+            Module::size_in(session.slotted(module), session)
+        })
+        .unwrap()
 }
 
 /// What `mentions` gives, asked of the database.
-fn mentions_of(db: &Db) -> salsa::Detached<Module<'static>, Db> {
-    salsa::with_session(db, |session| mentions::in_session(session).unwrap()).unwrap()
+fn mentions_of(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Module<'static>, Db> {
+    outside
+        .session(db, |session| mentions::in_session(session).unwrap())
+        .unwrap()
 }
 
 /// What a query that was not saved makes when it runs again in the process that restored the
@@ -139,21 +154,21 @@ fn after_a_restore(test: &str, naming: Naming) -> (bool, bool) {
     process::across_restart(
         test,
         || {
-            let mut db = Db::default();
-            new_source(&db, 5);
-            mentions_of(&db);
+            let (mut db, mut outside) = Db::open();
+            new_source(&mut outside, &db, 5);
+            mentions_of(&mut outside, &db);
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"))
         },
         |saved: String| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("deserializing: {error}"));
             // The saved memo, as it was.
-            let kept = mentions_of(&restored);
+            let kept = mentions_of(&mut outside, &restored);
             if matches!(naming, Naming::TakenByAnother) {
                 asked!(&restored, the_same_modules);
             }
@@ -164,7 +179,8 @@ fn after_a_restore(test: &str, naming: Naming) -> (bool, bool) {
             };
             (
                 kept == again,
-                size_of_module(&restored, kept) == size_of_module(&restored, again),
+                size_of_module(&mut outside, &restored, kept)
+                    == size_of_module(&mut outside, &restored, again),
             )
         },
     )
@@ -212,9 +228,9 @@ fn what_was_saved_is_taken_once() {
 /// larger ingredient holds shows as a larger share.
 #[test]
 fn the_size_of_a_saved_database_is_told_by_ingredient() {
-    let mut db = Db::default();
-    new_source(&db, 5);
-    mentions_of(&db);
+    let (mut db, mut outside) = Db::open();
+    new_source(&mut outside, &db, 5);
+    mentions_of(&mut outside, &db);
     let sizes = salsa::PersistenceExt::ingredient_sizes(&mut db, &JsonSize);
     let size_of = |name: &str| {
         sizes

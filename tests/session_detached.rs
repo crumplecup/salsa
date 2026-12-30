@@ -8,9 +8,9 @@ use salsa::{Detached, Setter};
 
 /// A new input, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+    ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
@@ -32,6 +32,13 @@ trait Needs:
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
+}
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for TestDb {}
@@ -66,11 +73,16 @@ fn double<'db, 'b>(
 }
 
 /// The node that `node_of` makes for the cell, if it makes one.
-fn node_for(db: &TestDb, cell: Cell) -> Option<salsa::Detached<Node<'static>, TestDb>> {
-    salsa::with_session(db, |session| {
-        node_of::in_session(session, session.adopt(cell).unwrap()).unwrap()
-    })
-    .unwrap()
+fn node_for(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cell: Cell,
+) -> Option<salsa::Detached<Node<'static>, TestDb>> {
+    outside
+        .session(db, |session| {
+            node_of::in_session(session, session.adopt(cell).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[salsa::interned]
@@ -91,25 +103,27 @@ fn a_detached_handle_is_static_send_copy_and_small() {
 
 #[test]
 fn what_was_detached_is_found_again_in_a_later_session() {
-    let db = TestDb::default();
-    let cell = make!(&db, Cell, 21);
+    let (db, mut outside) = TestDb::open();
+    let cell = make!(outside, &db, Cell, 21);
 
     // Nothing of the first session is kept but the handle.
-    let kept: Detached<Cell, TestDb> =
-        salsa::with_session(&db, |session| session.detach(session.adopt(cell).unwrap())).unwrap();
+    let kept: Detached<Cell, TestDb> = outside
+        .session(&db, |session| session.detach(session.adopt(cell).unwrap()))
+        .unwrap();
 
-    let got = salsa::with_session(&db, |session| {
-        let key = session.attach::<Cell>(kept).unwrap();
-        double::in_session(session, key).unwrap()
-    })
-    .unwrap();
+    let got = outside
+        .session(&db, |session| {
+            let key = session.attach::<Cell>(kept).unwrap();
+            double::in_session(session, key).unwrap()
+        })
+        .unwrap();
     assert_eq!(got, 42);
 }
 
 #[test]
 fn a_handle_goes_to_another_thread_and_is_attached_by_a_player() {
-    let db = TestDb::default();
-    let cell = make!(&db, Cell, 4);
+    let (db, mut outside) = TestDb::open();
+    let cell = make!(outside, &db, Cell, 4);
     let got = salsa::with_movement(&db, |movement| {
         let kept = movement.detach(movement.adopt(cell).unwrap());
         let handle = db.clone();
@@ -117,11 +131,12 @@ fn a_handle_goes_to_another_thread_and_is_attached_by_a_player() {
             scope
                 .spawn(move || {
                     // The thread has only the handle, which is not borrowed from anything.
-                    salsa::with_session(&handle, |session| {
-                        let key = session.attach::<Cell>(kept).unwrap();
-                        double::in_session(session, key).unwrap()
-                    })
-                    .unwrap()
+                    outside
+                        .session(&handle, |session| {
+                            let key = session.attach::<Cell>(kept).unwrap();
+                            double::in_session(session, key).unwrap()
+                        })
+                        .unwrap()
                 })
                 .join()
                 .unwrap()
@@ -132,42 +147,45 @@ fn a_handle_goes_to_another_thread_and_is_attached_by_a_player() {
 
 #[test]
 fn a_handle_of_a_tracked_and_an_interned_struct_is_found_again() {
-    let db = TestDb::default();
-    let cell = make!(&db, Cell, 5);
-    let node = node_for(&db, cell).unwrap().to_db(&db);
-    let name = make!(&db, Name, "hello".to_string());
+    let (db, mut outside) = TestDb::open();
+    let cell = make!(outside, &db, Cell, 5);
+    let node = node_for(&mut outside, &db, cell).unwrap().to_db(&db);
+    let name = make!(outside, &db, Name, "hello".to_string());
     let (node_kept, name_kept): (
         Detached<Node<'static>, TestDb>,
         Detached<Name<'static>, TestDb>,
-    ) = salsa::with_session(&db, |session| {
-        (
-            session.detach(session.adopt(node).unwrap()),
-            session.detach(session.adopt(name).unwrap()),
-        )
-    })
-    .unwrap();
-    salsa::with_session(&db, |session| {
-        let node_slot = session.slotted(session.attach::<Node<'_>>(node_kept).unwrap());
-        assert_eq!(*Node::weight_in(node_slot, session), 105);
-        let name_slot = session.slotted(session.attach::<Name<'_>>(name_kept).unwrap());
-        assert_eq!(Name::text_in(name_slot, session), "hello");
-    })
-    .unwrap();
+    ) = outside
+        .session(&db, |session| {
+            (
+                session.detach(session.adopt(node).unwrap()),
+                session.detach(session.adopt(name).unwrap()),
+            )
+        })
+        .unwrap();
+    outside
+        .session(&db, |session| {
+            let node_slot = session.slotted(session.attach::<Node<'_>>(node_kept).unwrap());
+            assert_eq!(*Node::weight_in(node_slot, session), 105);
+            let name_slot = session.slotted(session.attach::<Name<'_>>(name_kept).unwrap());
+            assert_eq!(Name::text_in(name_slot, session), "hello");
+        })
+        .unwrap();
 }
 
 #[test]
 fn the_same_struct_is_the_same_handle() {
-    let db = TestDb::default();
-    let a = make!(&db, Cell, 1);
-    let b = make!(&db, Cell, 1);
-    let (da, da_again, db_) = salsa::with_session(&db, |session| {
-        (
-            session.detach(session.adopt(a).unwrap()),
-            session.detach(session.adopt(a).unwrap()),
-            session.detach(session.adopt(b).unwrap()),
-        )
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    let a = make!(outside, &db, Cell, 1);
+    let b = make!(outside, &db, Cell, 1);
+    let (da, da_again, db_) = outside
+        .session(&db, |session| {
+            (
+                session.detach(session.adopt(a).unwrap()),
+                session.detach(session.adopt(a).unwrap()),
+                session.detach(session.adopt(b).unwrap()),
+            )
+        })
+        .unwrap();
     assert_eq!(da, da_again);
     assert_ne!(da, db_);
     let set: HashSet<_> = [da, da_again, db_].into_iter().collect();
@@ -176,73 +194,78 @@ fn the_same_struct_is_the_same_handle() {
 
 #[test]
 fn a_handle_of_a_tracked_struct_that_no_longer_exists_is_not_attached() {
-    let mut db = TestDb::default();
-    let cell = make!(&db, Cell, 5);
-    let node = node_for(&db, cell).unwrap().to_db(&db);
-    let kept =
-        salsa::with_session(&db, |session| session.detach(session.adopt(node).unwrap())).unwrap();
+    let (mut db, mut outside) = TestDb::open();
+    let cell = make!(outside, &db, Cell, 5);
+    let node = node_for(&mut outside, &db, cell).unwrap().to_db(&db);
+    let kept = outside
+        .session(&db, |session| session.detach(session.adopt(node).unwrap()))
+        .unwrap();
 
     // The query that made the struct runs again and does not make it.
     cell.set_value(&mut db).to(0);
-    assert!(node_for(&db, cell).is_none());
+    assert!(node_for(&mut outside, &db, cell).is_none());
 
-    let attached =
-        salsa::with_session(&db, |session| session.attach::<Node<'_>>(kept).err()).unwrap();
+    let attached = outside
+        .session(&db, |session| session.attach::<Node<'_>>(kept).err())
+        .unwrap();
     assert_eq!(attached, Some(salsa::AttachError::Deleted));
 }
 
 #[test]
 fn a_handle_given_back_as_a_plain_one_is_adopted_as_the_same_key() {
-    let db = TestDb::default();
-    let cell = make!(&db, Cell, 5);
-    let node = node_for(&db, cell).unwrap();
-    let name = make!(&db, Name, "hello".to_string());
-    let (node_kept, name_kept, cell_kept) = salsa::with_session(&db, |session| {
-        (
-            session.detach(session.adopt(node.to_db(&db)).unwrap()),
-            session.detach(session.adopt(name).unwrap()),
-            session.detach(session.adopt(cell).unwrap()),
-        )
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    let cell = make!(outside, &db, Cell, 5);
+    let node = node_for(&mut outside, &db, cell).unwrap();
+    let name = make!(outside, &db, Name, "hello".to_string());
+    let (node_kept, name_kept, cell_kept) = outside
+        .session(&db, |session| {
+            (
+                session.detach(session.adopt(node.to_db(&db)).unwrap()),
+                session.detach(session.adopt(name).unwrap()),
+                session.detach(session.adopt(cell).unwrap()),
+            )
+        })
+        .unwrap();
     assert_eq!(node_kept, node);
 
     // As a plain handle, which is of the database and no session: it is adopted as the key it names.
-    salsa::with_session(&db, |session| {
-        let node = session.slotted(session.adopt(node_kept.to_db(&db)).unwrap());
-        assert_eq!(*Node::weight_in(node, session), 105);
-        let name = session.slotted(session.adopt(name_kept.to_db(&db)).unwrap());
-        assert_eq!(Name::text_in(name, session), "hello");
-        let cell = session.slotted(session.adopt(cell_kept.to_db(&db)).unwrap());
-        assert_eq!(*Cell::value_in(cell, session), 5);
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            let node = session.slotted(session.adopt(node_kept.to_db(&db)).unwrap());
+            assert_eq!(*Node::weight_in(node, session), 105);
+            let name = session.slotted(session.adopt(name_kept.to_db(&db)).unwrap());
+            assert_eq!(Name::text_in(name, session), "hello");
+            let cell = session.slotted(session.adopt(cell_kept.to_db(&db)).unwrap());
+            assert_eq!(*Cell::value_in(cell, session), 5);
+        })
+        .unwrap();
 }
 
 /// The one way a number becomes a struct again is the door that checks it: an id that is no slot, or a slot of another kind, is refused.
 #[test]
 fn a_number_that_is_no_slot_of_the_kind_is_not_adopted() {
-    let db = TestDb::default();
-    let cell = make!(&db, Cell, 1);
+    let (db, mut outside) = TestDb::open();
+    let cell = make!(outside, &db, Cell, 1);
     let cell_id = salsa::plumbing::AsId::as_id(&cell);
-    salsa::with_session(&db, |session| {
-        // The slot of the cell is of another kind than a name.
-        assert_eq!(
-            session.adopt_id::<Name>(cell_id).err(),
-            Some(salsa::UnknownStruct)
-        );
-        // No slot has been made at these numbers: one past the slots of the page, and one in a page there is not.
-        for further in [100, 1_000_000] {
-            let nowhere = salsa::Id::from_bits(cell_id.as_bits() + further);
+    outside
+        .session(&db, |session| {
+            // The slot of the cell is of another kind than a name.
             assert_eq!(
-                session.adopt_id::<Cell>(nowhere).err(),
-                Some(salsa::UnknownStruct),
-                "{further} on"
+                session.adopt_id::<Name>(cell_id).err(),
+                Some(salsa::UnknownStruct)
             );
-        }
-        assert!(session.adopt_id::<Cell>(cell_id).is_ok());
-    })
-    .unwrap();
+            // No slot has been made at these numbers: one past the slots of the page, and one in a page there is not.
+            for further in [100, 1_000_000] {
+                let nowhere = salsa::Id::from_bits(cell_id.as_bits() + further);
+                assert_eq!(
+                    session.adopt_id::<Cell>(nowhere).err(),
+                    Some(salsa::UnknownStruct),
+                    "{further} on"
+                );
+            }
+            assert!(session.adopt_id::<Cell>(cell_id).is_ok());
+        })
+        .unwrap();
 }
 
 #[derive(Clone, Copy, salsa::Supertype)]
@@ -253,18 +276,19 @@ enum Either<'db> {
 
 #[test]
 fn a_supertype_is_adopted_for_the_slots_of_any_variant_and_no_other() {
-    let a = TestDb::default();
-    let cell = make!(&a, Cell, 1);
-    let name = make!(&a, Name, "n".to_string());
-    let node = node_for(&a, cell).unwrap();
-    salsa::with_session(&a, |session| {
-        assert!(session.adopt(Either::Cell(cell)).is_ok());
-        assert!(session.adopt(Either::Name(name)).is_ok());
-        // The slot of a node is of a kind that is not a variant.
-        assert_eq!(
-            session.adopt_id::<Either>(node.id()).err(),
-            Some(salsa::UnknownStruct)
-        );
-    })
-    .unwrap();
+    let (a, mut outside) = TestDb::open();
+    let cell = make!(outside, &a, Cell, 1);
+    let name = make!(outside, &a, Name, "n".to_string());
+    let node = node_for(&mut outside, &a, cell).unwrap();
+    outside
+        .session(&a, |session| {
+            assert!(session.adopt(Either::Cell(cell)).is_ok());
+            assert!(session.adopt(Either::Name(name)).is_ok());
+            // The slot of a node is of a kind that is not a variant.
+            assert_eq!(
+                session.adopt_id::<Either>(node.id()).err(),
+                Some(salsa::UnknownStruct)
+            );
+        })
+        .unwrap();
 }

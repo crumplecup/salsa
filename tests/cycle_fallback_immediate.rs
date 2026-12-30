@@ -12,6 +12,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -28,10 +35,12 @@ fn db_(_query: &salsa::Query<'_, '_, impl Needs>, _id: salsa::Id) -> u32 {
 
 #[test_log::test]
 fn simple() {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
 
     assert_eq!(
-        salsa::with_session(&db, |session| one_o_one::in_session(session).unwrap()).unwrap(),
+        outside
+            .session(&db, |session| one_o_one::in_session(session).unwrap())
+            .unwrap(),
         100
     );
 }
@@ -52,11 +61,12 @@ fn id_(_query: &salsa::Query<'_, '_, impl Needs>, _id: salsa::Id) -> i32 {
 
 #[test]
 fn two_queries() {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
 
-    salsa::with_session(&db, |session| {
-        assert_eq!(two_queries1::in_session(session).unwrap(), 1);
-        assert_eq!(two_queries2::in_session(session).unwrap(), 1);
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            assert_eq!(two_queries1::in_session(session).unwrap(), 1);
+            assert_eq!(two_queries2::in_session(session).unwrap(), 1);
+        })
+        .unwrap();
 }

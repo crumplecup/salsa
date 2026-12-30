@@ -10,6 +10,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -29,11 +36,12 @@ fn tracked_fn<'db, 'b>(
 
 #[test]
 fn execute() {
-    let db = TestDb::default();
-    let doubled = salsa::with_session(&db, |session| {
-        let input = MyInput::new_in(session, 22);
-        tracked_fn::in_session(session, input.key()).unwrap()
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    let doubled = outside
+        .session(&db, |session| {
+            let input = MyInput::new_in(session, 22);
+            tracked_fn::in_session(session, input.key()).unwrap()
+        })
+        .unwrap();
     assert_eq!(doubled, 44);
 }

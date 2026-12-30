@@ -22,6 +22,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -76,12 +83,13 @@ fn push_b_logs<'db, 'b>(
 
 #[test]
 fn accumulate_a_called_twice() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let input = MyInput::new_in(session, 2, 3).key();
-        let logs = push_logs::accumulated_in::<Log, _>(session, input).unwrap();
-        // Check that we don't see logs from `a` appearing twice in the input.
-        expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = MyInput::new_in(session, 2, 3).key();
+            let logs = push_logs::accumulated_in::<Log, _>(session, input).unwrap();
+            // Check that we don't see logs from `a` appearing twice in the input.
+            expect![[r#"
             [
                 Log(
                     "log_a(0 of 2)",
@@ -99,7 +107,7 @@ fn accumulate_a_called_twice() {
                     "log_b(2 of 3)",
                 ),
             ]"#]]
-        .assert_eq(&format!("{logs:#?}"));
-    })
-    .unwrap();
+            .assert_eq(&format!("{logs:#?}"));
+        })
+        .unwrap();
 }

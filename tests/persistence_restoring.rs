@@ -38,11 +38,20 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// What the query gives, in a session of the database.
-fn held_in(db: &Db) -> Held {
-    salsa::with_session(db, |session| held::in_session(session).unwrap()).unwrap()
+fn held_in(outside: &mut salsa::Outside<Db>, db: &Db) -> Held {
+    outside
+        .session(db, |session| held::in_session(session).unwrap())
+        .unwrap()
 }
 
 #[test]
@@ -53,20 +62,20 @@ fn the_evidence_is_given_while_a_memo_is_decoded_and_not_after() {
         || {
             assert!(Restoring::current().is_none());
 
-            let mut db = Db::default();
-            assert_eq!(held_in(&db), Held(7));
+            let (mut db, mut outside) = Db::open();
+            assert_eq!(held_in(&mut outside, &db), Held(7));
 
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
         },
         |serialized| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&serialized),
             )
             .unwrap();
             // Decoding is lazy: the first read decodes, and must have been given the evidence, or it is an error.
-            assert_eq!(held_in(&restored), Held(7));
+            assert_eq!(held_in(&mut outside, &restored), Held(7));
             assert_eq!(
                 RUNS.load(std::sync::atomic::Ordering::Relaxed),
                 0,
@@ -95,16 +104,17 @@ fn the_evidence_is_given_while_the_fields_of_an_interned_value_are_decoded() {
     process::across_restart(
         TEST,
         || {
-            let mut db = Db::default();
-            salsa::with_session(&db, |session| {
-                Keyed::new_in(session, Held(9));
-            })
-            .unwrap();
+            let (mut db, mut outside) = Db::open();
+            outside
+                .session(&db, |session| {
+                    Keyed::new_in(session, Held(9));
+                })
+                .unwrap();
 
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
         },
         |serialized| {
-            let mut restored = Db::default();
+            let (mut restored, _outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&serialized),

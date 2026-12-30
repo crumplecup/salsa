@@ -21,6 +21,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -78,25 +85,25 @@ fn initial_value_retains_previous_result_dependencies() {
         &[false, true],
         |&fresh| {
             if fresh {
-                let db = TestDb::default();
-                let input = new_input(&db, 1, 444);
-                return run_value(&db, input);
+                let (db, mut outside) = TestDb::open();
+                let input = new_input(&mut outside, &db, 1, 444);
+                return run_value(&mut outside, &db, input);
             }
-            let mut db = TestDb::default();
-            let input = new_input(&db, 0, 666);
+            let (mut db, mut outside) = TestDb::open();
+            let input = new_input(&mut outside, &db, 0, 666);
 
             // `value` first participates in `choose`'s cycle and reads `payload`.
             // It then becomes its own cycle head, retaining that participant result.
-            assert_eq!(run_choose(&db, input), 1);
-            assert_eq!(run_value(&db, input), 666);
+            assert_eq!(run_choose(&mut outside, &db, input), 1);
+            assert_eq!(run_value(&mut outside, &db, input), 666);
 
             input.set_initial(&mut db).to(1);
             input.set_payload(&mut db).to(444);
 
             // `choose` drops its read of `value`, but still returns 1. Backdating it
             // must not hide changes to inputs used by `value`'s previous result.
-            assert_eq!(run_choose(&db, input), 1);
-            run_value(&db, input)
+            assert_eq!(run_choose(&mut outside, &db, input), 1);
+            run_value(&mut outside, &db, input)
         },
     )[..] else {
         unreachable!("two cases")
@@ -105,25 +112,33 @@ fn initial_value_retains_previous_result_dependencies() {
     assert_eq!(incremental, fresh);
 }
 
-fn new_input(db: &TestDb, initial: u32, payload: u32) -> Input {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Input::new_in(session, initial, payload).key())
-            .to_db(db)
-    })
-    .unwrap()
+fn new_input(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    initial: u32,
+    payload: u32,
+) -> Input {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Input::new_in(session, initial, payload).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
-fn run_choose(db: &TestDb, input: Input) -> u32 {
-    salsa::with_session(db, |session| {
-        choose::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run_choose(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: Input) -> u32 {
+    outside
+        .session(db, |session| {
+            choose::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
-fn run_value(db: &TestDb, input: Input) -> u32 {
-    salsa::with_session(db, |session| {
-        value::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run_value(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: Input) -> u32 {
+    outside
+        .session(db, |session| {
+            value::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }

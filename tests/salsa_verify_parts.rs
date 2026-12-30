@@ -45,6 +45,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// How many times `saved_of` ran.
@@ -65,21 +72,23 @@ fn saved_of<'db, 'b>(
 }
 
 /// What `saved_of` gives for the key of the number, which is interned if it is not.
-fn saved(db: &Db, n: usize) -> String {
-    salsa::with_session(db, |session| {
-        saved_of::in_session(session, Key::new_in(session, n).key())
-            .unwrap()
-            .clone()
-    })
-    .unwrap()
+fn saved(outside: &mut salsa::Outside<Db>, db: &Db, n: usize) -> String {
+    outside
+        .session(db, |session| {
+            saved_of::in_session(session, Key::new_in(session, n).key())
+                .unwrap()
+                .clone()
+        })
+        .unwrap()
 }
 
 /// The key of the number, interned if it is not.
-fn saved_key(db: &Db, n: usize) {
-    salsa::with_session(db, |session| {
-        Key::new_in(session, n);
-    })
-    .unwrap();
+fn saved_key(outside: &mut salsa::Outside<Db>, db: &Db, n: usize) {
+    outside
+        .session(db, |session| {
+            Key::new_in(session, n);
+        })
+        .unwrap();
 }
 
 /// How many times `saved_of` runs when a database restored from a save of the database after the two parts of a verification
@@ -91,11 +100,12 @@ fn executions_after_a_restore(
     process::across_restart(
         test,
         || {
-            let mut db = Db::default();
-            let source = salsa::with_session(&db, |session| {
-                session.detach(Source::new_in(session, 1).key()).to_db(&db)
-            })
-            .unwrap();
+            let (mut db, mut outside) = Db::open();
+            let source = outside
+                .session(&db, |session| {
+                    session.detach(Source::new_in(session, 1).key()).to_db(&db)
+                })
+                .unwrap();
             // The first of the three keys has a memo when the first part runs, or only when the second does.
             let early: &[usize] = if second_key_has_a_memo_when_the_first_part_runs {
                 &[0, 1, 2]
@@ -108,15 +118,15 @@ fn executions_after_a_restore(
                 &[0]
             };
             for n in 0..3 {
-                saved_key(&db, n);
+                saved_key(&mut outside, &db, n);
             }
             for n in early {
-                saved(&db, *n);
+                saved(&mut outside, &db, *n);
             }
             source.set_value(&mut db).to(2);
             salsa::PersistenceExt::verify_persisted_memos_part(&db, 1, 2);
             for n in late {
-                saved(&db, *n);
+                saved(&mut outside, &db, *n);
             }
             salsa::PersistenceExt::verify_persisted_memos_part(&db, 0, 2);
 
@@ -134,7 +144,7 @@ fn executions_after_a_restore(
             (header, parts)
         },
         |(header, parts): (String, Vec<(u32, String)>)| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             let header: salsa::SegmentHeader =
                 serde_json::from_str(&header).expect("the header restores");
             for (index, text) in &parts {
@@ -150,7 +160,7 @@ fn executions_after_a_restore(
 
             let before = EXECUTED.load(Ordering::SeqCst);
             for n in 0..3 {
-                assert_eq!(saved(&restored, n), format!("{n}:2"));
+                assert_eq!(saved(&mut outside, &restored, n), format!("{n}:2"));
             }
             EXECUTED.load(Ordering::SeqCst) - before
         },

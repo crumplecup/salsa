@@ -29,6 +29,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// Not persisted: both persisted queries read the cell through it.
@@ -111,15 +118,16 @@ fn ingredients_that_read_the_same_query_walk_it_once_between_them() {
     let subscriber = tracing_subscriber::registry().with(walks.clone());
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    let mut db = Db::default();
-    salsa::with_session(&db, |session| {
-        for value in 0..CELLS {
-            let cell = Cell::new_in(session, value as usize).key();
-            first::in_session(session, cell).unwrap();
-            second::in_session(session, cell).unwrap();
-        }
-    })
-    .unwrap();
+    let (mut db, mut outside) = Db::open();
+    outside
+        .session(&db, |session| {
+            for value in 0..CELLS {
+                let cell = Cell::new_in(session, value as usize).key();
+                first::in_session(session, cell).unwrap();
+                second::in_session(session, cell).unwrap();
+            }
+        })
+        .unwrap();
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).expect("serializing");
 
     let all = walks.0.lock().expect("walks");

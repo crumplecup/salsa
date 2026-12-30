@@ -6,6 +6,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -31,18 +38,19 @@ impl Input {
 
 #[test]
 fn invoke() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let input = Input::new_in(session, 3);
-        let x: &Vec<String> = Input_test::in_session(session, input.key()).unwrap();
-        expect_test::expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = Input::new_in(session, 3);
+            let x: &Vec<String> = Input_test::in_session(session, input.key()).unwrap();
+            expect_test::expect![[r#"
             [
                 "test 0",
                 "test 1",
                 "test 2",
             ]
         "#]]
-        .assert_debug_eq(x);
-    })
-    .unwrap();
+            .assert_debug_eq(x);
+        })
+        .unwrap();
 }

@@ -44,6 +44,13 @@ trait Needs:
 struct TestDb {
     storage: salsa::Storage<Self>,
 }
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
 impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
@@ -80,30 +87,34 @@ fn churn<'db, 'b>(
 
 #[test]
 fn a_pin_is_given_back_when_its_parent_is_reused() {
-    let mut db = TestDb::default();
-    let (input, other) = salsa::with_session(&db, |session| {
-        (
-            session.detach(Input::new_in(session, 7).key()).to_db(&db),
-            session.detach(Input::new_in(session, 0).key()).to_db(&db),
-        )
-    })
-    .unwrap();
-    let (child, _parent) = salsa::with_session(&db, |session| {
-        make::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap();
+    let (mut db, mut outside) = TestDb::open();
+    let (input, other) = outside
+        .session(&db, |session| {
+            (
+                session.detach(Input::new_in(session, 7).key()).to_db(&db),
+                session.detach(Input::new_in(session, 0).key()).to_db(&db),
+            )
+        })
+        .unwrap();
+    let (child, _parent) = outside
+        .session(&db, |session| {
+            make::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap();
 
     let mut gone_at = None;
     for step in 1..60u32 {
         other.set_value(&mut db).to(step);
-        salsa::with_session(&db, |session| {
-            churn::in_session(session, session.adopt(other).unwrap()).unwrap();
-        })
-        .unwrap();
-        let attached = salsa::with_session(&db, |session| {
-            session.attach::<Child<'static>>(child).map(|_| ())
-        })
-        .unwrap();
+        outside
+            .session(&db, |session| {
+                churn::in_session(session, session.adopt(other).unwrap()).unwrap();
+            })
+            .unwrap();
+        let attached = outside
+            .session(&db, |session| {
+                session.attach::<Child<'static>>(child).map(|_| ())
+            })
+            .unwrap();
         if matches!(attached, Err(salsa::AttachError::Replaced)) && gone_at.is_none() {
             gone_at = Some(step);
         }

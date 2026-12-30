@@ -14,6 +14,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -46,11 +53,12 @@ fn push_logs<'db, 'b>(
 
 #[test]
 fn accumulate_custom_debug() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let input = MyInput::new_in(session, 2).key();
-        let logs = push_logs::accumulated_in::<Log, _>(session, input).unwrap();
-        expect![[r##"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = MyInput::new_in(session, 2).key();
+            let logs = push_logs::accumulated_in::<Log, _>(session, input).unwrap();
+            expect![[r##"
             [
                 CustomLog(
                     "#0",
@@ -60,7 +68,7 @@ fn accumulate_custom_debug() {
                 ),
             ]
         "##]]
-        .assert_debug_eq(&logs);
-    })
-    .unwrap();
+            .assert_debug_eq(&logs);
+        })
+        .unwrap();
 }

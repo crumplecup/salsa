@@ -36,6 +36,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
@@ -130,13 +137,14 @@ fn explodes<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Stopped>
     panic!("a bug")
 }
 
-fn input(db: &TestDb, field: u32) -> MyInput {
-    salsa::with_session(db, |session| {
-        session
-            .detach(MyInput::new_in(session, field).key())
-            .to_db(db)
-    })
-    .unwrap()
+fn input(outside: &mut salsa::Outside<TestDb>, db: &TestDb, field: u32) -> MyInput {
+    outside
+        .session(db, |session| {
+            session
+                .detach(MyInput::new_in(session, field).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 /// What a query gives a session, or, where it is stopped, why.
@@ -163,8 +171,8 @@ fn is_cycle(asked: Result<u32, salsa::Failed>) -> bool {
 
 #[test]
 fn an_error_of_a_query_is_part_of_its_value_and_is_published() {
-    let mut db = TestDb::default();
-    let n = input(&db, 3);
+    let (mut db, mut outside) = TestDb::open();
+    let n = input(&mut outside, &db, 3);
 
     assert_eq!(ask!(&db, halve, n), Ok(Err(Odd(3))));
     assert_eq!(ask!(&db, halve_and_double, n), Ok(Err(Odd(3))));
@@ -179,7 +187,7 @@ fn an_error_of_a_query_is_part_of_its_value_and_is_published() {
 
 #[test]
 fn a_cycle_stops_the_read_and_is_not_published() {
-    let db = TestDb::default();
+    let (db, _outside) = TestDb::open();
     let failed = ask!(&db, reads_itself).unwrap_err();
     assert!(failed.to_string().starts_with("dependency graph cycle"));
     assert!(is_cycle(ask!(&db, reads_itself)));
@@ -187,7 +195,7 @@ fn a_cycle_stops_the_read_and_is_not_published() {
 
 #[test]
 fn a_query_that_carries_on_without_a_value_publishes_nothing() {
-    let db = TestDb::default();
+    let (db, _outside) = TestDb::open();
     assert!(is_cycle(ask!(&db, zero_if_it_cannot)));
     assert!(is_cycle(ask!(&db, zero_if_it_cannot)));
     assert_eq!(SWALLOWED.load(Ordering::SeqCst), 2);
@@ -195,8 +203,8 @@ fn a_query_that_carries_on_without_a_value_publishes_nothing() {
 
 #[test]
 fn a_cycle_that_appears_when_a_memo_is_verified_stops_the_read() {
-    let mut db = TestDb::default();
-    let n = input(&db, 0);
+    let (mut db, mut outside) = TestDb::open();
+    let n = input(&mut outside, &db, 0);
     assert_eq!(ask!(&db, second, n), Ok(1));
 
     n.set_field(&mut db).to(1);
@@ -209,7 +217,7 @@ fn a_cycle_that_appears_when_a_memo_is_verified_stops_the_read() {
 
 #[test]
 fn a_fixpoint_iteration_that_is_given_no_value_leaves_none_behind() {
-    let db = TestDb::default();
+    let (db, _outside) = TestDb::open();
     CUT_SHORT.store(true, Ordering::SeqCst);
     assert!(is_cycle(ask!(&db, climbs)));
     assert_eq!(std::mem::take(&mut *CLIMBED.lock().unwrap()), [0, 1, 2]);
@@ -221,7 +229,7 @@ fn a_fixpoint_iteration_that_is_given_no_value_leaves_none_behind() {
 
 #[test]
 fn a_panic_unwinds() {
-    let db = TestDb::default();
+    let (db, _outside) = TestDb::open();
     let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask!(&db, explodes)));
     assert!(asked.is_err());
 }

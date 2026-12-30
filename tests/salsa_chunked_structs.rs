@@ -49,6 +49,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref))]
@@ -65,11 +72,12 @@ fn cells<'db, 'b>(
 }
 
 /// Asks for the cells, in a session of the database.
-fn ask_cells(db: &Db) {
-    salsa::with_session(db, |session| {
-        cells::in_session(session).unwrap();
-    })
-    .unwrap();
+fn ask_cells(outside: &mut salsa::Outside<Db>, db: &Db) {
+    outside
+        .session(db, |session| {
+            cells::in_session(session).unwrap();
+        })
+        .unwrap();
 }
 
 /// The entries of a map in the order they were written: what a chunk is cut from.
@@ -131,8 +139,8 @@ fn save(mut db: Db) -> Saved {
     Saved { header, segments }
 }
 
-fn restore(saved: &Saved) -> Db {
-    let mut db = Db::default();
+fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
+    let (mut db, outside) = Db::open();
     let header: salsa::SegmentHeader =
         serde_json::from_str(&saved.header).expect("the header reads back");
     for (segment, text) in &saved.segments {
@@ -145,7 +153,7 @@ fn restore(saved: &Saved) -> Db {
         .expect("the ingredient is restored");
     }
     salsa::PersistenceExt::finish_segments(&mut db, header);
-    db
+    (db, outside)
 }
 
 /// How the last state cut the ingredient: chunks of `CHUNK` entries, as the tool cuts them.
@@ -169,12 +177,13 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
     process::across_restart(
         TEST,
         || {
-            let db = Db::default();
-            salsa::with_session(&db, |session| {
-                Source::new_in(session, 1);
-            })
-            .unwrap();
-            ask_cells(&db);
+            let (db, mut outside) = Db::open();
+            outside
+                .session(&db, |session| {
+                    Source::new_in(session, 1);
+                })
+                .unwrap();
+            ask_cells(&mut outside, &db);
             save(db)
         },
         |first: Saved| {
@@ -192,15 +201,16 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
             let (index, plan) = (segment.index, plan_of(&entries));
 
             // Restored, and one struct changed: the source it reads is written, and what makes the structs runs again.
-            let mut restored = restore(&first);
-            let source = salsa::with_session(&restored, |session| {
-                session
-                    .detach(Source::get_in(session).unwrap().key())
-                    .to_db(&restored)
-            })
-            .unwrap();
+            let (mut restored, mut outside) = restore(&first);
+            let source = outside
+                .session(&restored, |session| {
+                    session
+                        .detach(Source::get_in(session).unwrap().key())
+                        .to_db(&restored)
+                })
+                .unwrap();
             source.set_value(&mut restored).to(2);
-            ask_cells(&restored);
+            ask_cells(&mut outside, &restored);
             salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan.clone())]);
             let second = save(restored);
             let (_, text) = second

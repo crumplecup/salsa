@@ -19,6 +19,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -29,11 +36,12 @@ struct Cell {
 }
 
 /// A new cell, as the database holds it.
-fn cell(db: &TestDb, value: u32) -> Cell {
-    salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
-    })
-    .unwrap()
+fn cell(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Cell {
+    outside
+        .session(db, |session| {
+            session.detach(Cell::new_in(session, value).key()).to_db(db)
+        })
+        .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -74,26 +82,28 @@ fn reads_of_double() -> (u64, u64) {
 
 #[test]
 fn reading_each_time_repeats_the_read_and_holding_does_not() {
-    let db = TestDb::default();
-    let cell = cell(&db, 1);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 1);
 
-    let read = salsa::with_session(&db, |session| {
-        read_each_time::in_session(session, session.adopt(cell).unwrap()).unwrap()
-    })
-    .unwrap();
+    let read = outside
+        .session(&db, |session| {
+            read_each_time::in_session(session, session.adopt(cell).unwrap()).unwrap()
+        })
+        .unwrap();
     assert_eq!(read, 200);
     assert_eq!(reads_of_double(), (1, 99));
 }
 
 #[test]
 fn holding_the_value_is_one_read() {
-    let db = TestDb::default();
-    let cell = cell(&db, 1);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 1);
 
-    let read = salsa::with_session(&db, |session| {
-        read_once::in_session(session, session.adopt(cell).unwrap()).unwrap()
-    })
-    .unwrap();
+    let read = outside
+        .session(&db, |session| {
+            read_once::in_session(session, session.adopt(cell).unwrap()).unwrap()
+        })
+        .unwrap();
     assert_eq!(read, 200);
     assert_eq!(reads_of_double(), (1, 0));
 }
@@ -124,38 +134,40 @@ fn hits_of(name: &str) -> Vec<u64> {
 
 #[test]
 fn hits_are_counted_for_the_line_that_made_them() {
-    let db = TestDb::default();
-    let cell = cell(&db, 1);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 1);
 
-    salsa::with_session(&db, |session| {
-        let key = session.adopt(cell).unwrap();
-        // The first call runs the query, and the rest are hits: three from one line and one from the other.
-        double::in_session(session, key).unwrap();
-        for _ in 0..3 {
+    outside
+        .session(&db, |session| {
+            let key = session.adopt(cell).unwrap();
+            // The first call runs the query, and the rest are hits: three from one line and one from the other.
             double::in_session(session, key).unwrap();
-        }
-        double::in_session(session, key).unwrap();
-    })
-    .unwrap();
+            for _ in 0..3 {
+                double::in_session(session, key).unwrap();
+            }
+            double::in_session(session, key).unwrap();
+        })
+        .unwrap();
 
     assert_eq!(hits_of("double"), vec![3, 1]);
 }
 
 #[test]
 fn hits_of_a_method_are_counted_for_the_line_that_called_the_method() {
-    let db = TestDb::default();
-    let cell = cell(&db, 1);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 1);
 
-    salsa::with_session(&db, |session| {
-        let key = session.adopt(cell).unwrap();
-        Cell_tripled::in_session(session, key).unwrap();
-        for _ in 0..5 {
+    outside
+        .session(&db, |session| {
+            let key = session.adopt(cell).unwrap();
             Cell_tripled::in_session(session, key).unwrap();
-        }
-        Cell_tripled::in_session(session, key).unwrap();
-        Cell_tripled::in_session(session, key).unwrap();
-    })
-    .unwrap();
+            for _ in 0..5 {
+                Cell_tripled::in_session(session, key).unwrap();
+            }
+            Cell_tripled::in_session(session, key).unwrap();
+            Cell_tripled::in_session(session, key).unwrap();
+        })
+        .unwrap();
 
     assert_eq!(hits_of("tripled"), vec![5, 1, 1]);
 }

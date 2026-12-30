@@ -20,6 +20,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -30,11 +37,12 @@ struct Cell {
 }
 
 /// A new cell, as the database holds it.
-fn cell(db: &TestDb, value: u32) -> Cell {
-    salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
-    })
-    .unwrap()
+fn cell(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Cell {
+    outside
+        .session(db, |session| {
+            session.detach(Cell::new_in(session, value).key()).to_db(db)
+        })
+        .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -78,8 +86,8 @@ fn counts() -> FetchCounts {
 
 #[test]
 fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
-    let mut db = TestDb::default();
-    let cell = cell(&db, 3);
+    let (mut db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 3);
 
     assert_eq!(ask!(&db, double, cell), 6);
     assert_eq!(
@@ -97,12 +105,13 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
     assert_eq!(counts().hits, 3);
 
     // A session reads the same memo, and its hits are hits.
-    salsa::with_session(&db, |session| {
-        let key = session.adopt(cell).unwrap();
-        assert_eq!(double::in_session(session, key).unwrap(), 6);
-        assert_eq!(double::in_session(session, key).unwrap(), 6);
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            let key = session.adopt(cell).unwrap();
+            assert_eq!(double::in_session(session, key).unwrap(), 6);
+            assert_eq!(double::in_session(session, key).unwrap(), 6);
+        })
+        .unwrap();
     assert_eq!(counts().hits, 5);
 
     // A write makes the memo out of date, so the next fetch is cold and runs the query again.
@@ -120,8 +129,8 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
 
 #[test]
 fn a_hit_is_counted_for_the_query_that_made_it() {
-    let db = TestDb::default();
-    let cell = cell(&db, 1);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 1);
 
     assert_eq!(ask!(&db, quad, cell), 8);
     assert_eq!(ask!(&db, double, cell), 2);
@@ -143,8 +152,8 @@ fn a_hit_is_counted_for_the_query_that_made_it() {
 
 #[test]
 fn a_read_is_new_the_first_time_a_query_makes_it_and_a_repeat_after() {
-    let db = TestDb::default();
-    let cell = cell(&db, 1);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 1);
 
     // `quad` reads `double` four times, which is one dependency and three repeats.
     assert_eq!(ask!(&db, quad, cell), 8);

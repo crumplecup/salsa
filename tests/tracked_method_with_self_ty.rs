@@ -16,6 +16,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -64,13 +71,14 @@ impl TrackedTrait for MyInput {
 
 #[test]
 fn execute() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let object = MyInput::new_in(session, 10).key();
-        assert_eq!(
-            MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object, 1).unwrap(),
-            21
-        );
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let object = MyInput::new_in(session, 10).key();
+            assert_eq!(
+                MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object, 1).unwrap(),
+                21
+            );
+        })
+        .unwrap();
 }

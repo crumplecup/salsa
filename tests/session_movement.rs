@@ -22,6 +22,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -32,11 +39,12 @@ struct Cell {
 }
 
 /// A new cell, as the database holds it.
-fn cell(db: &TestDb, value: u32) -> Cell {
-    salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
-    })
-    .unwrap()
+fn cell(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Cell {
+    outside
+        .session(db, |session| {
+            session.detach(Cell::new_in(session, value).key()).to_db(db)
+        })
+        .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -71,8 +79,8 @@ fn weight_of<'db, 'b>(
 
 #[test]
 fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
-    let db = TestDb::default();
-    let cells: Vec<Cell> = (1..=4).map(|n| cell(&db, n)).collect();
+    let (db, mut outside) = TestDb::open();
+    let cells: Vec<Cell> = (1..=4).map(|n| cell(&mut outside, &db, n)).collect();
 
     let got = salsa::with_movement(&db, |movement| {
         let keys: Vec<_> = cells
@@ -103,8 +111,8 @@ fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
 
 #[test]
 fn a_key_goes_from_one_player_of_the_movement_to_the_next() {
-    let db = TestDb::default();
-    let cell = cell(&db, 21);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 21);
     let got = salsa::with_movement(&db, |movement| {
         // What a player gives back may be a key of the movement, and another player takes it.
         let key = movement
@@ -119,14 +127,15 @@ fn a_key_goes_from_one_player_of_the_movement_to_the_next() {
 
 #[test]
 fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
-    let db = TestDb::default();
-    let cell = cell(&db, 5);
-    let node = salsa::with_session(&db, |session| {
-        node_of::in_session(session, session.adopt(cell).unwrap())
-            .unwrap()
-            .to_db(&db)
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 5);
+    let node = outside
+        .session(&db, |session| {
+            node_of::in_session(session, session.adopt(cell).unwrap())
+                .unwrap()
+                .to_db(&db)
+        })
+        .unwrap();
     let got = salsa::with_movement(&db, |movement| {
         let key = movement.adopt_slot(node).unwrap().key();
         let handle = db.clone();
@@ -152,8 +161,8 @@ fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
 
 #[test]
 fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does() {
-    let db = TestDb::default();
-    let cell = cell(&db, 4);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 4);
     let got = salsa::with_movement(&db, |movement| {
         let key = movement.adopt(cell).unwrap();
         let handle = db.clone();
@@ -175,8 +184,8 @@ fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does(
 
 #[test]
 fn a_movement_none_of_whose_players_was_cancelled_is_ok() {
-    let db = TestDb::default();
-    let cell = cell(&db, 4);
+    let (db, mut outside) = TestDb::open();
+    let cell = cell(&mut outside, &db, 4);
     let got = salsa::with_movement(&db, |movement| {
         let key = movement.adopt(cell).unwrap();
         let handle = db.clone();

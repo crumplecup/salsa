@@ -15,6 +15,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -75,14 +82,15 @@ fn name_of(
         salsa::Branded<'s, 'b, SourceTree<'s>>,
     ) -> String,
 ) -> String {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let input = Input::new_in(session, "foo".to_string()).key();
-        let source_tree = Input_source_tree::in_session(session, input).unwrap();
-        let source_tree = session.attach::<SourceTree<'static>>(source_tree).unwrap();
-        run(session, source_tree)
-    })
-    .unwrap()
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = Input::new_in(session, "foo".to_string()).key();
+            let source_tree = Input_source_tree::in_session(session, input).unwrap();
+            let source_tree = session.attach::<SourceTree<'static>>(source_tree).unwrap();
+            run(session, source_tree)
+        })
+        .unwrap()
 }
 
 #[test]

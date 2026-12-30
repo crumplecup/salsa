@@ -19,6 +19,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -83,38 +90,40 @@ fn tracked_fn2<'db, 'b>(
 
 #[test]
 fn execute() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let name = session
-            .detach(Name::new_in(session, "Salsa".to_string()).key())
-            .to_db(&db);
-        let name_and_age = session
-            .detach(NameAndAge::new_in(session, "Salsa 3".to_string()).key())
-            .to_db(&db);
-        let age = session.detach(Age::new_in(session, 123).key()).to_db(&db);
-        let input = session
-            .detach(Input::new_in(session, "Hello world!".to_string()).key())
-            .to_db(&db);
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let name = session
+                .detach(Name::new_in(session, "Salsa".to_string()).key())
+                .to_db(&db);
+            let name_and_age = session
+                .detach(NameAndAge::new_in(session, "Salsa 3".to_string()).key())
+                .to_db(&db);
+            let age = session.detach(Age::new_in(session, 123).key()).to_db(&db);
+            let input = session
+                .detach(Input::new_in(session, "Hello world!".to_string()).key())
+                .to_db(&db);
 
-        let ask =
-            |key: Enum<'_>| tracked_fn::in_session(session, session.adopt(key).unwrap()).unwrap();
-        let ask2 = |key: EnumOfEnum<'_>| {
-            tracked_fn2::in_session(session, session.adopt(key).unwrap()).unwrap()
-        };
-        // Asked twice, so that the second is a hit.
-        for _ in 0..2 {
-            assert_eq!(ask(Enum::Name(name)), "Salsa");
-            assert_eq!(ask(Enum::NameAndAge(name_and_age)), "Salsa 3");
-            assert_eq!(ask(Enum::Age(age)), "123");
+            let ask = |key: Enum<'_>| {
+                tracked_fn::in_session(session, session.adopt(key).unwrap()).unwrap()
+            };
+            let ask2 = |key: EnumOfEnum<'_>| {
+                tracked_fn2::in_session(session, session.adopt(key).unwrap()).unwrap()
+            };
+            // Asked twice, so that the second is a hit.
+            for _ in 0..2 {
+                assert_eq!(ask(Enum::Name(name)), "Salsa");
+                assert_eq!(ask(Enum::NameAndAge(name_and_age)), "Salsa 3");
+                assert_eq!(ask(Enum::Age(age)), "123");
 
-            assert_eq!(ask2(EnumOfEnum::Enum(Enum::Name(name))), "Salsa");
-            assert_eq!(
-                ask2(EnumOfEnum::Enum(Enum::NameAndAge(name_and_age))),
-                "Salsa 3"
-            );
-            assert_eq!(ask2(EnumOfEnum::Enum(Enum::Age(age))), "123");
-            assert_eq!(ask2(EnumOfEnum::Input(input)), "Hello world!");
-        }
-    })
-    .unwrap();
+                assert_eq!(ask2(EnumOfEnum::Enum(Enum::Name(name))), "Salsa");
+                assert_eq!(
+                    ask2(EnumOfEnum::Enum(Enum::NameAndAge(name_and_age))),
+                    "Salsa 3"
+                );
+                assert_eq!(ask2(EnumOfEnum::Enum(Enum::Age(age))), "123");
+                assert_eq!(ask2(EnumOfEnum::Input(input)), "Hello world!");
+            }
+        })
+        .unwrap();
 }

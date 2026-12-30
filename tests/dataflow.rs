@@ -23,6 +23,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -72,9 +79,9 @@ impl Type {
 
 /// A new input, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+    ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
@@ -82,11 +89,12 @@ macro_rules! make {
 }
 
 /// The type of a use, asked of the database.
-fn use_type(db: &TestDb, u: Use) -> Type {
-    salsa::with_session(db, |session| {
-        infer_use::in_session(session, session.adopt(u).unwrap()).unwrap()
-    })
-    .unwrap()
+fn use_type(outside: &mut salsa::Outside<TestDb>, db: &TestDb, u: Use) -> Type {
+    outside
+        .session(db, |session| {
+            infer_use::in_session(session, session.adopt(u).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[salsa::tracked(returns(clone), cycle_fn=use_cycle_recover, cycle_initial=use_cycle_initial)]
@@ -199,12 +207,12 @@ fn add(a: &Type, b: &Type) -> Type {
 /// x = 1
 #[test]
 fn simple() {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
 
-    let def = make!(&db, Definition, None, 1);
-    let u = make!(&db, Use, vec![def]);
+    let def = make!(outside, &db, Definition, None, 1);
+    let u = make!(outside, &db, Use, vec![def]);
 
-    let ty = use_type(&db, u);
+    let ty = use_type(&mut outside, &db, u);
 
     assert_eq!(ty, Type::Values(Box::from([1])));
 }
@@ -212,13 +220,13 @@ fn simple() {
 /// x = 1 if flag else 2
 #[test]
 fn union() {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
 
-    let def1 = make!(&db, Definition, None, 1);
-    let def2 = make!(&db, Definition, None, 2);
-    let u = make!(&db, Use, vec![def1, def2]);
+    let def1 = make!(outside, &db, Definition, None, 1);
+    let def2 = make!(outside, &db, Definition, None, 2);
+    let u = make!(outside, &db, Use, vec![def1, def2]);
 
-    let ty = use_type(&db, u);
+    let ty = use_type(&mut outside, &db, u);
 
     assert_eq!(ty, Type::Values(Box::from([1, 2])));
 }
@@ -226,15 +234,15 @@ fn union() {
 /// x = 1 if flag else 2; y = x + 1
 #[test]
 fn union_add() {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
 
-    let x1 = make!(&db, Definition, None, 1);
-    let x2 = make!(&db, Definition, None, 2);
-    let x_use = make!(&db, Use, vec![x1, x2]);
-    let y_def = make!(&db, Definition, Some(x_use), 1);
-    let y_use = make!(&db, Use, vec![y_def]);
+    let x1 = make!(outside, &db, Definition, None, 1);
+    let x2 = make!(outside, &db, Definition, None, 2);
+    let x_use = make!(outside, &db, Use, vec![x1, x2]);
+    let y_def = make!(outside, &db, Definition, Some(x_use), 1);
+    let y_use = make!(outside, &db, Use, vec![y_def]);
 
-    let ty = use_type(&db, y_use);
+    let ty = use_type(&mut outside, &db, y_use);
 
     assert_eq!(ty, Type::Values(Box::from([2, 3])));
 }
@@ -242,14 +250,14 @@ fn union_add() {
 /// x = 1; loop { x = x + 0 }
 #[test]
 fn cycle_converges_then_diverges() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let def1 = make!(&db, Definition, None, 1);
-    let def2 = make!(&db, Definition, None, 0);
-    let u = make!(&db, Use, vec![def1, def2]);
+    let def1 = make!(outside, &db, Definition, None, 1);
+    let def2 = make!(outside, &db, Definition, None, 0);
+    let u = make!(outside, &db, Use, vec![def1, def2]);
     def2.set_base(&mut db).to(Some(u));
 
-    let ty = use_type(&db, u);
+    let ty = use_type(&mut outside, &db, u);
 
     // Loop converges on 1
     assert_eq!(ty, Type::Values(Box::from([1])));
@@ -259,20 +267,20 @@ fn cycle_converges_then_diverges() {
     def2.set_increment(&mut db).to(new_increment);
 
     // Now the loop diverges and we fall back to Top
-    assert_eq!(use_type(&db, u), Type::Top);
+    assert_eq!(use_type(&mut outside, &db, u), Type::Top);
 }
 
 /// x = 1; loop { x = x + 1 }
 #[test]
 fn cycle_diverges_then_converges() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let def1 = make!(&db, Definition, None, 1);
-    let def2 = make!(&db, Definition, None, 1);
-    let u = make!(&db, Use, vec![def1, def2]);
+    let def1 = make!(outside, &db, Definition, None, 1);
+    let def2 = make!(outside, &db, Definition, None, 1);
+    let u = make!(outside, &db, Use, vec![def1, def2]);
     def2.set_base(&mut db).to(Some(u));
 
-    let ty = use_type(&db, u);
+    let ty = use_type(&mut outside, &db, u);
 
     // Loop diverges. Cut it off and fallback to Type::Top
     assert_eq!(ty, Type::Top);
@@ -281,38 +289,50 @@ fn cycle_diverges_then_converges() {
     def2.set_increment(&mut db).to(0);
 
     // Now the loop converges on 1.
-    assert_eq!(use_type(&db, u), Type::Values(Box::from([1])));
+    assert_eq!(use_type(&mut outside, &db, u), Type::Values(Box::from([1])));
 }
 
 /// x = 0; y = 0; loop { x = y + 0; y = x + 0 }
 #[test_log::test]
 fn multi_symbol_cycle_converges_then_diverges() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let defx0 = make!(&db, Definition, None, 0);
-    let defy0 = make!(&db, Definition, None, 0);
-    let defx1 = make!(&db, Definition, None, 0);
-    let defy1 = make!(&db, Definition, None, 0);
-    let use_x = make!(&db, Use, vec![defx0, defx1]);
-    let use_y = make!(&db, Use, vec![defy0, defy1]);
+    let defx0 = make!(outside, &db, Definition, None, 0);
+    let defy0 = make!(outside, &db, Definition, None, 0);
+    let defx1 = make!(outside, &db, Definition, None, 0);
+    let defy1 = make!(outside, &db, Definition, None, 0);
+    let use_x = make!(outside, &db, Use, vec![defx0, defx1]);
+    let use_y = make!(outside, &db, Use, vec![defy0, defy1]);
     defx1.set_base(&mut db).to(Some(use_y));
     defy1.set_base(&mut db).to(Some(use_x));
 
     // Both symbols converge on 0
-    assert_eq!(use_type(&db, use_x), Type::Values(Box::from([0])));
-    assert_eq!(use_type(&db, use_y), Type::Values(Box::from([0])));
+    assert_eq!(
+        use_type(&mut outside, &db, use_x),
+        Type::Values(Box::from([0]))
+    );
+    assert_eq!(
+        use_type(&mut outside, &db, use_y),
+        Type::Values(Box::from([0]))
+    );
 
     // Set the increment on x to 0.
     defx1.set_increment(&mut db).to(0);
 
     // Both symbols still converge on 0.
-    assert_eq!(use_type(&db, use_x), Type::Values(Box::from([0])));
-    assert_eq!(use_type(&db, use_y), Type::Values(Box::from([0])));
+    assert_eq!(
+        use_type(&mut outside, &db, use_x),
+        Type::Values(Box::from([0]))
+    );
+    assert_eq!(
+        use_type(&mut outside, &db, use_y),
+        Type::Values(Box::from([0]))
+    );
 
     // Set the increment on x from 0 to 1.
     defx1.set_increment(&mut db).to(1);
 
     // Now the loop diverges and we fall back to Top.
-    assert_eq!(use_type(&db, use_x), Type::Top);
-    assert_eq!(use_type(&db, use_y), Type::Top);
+    assert_eq!(use_type(&mut outside, &db, use_x), Type::Top);
+    assert_eq!(use_type(&mut outside, &db, use_y), Type::Top);
 }

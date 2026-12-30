@@ -10,6 +10,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -29,31 +36,33 @@ fn tracked_fn<'db, 'b>(
 }
 
 /// The entry from outside a query: the handle is admitted to the session, which says whether it is of this database.
-fn run(db: &TestDb, input: MyInput) -> u32 {
-    salsa::with_session(db, |session| {
-        tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: MyInput) -> u32 {
+    outside
+        .session(db, |session| {
+            tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 fn execute() {
-    let mut db = TestDb::default();
-    let input_high = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 0).key())
-    })
-    .unwrap()
-    .to_db(&db);
+    let (mut db, mut outside) = TestDb::open();
+    let input_high = outside
+        .session(&db, |session| {
+            session.detach(MyInput::new_in(session, 0).key())
+        })
+        .unwrap()
+        .to_db(&db);
     input_high
         .set_field(&mut db)
         .with_durability(Durability::HIGH)
         .to(2200);
-    assert_eq!(run(&db, input_high), 4400);
+    assert_eq!(run(&mut outside, &db, input_high), 4400);
 
     // Changing the value should re-execute the query
     input_high
         .set_field(&mut db)
         .with_durability(Durability::HIGH)
         .to(2201);
-    assert_eq!(run(&db, input_high), 4402);
+    assert_eq!(run(&mut outside, &db, input_high), 4402);
 }

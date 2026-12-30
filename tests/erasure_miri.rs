@@ -26,6 +26,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -67,14 +74,15 @@ macro_rules! ask {
 
 /// A new input, as the database holds it.
 macro_rules! make_input {
-    ($db:expr, $n:expr, $text:expr) => {{
+    ($outside:expr, $db:expr, $n:expr, $text:expr) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
-            session
-                .detach(Input::new_in(session, $n, $text).key())
-                .to_db(db)
-        })
-        .unwrap()
+        $outside
+            .session(db, |session| {
+                session
+                    .detach(Input::new_in(session, $n, $text).key())
+                    .to_db(db)
+            })
+            .unwrap()
     }};
 }
 
@@ -131,8 +139,8 @@ fn summary<'db, 'b>(
 
 #[test]
 fn erased_outputs_and_fields_survive_replacement_and_drop() {
-    let mut db = TestDb::default();
-    let input = make_input!(&db, 3, "a".to_owned());
+    let (mut db, mut outside) = TestDb::open();
+    let input = make_input!(outside, &db, 3, "a".to_owned());
 
     assert_eq!(ask!(&db, names, input).len(), 3);
     assert_eq!(ask!(&db, summary, input), "a0 item 0,item 1,item 2 a");
@@ -206,8 +214,8 @@ macro_rules! specified_of_made {
 
 #[test]
 fn an_assigned_origin_is_made_replaced_and_freed() {
-    let mut db = TestDb::default();
-    let input = make_input!(&db, 1, "x".to_owned());
+    let (mut db, mut outside) = TestDb::open();
+    let input = make_input!(outside, &db, 1, "x".to_owned());
 
     assert_eq!(specified_of_made!(&db, input), "specified x");
 

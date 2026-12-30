@@ -57,41 +57,58 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// A cell of the durability, with the value.
-fn new_cell(db: &Db, value: usize, durability: Durability) -> Cell {
-    salsa::with_session(db, |session| {
-        let cell = Cell::builder(value).durability(durability).new_in(session);
-        session.detach(cell.key()).to_db(db)
-    })
-    .unwrap()
+fn new_cell(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    value: usize,
+    durability: Durability,
+) -> Cell {
+    outside
+        .session(db, |session| {
+            let cell = Cell::builder(value).durability(durability).new_in(session);
+            session.detach(cell.key()).to_db(db)
+        })
+        .unwrap()
 }
 
-fn reads_that_of(db: &Db, cell: Cell) -> usize {
-    salsa::with_session(db, |session| {
-        reads_that::in_session(session, session.adopt(cell).unwrap()).unwrap()
-    })
-    .unwrap()
+fn reads_that_of(outside: &mut salsa::Outside<Db>, db: &Db, cell: Cell) -> usize {
+    outside
+        .session(db, |session| {
+            reads_that::in_session(session, session.adopt(cell).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
-fn reads_only_the_cell_of(db: &Db, cell: Cell) -> usize {
-    salsa::with_session(db, |session| {
-        reads_only_the_cell::in_session(session, session.adopt(cell).unwrap()).unwrap()
-    })
-    .unwrap()
+fn reads_only_the_cell_of(outside: &mut salsa::Outside<Db>, db: &Db, cell: Cell) -> usize {
+    outside
+        .session(db, |session| {
+            reads_only_the_cell::in_session(session, session.adopt(cell).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 fn the_memo_that_read_something_untracked_is_named_and_what_read_it_is_left_for_it() {
-    let mut db = Db::default();
-    let cell = new_cell(&db, 1, Durability::LOW);
-    let other = new_cell(&db, 1, Durability::LOW);
-    assert_eq!(reads_that_of(&db, cell), 2);
-    assert_eq!(reads_only_the_cell_of(&db, other), 2);
+    let (mut db, mut outside) = Db::open();
+    let cell = new_cell(&mut outside, &db, 1, Durability::LOW);
+    let other = new_cell(&mut outside, &db, 1, Durability::LOW);
+    assert_eq!(reads_that_of(&mut outside, &db, cell), 2);
+    assert_eq!(reads_only_the_cell_of(&mut outside, &db, other), 2);
 
     // A write nothing read: every memo is out of date by durability, and none by what it read.
-    new_cell(&db, 0, Durability::LOW).set_value(&mut db).to(9);
+    new_cell(&mut outside, &db, 0, Durability::LOW)
+        .set_value(&mut db)
+        .to(9);
     let report = salsa::Database::certify_unchanged_memos(&mut db);
 
     let said = |what: &str| {
@@ -122,11 +139,11 @@ fn the_memo_that_read_something_untracked_is_named_and_what_read_it_is_left_for_
 /// to that, and neither reads what it read nor marks it. What a write of a low durability costs the rest of the world is this, and no more.
 #[test]
 fn a_memo_that_nothing_of_its_durability_reaches_is_left_to_durability_and_not_walked() {
-    let mut db = Db::default();
-    let steady = new_cell(&db, 1, Durability::HIGH);
-    let moving = new_cell(&db, 1, Durability::LOW);
-    assert_eq!(reads_only_the_cell_of(&db, steady), 2);
-    assert_eq!(reads_only_the_cell_of(&db, moving), 2);
+    let (mut db, mut outside) = Db::open();
+    let steady = new_cell(&mut outside, &db, 1, Durability::HIGH);
+    let moving = new_cell(&mut outside, &db, 1, Durability::LOW);
+    assert_eq!(reads_only_the_cell_of(&mut outside, &db, steady), 2);
+    assert_eq!(reads_only_the_cell_of(&mut outside, &db, moving), 2);
 
     // A write of the lowest durability: what read the high one cannot have been reached by it.
     moving.set_value(&mut db).to(5);

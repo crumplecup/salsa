@@ -45,6 +45,13 @@ trait Needs:
 struct TestDb {
     storage: salsa::Storage<Self>,
 }
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
 impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
@@ -81,35 +88,40 @@ fn a_pinned_is_the_size_of_its_id() {
 
 #[test]
 fn a_link_in_a_field_names_a_slot_that_is_not_reused() {
-    let mut db = TestDb::default();
-    let (input, other) = salsa::with_session(&db, |session| {
-        (
-            session.detach(Input::new_in(session, 7).key()).to_db(&db),
-            session.detach(Input::new_in(session, 0).key()).to_db(&db),
-        )
-    })
-    .unwrap();
+    let (mut db, mut outside) = TestDb::open();
+    let (input, other) = outside
+        .session(&db, |session| {
+            (
+                session.detach(Input::new_in(session, 7).key()).to_db(&db),
+                session.detach(Input::new_in(session, 0).key()).to_db(&db),
+            )
+        })
+        .unwrap();
     // The parent is made once; what keeps it is this handle, and nothing verifies `make` again.
-    let parent = salsa::with_session(&db, |session| {
-        make::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap();
+    let parent = outside
+        .session(&db, |session| {
+            make::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap();
 
     for step in 1..40u32 {
         other.set_value(&mut db).to(step);
-        salsa::with_session(&db, |session| {
-            churn::in_session(session, session.adopt(other).unwrap()).unwrap();
-        })
-        .unwrap();
+        outside
+            .session(&db, |session| {
+                churn::in_session(session, session.adopt(other).unwrap()).unwrap();
+            })
+            .unwrap();
         if step % 4 != 0 {
             continue;
         }
-        salsa::with_session(&db, |session| {
-            let parent = session.slotted(session.attach::<Parent<'static>>(parent).unwrap());
-            let child = session
-                .slotted(session.open_pinned::<Child<'static>>(Parent::child_in(parent, session)));
-            assert_eq!(Child::value_in(child, session).0, 7, "step {step}");
-        })
-        .unwrap();
+        outside
+            .session(&db, |session| {
+                let parent = session.slotted(session.attach::<Parent<'static>>(parent).unwrap());
+                let child = session.slotted(
+                    session.open_pinned::<Child<'static>>(Parent::child_in(parent, session)),
+                );
+                assert_eq!(Child::value_in(child, session).0, 7, "step {step}");
+            })
+            .unwrap();
     }
 }

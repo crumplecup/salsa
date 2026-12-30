@@ -8,6 +8,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -35,12 +42,13 @@ fn cycle_initial(
 #[test_log::test]
 #[should_panic(expected = "dependency graph cycle")]
 fn the_test() {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
 
-    salsa::with_session(&db, |session| {
-        if let Err(stopped) = query::in_session(session) {
-            panic!("{}", session.why(stopped).expect("why it stopped"));
-        }
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            if let Err(stopped) = query::in_session(session) {
+                panic!("{}", session.why(stopped).expect("why it stopped"));
+            }
+        })
+        .unwrap();
 }

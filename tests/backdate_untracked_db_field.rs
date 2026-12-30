@@ -30,6 +30,19 @@ struct ExtraFieldDatabase {
     extra: u32,
 }
 
+impl ExtraFieldDatabase {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (
+            Self {
+                storage,
+                extra: Default::default(),
+            },
+            outside,
+        )
+    }
+}
+
 impl salsa::Database for ExtraFieldDatabase {}
 
 impl Db for ExtraFieldDatabase {
@@ -74,40 +87,47 @@ fn db_field_branch_query<'db, 'b>(
 }
 
 /// The entry from outside a query, for inputs that are found live.
-fn branch(db: &ExtraFieldDatabase, a: MyInput, b: MyInput) -> u32 {
-    salsa::with_session(db, |session| {
-        let (a, b) = (session.adopt(a).unwrap(), session.adopt(b).unwrap());
-        db_field_branch_query::in_session(session, a, b).unwrap()
-    })
-    .unwrap()
+fn branch(
+    outside: &mut salsa::Outside<ExtraFieldDatabase>,
+    db: &ExtraFieldDatabase,
+    a: MyInput,
+    b: MyInput,
+) -> u32 {
+    outside
+        .session(db, |session| {
+            let (a, b) = (session.adopt(a).unwrap(), session.adopt(b).unwrap());
+            db_field_branch_query::in_session(session, a, b).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 #[cfg_attr(debug_assertions, should_panic(expected = "returned the same value"))]
 fn db_field_branch_can_trip_backdate_assertion() {
-    let mut db = ExtraFieldDatabase::default();
+    let (mut db, mut outside) = ExtraFieldDatabase::open();
     db.set_extra(0);
 
-    let [a, b] = salsa::with_session(&db, |session| {
-        [0, 0].map(|field| session.detach(MyInput::new_in(session, field).key()))
-    })
-    .unwrap()
-    .map(|input| input.to_db(&db));
+    let [a, b] = outside
+        .session(&db, |session| {
+            [0, 0].map(|field| session.detach(MyInput::new_in(session, field).key()))
+        })
+        .unwrap()
+        .map(|input| input.to_db(&db));
 
     // R1: depends on `a`, returns 0
-    assert_eq!(branch(&db, a, b), 0);
+    assert_eq!(branch(&mut outside, &db, a, b), 0);
 
     // R2: force the memo to have a recent changed_at.
     a.set_field(&mut db).to(1);
-    assert_eq!(branch(&db, a, b), 1);
+    assert_eq!(branch(&mut outside, &db, a, b), 1);
 
     // R3: return to 0 (still depending on `a`).
     a.set_field(&mut db).to(0);
-    assert_eq!(branch(&db, a, b), 0);
+    assert_eq!(branch(&mut outside, &db, a, b), 0);
 
     // R4/R5: switch branch via untracked db field, and force re-execution by changing `a`.
     // New execution returns 0 (equal) but depends only on older `b`, triggering the backdate check.
     db.set_extra(1);
     a.set_field(&mut db).to(1);
-    let _ = branch(&db, a, b);
+    let _ = branch(&mut outside, &db, a, b);
 }

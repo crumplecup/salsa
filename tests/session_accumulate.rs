@@ -12,6 +12,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -51,28 +58,31 @@ fn accumulated<'s, 'b>(
 
 #[test]
 fn what_is_accumulated_by_the_token_is_read_as_what_is_accumulated() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let input = MyInput::new_in(session, 3).key();
-        assert_eq!(accumulated(session, input), [0, 1, 2]);
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = MyInput::new_in(session, 3).key();
+            assert_eq!(accumulated(session, input), [0, 1, 2]);
+        })
+        .unwrap();
 }
 
 #[test]
 fn a_query_that_runs_again_replaces_what_it_accumulated_by_the_token() {
     use salsa::Setter;
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        let input = MyInput::new_in(session, 2).key();
-        assert_eq!(accumulated(session, input), [0, 1]);
-        session.detach(input)
-    })
-    .unwrap()
-    .to_db(&db);
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            let input = MyInput::new_in(session, 2).key();
+            assert_eq!(accumulated(session, input), [0, 1]);
+            session.detach(input)
+        })
+        .unwrap()
+        .to_db(&db);
     input.set_count(&mut db).to(1);
-    salsa::with_session(&db, |session| {
-        assert_eq!(accumulated(session, session.adopt(input).unwrap()), [0]);
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            assert_eq!(accumulated(session, session.adopt(input).unwrap()), [0]);
+        })
+        .unwrap();
 }

@@ -26,6 +26,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// A page is 128 slots: the first input is on page 0, the first name on page 1, and the 129th input on page 2, so the inputs, which are
@@ -33,45 +40,48 @@ impl Database for Db {}
 const PAGE_LEN: usize = 128;
 
 /// The inputs, as the numbers a saved state keeps for them: a handle is not carried to another process, its number is.
-fn populate(db: &Db) -> Vec<u64> {
-    salsa::with_session(db, |session| {
-        let mut numbers = vec![session.detach(Number::new_in(session, 0).key()).to_db(db)];
-        let _ = Name::new_in(session, 0);
-        for i in 1..=PAGE_LEN {
-            numbers.push(session.detach(Number::new_in(session, i).key()).to_db(db));
-        }
-        let _ = Name::new_in(session, 1);
-        numbers
-            .iter()
-            .map(|number| salsa::plumbing::AsId::as_id(number).as_bits())
-            .collect()
-    })
-    .unwrap()
+fn populate(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<u64> {
+    outside
+        .session(db, |session| {
+            let mut numbers = vec![session.detach(Number::new_in(session, 0).key()).to_db(db)];
+            let _ = Name::new_in(session, 0);
+            for i in 1..=PAGE_LEN {
+                numbers.push(session.detach(Number::new_in(session, i).key()).to_db(db));
+            }
+            let _ = Name::new_in(session, 1);
+            numbers
+                .iter()
+                .map(|number| salsa::plumbing::AsId::as_id(number).as_bits())
+                .collect()
+        })
+        .unwrap()
 }
 
-fn check(db: &Db, numbers: &[u64]) {
-    salsa::with_session(db, |session| {
-        for (i, &bits) in numbers.iter().enumerate() {
-            // The number is what a saved state keeps: the storage that was restored names the same slot by it.
-            let key = session
-                .adopt_id::<Number>(salsa::Id::from_bits(bits))
-                .unwrap();
-            let slot = session.slotted(key);
-            assert_eq!(Number::value_in(slot, session), i);
-        }
-    })
-    .unwrap();
+fn check(outside: &mut salsa::Outside<Db>, db: &Db, numbers: &[u64]) {
+    outside
+        .session(db, |session| {
+            for (i, &bits) in numbers.iter().enumerate() {
+                // The number is what a saved state keeps: the storage that was restored names the same slot by it.
+                let key = session
+                    .adopt_id::<Number>(salsa::Id::from_bits(bits))
+                    .unwrap();
+                let slot = session.slotted(key);
+                assert_eq!(Number::value_in(slot, session), i);
+            }
+        })
+        .unwrap();
 }
 
 /// What is made after a restore is where it would have been without one: the names go on their page, the inputs on theirs.
-fn check_new(db: &Db) {
-    salsa::with_session(db, |session| {
-        for n in 0..3 {
-            assert_eq!(Name::n_in(Name::new_in(session, n), session), n);
-        }
-        assert_eq!(Number::value_in(Number::new_in(session, 7), session), 7);
-    })
-    .unwrap();
+fn check_new(outside: &mut salsa::Outside<Db>, db: &Db) {
+    outside
+        .session(db, |session| {
+            for n in 0..3 {
+                assert_eq!(Name::n_in(Name::new_in(session, n), session), n);
+            }
+            assert_eq!(Number::value_in(Number::new_in(session, 7), session), 7);
+        })
+        .unwrap();
 }
 
 #[test]
@@ -80,8 +90,8 @@ fn a_whole_state_whose_pages_interleave_restores_without_holes() {
     process::across_restart(
         TEST,
         || {
-            let mut db = Db::default();
-            let numbers = populate(&db);
+            let (mut db, mut outside) = Db::open();
+            let numbers = populate(&mut outside, &db);
             let json =
                 serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
             // Three pages, and the first and the last are the same ingredient's: the second is another's.
@@ -94,13 +104,13 @@ fn a_whole_state_whose_pages_interleave_restores_without_holes() {
             (numbers, json)
         },
         |(numbers, json)| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&json),
             )
             .unwrap();
-            check(&restored, &numbers);
+            check(&mut outside, &restored, &numbers);
 
             let again =
                 serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored)).unwrap();
@@ -108,7 +118,7 @@ fn a_whole_state_whose_pages_interleave_restores_without_holes() {
                 json == again,
                 "a state saved again from a restore is the same"
             );
-            check_new(&restored);
+            check_new(&mut outside, &restored);
         },
     );
 }
@@ -119,8 +129,8 @@ fn a_segmented_state_whose_pages_interleave_restores_without_holes() {
     process::across_restart(
         TEST,
         || {
-            let mut db = Db::default();
-            let numbers = populate(&db);
+            let (mut db, mut outside) = Db::open();
+            let numbers = populate(&mut outside, &db);
             let mut header = Vec::new();
             let mut segments = Vec::new();
             salsa::PersistenceExt::save_segments(
@@ -135,7 +145,7 @@ fn a_segmented_state_whose_pages_interleave_restores_without_holes() {
             (numbers, header, segments)
         },
         |(numbers, header, segments)| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
             for (index, bytes) in &segments {
                 salsa::PersistenceExt::restore_segment(
@@ -147,8 +157,8 @@ fn a_segmented_state_whose_pages_interleave_restores_without_holes() {
                 .unwrap();
             }
             salsa::PersistenceExt::finish_segments(&mut restored, header);
-            check(&restored, &numbers);
-            check_new(&restored);
+            check(&mut outside, &restored, &numbers);
+            check_new(&mut outside, &restored);
         },
     );
 }
@@ -159,15 +169,15 @@ fn a_state_that_says_an_ingredient_that_does_not_exist_owns_a_page_is_refused() 
     process::across_restart(
         TEST,
         || {
-            let mut db = Db::default();
-            let _ = populate(&db);
+            let (mut db, mut outside) = Db::open();
+            let _ = populate(&mut outside, &db);
             let json =
                 serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
             json.replacen("\"pages\":[", "\"pages\":[9999,", 1)
         },
         |broken| {
-            let mut restored = Db::default();
+            let (mut restored, _outside) = Db::open();
             let error = salsa::PersistenceExt::try_deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&broken),

@@ -41,6 +41,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// Not saved. Makes the modules the source says: the second of four is not made when the source is 2.
@@ -59,25 +66,27 @@ fn modules<'db, 'b>(
         .collect())
 }
 
-fn ids(db: &Db) -> Vec<u64> {
-    salsa::with_session(db, |session| {
-        modules::in_session(session)
-            .unwrap()
-            .iter()
-            .map(|module| module.id().as_bits())
-            .collect()
-    })
-    .unwrap()
+fn ids(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<u64> {
+    outside
+        .session(db, |session| {
+            modules::in_session(session)
+                .unwrap()
+                .iter()
+                .map(|module| module.id().as_bits())
+                .collect()
+        })
+        .unwrap()
 }
 
 /// A new source, as the database holds it.
-fn new_source(db: &Db, value: usize) -> Source {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Source::new_in(session, value).key())
-            .to_db(db)
-    })
-    .unwrap()
+fn new_source(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) -> Source {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Source::new_in(session, value).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 /// The ids `modules` gives in a database whose source goes through `values`, and in one restored from it, which is in a process of its own.
@@ -85,26 +94,26 @@ fn saved_and_restored(test: &str, values: &[usize]) -> (Vec<u64>, Vec<u64>) {
     process::across_restart(
         test,
         || {
-            let mut db = Db::default();
-            let source = new_source(&db, values[0]);
-            ids(&db);
+            let (mut db, mut outside) = Db::open();
+            let source = new_source(&mut outside, &db, values[0]);
+            ids(&mut outside, &db);
             for value in &values[1..] {
                 source.set_value(&mut db).to(*value);
-                ids(&db);
+                ids(&mut outside, &db);
             }
-            let before = ids(&db);
+            let before = ids(&mut outside, &db);
             let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
                 .expect("the database is serialized");
             (before, saved)
         },
         |(before, saved): (Vec<u64>, String)| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("the saved database is restored: {error}"));
-            (before, ids(&restored))
+            (before, ids(&mut outside, &restored))
         },
     )
 }
@@ -134,14 +143,14 @@ fn a_database_saved_with_a_reused_slot_is_restored_with_the_ids_it_had() {
 #[test]
 fn the_live_structs_of_a_database_are_listed_with_the_ids_they_have() {
     // The module `1` is deleted and made again with the next generation: the list says that id and not the slot's.
-    let mut db = Db::default();
-    let source = new_source(&db, 1);
-    ids(&db);
+    let (mut db, mut outside) = Db::open();
+    let source = new_source(&mut outside, &db, 1);
+    ids(&mut outside, &db);
     for value in [2, 1] {
         source.set_value(&mut db).to(value);
-        ids(&db);
+        ids(&mut outside, &db);
     }
-    let mut made = ids(&db);
+    let mut made = ids(&mut outside, &db);
     let mut listed: Vec<u64> = salsa::plumbing::live_struct_ids(&db, "Module")
         .into_iter()
         .map(|id| id.as_bits())
