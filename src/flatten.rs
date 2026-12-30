@@ -2827,13 +2827,14 @@ mod tests {
             state ^= state << 17;
             (state % u64::from(below)) as u32
         };
-        // Few and many sets, over a small range (they overlap and follow one another) and a wide one (they do not), and so many that the
-        // pile is put in order along the way.
+        // Few and many sets, over a small range (they overlap and follow one another) and a wide one (they do not), and, in the fourth,
+        // so many that the pile is put in order along the way. It is the number of runs that does that and not their length, so they are
+        // short: each number in them is put in one at a time.
         for (steps, range, width) in [
             (5, 60, 10),
             (40, 400, 30),
             (400, 100_000, 40),
-            (3_000, 3_000_000, 500),
+            (3_000, 30_000, 5),
             (300, 80, 20),
         ] {
             for _ in 0..8 {
@@ -2858,6 +2859,10 @@ mod tests {
                         builder.or(&child.build());
                     }
                 }
+                assert!(
+                    steps < 3_000 || builder.ordered > 0,
+                    "the pile was put in order along the way"
+                );
                 let got: Runs = builder.build();
                 let numbers: Vec<u32> = got.numbers().collect();
                 assert_eq!(numbers, wanted.iter().copied().collect::<Vec<_>>());
