@@ -181,6 +181,20 @@ attempt numbers, `settle_members`.
   the outermost head converges; (D) delete `verified_final`, `ProvisionalStatus`, `validate_provisional`, `validate_same_iteration`,
   attempts, `settle_members`, and the cycle heads' stamps that only they read. B and C cannot be tested apart from each other
   (members' verification reads the head's provisional status), so B and C land together; A is the only stage that lands alone.
+- **Stage A was built and put back (2026-12-30).** `prototypes/migrate/round-store/local-and-round.patch` (`git apply`, with
+  `round-v2.rs` copied to `src/round.rs`) is the whole of it: the saved cells plumbing, `Local<'r, Db>` in place of `&DbLocal<Db>` on
+  the 59 engine paths, `Round<'p, Db>` with a parent. The library and its tests compile with it; it was not landed because nothing reads
+  the round yet, so it warns, and a warning is not left. It confirms the route: only the head's frame can own a round (a round that
+  is drained needs `&mut`), so the frame's `'db` is shorter than its claim's, and `execute_maybe_iterate` and the three `try_complete_*`
+  take two lifetimes.
+- **What stops B and C from being built now: the part marked "Not designed" above.** A member of an unfinished round has made things
+  that live in storage and are not memos: tracked structs (and their ids, seeded between iterations: `last_stale_tracked_ids`,
+  `seed_tracked_struct_ids`, `delete_of_stale`), `specify` values, accumulated values (`complete_cycle_query` asserts there are none), the
+  persistence ownership that `insert` attaches (`ownership.attach`, memo layers `record_memo_layer`, `Retention`), and the flattening of
+  a head's edges through the provisional memos it read (`flatten_cycle_dependencies` reads members' memos, which would be in the
+  round). Each needs the answer to "where is it while the round is unfinished, and what does settling do": **this is the next piece
+  of design, to be done before any of B.** The cases that exercise them: `cycle_initial_tracked_struct`, `cycle_output`,
+  `cycle_accumulate`, `cycle_initial_dependencies`, `cycle_recovery_dependencies`, and the persistence tests of a cycle.
 - The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
   is green only when none of those logs changed, except the one accepted above.
 
