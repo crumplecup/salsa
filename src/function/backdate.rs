@@ -21,20 +21,20 @@ where
     ) {
         // Said as an event, so that whatever re-ran and was not found to be what it was is told by reading: a value the
         // old memo does not hold in memory cannot be compared, and a query that cannot be backdated never is.
-        let old_memo = previous.memo();
+        let old_header = previous.header();
         // What an iteration of a cycle left is not backdated to: it is not a result.
         let verdict = if matches!(previous.old(), crate::function::Old::Unsettled(_))
-            || !old_memo.header.can_backdate(revisions)
+            || !old_header.can_backdate(revisions)
         {
             "not backdated: in a cycle, provisional, or less durable than before"
         } else {
             match previous.value(zalsa) {
-                None if old_memo.holds_value() => {
+                None if previous.holds_value() => {
                     "not backdated: the old value is in the spill store, not in memory"
                 }
                 None => "not backdated: the old memo holds no value",
                 Some(old_value) if C::values_equal(old_value, value) => {
-                    old_memo.header.backdate(zalsa, index, revisions);
+                    old_header.backdate(zalsa, index, revisions);
                     "backdated: the value is equal"
                 }
                 Some(_) => "not backdated: the value is different",

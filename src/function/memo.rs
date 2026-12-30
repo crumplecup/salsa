@@ -205,8 +205,14 @@ impl<'db, C: super::Inputs> Previous<'db, C> {
 
 impl<'db, C: super::Inputs> Previous<'db, C> {
     #[inline(always)]
-    pub(super) fn memo(self) -> &'db Memo<C> {
-        self.0.memo()
+    pub(super) fn header(self) -> &'db MemoHeader<C::DbView> {
+        self.0.header()
+    }
+
+    /// Whether it holds a value, which a memo in a slot may not.
+    #[inline(always)]
+    pub(super) fn holds_value(self) -> bool {
+        self.0.holds_value()
     }
 
     /// Where it was found, which says what reading it makes of a reader.
@@ -218,7 +224,7 @@ impl<'db, C: super::Inputs> Previous<'db, C> {
     /// The value it held, to compare a new one with.
     #[inline(always)]
     pub(super) fn value(self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&'db C::Output> {
-        self.memo().value(zalsa)
+        self.0.value(zalsa)
     }
 }
 
@@ -465,6 +471,15 @@ impl<'memo, Db: crate::Database> MemoRef<'memo, Db> {
         Self {
             header: &memo.header,
             has_value: memo.holds_value(),
+        }
+    }
+
+    /// The handle of a memo that a round holds, which holds its value.
+    #[inline(always)]
+    pub(crate) fn held(header: &'memo MemoHeader<Db>) -> Self {
+        Self {
+            header,
+            has_value: true,
         }
     }
 
@@ -781,28 +796,72 @@ impl<C: Configuration> DetachedMemo<C> {
     }
 }
 
-impl<C: Configuration> Memo<C> {
+/// The header of the memo of a run that is done, with the ids of the structs it made as many as they are from here on.
+fn header_of<Db: crate::Database>(
+    revision_now: Revision,
+    mut revisions: crate::zalsa_local::Building<Db>,
+    publishing: crate::reading::Publishing<'_, Db>,
+) -> MemoHeader<Db> {
+    #[cfg(feature = "persistence")]
+    revisions.shrink_tracked_struct_ids();
+    #[cfg(not(feature = "persistence"))]
+    if let Some(tracked_struct_ids) = revisions.tracked_struct_ids_mut() {
+        tracked_struct_ids.shrink_to_fit();
+    }
+    MemoHeader::new(revision_now, revisions, publishing)
+}
+
+/// What a run made, before it is anywhere: a memo that holds its value, which no memo a run makes does not. Only a value makes one, so
+/// that what holds one need not ask whether there is a value to read; and it is no memo until a slot is to hold it
+/// ([`Self::into_memo`]), because a memo in a slot may be spilled, and its value is then not in memory.
+pub struct Valued<C: Configuration> {
+    header: MemoHeader<C::DbView>,
+    value: C::Output,
+}
+
+impl<C: Configuration> Valued<C> {
     pub(super) fn new(
-        value: Option<C::Output>,
+        value: C::Output,
         revision_now: Revision,
-        mut revisions: crate::zalsa_local::Building<C::DbView>,
+        revisions: crate::zalsa_local::Building<C::DbView>,
         publishing: crate::reading::Publishing<'_, C::DbView>,
     ) -> Self {
-        // The ids of the structs this query made are as many as they are, from here on.
-        #[cfg(feature = "persistence")]
-        revisions.shrink_tracked_struct_ids();
-        #[cfg(not(feature = "persistence"))]
-        if let Some(tracked_struct_ids) = revisions.tracked_struct_ids_mut() {
-            tracked_struct_ids.shrink_to_fit();
-        }
         Self {
+            header: header_of(revision_now, revisions, publishing),
             value,
-            header: MemoHeader::new(revision_now, revisions, publishing),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn header(&self) -> &MemoHeader<C::DbView> {
+        &self.header
+    }
+
+    #[inline(always)]
+    pub(crate) fn value(&self) -> &C::Output {
+        &self.value
+    }
+
+    /// The memo a slot is given to hold.
+    #[inline(always)]
+    pub(super) fn into_memo(self) -> Memo<C> {
+        self.into()
+    }
+}
+
+impl<C: Configuration> From<Valued<C>> for Memo<C> {
+    #[inline(always)]
+    fn from(valued: Valued<C>) -> Self {
+        Self {
+            header: valued.header,
+            value: Some(valued.value),
             #[cfg(feature = "persistence")]
             spilled: None,
         }
     }
+}
 
+impl<C: Configuration> Memo<C> {
     /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
     #[cfg(feature = "persistence")]
     pub(super) fn bytes_hold_at(&self, zalsa: &Zalsa<C::DbView>) -> bool {
@@ -1011,10 +1070,6 @@ impl<C: Configuration> Memo<C> {
         // TODO: Serialization is a good opportunity to prune old query results based on
         // the `verified_at` revision.
         self.holds_value()
-    }
-
-    pub(super) fn tracing_debug(&self) -> impl std::fmt::Debug + use<'_, C> {
-        self.header.tracing_debug(self.holds_value())
     }
 
     /// Stage a spill without releasing any payload or owner membership.
@@ -1656,12 +1711,13 @@ mod publication_tests {
             .and_then(|memo| memo.value(zalsa))
             .unwrap();
         let memo = Box::new(zalsa.store.pools.publishing_once(|publishing| {
-            Memo::new(
-                Some("replacement".to_owned()),
+            Valued::new(
+                "replacement".to_owned(),
                 zalsa.current_revision(),
                 crate::zalsa_local::Building::empty(),
                 publishing,
             )
+            .into()
         }));
         let slot = TypedSlot::of_live(ingredient, key.tag());
         let (replacement, retired) =
@@ -1677,12 +1733,13 @@ mod publication_tests {
             &"replacement".to_owned()
         );
         let memo = Box::new(zalsa.store.pools.publishing_once(|publishing| {
-            Memo::new(
-                Some("latest".to_owned()),
+            Valued::new(
+                "latest".to_owned(),
                 zalsa.current_revision(),
                 crate::zalsa_local::Building::empty(),
                 publishing,
             )
+            .into()
         }));
         let (latest, retired) =
             ingredient.insert_memo_into_table_for(key.id(), memo, &slot, MayPublish::for_test());

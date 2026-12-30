@@ -4,7 +4,7 @@ use crate::function::claim::{InCycle, Keyed, Tried};
 use crate::function::custody::Stop;
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
-use crate::function::memo::{Memo, Previous};
+use crate::function::memo::{Memo, Previous, Valued};
 use crate::function::{
     ColumnPages, Current, Fetched, IngredientImpl, Old, Reentrancy, Settled, start_again,
 };
@@ -159,7 +159,7 @@ where
         #[cfg(not(feature = "persistence"))]
         let _ = reading;
         #[cfg(feature = "persistence")]
-        if let Some(ownership) = fetched.memo().header.revisions.ownership(reading) {
+        if let Some(ownership) = fetched.header().revisions.ownership(reading) {
             ownership.attach(
                 &self.zalsa().store.owner_index,
                 self.ingredient().database_key_index(id),
@@ -212,7 +212,7 @@ where
                 memo.record_read(&zalsa_local, this.database_key_index(id), zalsa.reading());
             }
             // The memo that was refreshed holds a value, which it says: one that somehow does not is refreshed again.
-            if let Some(value) = memo.memo().value(zalsa) {
+            if let Some(value) = memo.value(zalsa) {
                 return Ok(self.finish_read(zalsa_local, id, memo, value, zalsa.reading(), visits));
             }
         }
@@ -457,8 +457,7 @@ where
         let opt_old_memo = Previous::under(&claim);
 
         if let Some(previous) = opt_old_memo
-            && let old_memo = previous.memo()
-            && (!NEEDS_VALUE || old_memo.holds_value())
+            && (!NEEDS_VALUE || previous.holds_value())
         {
             match previous.old() {
                 // What an iteration of a cycle put in this lap read what the head holds now: it is the answer, without a walk of what it
@@ -474,7 +473,7 @@ where
                             claim.guard(),
                             C::CYCLE_STRATEGY,
                             #[cfg(feature = "detailed-trace")]
-                            old_memo.holds_value(),
+                            previous.holds_value(),
                         )
                     }) {
                         return Ok(current.into());
@@ -543,12 +542,10 @@ where
         let last_unsettled = round
             .chain()
             .find_map(|round| round.newest::<C>(id))
-            .filter(|unsettled| {
-                unsettled.memo().header.verified_at.load() == zalsa.current_revision()
-            });
-        let last_provisional_memo = last_unsettled.map(Unsettled::memo);
+            .filter(|unsettled| unsettled.header().verified_at.load() == zalsa.current_revision());
+        let last_provisional_memo = last_unsettled.map(Unsettled::header);
         if let Some(unsettled) = last_unsettled {
-            let revisions = &unsettled.memo().header.revisions;
+            let revisions = &unsettled.header().revisions;
             // An existing cycle head can reuse its memo directly. Otherwise, call
             // `cycle_initial` below so the callback can introduce a cycle marker or
             // choose to preserve the previous participant value.
@@ -577,7 +574,7 @@ where
         );
 
         let iteration = last_provisional_memo
-            .map(|memo| memo.header.revisions.iteration(zalsa.reading()))
+            .map(|header| header.revisions.iteration(zalsa.reading()))
             .unwrap_or_else(|| IterationStamp::initial(cancellation_count));
         // Record reads on the initial memo so every query using the provisional value
         // inherits them when flattening its dependencies.
@@ -585,7 +582,7 @@ where
         if !R::IMMEDIATE
             && let Some(previous) = last_provisional_memo
         {
-            active_query.report_previous_result_read(&previous.header.revisions);
+            active_query.report_previous_result_read(&previous.revisions);
         }
         let initial_value = run_callback(
             db,
@@ -596,7 +593,7 @@ where
                 R::initial(
                     query,
                     id.erase(),
-                    last_unsettled.and_then(|unsettled| unsettled.provisional(zalsa)),
+                    last_unsettled.map(Unsettled::provisional),
                     C::id_to_input(zalsa, id),
                 )
             },
@@ -626,8 +623,8 @@ where
         }
         let unsettled = cycle.put_initial(
             round,
-            Memo::new(
-                Some(initial_value),
+            Valued::new(
+                initial_value,
                 zalsa.current_revision(),
                 revisions,
                 zalsa_local.publishing(zalsa),

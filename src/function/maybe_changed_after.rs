@@ -281,7 +281,7 @@ where
                     return Some(VerifyResult::changed());
                 }
 
-                if !previous.memo().holds_value() {
+                if !previous.holds_value() {
                     return Some(VerifyResult::changed());
                 }
 
@@ -295,8 +295,8 @@ where
                     // What runs it cannot be given a value, so it is taken as changed: whoever asked for it runs, and is told.
                     Err(_) => return Some(VerifyResult::changed()),
                 };
-                let memo = fetched.memo();
-                let changed_at = memo.header.revisions.changed_at;
+                let header = fetched.header();
+                let changed_at = header.revisions.changed_at;
 
                 // Always assume that a provisional value has changed.
                 //
@@ -307,7 +307,7 @@ where
                     if changed_at > revision || matches!(fetched, Fetched::Unsettled(_)) {
                         VerifyResult::changed()
                     } else {
-                        VerifyResult::unchanged_for_memo(&memo.header.revisions, zalsa.reading())
+                        VerifyResult::unchanged_for_memo(&header.revisions, zalsa.reading())
                     },
                 )
             }
@@ -734,9 +734,9 @@ pub(super) fn settle_unfinished<'z, C: crate::function::Inputs>(
         };
         let key = ingredient.function_key(tag);
         #[cfg(feature = "persistence")]
-        this.insert_memo_at(key, memo, keyed.slot(), right);
+        this.insert_memo_at(key, memo.into_memo(), keyed.slot(), right);
         #[cfg(not(feature = "persistence"))]
-        this.insert_memo(key.slot(), memo, keyed.slot(), right);
+        this.insert_memo(key.slot(), memo.into_memo(), keyed.slot(), right);
     }
 }
 

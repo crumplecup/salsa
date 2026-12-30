@@ -9,7 +9,7 @@ use crate::function::Current;
 use crate::function::claim::{Alone, Claim, Ended, Ending, Outer, Placed, Unfinished, Unlost};
 #[cfg(feature = "persistence")]
 use crate::function::claim::{Keyed, Tried};
-use crate::function::memo::{Memo, MemoHeader, Previous};
+use crate::function::memo::{Memo, MemoHeader, Previous, Valued};
 use crate::function::{ClaimGuard, Fetched, IngredientImpl, Inputs, Old, Run};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
 use crate::ingredient_cache::Bound;
@@ -583,8 +583,7 @@ where
                 persist: C::PERSIST,
                 needs_value,
                 old_has_outputs: opt_old_memo.is_some_and(|old| {
-                    old.memo()
-                        .header
+                    old.header()
                         .tracked_output_ids(zalsa.reading())
                         .next()
                         .is_some()
@@ -646,9 +645,9 @@ where
             // Decoded to be compared, as a run's value is compared with them: a restored memo nothing has read is still bytes.
             && let (Some(before), Some(value)) = (old.value(zalsa), memo.value(zalsa))
             && C::values_equal(before, value)
-            && memo.header.revisions.durability >= old.memo().header.revisions.durability
+            && memo.header.revisions.durability >= old.header().revisions.durability
         {
-            memo.header.revisions.changed_at = old.memo().header.revisions.changed_at;
+            memo.header.revisions.changed_at = old.header().revisions.changed_at;
         }
         crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
         let unlost = claim.unlost()?;
@@ -758,8 +757,7 @@ where
             // Diff the new outputs with the old, to discard any no-longer-emitted
             // outputs and update the tracked struct IDs for seeding the next revision.
             previous
-                .memo()
-                .header
+                .header()
                 .diff_outputs(zalsa, database_key_index, &completed_query);
         }
 
@@ -768,8 +766,8 @@ where
             .revisions
             .discard_edges_if_never_change(zalsa.reading());
 
-        let new_memo = Memo::new(
-            Some(new_value),
+        let new_memo = Valued::new(
+            new_value,
             zalsa.current_revision(),
             completed_query.into_revisions(),
             claim.guard().zalsa_local().publishing(zalsa),
@@ -857,13 +855,13 @@ where
         // seed the retry, while a memo from an older revision remains useful for backdating and
         // output bookkeeping. Cancellation counts are only comparable within a revision.
         if let Some(previous) = opt_old_memo
-            && let old_memo = previous.memo()
-            && old_memo.header.verified_at.load() == current_revision
+            && let old_header = previous.header()
+            && old_header.verified_at.load() == current_revision
         {
-            match old_memo.header.previous_iteration(
+            match old_header.previous_iteration(
                 function_key,
                 cancellation_count,
-                old_memo.holds_value(),
+                previous.holds_value(),
                 zalsa,
             ) {
                 Some(previous_iteration) => {
@@ -990,13 +988,9 @@ where
             // to test if the cycle converged.
             // The last of what the cycle was at, or, the first time round, the memo that the body read of the head.
             let last_unsettled = last_provisional_memo_opt.unwrap_or_else(|| hit.unsettled());
-            let last_provisional_memo = last_unsettled.memo();
+            let last_provisional_memo = last_unsettled.header();
 
-            let last_provisional_value = last_unsettled.provisional(zalsa);
-
-            let last_provisional_value = last_provisional_value.expect(
-                "`fetch_cold_cycle` should have inserted a provisional memo with Cycle::initial",
-            );
+            let last_provisional_value = last_unsettled.provisional();
             tracing::debug!(
                 "{database_key_index:?}: execute: \
                 I am a cycle head, comparing last provisional value with new value",
@@ -1026,7 +1020,7 @@ where
 
                 // Passing the previous result to recovery is an implicit read. Record it
                 // here to preserve dependency order relative to body and recovery reads.
-                active_query.report_previous_result_read(&last_provisional_memo.header.revisions);
+                active_query.report_previous_result_read(&last_provisional_memo.revisions);
 
                 // We are in a cycle that hasn't converged; ask the user's
                 // cycle-recovery function what to do (it may return the same value or a different one):
@@ -1069,7 +1063,7 @@ where
                 active_query,
                 claim.guard_mut(),
                 cycle_heads,
-                &last_provisional_memo.header.revisions,
+                &last_provisional_memo.revisions,
                 outer,
                 iteration,
                 cycle_iteration,
@@ -1099,8 +1093,8 @@ where
             let new_memo = claim.put(
                 unlost,
                 &round,
-                Memo::new(
-                    Some(new_value),
+                Valued::new(
+                    new_value,
                     current_revision,
                     completed_query.into_revisions(),
                     claim.guard().zalsa_local().publishing(zalsa),
@@ -1150,7 +1144,7 @@ where
         opt_old: Option<Old<'_, C>>,
     ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'db, C::DbView>) {
         if let Some(old) = opt_old {
-            let old_header = &old.memo().header;
+            let old_header = old.header();
             // If we already executed this query once, then use the tracked-struct ids from the
             // previous execution as the starting point for the new one.
             active_query

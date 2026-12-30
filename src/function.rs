@@ -1,6 +1,5 @@
 pub(crate) use maybe_changed_after::VerifyResult;
 pub(crate) use memo::Found;
-#[cfg(feature = "persistence")]
 pub(crate) use memo::MemoHeader;
 pub(crate) use memo::MemoRef;
 #[cfg(feature = "persistence")]
@@ -80,6 +79,7 @@ pub use eviction::{
 pub use cycle_strategy::{CycleStrategy, NoRecovery, Recovers, Recovery};
 
 pub type Memo<C> = memo::Memo<C>;
+pub type Valued<C> = memo::Valued<C>;
 
 /// What finds the input of a query from the id of the slot of its key.
 type InputOf<'db, C> = fn(
@@ -1039,7 +1039,7 @@ where
     ) -> Option<Found<'db, C::DbView>> {
         round
             .and_then(|round| round.chain().find_map(|round| round.newest::<C>(input)))
-            .map(|unsettled| Found::Unsettled(MemoRef::of(unsettled.memo())))
+            .map(|unsettled| Found::Unsettled(MemoRef::held(unsettled.header())))
             .or_else(|| self.memo(zalsa, input).map(Found::Settled))
     }
 
@@ -1057,8 +1057,7 @@ where
         let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
         Ok(Some(
             &Self::refresh_accumulated_memo(Bound::of_own(db, self), view, zalsa_local, key_index)?
-                .memo()
-                .header
+                .header()
                 .revisions,
         ))
     }

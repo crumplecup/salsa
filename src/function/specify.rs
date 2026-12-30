@@ -5,7 +5,7 @@ use crate::active_query::CompletedQuery;
 use crate::cycle::CycleHeads;
 use crate::function::IngredientImpl;
 use crate::function::claim::{Ending, Keyed, Placed, Tried};
-use crate::function::memo::{Memo, MemoHeader, MemoRef, Previous, Shown};
+use crate::function::memo::{MemoHeader, MemoRef, Previous, Shown, Valued};
 use crate::function::sync::Reentrancy;
 use crate::ingredient_cache::Bound;
 use crate::runtime::Stamp;
@@ -116,12 +116,13 @@ where
         // specification can replace it while we decide whether to keep or overwrite it.
         let previous = Previous::under(&claim);
 
-        if let Some(old_memo) = previous.map(Previous::memo)
-            && old_memo.header.verified_at.load() == revision
-            && old_memo.holds_value()
+        if let Some(old) = previous
+            && let old_header = old.header()
+            && old_header.verified_at.load() == revision
+            && old.holds_value()
         {
             // A value produced by another query wins this revision.
-            let QueryOriginRef::Assigned(owner) = old_memo.header.origin(zalsa.reading()) else {
+            let QueryOriginRef::Assigned(owner) = old_header.origin(zalsa.reading()) else {
                 return;
             };
             debug_assert_eq!(owner, active_query_key);
@@ -130,7 +131,7 @@ where
             // Outputs from a prior provisional iteration are seeded into the active query,
             // so they don't count as duplicate calls in this execution.
             if cycle_heads.is_empty()
-                && !old_memo.header.was_cycle_participant(zalsa.reading())
+                && !old_header.was_cycle_participant(zalsa.reading())
                 && !first_assignment_in_execution
             {
                 panic!("cannot call `specify` twice for the same key in one query execution");
@@ -163,10 +164,9 @@ where
         }
 
         if let Some(previous) = previous {
-            let old_memo = previous.memo();
             completed_query.stale_tracked_structs.extend_from_slice(
-                old_memo
-                    .header
+                previous
+                    .header()
                     .revisions
                     .tracked_struct_ids(zalsa.reading()),
             );
@@ -177,13 +177,13 @@ where
                 &mut completed_query.revisions,
                 &value,
             );
-            old_memo
-                .header
+            previous
+                .header()
                 .diff_outputs(zalsa, database_key_index, &completed_query);
         }
 
-        let memo = Memo::new(
-            Some(value),
+        let memo = Valued::new(
+            value,
             revision,
             completed_query.into_revisions(),
             zalsa_local.publishing(zalsa),
@@ -191,7 +191,7 @@ where
 
         crate::tracing::debug!(
             "specify: about to add memo {:#?} for key {:?}",
-            memo.tracing_debug(),
+            memo.header().tracing_debug(true),
             key
         );
         // Nothing was waited for since the claim was made, so it is still held. What it made that read what a cycle has not

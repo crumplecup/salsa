@@ -8,14 +8,14 @@ use std::cell::OnceCell;
 
 use crate::Id;
 use crate::function::Configuration;
-use crate::function::Memo;
+use crate::function::Valued;
 use crate::storage_layout::{HasJars, Jars};
 
 /// What a round keeps of the ingredients of `Db`.
 pub type Cells<Db> = <<Db as HasJars>::Jars as Jars<Db>>::Unfinished;
 
 /// What a round keeps of the query of `C`: the memos it made, each with the key it is of.
-pub type Made<C> = Unfinished<(Id<<C as Configuration>::StructShape>, Lap, Memo<C>)>;
+pub type Made<C> = Unfinished<(Id<<C as Configuration>::StructShape>, Lap, Valued<C>)>;
 
 /// In which lap of its round the query that iterates there was read by a query that found it claimed, which is a cycle: the lap, or
 /// never. Only the round writes it, for the reader that holds the memo of the query ([`Round::mark_hit`]), and the head asks for it
@@ -46,7 +46,7 @@ pub struct Lap(u32);
 /// so holding one is the proof that the memo is the cycle's and no slot's: a reader that is given one reads what is unsettled, and is
 /// itself the cycle's until the cycle settles.
 pub struct Unsettled<'a, C: crate::function::Inputs> {
-    memo: &'a Memo<C>,
+    memo: &'a Valued<C>,
     /// It was put in the lap that its round is at.
     current: bool,
     round: std::marker::PhantomData<&'a Round<'a, C::DbView>>,
@@ -78,17 +78,14 @@ impl<C: crate::function::Inputs> Copy for Unsettled<'_, C> {}
 
 impl<'a, C: crate::function::Inputs> Unsettled<'a, C> {
     #[inline(always)]
-    pub(crate) fn memo(self) -> &'a Memo<C> {
-        self.memo
+    pub(crate) fn header(self) -> &'a crate::function::MemoHeader<C::DbView> {
+        self.memo.header()
     }
 
-    /// The value it holds, which is provisional: the memo is unsettled.
+    /// The value it holds, which is provisional: the memo is unsettled. It holds one, as every memo that is put in a round does.
     #[inline(always)]
-    pub(crate) fn provisional(
-        self,
-        zalsa: &crate::zalsa::Zalsa<C::DbView>,
-    ) -> Option<Provisional<'a, C::Output>> {
-        self.memo.value(zalsa).map(Provisional)
+    pub(crate) fn provisional(self) -> Provisional<'a, C::Output> {
+        Provisional(self.memo.value())
     }
 
     /// Whether it was made in the lap that its round is at, which is the only one a reader may reuse it from: it read what the head's
@@ -184,7 +181,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         &self,
         _right: crate::function::MayPut,
         tag: Id<C::StructShape>,
-        memo: Memo<C>,
+        memo: Valued<C>,
     ) -> Unsettled<'_, C>
     where
         C: crate::function::Inputs<DbView = Db>,

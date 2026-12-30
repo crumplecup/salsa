@@ -4,7 +4,7 @@
 //! cycle's too, until it settles. A memo that a slot holds and has not been verified is neither: it is what was there before
 //! ([`Old`]), and verifying it is what makes it current.
 
-use super::{Configuration, Inputs, Memo};
+use super::{Configuration, Inputs, Memo, MemoHeader};
 use crate::round::Unsettled;
 
 /// A memo that a slot holds: a final result of some revision, which is not known to be of this one. Only a slot makes one, by holding the
@@ -87,10 +87,28 @@ impl<C: Inputs> Copy for Old<'_, C> {}
 
 impl<'db, C: Inputs> Old<'db, C> {
     #[inline(always)]
-    pub(crate) fn memo(self) -> &'db Memo<C> {
+    pub(crate) fn header(self) -> &'db MemoHeader<C::DbView> {
         match self {
-            Self::Settled(settled) => settled.memo(),
-            Self::Unsettled(unsettled) => unsettled.memo(),
+            Self::Settled(settled) => &settled.memo().header,
+            Self::Unsettled(unsettled) => unsettled.header(),
+        }
+    }
+
+    /// Whether it holds a value: a settled memo may hold none, and one that is unsettled always does.
+    #[inline(always)]
+    pub(crate) fn holds_value(self) -> bool {
+        match self {
+            Self::Settled(settled) => settled.memo().holds_value(),
+            Self::Unsettled(_) => true,
+        }
+    }
+
+    /// The value it held: a settled memo may have none in memory, and one that is unsettled always has.
+    #[inline(always)]
+    pub(crate) fn value(self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&'db C::Output> {
+        match self {
+            Self::Settled(settled) => settled.memo().value(zalsa),
+            Self::Unsettled(unsettled) => Some(unsettled.provisional().value()),
         }
     }
 }
@@ -112,10 +130,19 @@ impl<C: Inputs> Copy for Fetched<'_, C> {}
 
 impl<'db, C: Inputs> Fetched<'db, C> {
     #[inline(always)]
-    pub(crate) fn memo(self) -> &'db Memo<C> {
+    pub(crate) fn header(self) -> &'db MemoHeader<C::DbView> {
         match self {
-            Self::Current(current) => current.memo(),
-            Self::Unsettled(unsettled) => unsettled.memo(),
+            Self::Current(current) => &current.memo().header,
+            Self::Unsettled(unsettled) => unsettled.header(),
+        }
+    }
+
+    /// The value it holds: a settled memo may have none in memory, and one that is unsettled always has.
+    #[inline(always)]
+    pub(crate) fn value(self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&'db C::Output> {
+        match self {
+            Self::Current(current) => current.memo().value(zalsa),
+            Self::Unsettled(unsettled) => Some(unsettled.provisional().value()),
         }
     }
 }
@@ -152,8 +179,7 @@ impl<C: Inputs> Fetched<'_, C> {
             }
             Self::Unsettled(unsettled) => {
                 unsettled
-                    .memo()
-                    .header
+                    .header()
                     .record_unsettled_read(zalsa_local, key, reading)
             }
         }

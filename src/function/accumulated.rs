@@ -185,10 +185,10 @@ where
         reading: crate::reading::Reading<'db, C::DbView>,
     ) -> ReadAccumulated<'db, C::DbView> {
         let (_, zalsa_local) = db.zalsas();
-        let memo = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key)?.memo();
+        let header = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key)?.header();
         Ok((
-            memo.header.revisions.accumulated(reading),
-            memo.header.revisions.accumulated_inputs.load(),
+            header.revisions.accumulated(reading),
+            header.revisions.accumulated_inputs.load(),
         ))
     }
 
