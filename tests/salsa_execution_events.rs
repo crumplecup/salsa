@@ -13,6 +13,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -39,11 +46,16 @@ fn outer<'db, 'b>(
 }
 
 /// A new cell, as the database holds it.
-fn new_cell(db: &TestDb, value: u32) -> salsa::Detached<Cell, TestDb> {
-    salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key())
-    })
-    .unwrap()
+fn new_cell(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    value: u32,
+) -> salsa::Detached<Cell, TestDb> {
+    outside
+        .session(db, |session| {
+            session.detach(Cell::new_in(session, value).key())
+        })
+        .unwrap()
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -98,25 +110,30 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Executions {
     }
 }
 
-fn said_by_running(db: &TestDb, cell: salsa::Detached<Cell, TestDb>) -> Vec<Said> {
+fn said_by_running(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cell: salsa::Detached<Cell, TestDb>,
+) -> Vec<Said> {
     use tracing_subscriber::layer::SubscriberExt;
     let executions = Executions::default();
     let subscriber = tracing_subscriber::registry().with(executions.clone());
     tracing::subscriber::with_default(subscriber, || {
-        salsa::with_session(db, |session| {
-            outer::in_session(session, session.attach(cell).unwrap()).unwrap();
-        })
-        .unwrap();
+        outside
+            .session(db, |session| {
+                outer::in_session(session, session.attach(cell).unwrap()).unwrap();
+            })
+            .unwrap();
     });
     executions.0.lock().unwrap().clone()
 }
 
 #[test]
 fn a_query_says_who_asked_for_it_and_what_it_started() {
-    let mut db = TestDb::default();
-    let cell = new_cell(&db, 1);
+    let (mut db, mut outside) = TestDb::open();
+    let cell = new_cell(&mut outside, &db, 1);
 
-    let said = said_by_running(&db, cell);
+    let said = said_by_running(&mut outside, &db, cell);
     // The one that was started says it first, as it is the first to end.
     assert_eq!(said.len(), 2, "{said:?}");
     assert_eq!(
@@ -135,12 +152,12 @@ fn a_query_says_who_asked_for_it_and_what_it_started() {
     assert!(said[1].children_nanos > 0, "{said:?}");
 
     // Nothing ran again: nothing is said.
-    assert!(said_by_running(&db, cell).is_empty());
+    assert!(said_by_running(&mut outside, &db, cell).is_empty());
 
     // The input changes, and both run again. Verifying `outer` runs `inner` first, on its own, so neither
     // started the other this time, and both say that they ran again.
     Cell::set_value(cell, &mut db).to(2);
-    let said = said_by_running(&db, cell);
+    let said = said_by_running(&mut outside, &db, cell);
     assert_eq!(said.len(), 2, "{said:?}");
     assert_eq!(
         (said[0].ingredient.as_str(), said[0].asked_by.as_str()),
@@ -160,10 +177,16 @@ fn a_query_says_who_asked_for_it_and_what_it_started() {
 
 #[test]
 fn the_totals_of_a_thread_are_its_own_after_each_query() {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
     // Two separate asks that each run a query add nothing to each other.
-    let first = said_by_running(&db, new_cell(&db, 10));
-    let second = said_by_running(&db, new_cell(&db, 20));
+    let first = {
+        let __hoisted = new_cell(&mut outside, &db, 10);
+        said_by_running(&mut outside, &db, __hoisted)
+    };
+    let second = {
+        let __hoisted = new_cell(&mut outside, &db, 20);
+        said_by_running(&mut outside, &db, __hoisted)
+    };
     assert_eq!(first.len(), 2);
     assert_eq!(second.len(), 2);
     assert_eq!(first[1].children_run, second[1].children_run);

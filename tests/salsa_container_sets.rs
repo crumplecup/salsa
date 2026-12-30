@@ -35,9 +35,9 @@ const MEMBERS: usize = 20_000;
 
 /// A new input, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+    ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
@@ -88,38 +88,52 @@ fn member<'db, 'b>(
 }
 
 /// What `member` gives for a node.
-fn member_of(db: &Db, node: Node) -> usize {
-    salsa::with_session(db, |session| {
-        member::in_session(session, session.adopt(node).unwrap()).unwrap()
-    })
-    .unwrap()
+fn member_of(outside: &mut salsa::Outside<Db>, db: &Db, node: Node) -> usize {
+    outside
+        .session(db, |session| {
+            member::in_session(session, session.adopt(node).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 /// Nodes, made with the numbers.
-fn nodes_of(db: &Db, numbers: impl IntoIterator<Item = usize>) -> Vec<Node> {
-    salsa::with_session(db, |session| {
-        numbers
-            .into_iter()
-            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(db))
-            .collect()
-    })
-    .unwrap()
+fn nodes_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    numbers: impl IntoIterator<Item = usize>,
+) -> Vec<Node> {
+    outside
+        .session(db, |session| {
+            numbers
+                .into_iter()
+                .map(|n| session.detach(Node::new_in(session, n).key()).to_db(db))
+                .collect()
+        })
+        .unwrap()
 }
 
 /// Every node read through `member`, as a host reads them.
-fn read_all(db: &Db, nodes: &[Node]) {
-    salsa::with_session(db, |session| {
-        for &node in nodes {
-            member::in_session(session, session.adopt(node).unwrap()).unwrap();
-        }
-    })
-    .unwrap();
+fn read_all(outside: &mut salsa::Outside<Db>, db: &Db, nodes: &[Node]) {
+    outside
+        .session(db, |session| {
+            for &node in nodes {
+                member::in_session(session, session.adopt(node).unwrap()).unwrap();
+            }
+        })
+        .unwrap();
 }
 
 #[salsa::db(jars(Node, Group, group_sum, reach, member))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
+}
+
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl Database for Db {}
@@ -133,18 +147,19 @@ fn bits(nodes: &[Node]) -> Vec<u64> {
 }
 
 /// The handles of the structs that `bits` names in `db`, a storage that a state was restored into.
-fn handles(db: &Db, bits: &[u64]) -> Vec<Node> {
-    salsa::with_session(db, |session| {
-        bits.iter()
-            .map(|&bits| {
-                let key = session
-                    .adopt_id::<Node>(salsa::Id::from_bits(bits))
-                    .unwrap();
-                session.detach(key).to_db(db)
-            })
-            .collect()
-    })
-    .unwrap()
+fn handles(outside: &mut salsa::Outside<Db>, db: &Db, bits: &[u64]) -> Vec<Node> {
+    outside
+        .session(db, |session| {
+            bits.iter()
+                .map(|&bits| {
+                    let key = session
+                        .adopt_id::<Node>(salsa::Id::from_bits(bits))
+                        .unwrap();
+                    session.detach(key).to_db(db)
+                })
+                .collect()
+        })
+        .unwrap()
 }
 
 fn written(stats: &SaveStats) -> String {
@@ -171,11 +186,11 @@ fn amount_written(stats: &SaveStats) -> u64 {
     it.bytes - it.reused
 }
 
-fn restored(path: &Path) -> (SavedFile, Db) {
+fn restored(path: &Path) -> (SavedFile, Db, salsa::Outside<Db>) {
     let file = SavedFile::open(path).unwrap();
-    let mut db = Db::default();
+    let (mut db, outside) = Db::open();
     file.restore(&mut db, &|_| true).unwrap();
-    (file, db)
+    (file, db, outside)
 }
 
 #[test]
@@ -189,11 +204,11 @@ fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_r
             let directory = std::env::temp_dir().join(format!("salsa-container-sets-{TEST}"));
             std::fs::remove_dir_all(&directory).ok();
             std::fs::create_dir_all(&directory).unwrap();
-            let mut db = Db::default();
-            let group: Vec<Node> = nodes_of(&db, 0..GROUP);
-            make!(&db, Group, group);
-            let members: Vec<Node> = nodes_of(&db, 0..MEMBERS);
-            read_all(&db, &members);
+            let (mut db, mut outside) = Db::open();
+            let group: Vec<Node> = nodes_of(&mut outside, &db, 0..GROUP);
+            make!(outside, &db, Group, group);
+            let members: Vec<Node> = nodes_of(&mut outside, &db, 0..MEMBERS);
+            read_all(&mut outside, &db, &members);
             let made = save(&mut db, b"", None, &path(&directory, 1)).unwrap();
             eprintln!("first save:     {}", written(&made));
             assert!(
@@ -204,20 +219,20 @@ fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_r
             );
             return (directory, bits(&members));
         };
-        let (file, mut db) = restored(&path(&directory, stage));
-        let nodes = handles(&db, &members);
+        let (file, mut db, mut outside) = restored(&path(&directory, stage));
+        let nodes = handles(&mut outside, &db, &members);
         let saved = match stage {
             1 => {
                 // Nothing changed, and every memo is read as a host reads them.
-                read_all(&db, &nodes);
+                read_all(&mut outside, &db, &nodes);
                 let again = save(&mut db, b"", Some(&file), &path(&directory, 2)).unwrap();
                 eprintln!("nothing changed: {}", written(&again));
                 again
             }
             2 => {
                 // One new memo, and so one new set.
-                let extra = make!(&db, Node, 7);
-                member_of(&db, extra);
+                let extra = make!(outside, &db, Node, 7);
+                member_of(&mut outside, &db, extra);
                 let one_new = save(&mut db, b"", Some(&file), &path(&directory, 3)).unwrap();
                 eprintln!("one new memo:   {}", written(&one_new));
                 one_new
@@ -225,9 +240,9 @@ fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_r
             _ => {
                 // An input that nothing reads is changed, so there is a new revision and no memo's value changes: each memo that is
                 // read is verified in it, and says what it said.
-                let unrelated = make!(&db, Node, 0);
+                let unrelated = make!(outside, &db, Node, 0);
                 Node::set_value(unrelated, &mut db).to(5);
-                read_all(&db, &nodes);
+                read_all(&mut outside, &db, &nodes);
                 let verified = save(&mut db, b"", Some(&file), &path(&directory, 4)).unwrap();
                 eprintln!(
                     "a new revision, nothing a memo reads changed: {}",
@@ -283,18 +298,19 @@ fn a_save_says_why_it_encodes_what_it_does() {
             let directory = std::env::temp_dir().join(format!("salsa-container-why-{TEST}"));
             std::fs::remove_dir_all(&directory).ok();
             std::fs::create_dir_all(&directory).unwrap();
-            let mut db = Db::default();
-            let group: Vec<Node> = nodes_of(&db, 0..GROUP);
-            make!(&db, Group, group);
-            let members: Vec<Node> = nodes_of(&db, 0..2_000);
-            read_all(&db, &members);
+            let (mut db, mut outside) = Db::open();
+            let group: Vec<Node> = nodes_of(&mut outside, &db, 0..GROUP);
+            make!(outside, &db, Group, group);
+            let members: Vec<Node> = nodes_of(&mut outside, &db, 0..2_000);
+            read_all(&mut outside, &db, &members);
             save(&mut db, b"", None, &path(&directory, 1)).unwrap();
             return (directory, bits(&members));
         };
-        let (file, mut db) = restored(&path(&directory, stage));
+        let (file, mut db, mut outside) = restored(&path(&directory, stage));
         if stage == 1 {
             // Nothing changed: every ingredient is copied whole, so there is nothing to say of why anything was encoded.
-            read_all(&db, &handles(&db, &members));
+            let all = handles(&mut outside, &db, &members);
+            read_all(&mut outside, &db, &all);
             let (_, events) =
                 saying(|| save(&mut db, b"", Some(&file), &path(&directory, 2)).unwrap());
             assert!(events.is_empty(), "{events:#?}");
@@ -302,8 +318,8 @@ fn a_save_says_why_it_encodes_what_it_does() {
         }
         // A node is made, and read through `member`: the ingredient of nodes is touched by the line that makes an input, and the
         // memos are encoded, which says whether the table of sets and each memo are as they were.
-        let extra = make!(&db, Node, 7);
-        member_of(&db, extra);
+        let extra = make!(outside, &db, Node, 7);
+        member_of(&mut outside, &db, extra);
         let (_, events) = saying(|| save(&mut db, b"", Some(&file), &path(&directory, 3)).unwrap());
         let whole = events
             .iter()
@@ -347,13 +363,15 @@ fn a_table_that_sets_were_added_to_restores_what_was_saved_over_generations() {
                 let directory = std::env::temp_dir().join(format!("salsa-container-pieces-{TEST}"));
                 std::fs::remove_dir_all(&directory).ok();
                 std::fs::create_dir_all(&directory).unwrap();
-                let mut db = Db::default();
-                let group: Vec<Node> = nodes_of(&db, 0..GROUP);
-                make!(&db, Group, group);
-                let nodes: Vec<(Node, usize)> =
-                    nodes_of(&db, 0..3_000).into_iter().zip(0..).collect();
+                let (mut db, mut outside) = Db::open();
+                let group: Vec<Node> = nodes_of(&mut outside, &db, 0..GROUP);
+                make!(outside, &db, Group, group);
+                let nodes: Vec<(Node, usize)> = nodes_of(&mut outside, &db, 0..3_000)
+                    .into_iter()
+                    .zip(0..)
+                    .collect();
                 for &(node, own) in &nodes {
-                    assert_eq!(member_of(&db, node), answer(own));
+                    assert_eq!(member_of(&mut outside, &db, node), answer(own));
                 }
                 let path = directory.join("0.saved");
                 save(&mut db, b"", None, &path).unwrap();
@@ -363,8 +381,9 @@ fn a_table_that_sets_were_added_to_restores_what_was_saved_over_generations() {
                     .collect();
                 return (directory, numbers, path);
             };
-            let (file, mut db) = restored(&path);
+            let (file, mut db, mut outside) = restored(&path);
             let mut nodes: Vec<(Node, usize)> = handles(
+                &mut outside,
                 &db,
                 &numbers.iter().map(|&(bits, _)| bits).collect::<Vec<_>>(),
             )
@@ -373,7 +392,11 @@ fn a_table_that_sets_were_added_to_restores_what_was_saved_over_generations() {
             .collect();
             let ran = RAN.load(Ordering::Relaxed);
             for &(node, own) in &nodes {
-                assert_eq!(member_of(&db, node), answer(own), "generation {generation}");
+                assert_eq!(
+                    member_of(&mut outside, &db, node),
+                    answer(own),
+                    "generation {generation}"
+                );
             }
             if generation == 5 {
                 // The last file has the table and four pieces added to it: all of it is read back.
@@ -384,8 +407,8 @@ fn a_table_that_sets_were_added_to_restores_what_was_saved_over_generations() {
             // Nodes made in an order a restored database makes them in: `Node::new` hands out ids after the ones restored.
             for n in 0..50 {
                 let own = 10_000 * generation + n;
-                let node = make!(&db, Node, own);
-                assert_eq!(member_of(&db, node), answer(own));
+                let node = make!(outside, &db, Node, own);
+                assert_eq!(member_of(&mut outside, &db, node), answer(own));
                 nodes.push((node, own));
             }
             assert_eq!(
@@ -419,23 +442,24 @@ fn a_table_that_sets_were_added_to_restores_what_was_saved_over_generations() {
 /// A database that is restored, changed in a way that no memo reads, and saved again with no memo read: `high` says whether what
 /// the memos read is of a durability that the change is not (as a library's files are, and a user's file is changed).
 fn unread_memos_are_not_written_again(test: &str, high: bool) {
-    let make = move |db: &Db, n: usize| {
+    let make = move |outside: &mut salsa::Outside<Db>, db: &Db, n: usize| {
         let durability = if high {
             salsa::Durability::HIGH
         } else {
             salsa::Durability::LOW
         };
-        salsa::with_session(db, |session| {
-            session
-                .detach(
-                    Node::builder(n)
-                        .durability(durability)
-                        .new_in(session)
-                        .key(),
-                )
-                .to_db(db)
-        })
-        .unwrap()
+        outside
+            .session(db, |session| {
+                session
+                    .detach(
+                        Node::builder(n)
+                            .durability(durability)
+                            .new_in(session)
+                            .key(),
+                    )
+                    .to_db(db)
+            })
+            .unwrap()
     };
     // Three processes: one saves; one restores that, changes what no memo reads, and saves again; one reads what that saved.
     process::across_restarts::<(PathBuf, Vec<u64>, u64)>(test, 3, |stage, carried| match stage {
@@ -443,21 +467,22 @@ fn unread_memos_are_not_written_again(test: &str, high: bool) {
             let directory = std::env::temp_dir().join(format!("salsa-container-unread-{test}"));
             std::fs::remove_dir_all(&directory).ok();
             std::fs::create_dir_all(&directory).unwrap();
-            let mut db = Db::default();
-            let group: Vec<Node> = (0..GROUP).map(|n| make(&db, n)).collect();
-            salsa::with_session(&db, |session| {
-                Group::builder(group)
-                    .durability(if high {
-                        salsa::Durability::HIGH
-                    } else {
-                        salsa::Durability::LOW
-                    })
-                    .new_in(session);
-            })
-            .unwrap();
-            let members: Vec<Node> = (0..MEMBERS).map(|n| make(&db, n)).collect();
-            let unrelated = make!(&db, Node, 0);
-            read_all(&db, &members);
+            let (mut db, mut outside) = Db::open();
+            let group: Vec<Node> = (0..GROUP).map(|n| make(&mut outside, &db, n)).collect();
+            outside
+                .session(&db, |session| {
+                    Group::builder(group)
+                        .durability(if high {
+                            salsa::Durability::HIGH
+                        } else {
+                            salsa::Durability::LOW
+                        })
+                        .new_in(session);
+                })
+                .unwrap();
+            let members: Vec<Node> = (0..MEMBERS).map(|n| make(&mut outside, &db, n)).collect();
+            let unrelated = make!(outside, &db, Node, 0);
+            read_all(&mut outside, &db, &members);
             save(&mut db, b"", None, &directory.join("1.saved")).unwrap();
             (directory, bits(&members), bits(&[unrelated])[0])
         }
@@ -465,8 +490,8 @@ fn unread_memos_are_not_written_again(test: &str, high: bool) {
             // A new revision, in which nothing is read: a host that restored a database and changed one thing it does not read
             // through the memos, and saved again.
             let (directory, members, unrelated) = carried.unwrap();
-            let (file, mut db) = restored(&directory.join("1.saved"));
-            Node::set_value(handles(&db, &[unrelated])[0], &mut db).to(5);
+            let (file, mut db, mut outside) = restored(&directory.join("1.saved"));
+            Node::set_value(handles(&mut outside, &db, &[unrelated])[0], &mut db).to(5);
             let stats = save(&mut db, b"", Some(&file), &directory.join("2.saved")).unwrap();
             assert!(
                 amount_written(&stats) < 100_000,
@@ -489,10 +514,13 @@ fn unread_memos_are_not_written_again(test: &str, high: bool) {
         _ => {
             // And what was saved is as good: nothing runs when it is read.
             let (directory, members, unrelated) = carried.unwrap();
-            let (_, db) = restored(&directory.join("2.saved"));
+            let (_, db, mut outside) = restored(&directory.join("2.saved"));
             let ran = RAN.load(Ordering::Relaxed);
-            for (n, &node) in handles(&db, &members).iter().enumerate() {
-                assert_eq!(member_of(&db, node), (0..GROUP).sum::<usize>() + n + 1);
+            for (n, &node) in handles(&mut outside, &db, &members).iter().enumerate() {
+                assert_eq!(
+                    member_of(&mut outside, &db, node),
+                    (0..GROUP).sum::<usize>() + n + 1
+                );
             }
             assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
             std::fs::remove_dir_all(&directory).ok();
@@ -528,12 +556,12 @@ fn certifying_memos_looks_at_each_edge_of_the_sets_once_and_not_once_for_each_se
             std::fs::create_dir_all(&directory).unwrap();
             let path = directory.join("1.saved");
 
-            let mut db = Db::default();
-            let group: Vec<Node> = nodes_of(&db, 0..GROUP);
-            make!(&db, Group, group);
-            let members: Vec<Node> = nodes_of(&db, 0..MEMBERS);
-            let unrelated = make!(&db, Node, 0);
-            read_all(&db, &members);
+            let (mut db, mut outside) = Db::open();
+            let group: Vec<Node> = nodes_of(&mut outside, &db, 0..GROUP);
+            make!(outside, &db, Group, group);
+            let members: Vec<Node> = nodes_of(&mut outside, &db, 0..MEMBERS);
+            let unrelated = make!(outside, &db, Node, 0);
+            read_all(&mut outside, &db, &members);
             save(&mut db, b"", None, &path).unwrap();
 
             // A new revision, and nothing read: each memo has a set of its own that is the whole group and a node, and none of them has
@@ -541,8 +569,8 @@ fn certifying_memos_looks_at_each_edge_of_the_sets_once_and_not_once_for_each_se
             (directory, path, bits(&[unrelated])[0])
         },
         |(directory, path, unrelated)| {
-            let (_, mut db) = restored(&path);
-            let unrelated = handles(&db, &[unrelated])[0];
+            let (_, mut db, mut outside) = restored(&path);
+            let unrelated = handles(&mut outside, &db, &[unrelated])[0];
             Node::set_value(unrelated, &mut db).to(5);
             let report = salsa::Database::certify_unchanged_memos(&mut db);
             assert_eq!(report.certified as usize, MEMBERS, "{report:?}");
@@ -575,21 +603,21 @@ fn a_save_after_an_edit_says_where_its_time_went() {
                 .map(|n| directory.join(format!("{n}.saved")))
                 .collect();
 
-            let mut db = Db::default();
-            let group: Vec<Node> = nodes_of(&db, 0..GROUP);
-            make!(&db, Group, group);
-            let members: Vec<Node> = nodes_of(&db, 0..MEMBERS);
-            read_all(&db, &members);
+            let (mut db, mut outside) = Db::open();
+            let group: Vec<Node> = nodes_of(&mut outside, &db, 0..GROUP);
+            make!(outside, &db, Group, group);
+            let members: Vec<Node> = nodes_of(&mut outside, &db, 0..MEMBERS);
+            read_all(&mut outside, &db, &members);
             save(&mut db, b"", None, &paths[0]).unwrap();
 
             // One node a memo reads of its own is changed, and everything is read as a host does.
             (directory, paths, bits(&members))
         },
         |(directory, paths, members)| {
-            let (file, mut db) = restored(&paths[0]);
-            let members = handles(&db, &members);
+            let (file, mut db, mut outside) = restored(&paths[0]);
+            let members = handles(&mut outside, &db, &members);
             Node::set_value(members[17], &mut db).to(5);
-            read_all(&db, &members);
+            read_all(&mut outside, &db, &members);
             let stats = save(&mut db, b"", Some(&file), &paths[1]).unwrap();
             let p = &stats.phases;
             eprintln!("save phases (microseconds): {p:?}");

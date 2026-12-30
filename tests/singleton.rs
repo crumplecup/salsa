@@ -12,6 +12,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 #[salsa::input(singleton, debug)]
@@ -24,39 +31,43 @@ struct MyInput {
 
 #[test]
 fn basic() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        assert!(MyInput::get_in(session).is_none());
-        let input1 = MyInput::new_in(session, 3, 4);
-        let input2 = MyInput::get_in(session).unwrap();
-        assert_eq!(input1.id(), input2.id());
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            assert!(MyInput::get_in(session).is_none());
+            let input1 = MyInput::new_in(session, 3, 4);
+            let input2 = MyInput::get_in(session).unwrap();
+            assert_eq!(input1.id(), input2.id());
+        })
+        .unwrap();
     assert!(MyInput::try_get(&db).is_some());
 }
 
 #[test]
 #[should_panic]
 fn twice() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let input1 = MyInput::new_in(session, 3, 4);
-        let input2 = MyInput::get_in(session).unwrap();
-        assert_eq!(input1.id(), input2.id());
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input1 = MyInput::new_in(session, 3, 4);
+            let input2 = MyInput::get_in(session).unwrap();
+            assert_eq!(input1.id(), input2.id());
 
-        // should panic here
-        _ = MyInput::new_in(session, 3, 5);
-    })
-    .unwrap();
+            // should panic here
+            _ = MyInput::new_in(session, 3, 5);
+        })
+        .unwrap();
 }
 
 #[test]
 fn debug() {
-    TestDb::default().attach(|db| {
-        let input = salsa::with_session(db, |session| {
-            session.detach(MyInput::new_in(session, 3, 4).key())
-        })
-        .unwrap();
+    let (db, mut outside) = TestDb::open();
+    db.attach(|db| {
+        let input = outside
+            .session(db, |session| {
+                session.detach(MyInput::new_in(session, 3, 4).key())
+            })
+            .unwrap();
         let actual = format!("{input:?}");
         let expected = expect!["Detached(Id(0))"];
         expected.assert_eq(&actual);

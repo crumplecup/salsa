@@ -43,6 +43,13 @@ trait Needs:
 struct TestDb {
     storage: salsa::Storage<Self>,
 }
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
 impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
@@ -90,43 +97,47 @@ fn read_untracked<'db, 'b>(
 /// Makes the child and its holder, reads the child through the link with `$read`, then has the maker stop making the child: what `$read`
 /// answers after that is what is asked of it, and the events say what happened if it is not that.
 macro_rules! after_the_child_is_gone {
-    ($name:ident, $read:ident) => {
+    ($outside:ident, $name:ident, $read:ident) => {
         #[test]
         fn $name() {
             let events = Events::default();
             let _guard = tracing::subscriber::set_default(
                 tracing_subscriber::registry().with(events.clone()),
             );
-            let mut db = TestDb::default();
-            let input = salsa::with_session(&db, |session| {
-                session.detach(Input::new_in(session, 5).key())
-            })
-            .unwrap();
-            let holder = salsa::with_session(&db, |session| {
-                make::in_session(session, session.attach(input).unwrap()).unwrap()
-            })
-            .unwrap()
-            .unwrap();
-            let ask = |db: &TestDb| {
-                salsa::with_session(db, |session| {
-                    let holder = session.attach::<Holder<'static>>(holder).unwrap();
-                    $read::in_session(session, holder).unwrap()
+            let (mut db, mut $outside) = TestDb::open();
+            let input = $outside
+                .session(&db, |session| {
+                    session.detach(Input::new_in(session, 5).key())
+                })
+                .unwrap();
+            let holder = $outside
+                .session(&db, |session| {
+                    make::in_session(session, session.attach(input).unwrap()).unwrap()
                 })
                 .unwrap()
+                .unwrap();
+            let ask = |$outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
+                $outside
+                    .session(db, |session| {
+                        let holder = session.attach::<Holder<'static>>(holder).unwrap();
+                        $read::in_session(session, holder).unwrap()
+                    })
+                    .unwrap()
             };
-            assert_eq!(ask(&db), Some(5));
+            assert_eq!(ask(&mut $outside, &db), Some(5));
 
             // The query that made the child runs again and does not make it: the child is gone.
             Input::set_value(input, &mut db).to(0);
-            salsa::with_session(&db, |session| {
-                assert_eq!(
-                    make::in_session(session, session.attach(input).unwrap()).unwrap(),
-                    None
-                );
-            })
-            .unwrap();
+            $outside
+                .session(&db, |session| {
+                    assert_eq!(
+                        make::in_session(session, session.attach(input).unwrap()).unwrap(),
+                        None
+                    );
+                })
+                .unwrap();
             assert_eq!(
-                ask(&db),
+                ask(&mut $outside, &db),
                 None,
                 "the answer was kept after the child was gone; the events:\n{}",
                 events.said()
@@ -136,10 +147,12 @@ macro_rules! after_the_child_is_gone {
 }
 
 after_the_child_is_gone!(
+    outside,
     a_tracked_field_read_through_a_link_is_not_kept_when_it_is_gone,
     read_tracked
 );
 after_the_child_is_gone!(
+    outside,
     an_untracked_field_read_through_a_link_is_not_kept_when_it_is_gone,
     read_untracked
 );

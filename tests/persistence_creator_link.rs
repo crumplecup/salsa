@@ -35,6 +35,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 #[salsa::input(persist)]
@@ -128,11 +135,16 @@ fn use_link_alone<'db, 'b>(
     Ok(Some(*Child::value_in(query.slotted(child), query)))
 }
 
-fn new_number(db: &Db, value: u32) -> salsa::Detached<Number, Db> {
-    salsa::with_session(db, |session| {
-        session.detach(Number::new_in(session, value).key())
-    })
-    .unwrap()
+fn new_number(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    value: u32,
+) -> salsa::Detached<Number, Db> {
+    outside
+        .session(db, |session| {
+            session.detach(Number::new_in(session, value).key())
+        })
+        .unwrap()
 }
 
 macro_rules! ask {
@@ -148,12 +160,12 @@ macro_rules! ask {
 /// Saves a database in which `$query` has been asked for a number of 5, and restores it in a process of its own: asked again nothing runs
 /// (`$runs` counts the executions of the reader), and after the maker stops making the child, and makes another, the answers follow it.
 macro_rules! restored_follows_the_maker {
-    ($test:literal, $query:ident, $runs:ident) => {
+    ($outside:ident, $test:literal, $query:ident, $runs:ident) => {
         process::across_restart(
             $test,
             || {
-                let mut db = Db::default();
-                let number = new_number(&db, 5);
+                let (mut db, mut $outside) = Db::open();
+                let number = new_number(&mut $outside, &db, 5);
                 assert_eq!(ask!(&db, $query, number), Some(5));
                 assert_eq!($runs.load(Ordering::Relaxed), 1);
                 let json =
@@ -161,13 +173,13 @@ macro_rules! restored_follows_the_maker {
                 (json, number.id().as_bits())
             },
             |(json, number): (String, u64)| {
-                let mut db = Db::default();
+                let (mut db, mut $outside) = Db::open();
                 salsa::PersistenceExt::deserialize(
                     &mut db,
                     &mut serde_json::Deserializer::from_str(&json),
                 )
                 .unwrap();
-                let number = salsa::with_session(&db, |session| {
+                let number = $outside.session(&db, |session| {
                     let number = session
                         .adopt_id::<Number>(salsa::Id::from_bits(number))
                         .unwrap();
@@ -192,6 +204,7 @@ macro_rules! restored_follows_the_maker {
 #[test]
 fn a_restored_link_in_the_memo_of_its_maker_follows_the_maker() {
     restored_follows_the_maker!(
+        outside,
         "a_restored_link_in_the_memo_of_its_maker_follows_the_maker",
         use_made,
         MADE_RUNS
@@ -201,6 +214,7 @@ fn a_restored_link_in_the_memo_of_its_maker_follows_the_maker() {
 #[test]
 fn a_restored_link_in_a_persisted_field_follows_the_maker() {
     restored_follows_the_maker!(
+        outside,
         "a_restored_link_in_a_persisted_field_follows_the_maker",
         use_loose,
         LOOSE_RUNS
@@ -214,49 +228,53 @@ fn a_restored_reader_of_a_link_alone_runs_again_when_the_child_is_deleted() {
     process::across_restart(
         "a_restored_reader_of_a_link_alone_runs_again_when_the_child_is_deleted",
         || {
-            let mut db = Db::default();
-            let number = new_number(&db, 5);
+            let (mut db, mut outside) = Db::open();
+            let number = new_number(&mut outside, &db, 5);
             let holder = ask!(&db, make_holder, number).unwrap();
-            let answer = salsa::with_session(&db, |session| {
-                let holder = session.attach::<Holder<'static>>(holder).unwrap();
-                use_link_alone::in_session(session, holder).unwrap()
-            })
-            .unwrap();
+            let answer = outside
+                .session(&db, |session| {
+                    let holder = session.attach::<Holder<'static>>(holder).unwrap();
+                    use_link_alone::in_session(session, holder).unwrap()
+                })
+                .unwrap();
             assert_eq!(answer, Some(5));
             let json =
                 serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
             (json, number.id().as_bits(), holder.id().as_bits())
         },
         |(json, number, holder): (String, u64, u64)| {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
                 &mut serde_json::Deserializer::from_str(&json),
             )
             .unwrap();
-            let number = salsa::with_session(&db, |session| {
-                let number = session
-                    .adopt_id::<Number>(salsa::Id::from_bits(number))
-                    .unwrap();
-                session.detach(number)
-            })
-            .unwrap();
-            let holder = salsa::with_session(&db, |session| {
-                session.detach(
-                    session
-                        .adopt_id::<Holder<'static>>(salsa::Id::from_bits(holder))
-                        .unwrap(),
-                )
-            })
-            .unwrap();
-            let ask_alone = |db: &Db| {
-                salsa::with_session(db, |session| {
-                    let holder = session.attach::<Holder<'static>>(holder).unwrap();
-                    use_link_alone::in_session(session, holder).unwrap()
+            let number = outside
+                .session(&db, |session| {
+                    let number = session
+                        .adopt_id::<Number>(salsa::Id::from_bits(number))
+                        .unwrap();
+                    session.detach(number)
                 })
-                .unwrap()
+                .unwrap();
+            let holder = outside
+                .session(&db, |session| {
+                    session.detach(
+                        session
+                            .adopt_id::<Holder<'static>>(salsa::Id::from_bits(holder))
+                            .unwrap(),
+                    )
+                })
+                .unwrap();
+            let ask_alone = |outside: &mut salsa::Outside<Db>, db: &Db| {
+                outside
+                    .session(db, |session| {
+                        let holder = session.attach::<Holder<'static>>(holder).unwrap();
+                        use_link_alone::in_session(session, holder).unwrap()
+                    })
+                    .unwrap()
             };
-            assert_eq!(ask_alone(&db), Some(5));
+            assert_eq!(ask_alone(&mut outside, &db), Some(5));
             assert_eq!(
                 ALONE_RUNS.load(Ordering::Relaxed),
                 0,
@@ -267,7 +285,7 @@ fn a_restored_reader_of_a_link_alone_runs_again_when_the_child_is_deleted() {
             Number::set_value(number, &mut db).to(0);
             assert_eq!(ask!(&db, make_holder, number), None);
             assert_eq!(
-                ask_alone(&db),
+                ask_alone(&mut outside, &db),
                 None,
                 "the answer was kept after the child was gone"
             );

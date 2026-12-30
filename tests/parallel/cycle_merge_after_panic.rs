@@ -37,6 +37,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -93,19 +100,20 @@ fn analyze_non_terminal_call_range<'db, 'b>(
 }
 
 fn attempt() {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
     let barrier = Arc::new(Barrier::new(NUM_WORKERS));
     let mut threads = Vec::with_capacity(NUM_WORKERS);
 
     for worker in 0..NUM_WORKERS {
         let db = db.clone();
+        let mut outside = outside.another();
         let barrier = barrier.clone();
         threads.push(thread::spawn(move || {
             barrier.wait();
 
             let scope = worker as u32 % NUM_SCOPES;
             panic::catch_unwind(AssertUnwindSafe(|| {
-                match salsa::with_session(&db, |session| {
+                match outside.session(&db, |session| {
                     implicit_attribute_inner::in_session(session, scope, worker as u32, false)
                         .unwrap()
                 }) {

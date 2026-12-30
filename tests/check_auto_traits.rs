@@ -21,6 +21,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -68,14 +75,16 @@ fn is_unwind_safe<T: UnwindSafe>(t: T) -> T {
 
 #[test]
 fn execute() {
-    let db = is_send(TestDb::default());
+    let (db, mut outside) = TestDb::open();
+    let db = is_send(db);
     let _handle = is_send(is_sync(is_unwind_safe(
         db.storage().clone().into_zalsa_handle(),
     )));
 
-    salsa::with_session(&db, |session| {
-        let input = MyInput::new_in(session, "Hello".to_string()).key();
-        test::in_session(session, input).unwrap();
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            let input = MyInput::new_in(session, "Hello".to_string()).key();
+            test::in_session(session, input).unwrap();
+        })
+        .unwrap();
 }
