@@ -366,16 +366,29 @@ is its own step, with instruction counts for the hit path before and after.
 
 ## Follow-ups (not the active step: return to them, do not start them from inside another)
 
-- **The handle's state is behind `RefCell`s: a runtime borrow check where a type should say who may touch it.** `ZalsaLocal` and `DbLocal`
-  hold `query_stack`, `claims`, `lessons`, `most_recent_pages`, `lanes`, `staged`, `extra_lanes` and `heads` in `RefCell`s, and `why`,
-  `taught`, `learnt` and three counters in `Cell`s: anything that holds the shared `Local` can take any of them, and two borrows at once
-  are found by a panic. It was found that way on 2026-12-30: `if let Some(lost) = zalsa_local.claims().lost_above(depth) { start_again(..) }`
-  keeps the `RefMut` of the scrutinee alive in the block, and `start_again` borrows the claims again (`RefCell already borrowed`, ten
-  `parallel` tests). The typed form: state of a frame is owned by the frame and lent down as `&mut` (heads, accumulated values: the
-  `Waiting` of a depth), and the claims go down the read path as a lent `&mut`, exchanged on the way, as the round does; what a read
-  needs of the handle is then in its signature. This is the shape of `Local`, which is `Copy` and shared today on purpose; changing it
-  reaches every read, so it is designed as its own step, from this list.
+- **The handle's state is behind `RefCell`s and `Cell`s: each is a guarantee that is hidden from the type system.** Anything that holds the
+  shared `Local` can take any of them, and two borrows at once are found by a panic (found 2026-12-30: `if let Some(lost) =
+  zalsa_local.claims().lost_above(depth) { start_again(..) }` keeps the `RefMut` alive in the block, and `start_again` borrows the claims
+  again: `RefCell already borrowed`, ten `parallel` tests). Each cell, and what it stands in for (about 150 call sites in all):
 
+  | State | The guarantee it hides | The token that would say it |
+  |---|---|---|
+  | `query_stack` | Only the running computation pushes and pops, in order, and what runs inside adds to the top frame only | The running frame, lent `&mut` to what runs in it |
+  | `claims` | The claims that a read took are given up by that read, nested in call order; `Unlost` and `Lost` are already proofs of it | The claim stack, lent `&mut` down the read path and exchanged on the way, as the round is |
+  | `staged`, `heads` (`Waiting`) | What a frame accumulated and the heads it depends on are the frame's own | Owned by the frame, deposited into through the frame |
+  | `why`, `taught`, `learnt`, `lessons` | The reason a read gave no value belongs to the `Stopped` it returned, and `Learnt` is a proof that was dropped into a cell; it travels out of band because `Stopped` has no size | The reason is exchanged where the `Stopped` is caught (`Session::why` consumes it), and what is learnt is in what goes back |
+  | `most_recent_pages` | The right to write a page is this thread's alone (`PageWriter` is already that proof, held in a cell) | Owned by the computation, not found in a map by anyone with a `Local` |
+  | `lanes`, `extra_lanes` | The pools' slots dealt to this thread are its own | The same: owned, lent `&mut` to the one that writes |
+  | `unrecorded`, `unrecorded_frame`, `unrecorded_durability` | A scope that does not record is nested in the ones around it, and gives back what it changed | The scope owns what it restores (`UnrecordedScope` holds the previous), and what reads under it is told by it |
+
+  The root is one missing guarantee, **that the computation that runs on this thread is the only one that touches the thread's state**, and
+  a second, that a refusal carries its reason. The first is a `&mut` that is threaded through reads (`in_query(query)` with a `&mut Query`,
+  which Rust reborrows for the nested read, so the borrow checker does what the cells do at run time). What it costs is the reason there
+  are cells: **a panic unwinds through the queries** (cancellation is one), and today a `Drop` guard pops each frame with the shared
+  access. With `&mut` threaded, nothing under the guard can be borrowed while it exists, so unwinding is repaired where it is caught (the
+  session boundary resets the state), not by each guard; and what `with_attached_local` reads for a diagnostic, with no database in hand,
+  has to be read through the same token. It is a step of its own that reaches every read and every tracked function's signature
+  (`&Query` becomes `&mut Query`, a mechanical change in tests and in jung): to be designed from this table, one row at a time.
 - **Per-query code that does not use the query's types.** The rule, found with `lesson.rs`: code that does not use a query's types is not
   a method of its ingredient. Measured at `9aa8eae1` (eviction bench, release, `nm -S`; three queries in it): `execute` 9.8 KB in
   all (it uses the value type, so mostly stays), memo drop glue 7.9 KB, `maybe_changed_after` 1.8 KB per query, `refresh_memo_cold`
