@@ -11,6 +11,7 @@ use crate::function::{ClaimGuard, IngredientImpl, Run};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
 use crate::ingredient_cache::Bound;
 use crate::plumbing::ZalsaLocal;
+use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
 use crate::zalsa::Zalsa;
@@ -826,6 +827,7 @@ where
         let id = function_key.slot();
         // The struct the query is of is live while it runs: the slot it holds is the proof that makes the key a tag.
         let tag = claim.tag();
+        let zalsa_local = claim.guard().zalsa_local();
 
         // Our provisional value from the previous iteration, when doing fixpoint iteration.
         // This is different from `opt_old_memo` which might be from a different revision.
@@ -917,8 +919,15 @@ where
                         // for all cycle participants. This ensures that the results don't depend on the query call order, see
                         // https://github.com/salsa-rs/salsa/pull/798#issuecomment-2812855285.
                         if R::IMMEDIATE {
-                            new_value =
-                                R::initial(db, id.erase(), None, C::id_to_input(zalsa, tag));
+                            new_value = run_callback(
+                                db,
+                                zalsa,
+                                zalsa_local,
+                                function_key.erase(),
+                                |query| {
+                                    R::initial(query, id.erase(), None, C::id_to_input(zalsa, tag))
+                                },
+                            );
                             if claim.guard().zalsa_local().take_stopped() {
                                 break Err(Stopped::new());
                             }
@@ -974,7 +983,9 @@ where
             // For Fixpoint, ask the recovery function what value to use and check convergence.
             let value_converged = if R::IMMEDIATE {
                 // Use the fallback value instead of the computed value.
-                new_value = R::initial(db, id.erase(), None, C::id_to_input(zalsa, tag));
+                new_value = run_callback(db, zalsa, zalsa_local, function_key.erase(), |query| {
+                    R::initial(query, id.erase(), None, C::id_to_input(zalsa, tag))
+                });
                 true
             } else {
                 let cycle = Cycle {
@@ -989,13 +1000,15 @@ where
 
                 // We are in a cycle that hasn't converged; ask the user's
                 // cycle-recovery function what to do (it may return the same value or a different one):
-                new_value = R::recover(
-                    db,
-                    &cycle,
-                    last_provisional_value,
-                    new_value,
-                    C::id_to_input(zalsa, tag),
-                );
+                new_value = run_callback(db, zalsa, zalsa_local, function_key.erase(), |query| {
+                    R::recover(
+                        query,
+                        &cycle,
+                        last_provisional_value,
+                        new_value,
+                        C::id_to_input(zalsa, tag),
+                    )
+                });
 
                 C::values_equal(&new_value, last_provisional_value)
             };

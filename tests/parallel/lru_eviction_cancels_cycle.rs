@@ -50,7 +50,7 @@ fn inner_query<'db, 'b>(
 }
 
 fn cycle_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&u32>,
     _input: Input,

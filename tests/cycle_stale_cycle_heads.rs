@@ -123,7 +123,7 @@ fn query_x<'db, 'b>(
 }
 
 fn initial_zero(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&u32>,
     _input: Input,

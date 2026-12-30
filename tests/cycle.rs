@@ -227,7 +227,7 @@ const MAX_ITERATIONS: u32 = 3;
 /// `Value::TooManyIterations` if we've iterated more than `MAX_ITERATIONS` times, or else
 /// returning the computed value to continue iterating.
 fn cycle_recover(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     cycle: &salsa::Cycle,
     last_provisional_value: &Value,
     value: Value,
@@ -281,7 +281,7 @@ fn min_iterate<'db, 'b>(
 }
 
 fn min_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&Value>,
     _inputs: Inputs,
@@ -299,7 +299,7 @@ fn max_iterate<'db, 'b>(
 }
 
 fn max_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&Value>,
     _inputs: Inputs,
@@ -1360,7 +1360,7 @@ fn repeat_query_participating_in_cycle() {
     }
 
     fn initial(
-        _db: &impl LocalNeeds,
+        _query: &salsa::Query<'_, '_, impl LocalNeeds>,
         _id: salsa::Id,
         _last_provisional_value: Option<&u32>,
         _input: Input,
@@ -1535,7 +1535,7 @@ fn repeat_query_participating_in_cycle2() {
     }
 
     fn initial(
-        _db: &impl LocalNeeds,
+        _query: &salsa::Query<'_, '_, impl LocalNeeds>,
         _id: salsa::Id,
         _last_provisional_value: Option<&u32>,
         _input: Input,

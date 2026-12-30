@@ -124,7 +124,7 @@ fn cycle_input_to_length<'db, 'b>(
 }
 
 fn cycle_recover_length(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
     _last_provisional_value: &usize,
     value: usize,
@@ -134,7 +134,7 @@ fn cycle_recover_length(
 }
 
 fn cycle_initial_length(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&usize>,
     _input: MyInput,

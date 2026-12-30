@@ -95,18 +95,17 @@ fn consume<'db, 'b>(
 }
 
 fn initial<D: Needs>(
-    db: &D,
+    query: &salsa::Query<'_, '_, D>,
     _id: salsa::Id,
     _last_provisional_value: Option<
         &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
     >,
     input: Input,
 ) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
-    salsa::with_query(db, |query| {
+    {
         let input = query.slotted(query.adopt(input).unwrap());
         query.detach(Interned::new_in(query, Input::value_in(input, query)).key())
-    })
-    .unwrap()
+    }
 }
 
 fn new_input(db: &TestDb) -> Input {

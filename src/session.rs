@@ -735,6 +735,19 @@ pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, F, R>(
     )
 }
 
+/// Runs a callback of the running query, a cycle's, which reads through the query it is given as the body does.
+pub(crate) fn run_callback<'s, Db: Database, R>(
+    db: &'s Db,
+    zalsa: &'s Zalsa<Db>,
+    zalsa_local: &'s DbLocal<Db>,
+    running: crate::DatabaseKeyIndex,
+    callback: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R,
+) -> R {
+    run_query_keyless::<Db, (), R>(db, zalsa, zalsa_local, running, |queries| {
+        callback(&queries.pick())
+    })
+}
+
 /// [`run_query`] for a query that has no key: there is the query that is running, and nothing else for it to be the proof of.
 #[inline(always)]
 pub(crate) fn run_query_keyless<'s, Db: Database, F, R>(

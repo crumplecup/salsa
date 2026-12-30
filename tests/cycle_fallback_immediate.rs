@@ -22,7 +22,7 @@ fn one_o_one<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, 
 }
 
 // These callback names must not be shadowed by generated adapter parameters.
-fn db_(_db: &impl Needs, _id: salsa::Id) -> u32 {
+fn db_(_query: &salsa::Query<'_, '_, impl Needs>, _id: salsa::Id) -> u32 {
     100
 }
 
@@ -46,7 +46,7 @@ fn two_queries2<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<i3
     Ok(*two_queries1::in_query(query)?)
 }
 
-fn id_(_db: &impl Needs, _id: salsa::Id) -> i32 {
+fn id_(_query: &salsa::Query<'_, '_, impl Needs>, _id: salsa::Id) -> i32 {
     1
 }
 

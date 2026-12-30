@@ -453,7 +453,8 @@ pub fn input(args: TokenStream, input: TokenStream) -> TokenStream {
 ///   Use `FUNCTION::set_eviction_capacity` to change the capacity at runtime.
 ///   This option cannot be combined with `lru` or `specify`.
 /// - `cycle_initial = EXPR` enables fixed-point cycle recovery and computes the initial value. The
-///   expression is called as `(db, cycle_head_id, last_provisional_value, query_arguments...)`.
+///   expression is called as `(query, cycle_head_id, last_provisional_value, query_arguments...)`,
+///   where `query` is the running query's `salsa::Query`: what the callback reads, it reads through it.
 ///   `last_provisional_value: Option<&Output>` is `Some` when the query previously participated in a
 ///   broader cycle and later becomes a cycle head during the same computation; otherwise it is `None`.
 ///   The callback can reuse this value or ignore it, for example to introduce a recursion marker.
@@ -461,10 +462,10 @@ pub fn input(args: TokenStream, input: TokenStream) -> TokenStream {
 ///   It cannot create tracked structs directly, but may call another tracked query that creates them.
 /// - `cycle_fn = EXPR` combines successive fixed-point values. It must be accompanied by
 ///   `cycle_initial` and is called as
-///   `(db, cycle, previous_value, new_value, query_arguments...)`. See [fixed-point cycle recovery
+///   `(query, cycle, previous_value, new_value, query_arguments...)`. See [fixed-point cycle recovery
 ///   in the Salsa book] for the convergence requirements and a complete example.
 /// - `cycle_result = EXPR` supplies an immediate fallback for cycles instead of fixed-point
-///   iteration. It is called as `(db, cycle_head_id, query_arguments...)` and cannot be combined
+///   iteration. It is called as `(query, cycle_head_id, query_arguments...)` and cannot be combined
 ///   with `cycle_initial` or `cycle_fn`. When producing the initial provisional value, it has the
 ///   same restriction on creating tracked structs as `cycle_initial`.
 /// - `heap_size = PATH` records heap use for Salsa's unstable memory-usage reporting. `PATH` must

@@ -175,7 +175,7 @@ fn cost_to_start<'db, 'b>(
 }
 
 fn max_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&usize>,
     _node: Node,
@@ -328,7 +328,7 @@ fn create_tracked_in_cycle<'db, 'b>(
 type Nodes<D> = Vec<salsa::Detached<IterationNode<'static>, <D as salsa::Identity>::Is>>;
 
 fn initial_with_structs<D: Needs>(
-    _db: &D,
+    _query: &salsa::Query<'_, '_, D>,
     _id: salsa::Id,
     _last_provisional_value: Option<&Nodes<D>>,
     _input: GraphInput,

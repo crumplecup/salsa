@@ -95,12 +95,12 @@ fn query_h<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), sal
 }
 
 fn initial(
-    db: &impl Needs,
+    query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&CycleValue>,
 ) -> CycleValue {
-    db.signal(1);
-    db.wait_for(6);
+    query.db().signal(1);
+    query.db().wait_for(6);
     MIN
 }
 

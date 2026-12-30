@@ -141,7 +141,7 @@ fn type_of_definition(db: &TestDb, def: Definition) -> Type {
 }
 
 fn def_cycle_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     last_provisional_value: Option<&Type>,
     _def: Definition,
@@ -150,7 +150,7 @@ fn def_cycle_initial(
 }
 
 fn def_cycle_recover(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     cycle: &salsa::Cycle,
     _last_provisional_value: &Type,
     value: Type,
@@ -160,7 +160,7 @@ fn def_cycle_recover(
 }
 
 fn use_cycle_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     last_provisional_value: Option<&Type>,
     _use: Use,
@@ -169,7 +169,7 @@ fn use_cycle_initial(
 }
 
 fn use_cycle_recover(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     cycle: &salsa::Cycle,
     _last_provisional_value: &Type,
     value: Type,

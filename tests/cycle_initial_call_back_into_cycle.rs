@@ -22,13 +22,14 @@ fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, sals
     Ok(if val < 5 { val + 1 } else { val })
 }
 
-fn cycle_initial(db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&u32>) -> u32 {
-    salsa::with_query(db, |query| {
-        initial_value::in_query(query).map(|value| *value)
-    })
-    .unwrap()
-    // A callback has no way to pass `Stopped` on: what it gives here is discarded with the run that was stopped.
-    .unwrap_or(0)
+fn cycle_initial(
+    query: &salsa::Query<'_, '_, impl Needs>,
+    _id: salsa::Id,
+    _last_provisional_value: Option<&u32>,
+) -> u32 {
+    { initial_value::in_query(query).map(|value| *value) }
+        // A callback has no way to pass `Stopped` on: what it gives here is discarded with the run that was stopped.
+        .unwrap_or(0)
 }
 
 #[test_log::test]

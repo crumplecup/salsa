@@ -137,7 +137,7 @@ fn infer_type_param<'db, 'b>(
 }
 
 fn infer_class_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&Type>,
     _node: ClassNode,

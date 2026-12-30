@@ -47,11 +47,11 @@ fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, sa
     Ok(*query_a::in_query(query)? | OFFSET_B)
 }
 
-fn cycle_result_a(_db: &impl Needs, _id: salsa::Id) -> u32 {
+fn cycle_result_a(_query: &salsa::Query<'_, '_, impl Needs>, _id: salsa::Id) -> u32 {
     FALLBACK_A
 }
 
-fn cycle_result_b(_db: &impl Needs, _id: salsa::Id) -> u32 {
+fn cycle_result_b(_query: &salsa::Query<'_, '_, impl Needs>, _id: salsa::Id) -> u32 {
     FALLBACK_B
 }
 

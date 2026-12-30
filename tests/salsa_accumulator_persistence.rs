@@ -4037,12 +4037,17 @@ fn cyclic<'db, 'b>(
     )
 }
 
-fn initial_cycle(_db: &impl Needs, _id: salsa::Id, _last: Option<&u32>, _key: Key<'_>) -> u32 {
+fn initial_cycle(
+    _query: &salsa::Query<'_, '_, impl Needs>,
+    _id: salsa::Id,
+    _last: Option<&u32>,
+    _key: Key<'_>,
+) -> u32 {
     0
 }
 
 fn recover_cycle(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
     _last: &u32,
     value: u32,

@@ -74,7 +74,7 @@ fn query_e<'db, 'b>(
 }
 
 fn initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&CycleValue>,
 ) -> CycleValue {

@@ -131,14 +131,14 @@ fn choose<'db, 'b>(
 }
 
 fn recover(
-    db: &impl Needs,
+    query: &salsa::Query<'_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
     previous: &Option<salsa::Detached<Literal<'static>, TestDb>>,
     current: Option<salsa::Detached<Literal<'static>, TestDb>>,
     input: Input,
 ) -> Option<salsa::Detached<Literal<'static>, TestDb>> {
     let previous = *previous;
-    salsa::with_query(db, |query| {
+    {
         let input = query.adopt(input).unwrap();
         if Input::read_previous_in_recovery_in(query.slotted(input), query)
             && let Some(previous) = &previous
@@ -150,8 +150,7 @@ fn recover(
             )
             .unwrap();
         }
-    })
-    .unwrap();
+    };
     current.or(previous)
 }
 

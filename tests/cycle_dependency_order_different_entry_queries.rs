@@ -31,7 +31,12 @@ fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), sal
     Ok(())
 }
 
-fn a_cycle_initial(_db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&()>) {}
+fn a_cycle_initial(
+    _query: &salsa::Query<'_, '_, impl Needs>,
+    _id: salsa::Id,
+    _last_provisional_value: Option<&()>,
+) {
+}
 
 #[salsa::interned]
 struct Interned {
@@ -54,13 +59,13 @@ fn interned<'db, 'b>(
 }
 
 fn b_cycle_initial<D: Needs>(
-    db: &D,
+    query: &salsa::Query<'_, '_, D>,
     _id: salsa::Id,
     _last_provisional_value: Option<
         &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
     >,
 ) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
-    salsa::with_query(db, |query| interned(query, 0)).unwrap()
+    interned(query, 0)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=b_cycle_initial)]

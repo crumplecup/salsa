@@ -103,7 +103,7 @@ fn diagnostics_of(db: &LoggerDatabase, file: File) -> String {
 }
 
 fn cycle_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&Vec<u32>>,
     _file: File,
@@ -112,7 +112,7 @@ fn cycle_initial(
 }
 
 fn cycle_fn(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
     _last_provisional_value: &Vec<u32>,
     value: Vec<u32>,

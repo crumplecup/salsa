@@ -662,7 +662,7 @@ macro_rules! setup_cycle_recovery {
             const IMMEDIATE: bool = $crate::setup_cycle_immediate!($strategy);
 
             fn initial<$db_lt>(
-                db: &$db_lt $DB,
+                query: &$zalsa::Query<$db_lt, '_, $DB>,
                 id: ::salsa::Id,
                 last_provisional_value: Option<&<$config as $zalsa::function::Configuration>::Output>,
                 ($($input_id),*): ($($interned_input_ty),*)
@@ -670,18 +670,18 @@ macro_rules! setup_cycle_recovery {
                 $crate::setup_cycle_initial_body! {
                     $strategy,
                     ($($cycle_recovery_initial)*),
-                    (db, id, last_provisional_value $(, $input_id)*)
+                    (query, id, last_provisional_value $(, $input_id)*)
                 }
             }
 
             fn recover<$db_lt>(
-                db: &$db_lt $DB,
+                query: &$zalsa::Query<$db_lt, '_, $DB>,
                 cycle: &::salsa::Cycle,
                 last_provisional_value: &<$config as $zalsa::function::Configuration>::Output,
                 value: <$config as $zalsa::function::Configuration>::Output,
                 ($($input_id),*): ($($interned_input_ty),*)
             ) -> <$config as $zalsa::function::Configuration>::Output {
-                $($cycle_recovery_fn)*(db, cycle, last_provisional_value, value, $($input_id),*)
+                $($cycle_recovery_fn)*(query, cycle, last_provisional_value, value, $($input_id),*)
             }
         }
     };

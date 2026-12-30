@@ -121,7 +121,7 @@ fn infer_definition<'db, 'b>(
 }
 
 fn def_cycle_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&Type>,
     _def: Definition,
@@ -130,7 +130,7 @@ fn def_cycle_initial(
 }
 
 fn def_cycle_recover(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     cycle: &salsa::Cycle,
     last_provisional_value: &Type,
     value: Type,
@@ -144,7 +144,7 @@ fn def_cycle_recover(
 }
 
 fn use_cycle_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&Type>,
     _use: Use,
@@ -153,7 +153,7 @@ fn use_cycle_initial(
 }
 
 fn use_cycle_recover(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     cycle: &salsa::Cycle,
     last_provisional_value: &Type,
     value: Type,

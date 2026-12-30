@@ -23,12 +23,16 @@ fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, sals
     Ok(if val < 5 { val + 1 } else { val })
 }
 
-fn cycle_initial(_db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&u32>) -> u32 {
+fn cycle_initial(
+    _query: &salsa::Query<'_, '_, impl Needs>,
+    _id: salsa::Id,
+    _last_provisional_value: Option<&u32>,
+) -> u32 {
     0
 }
 
 fn cycle_fn(
-    db: &impl Needs,
+    query: &salsa::Query<'_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
     last_provisional_value: &u32,
     value: u32,
@@ -36,7 +40,7 @@ fn cycle_fn(
     if &value == last_provisional_value {
         value
     } else {
-        salsa::with_query(db, |query| *fallback_value::in_query(query).unwrap()).unwrap()
+        *fallback_value::in_query(query).unwrap()
     }
 }
 

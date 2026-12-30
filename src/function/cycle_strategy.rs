@@ -23,7 +23,7 @@ pub trait Recovery<C: Configuration>: 'static {
     /// cycle and becomes a new cycle head. It contains the query's previous provisional
     /// result. Otherwise, it is `None`.
     fn initial<'db>(
-        db: &'db C::DbView,
+        query: &crate::session::Query<'db, '_, C::DbView>,
         id: Id,
         last_provisional_value: Option<&C::Output>,
         input: C::Input<'db>,
@@ -61,7 +61,7 @@ pub trait Recovery<C: Configuration>: 'static {
     /// that was computed, or a different value (e.g., a fallback value). This cycle will continue
     /// iterating until the returned value equals the previous iteration's value.
     fn recover<'db>(
-        db: &'db C::DbView,
+        query: &crate::session::Query<'db, '_, C::DbView>,
         cycle: &Cycle,
         last_provisional_value: &C::Output,
         value: C::Output,

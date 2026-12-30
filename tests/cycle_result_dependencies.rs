@@ -26,11 +26,8 @@ fn has_cycle<'db, 'b>(
     Ok(*has_cycle::in_query(query, input)?)
 }
 
-fn cycle_result(db: &impl Needs, _id: salsa::Id, input: Input) -> i32 {
-    salsa::with_query(db, |query| {
-        Input::value_in(query.slotted(query.adopt(input).unwrap()), query)
-    })
-    .unwrap()
+fn cycle_result(query: &salsa::Query<'_, '_, impl Needs>, _id: salsa::Id, input: Input) -> i32 {
+    Input::value_in(query.slotted(query.adopt(input).unwrap()), query)
 }
 
 #[test]

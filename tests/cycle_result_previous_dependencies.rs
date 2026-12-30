@@ -22,7 +22,7 @@ struct Input {
     payload: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| Input::initial_in(query.slotted(query.adopt(input).unwrap()), query)).unwrap())]
+#[salsa::tracked(returns(copy), cycle_initial = |query: &salsa::Query<'_, '_, _>, _, _, input: Input| Input::initial_in(query.slotted(query.adopt(input).unwrap()), query))]
 fn choose<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,

@@ -71,7 +71,7 @@ fn stable<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) {
 }
 
 fn cycle_initial<D: Needs>(
-    db: &D,
+    query: &salsa::Query<'_, '_, D>,
     _id: Id,
     _last_provisional_value: Option<
         &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
@@ -79,11 +79,10 @@ fn cycle_initial<D: Needs>(
 ) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
     // A low-durability input keeps cycle-created values reusable without forcing
     // reexecution, so the test still covers validation ordering in the next revision.
-    salsa::with_query(db, |query| {
+    {
         stable(query);
         query.detach(Interned::new_in(query, 0).key())
-    })
-    .unwrap()
+    }
 }
 
 #[salsa::interned]

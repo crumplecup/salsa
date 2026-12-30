@@ -203,7 +203,7 @@ fn ping<'db, 'b>(
 }
 
 fn ping_initial<'db>(
-    _db: &'db impl Needs,
+    _query: &salsa::Query<'db, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&usize>,
     _key: Key<'db>,
@@ -220,7 +220,7 @@ fn pong<'db, 'b>(
 }
 
 fn pong_initial<'db>(
-    _db: &'db impl Needs,
+    _query: &salsa::Query<'db, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&usize>,
     _key: Key<'db>,
@@ -246,7 +246,7 @@ fn cluster<'db, 'b>(
 }
 
 fn cluster_initial<'db>(
-    _db: &'db impl Needs,
+    _query: &salsa::Query<'db, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&usize>,
     _key: Key<'db>,

@@ -428,7 +428,7 @@ fn cycle<'db, 'b>(
 }
 
 fn cycle_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: Id,
     _last_provisional_value: Option<&u8>,
     _arguments: Arguments<'_>,
@@ -770,7 +770,7 @@ fn immediate_fallback<'db, 'b>(
     Ok(*immediate_fallback::in_query(query, arguments)? + 1)
 }
 
-fn fallback(_db: &impl Needs, _id: Id, _arguments: Arguments<'_>) -> u8 {
+fn fallback(_query: &salsa::Query<'_, '_, impl Needs>, _id: Id, _arguments: Arguments<'_>) -> u8 {
     0
 }
 

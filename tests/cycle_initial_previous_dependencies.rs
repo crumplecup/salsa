@@ -33,7 +33,7 @@ struct Input {
     payload: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| initial_of(db, input))]
+#[salsa::tracked(returns(copy), cycle_initial = |query, _, _, input: Input| initial_of(query, input))]
 fn choose<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
@@ -57,14 +57,16 @@ fn value<'db, 'b>(
 }
 
 /// What a cycle callback reads of a key that it is given plain.
-fn initial_of(db: &impl Needs, input: Input) -> u32 {
-    salsa::with_query(db, |query| {
-        Input::initial_in(query.slotted(query.adopt(input).unwrap()), query)
-    })
-    .unwrap()
+fn initial_of(query: &salsa::Query<'_, '_, impl Needs>, input: Input) -> u32 {
+    Input::initial_in(query.slotted(query.adopt(input).unwrap()), query)
 }
 
-fn initial_value(_db: &impl Needs, _id: salsa::Id, previous: Option<&u32>, _input: Input) -> u32 {
+fn initial_value(
+    _query: &salsa::Query<'_, '_, impl Needs>,
+    _id: salsa::Id,
+    previous: Option<&u32>,
+    _input: Input,
+) -> u32 {
     previous.cloned().unwrap_or(0)
 }
 

@@ -7,6 +7,7 @@ use crate::function::execute::complete_cycle_query;
 use crate::function::memo::{Memo, Previous};
 use crate::function::{ColumnPages, IngredientImpl, Reentrancy, start_again};
 use crate::ingredient_cache::Bound;
+use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::DbLocal;
@@ -604,11 +605,19 @@ where
         {
             active_query.report_previous_result_read(&previous.header.revisions);
         }
-        let initial_value = R::initial(
+        let initial_value = run_callback(
             db,
-            id.erase(),
-            last_provisional_memo.and_then(|memo| memo.value(zalsa)),
-            C::id_to_input(zalsa, id),
+            zalsa,
+            zalsa_local,
+            database_key_index.erase(),
+            |query| {
+                R::initial(
+                    query,
+                    id.erase(),
+                    last_provisional_memo.and_then(|memo| memo.value(zalsa)),
+                    C::id_to_input(zalsa, id),
+                )
+            },
         );
         // A read of the callback gave no value, so there is no initial value to iterate from.
         if zalsa_local.take_stopped() {

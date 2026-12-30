@@ -53,7 +53,7 @@ fn query_d<'db, 'b>(
 }
 
 fn query_a_initial(
-    _db: &impl Needs,
+    _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<&u32>,
     _input: Input,
@@ -236,7 +236,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     type Head<D> = Option<salsa::Detached<ClassLiteral<'static>, <D as salsa::Identity>::Is>>;
 
     fn head_initial<D: LocalNeeds>(
-        _db: &D,
+        _query: &salsa::Query<'_, '_, D>,
         _id: salsa::Id,
         _last_provisional_value: Option<&Head<D>>,
         _input: Input,

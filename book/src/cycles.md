@@ -12,15 +12,24 @@ In order to support fixed-point iteration for a query, provide the `cycle_fn` an
 
 ```rust
 #[salsa::tracked(cycle_fn=cycle_fn, cycle_initial=cycle_initial)]
-fn query(db: &dyn salsa::Database) -> u32 {
+fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     // ...
 }
 
-fn cycle_fn(_db: &dyn salsa::Database, _cycle: &salsa::Cycle, _last_provisional_value: &u32, value: u32) -> u32 {
+fn cycle_fn(
+    _query: &salsa::Query<'_, '_, impl Needs>,
+    _cycle: &salsa::Cycle,
+    _last_provisional_value: &u32,
+    value: u32,
+) -> u32 {
     value
 }
 
-fn cycle_initial(_db: &dyn salsa::Database, _id: salsa::Id, last_provisional_value: Option<&u32>) -> u32 {
+fn cycle_initial(
+    _query: &salsa::Query<'_, '_, impl Needs>,
+    _id: salsa::Id,
+    last_provisional_value: Option<&u32>,
+) -> u32 {
     last_provisional_value.copied().unwrap_or(0)
 }
 ```
@@ -50,7 +59,7 @@ Also, in fixed-point iteration, it is advantageous to be able to identify which 
 
 ### Calling Salsa queries from within `cycle_fn` or `cycle_initial`
 
-It is permitted to call other Salsa queries from within the `cycle_fn` and `cycle_initial` functions. However, if these functions re-enter the same cycle, this can lead to unpredictable results. Take care which queries are called from within cycle-recovery functions, and avoid triggering further cycles.
+A cycle's callbacks are given the running query, and read through it as its body does. It is permitted to call other Salsa queries from within the `cycle_fn` and `cycle_initial` functions. However, if these functions re-enter the same cycle, this can lead to unpredictable results. Take care which queries are called from within cycle-recovery functions, and avoid triggering further cycles.
 
 `cycle_initial` must not create tracked structs directly. It may read and return existing tracked structs, including those created by another tracked query. To construct a tracked initial value, call another tracked query that owns the struct.
 
@@ -64,7 +73,7 @@ fn query(db: &dyn salsa::Database) -> u32 {
     // ...
 }
 
-fn cycle_result(_db: &dyn salsa::Database, _id: salsa::Id) -> u32 {
+fn cycle_result(_query: &salsa::Query<'_, '_, impl Needs>, _id: salsa::Id) -> u32 {
     42
 }
 ```

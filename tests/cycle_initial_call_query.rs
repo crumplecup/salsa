@@ -16,7 +16,7 @@ fn initial_value(_db: &impl Needs) -> Result<u32, salsa::Stopped> {
     Ok(0)
 }
 
-#[salsa::tracked(returns(copy), cycle_initial= |db, _, _| salsa::with_query(db, |query| *initial_value::in_query(query).unwrap()).unwrap())]
+#[salsa::tracked(returns(copy), cycle_initial= |query, _, _| *initial_value::in_query(query).unwrap())]
 fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     let val = *self::query::in_query(query)?;
     Ok(if val < 5 { val + 1 } else { val })
