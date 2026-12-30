@@ -3837,9 +3837,8 @@ fn native_variants_reuse_evicted_producer_headers_without_reexecution() {
     }
 }
 
-fn leaf_owner(db: &impl Needs, _key: salsa::Id) -> salsa::QueryOwnership {
-    use salsa::plumbing::AsId;
-    salsa::QueryOwnership::owned([singleton!(db, State).as_id()])
+fn leaf_owner(session: &salsa::Session<'_, '_, Db>, _key: salsa::Id) -> salsa::QueryOwnership {
+    salsa::QueryOwnership::owned([State::get_in(session).unwrap().key().id()])
 }
 
 #[test]

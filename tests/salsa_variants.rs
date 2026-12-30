@@ -422,16 +422,19 @@ fn looked_up_of_one(db: &Db) -> usize {
 }
 
 /// What a name holds now, said by the owner of the keys: a name nothing holds says so too.
-fn name_holds(db: &Db, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
-    let wanted = salsa::with_session(db, |session| {
+fn name_holds(
+    session: &salsa::Session<'_, '_, Db>,
+    _scope: salsa::Id,
+    key: salsa::Id,
+) -> Option<u64> {
+    let wanted = {
         *Name::n_in(
             session.slotted(session.adopt_id::<Name>(key).unwrap()),
             session,
         )
-    })
-    .unwrap();
+    };
     Some(
-        salsa::keyed::unrecorded(db, || held_value(db, wanted))
+        salsa::keyed::unrecorded(session.db(), || held_value(session.db(), wanted))
             .0
             .map_or(u64::MAX, |value| value as u64),
     )
@@ -552,10 +555,14 @@ fn looked_up_by_number<'db, 'b>(
 }
 
 /// What the number says a key holds: what the name of that number holds.
-fn number_holds(db: &Db, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+fn number_holds(
+    session: &salsa::Session<'_, '_, Db>,
+    _scope: salsa::Id,
+    key: salsa::Id,
+) -> Option<u64> {
     let n = (key.as_bits() - 1_500_000_001) as usize;
     Some(
-        salsa::keyed::unrecorded(db, || held_value(db, n))
+        salsa::keyed::unrecorded(session.db(), || held_value(session.db(), n))
             .0
             .map_or(u64::MAX, |value| value as u64),
     )
@@ -724,7 +731,11 @@ fn the_held<'db, 'b>(
 }
 
 /// A describer that says too little: that there is a struct, and not which.
-fn something_is_held(_db: &Db, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
+fn something_is_held(
+    _db: &salsa::Session<'_, '_, Db>,
+    _scope: salsa::Id,
+    _key: salsa::Id,
+) -> Option<u64> {
     Some(1)
 }
 
@@ -782,8 +793,12 @@ fn a_kept_result_that_is_a_handle_to_a_struct_since_replaced_is_not_given_back()
 }
 
 /// A describer that asks a query, which it must not: asking while a result is compared can ask for the very query being computed.
-fn describes_by_asking(db: &Db, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
-    Some(ask!(db, asked_by_a_describer) as u64)
+fn describes_by_asking(
+    session: &salsa::Session<'_, '_, Db>,
+    _scope: salsa::Id,
+    _key: salsa::Id,
+) -> Option<u64> {
+    Some(asked_by_a_describer::in_session(session).unwrap() as u64)
 }
 
 #[salsa::tracked(returns(copy))]

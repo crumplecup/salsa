@@ -111,12 +111,11 @@ fn second<'db, 'b>(
     ])
 }
 
-fn owners(db: &Db, id: Id) -> QueryOwnership {
-    let owners = salsa::with_session(db, |session| {
+fn owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
+    let owners = {
         let arguments = session.adopt_id::<Arguments>(id).unwrap();
         Source::owners_in(source_of(session, arguments), session).clone()
-    })
-    .unwrap();
+    };
     QueryOwnership::owned(owners)
 }
 

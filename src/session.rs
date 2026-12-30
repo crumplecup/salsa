@@ -399,6 +399,23 @@ pub fn with_session<'s, R, Db: Database>(
     open_session(db, job)
 }
 
+/// A session that the engine gives to a callback of the host, for the length of the call: where the callback is called is where the
+/// engine is, which may be in the frame of a query, so the callback is not left to open a session of its own (it has no token to).
+/// What it reads through this is read without being depended on, as in any session.
+#[cfg(feature = "persistence")]
+pub(crate) fn engine_session<'s, Db: Database, R>(
+    db: &'s Db,
+    callback: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
+) -> R {
+    let (zalsa, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(db);
+    callback(&Session {
+        db,
+        zalsa,
+        zalsa_local,
+        _brand: Brand(PhantomData),
+    })
+}
+
 /// What [`with_session`] and [`Outside::session`](crate::Outside::session) do, whatever they ask to be shown first.
 pub(crate) fn open_session<'s, R, Db: Database>(
     db: &'s Db,

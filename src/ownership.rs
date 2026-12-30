@@ -45,7 +45,9 @@ impl QueryOwnership {
     }
 }
 
-type Resolver<Db> = fn(&Db, Id) -> QueryOwnership;
+/// What says whom the payload of a key belongs to. The host's is given a session by the engine (see [`register_query_ownership`]), as the
+/// engine may be in the frame of a query, and this is that host's resolver with the session made for it.
+pub(crate) type Resolver<Db> = std::sync::Arc<dyn Fn(&Db, Id) -> QueryOwnership + Send + Sync>;
 
 /// Why an argument resolver was not registered. What the registration is given is checked by the compiler where it can be (the jar is
 /// that of a tracked function: [`TrackedFnJar`]); what is left is state of the database, which is said here. (That the query is one of this database is checked too: `StoresJar`.)
@@ -75,14 +77,19 @@ pub fn register_query_ownership<
     Db: Database + crate::zalsa::StoresJar<Query>,
 >(
     db: &mut Db,
-    resolver: fn(&Db, Id) -> QueryOwnership,
+    resolver: for<'s, 'b> fn(&crate::Session<'s, 'b, Db>, Id) -> QueryOwnership,
 ) -> Result<(), OwnershipRegistrationError> {
     let zalsa = db.zalsa_mut();
     let ingredient = <Db as crate::zalsa::StoresJar<Query>>::FIRST;
     if zalsa.ownership_resolvers.contains_key(&ingredient) {
         return Err(OwnershipRegistrationError::AlreadyRegistered);
     }
-    zalsa.ownership_resolvers.insert(ingredient, resolver);
+    zalsa.ownership_resolvers.insert(
+        ingredient,
+        std::sync::Arc::new(move |db: &Db, id| {
+            crate::session::engine_session(db, |session| resolver(session, id))
+        }),
+    );
     Ok(())
 }
 

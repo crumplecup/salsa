@@ -187,9 +187,9 @@ fn owners_of_source(db: &Db, id: Id) -> Vec<Id> {
     .unwrap()
 }
 
-fn owners(db: &Db, id: Id) -> QueryOwnership {
+fn owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
     CLASSIFICATIONS.fetch_add(1, Ordering::SeqCst);
-    QueryOwnership::owned(owners_of_source(db, id))
+    QueryOwnership::owned(owners_of_source(session.db(), id))
 }
 
 fn register(db: &mut Db) {
@@ -581,15 +581,14 @@ fn reused_payload<'db, 'b>(
     })
 }
 
-fn reused_owners(db: &Db, id: Id) -> QueryOwnership {
-    let owners = salsa::with_session(db, |session| {
+fn reused_owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
+    let owners = {
         let key = session.slotted(session.adopt_id::<Reusable>(id).unwrap());
         let source = session
             .adopt_slot(*Reusable::source_in(key, session))
             .unwrap();
         Source::owners_in(source, session).clone()
-    })
-    .unwrap();
+    };
     QueryOwnership::owned(owners)
 }
 
@@ -659,15 +658,14 @@ fn assign<'db, 'b>(
     Ok(query.detach(key.slotted().key()))
 }
 
-fn assigned_owners(db: &Db, id: Id) -> QueryOwnership {
-    let owners = salsa::with_session(db, |session| {
+fn assigned_owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
+    let owners = {
         let key = session.slotted(session.adopt_id::<Assigned>(id).unwrap());
         let source = session
             .adopt_slot(*Assigned::source_in(key, session))
             .unwrap();
         Source::owners_in(source, session).clone()
-    })
-    .unwrap();
+    };
     QueryOwnership::owned(owners)
 }
 

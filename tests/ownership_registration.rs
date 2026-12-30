@@ -30,7 +30,7 @@ struct Db {
 
 impl Database for Db {}
 
-fn owners(_: &Db, _: Id) -> QueryOwnership {
+fn owners(_: &salsa::Session<'_, '_, Db>, _: Id) -> QueryOwnership {
     QueryOwnership::Shared
 }
 

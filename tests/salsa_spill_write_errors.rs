@@ -440,14 +440,13 @@ impl Fixture {
         let store = Store::new();
         common::set_spill_store(Some(store.clone()));
         let mut db = Db::default();
-        fn owners(db: &Db, id: Id) -> QueryOwnership {
-            let owner = salsa::with_session(db, |session| {
+        fn owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
+            let owner = {
                 Input::owner_in(
                     session.slotted(session.adopt_id::<Input>(id).unwrap()),
                     session,
                 )
-            })
-            .unwrap();
+            };
             QueryOwnership::owned(owner)
         }
         salsa::register_query_ownership::<memo, Db>(&mut db, owners).unwrap();

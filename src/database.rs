@@ -438,12 +438,18 @@ mod persistence {
         fn describe_keys(
             &mut self,
             kind: u32,
-            describe: fn(&Self, crate::Id, crate::Id) -> Option<u64>,
+            describe: for<'s, 'b> fn(
+                &crate::Session<'s, 'b, Self>,
+                crate::Id,
+                crate::Id,
+            ) -> Option<u64>,
         ) where
             Self: Sized,
         {
             let describer: std::sync::Arc<crate::keyed::Describer<Self>> =
-                std::sync::Arc::new(move |db: &Self, scope, key| describe(db, scope, key));
+                std::sync::Arc::new(move |db: &Self, scope, key| {
+                    crate::session::engine_session(db, |session| describe(session, scope, key))
+                });
             crate::keyed::KeyedIngredient::describe(self.zalsa(), kind, describer);
         }
 
