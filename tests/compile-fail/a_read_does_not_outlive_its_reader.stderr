@@ -1,0 +1,17 @@
+error: lifetime may not live long enough
+  --> tests/compile-fail/a_read_does_not_outlive_its_reader.rs:27:44
+   |
+27 |         salsa::with_session(&db, |session| greeting::in_session(session).unwrap()).unwrap();
+   |                                   -------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+   |                                   |      |
+   |                                   |      return type of closure is &'2 String
+   |                                   has type `&'1 Session<'_, '_, Db>`
+
+error: lifetime may not live long enough
+  --> tests/compile-fail/a_read_does_not_outlive_its_reader.rs:27:44
+   |
+27 |         salsa::with_session(&db, |session| greeting::in_session(session).unwrap()).unwrap();
+   |                                   -------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'3` must outlive `'2`
+   |                                   |      |
+   |                                   |      return type of closure is &'2 String
+   |                                   has type `&Session<'_, '3, Db>`

@@ -126,7 +126,7 @@ pub struct Span<'db> {
 
 // ANCHOR: diagnostic
 #[salsa::accumulator]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[allow(dead_code)] // Debug impl uses them
 pub struct Diagnostic {
     pub start: usize,

@@ -1622,12 +1622,17 @@ mod publication_tests {
             session.detach(Key::new_in(session).key()).to_db(&db)
         })
         .unwrap();
-        let original = crate::with_session(&db, |session| {
-            payload::in_session(session, session.adopt(key).unwrap()).unwrap()
+        crate::with_session(&db, |session| {
+            payload::in_session(session, session.adopt(key).unwrap()).unwrap();
         })
         .unwrap();
         let zalsa = db.zalsa();
         let ingredient = payload::fn_ingredient_(&db, zalsa);
+        // Borrowed of the storage, as no session can lend it: it is what a replacement must leave in place.
+        let original = ingredient
+            .get_memo_from_table_for(zalsa, crate::id::Tagged::tag(key))
+            .and_then(|memo| memo.value(zalsa))
+            .unwrap();
         let memo = Box::new(zalsa.store.pools.publishing_once(|publishing| {
             Memo::new(
                 Some("replacement".to_owned()),

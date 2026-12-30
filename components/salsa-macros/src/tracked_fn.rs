@@ -265,10 +265,6 @@ impl Macro {
             FunctionType::SalsaStruct => false,
         };
 
-        // A method's function is defined where nothing can name it, so it is handed out as a value.
-        let expose = self.args.self_ty.is_some();
-        let handle = quote::format_ident!("{}__salsa_fn", fn_name);
-
         let (policy, capacity, setter) = match self.args.eviction {
             None => (quote!(NoopEviction), 0, quote!()),
             Some(Eviction::LruShorthand(n)) => (quote!(Lru), n, quote!(set_lru_capacity)),
@@ -329,8 +325,6 @@ impl Macro {
                 needs_interner: #needs_interner,
                 query_form: #query_form,
                 query_args: [#({ #query_args }),*],
-                expose: #expose,
-                handle: #handle,
                 track_sites: #track_sites,
                 heap_size_fn: #(#heap_size_fn)*,
                 eviction: ::salsa::plumbing::function::#policy,

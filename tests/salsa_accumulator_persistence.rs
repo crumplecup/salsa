@@ -93,11 +93,12 @@ struct Order {
 }
 
 #[salsa::accumulator(persist)]
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Diagnostic(u32);
 
 // Custom codecs do not require serde implementations on the accumulated type.
 #[salsa::accumulator(persist(serialize = encode_opaque, deserialize = decode_opaque))]
+#[derive(Clone)]
 struct Opaque(u32);
 
 thread_local! {
@@ -125,6 +126,7 @@ fn decode_opaque<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Op
 }
 
 #[salsa::accumulator]
+#[derive(Clone)]
 struct TransientDiagnostic(u32);
 
 trait TestDb: Database {
@@ -177,18 +179,23 @@ macro_rules! ask {
     }};
 }
 
+/// What a session lent, kept after it.
+fn copies<A: Clone>(lent: Vec<&A>) -> Vec<A> {
+    lent.into_iter().cloned().collect()
+}
+
 /// What a query accumulated, read in a session of the database.
 macro_rules! accumulated {
     ($db:expr, $query:ident, $A:ty) => {
         salsa::with_session($db, |session| {
-            $query::accumulated_in::<$A, _>(session).unwrap()
+            copies($query::accumulated_in::<$A, _>(session).unwrap())
         })
         .unwrap()
     };
     ($db:expr, $query:ident, $A:ty, $a:expr) => {{
         let a = $a;
         salsa::with_session($db, |session| {
-            $query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap()).unwrap()
+            copies($query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap()).unwrap())
         })
         .unwrap()
     }};
@@ -197,12 +204,15 @@ macro_rules! accumulated {
 /// What a query accumulated, or the error that reading a payload gave.
 macro_rules! try_accumulated {
     ($db:expr, $query:ident, $A:ty) => {
-        salsa::with_session($db, |session| $query::accumulated_in::<$A, _>(session)).unwrap()
+        salsa::with_session($db, |session| {
+            $query::accumulated_in::<$A, _>(session).map(copies)
+        })
+        .unwrap()
     };
     ($db:expr, $query:ident, $A:ty, $a:expr) => {{
         let a = $a;
         salsa::with_session($db, |session| {
-            $query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap())
+            $query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap()).map(copies)
         })
         .unwrap()
     }};
@@ -932,11 +942,11 @@ fn accumulator_reads_return_codec_errors_with_tracked_call_sites() {
     use std::error::Error;
 
     #[track_caller]
-    fn inner<'db>(
-        session: &salsa::Session<'db, '_, Db>,
+    fn inner<'q, 'db>(
+        session: &'q salsa::Session<'db, '_, Db>,
         key: Key<'db>,
         keyed: bool,
-    ) -> Result<Vec<&'db Opaque>, salsa::AccumulatorReadError> {
+    ) -> Result<Vec<&'q Opaque>, salsa::AccumulatorReadError> {
         if keyed {
             leaf::accumulated_in::<Opaque, _>(session, session.adopt(key).unwrap())
         } else {
@@ -945,20 +955,20 @@ fn accumulator_reads_return_codec_errors_with_tracked_call_sites() {
     }
 
     #[track_caller]
-    fn outer<'db>(
-        session: &salsa::Session<'db, '_, Db>,
+    fn outer<'q, 'db>(
+        session: &'q salsa::Session<'db, '_, Db>,
         key: Key<'db>,
         keyed: bool,
-    ) -> Result<Vec<&'db Opaque>, salsa::AccumulatorReadError> {
+    ) -> Result<Vec<&'q Opaque>, salsa::AccumulatorReadError> {
         inner(session, key, keyed)
     }
 
-    fn untracked<'db>(
-        session: &salsa::Session<'db, '_, Db>,
+    fn untracked<'q, 'db>(
+        session: &'q salsa::Session<'db, '_, Db>,
         key: Key<'db>,
         keyed: bool,
         line: &Cell<u32>,
-    ) -> Result<Vec<&'db Opaque>, salsa::AccumulatorReadError> {
+    ) -> Result<Vec<&'q Opaque>, salsa::AccumulatorReadError> {
         line.set(line!() + 1);
         outer(session, key, keyed)
     }
@@ -978,24 +988,29 @@ fn accumulator_reads_return_codec_errors_with_tracked_call_sites() {
             for keyed in [false, true] {
                 for mode in 0..3 {
                     let line = Cell::new(0);
-                    let failure = salsa::with_session(&db, |session| match mode {
-                        0 if keyed => {
-                            line.set(line!() + 1);
-                            leaf::accumulated_in::<Opaque, _>(session, session.adopt(key).unwrap())
+                    let failure = salsa::with_session(&db, |session| {
+                        match mode {
+                            0 if keyed => {
+                                line.set(line!() + 1);
+                                leaf::accumulated_in::<Opaque, _>(
+                                    session,
+                                    session.adopt(key).unwrap(),
+                                )
+                            }
+                            0 => {
+                                line.set(line!() + 1);
+                                root::accumulated_in::<Opaque, _>(session)
+                            }
+                            1 => {
+                                line.set(line!() + 1);
+                                outer(session, key, keyed)
+                            }
+                            _ => untracked(session, key, keyed, &line),
                         }
-                        0 => {
-                            line.set(line!() + 1);
-                            root::accumulated_in::<Opaque, _>(session)
-                        }
-                        1 => {
-                            line.set(line!() + 1);
-                            outer(session, key, keyed)
-                        }
-                        _ => untracked(session, key, keyed, &line),
+                        .map(drop)
                     })
                     .unwrap()
-                    .err()
-                    .expect("the codec rejects the saved contributions");
+                    .expect_err("the codec rejects the saved contributions");
                     failures.push((failure, line.get()));
                 }
             }
@@ -1285,12 +1300,15 @@ fn concurrent_restored_reads_share_one_decoded_payload_per_contributor() {
                         scope.spawn(move || {
                             DECODED.with(|count| count.set(0));
                             barrier.wait();
-                            let values = try_accumulated!(&db, root, Opaque).unwrap();
-                            assert_eq!(values.iter().map(|v| v.0).collect::<Vec<_>>(), [0, 1]);
-                            let addresses: Vec<_> = values
-                                .iter()
-                                .map(|v| *v as *const Opaque as usize)
-                                .collect();
+                            let addresses: Vec<_> = salsa::with_session(&db, |session| {
+                                let values = root::accumulated_in::<Opaque, _>(session).unwrap();
+                                assert_eq!(values.iter().map(|v| v.0).collect::<Vec<_>>(), [0, 1]);
+                                values
+                                    .into_iter()
+                                    .map(|v| std::ptr::from_ref(v) as usize)
+                                    .collect()
+                            })
+                            .unwrap();
                             (addresses, DECODED.with(Cell::get))
                         })
                     })
@@ -3249,7 +3267,7 @@ fn variants_reuse_their_own_payloads_without_codecs() {
                     singleton!(&db, State).set_bits(&mut db).to(1);
                     db.executed.lock().unwrap().clear();
                     assert_eq!(ask!(&db, mixed_own), 0);
-                    assert_eq!(accumulated!(&db, mixed_own, Diagnostic), [&Diagnostic(80)]);
+                    assert_eq!(accumulated!(&db, mixed_own, Diagnostic), [Diagnostic(80)]);
                     assert_eq!(
                         accumulated!(&db, mixed_own, TransientDiagnostic)
                             .iter()

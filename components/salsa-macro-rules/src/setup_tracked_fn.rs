@@ -62,8 +62,6 @@ macro_rules! setup_tracked_fn {
 
         // Whether the function is given out as a value that can be called, read by a session, or read by a query,
         // for a function that is defined where nothing outside can name it: a tracked method.
-        expose: $expose:tt,
-        handle: $Handle:ident,
 
         // Whether the function says where it was called from, which is what the counts of reads by place are of.
         track_sites: $track_sites:tt,
@@ -107,23 +105,6 @@ macro_rules! setup_tracked_fn {
         #[allow(non_camel_case_types)]
         $vis struct $fn_name {
             _priv: ::std::convert::Infallible,
-        }
-
-        // What a tracked method gives out, to be read by key or called without naming the database: a value that is the
-        // function, and is nothing else.
-        ::salsa::plumbing::macro_if! { $expose =>
-            #[doc(hidden)]
-            #[allow(non_camel_case_types)]
-            #[derive(Clone, Copy)]
-            $vis struct $Handle;
-
-            impl $fn_name {
-                #[doc(hidden)]
-                #[inline(always)]
-                $vis fn handle() -> $Handle {
-                    $Handle
-                }
-            }
         }
 
         const _: () = {
@@ -291,10 +272,10 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_session<$db_lt, '__salsa_b, $DB>(
-                            session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
+                        pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB>(
+                            session: &'__salsa_q $zalsa::Session<$db_lt, '__salsa_b, $DB>,
                             $($input_id: $($in_ty)*,)*
-                        ) -> $zalsa::fetched_ty!(($return_mode, __), $db_lt, $output_ty)
+                        ) -> $zalsa::fetched_ty!(($return_mode, __), '__salsa_q, $output_ty)
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
@@ -314,11 +295,11 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_query<$db_lt, '__salsa_b, $DB, __M>(
-                            query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
+                        pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M>(
+                            query: &'__salsa_q $zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                             $($input_id: $($in_ty)*,)*
                         ) -> ::std::result::Result<
-                            $zalsa::Seared<$db_lt, '__salsa_b, <$output_ty as $zalsa::Returns>::Value, $zalsa::By<$fn_name>>,
+                            $zalsa::Seared<'__salsa_q, '__salsa_b, <$output_ty as $zalsa::Returns>::Value, $zalsa::By<$fn_name>>,
                             $zalsa::Stopped,
                         >
                         where
@@ -341,10 +322,10 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_session<$db_lt, '__salsa_b, $DB>(
-                            session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
+                        pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB>(
+                            session: &'__salsa_q $zalsa::Session<$db_lt, '__salsa_b, $DB>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
-                        ) -> $zalsa::fetched_ty!(($return_mode, __), $db_lt, $output_ty)
+                        ) -> $zalsa::fetched_ty!(($return_mode, __), '__salsa_q, $output_ty)
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
@@ -362,11 +343,11 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_query<$db_lt, '__salsa_b, $DB, __M>(
-                            query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
+                        pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M>(
+                            query: &'__salsa_q $zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         ) -> ::std::result::Result<
-                            $zalsa::Seared<$db_lt, '__salsa_b, <$output_ty as $zalsa::Returns>::Value, $zalsa::By<$fn_name>>,
+                            $zalsa::Seared<'__salsa_q, '__salsa_b, <$output_ty as $zalsa::Returns>::Value, $zalsa::By<$fn_name>>,
                             $zalsa::Stopped,
                         >
                         where
@@ -379,64 +360,6 @@ macro_rules! setup_tracked_fn {
                                 $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
                             )
-                        }
-                    }
-                }
-            }
-
-            $zalsa::macro_if! { $expose =>
-                $zalsa::macro_if! {
-                    if $track_sites {
-                impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::TrackedFn<$DB> for $Handle {
-                    type Input<$db_lt> = ($($input_ty,)*);
-                    type Returned<$db_lt> = $zalsa::fetched_ty!(($return_mode, __), $db_lt, $output_ty);
-
-                    #[inline(always)]
-                    #[track_caller]
-                    fn call<$db_lt>(&self, db: &$db_lt $DB, input: Self::Input<$db_lt>) -> Self::Returned<$db_lt> {
-                        let ($($input_id,)*) = input;
-                        $fn_name(db, $($input_id),*)
-                    }
-                }
-                    } else {
-                impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::TrackedFn<$DB> for $Handle {
-                    type Input<$db_lt> = ($($input_ty,)*);
-                    type Returned<$db_lt> = $zalsa::fetched_ty!(($return_mode, __), $db_lt, $output_ty);
-
-                    #[inline(always)]
-                    fn call<$db_lt>(&self, db: &$db_lt $DB, input: Self::Input<$db_lt>) -> Self::Returned<$db_lt> {
-                        let ($($input_id,)*) = input;
-                        $fn_name(db, $($input_id),*)
-                    }
-                }
-                    }
-                }
-
-                $zalsa::macro_if! {
-                    if $needs_interner {
-                    } else {
-                        impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::KeyedFn<$DB> for $Handle {
-                            type Key<$db_lt> = <$FnConfiguration<$DB> as $zalsa::function::Configuration>::SalsaStruct<$db_lt>;
-                            type Output = <$FnConfiguration<$DB> as $zalsa::function::Configuration>::Output;
-                            type Marker = $fn_name;
-
-                            #[inline(always)]
-                            fn fetch<'__salsa_s, '__salsa_b>(
-                                &self,
-                                session: &$zalsa::Session<'__salsa_s, '__salsa_b, $DB>,
-                                key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
-                            ) -> &'__salsa_s Self::Output {
-                                session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key)
-                            }
-
-                            #[inline(always)]
-                            fn read<'__salsa_s, '__salsa_b, __M>(
-                                &self,
-                                query: &$zalsa::Query<'__salsa_s, '__salsa_b, $DB, __M>,
-                                key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
-                            ) -> $zalsa::Seared<'__salsa_s, '__salsa_b, Self::Output, $zalsa::By<Self::Marker>> {
-                                query.read::<$FnConfiguration<$DB>, $fn_name>($fn_name::fn_ingredient_::<$DB>, key)
-                            }
                         }
                     }
                 }
@@ -610,12 +533,12 @@ macro_rules! setup_tracked_fn {
                     /// is of the session's own storage.
                     #[track_caller]
                     #[allow(clippy::needless_lifetimes)]
-                    pub fn accumulated_in<$db_lt, '__salsa_b, A: ::salsa::Accumulator, $DB>(
-                        session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
+                    pub fn accumulated_in<'__salsa_q, $db_lt, '__salsa_b, A: ::salsa::Accumulator, $DB>(
+                        session: &'__salsa_q $zalsa::Session<$db_lt, '__salsa_b, $DB>,
                         $($input_id: $zalsa::macro_if! {
                             if $needs_interner { $($in_ty)* } else { $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty> }
                         },)*
-                    ) -> ::std::result::Result<Vec<&$db_lt A>, ::salsa::AccumulatorReadError>
+                    ) -> ::std::result::Result<Vec<&'__salsa_q A>, ::salsa::AccumulatorReadError>
                     where
                         $DB: $($Db)+ + $zalsa::StoresJar<$fn_name> + $zalsa::StoresJar<$zalsa::accumulator::JarImpl<A>>,
                     {

@@ -47,7 +47,11 @@ fn main() -> Result<()> {
         let (sum, diagnostics) = salsa::with_session(&db, |session| {
             let initial = session.attach::<File>(initial).unwrap();
             let sum = compile::in_session(session, initial).unwrap();
-            let diagnostics = compile::accumulated_in::<Diagnostic, _>(session, initial).unwrap();
+            let diagnostics: Vec<_> = compile::accumulated_in::<Diagnostic, _>(session, initial)
+                .unwrap()
+                .into_iter()
+                .cloned()
+                .collect();
             (sum, diagnostics)
         })
         .unwrap();
@@ -212,6 +216,7 @@ impl Db for LazyInputDatabase {
 // ANCHOR_END: db
 
 #[salsa::accumulator]
+#[derive(Clone)]
 struct Diagnostic(String);
 
 impl Diagnostic {

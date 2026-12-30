@@ -4,8 +4,17 @@ error: lifetime may not live long enough
 19 |     let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell).unwrap()).unwrap());
    |                                       ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                       |    |
-   |                                       |    return type of closure is Seared<'_, '2, u32, By<double>>
-   |                                       has type `&Query<'_, '1, impl Needs>`
+   |                                       |    return type of closure is Seared<'2, '_, u32, By<double>>
+   |                                       has type `&'1 Query<'_, '_, impl Needs>`
+
+error: lifetime may not live long enough
+  --> tests/compile-fail/seared_escapes.rs:19:46
+   |
+19 |     let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell).unwrap()).unwrap());
+   |                                       ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'3` must outlive `'4`
+   |                                       |    |
+   |                                       |    return type of closure is Seared<'_, '4, u32, By<double>>
+   |                                       has type `&Query<'_, '3, impl Needs>`
    |
    = note: requirement occurs because of the type `Seared<'_, '_, u32, By<double>>`, which makes the generic argument `'_` invariant
    = note: the struct `Seared<'s, 'b, T, R>` is invariant over the parameter `'b`

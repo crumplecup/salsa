@@ -585,11 +585,11 @@ impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
     /// changes. A [`Seared`] cannot be made by anything but this, so one in hand was read by this query, and
     /// is used any number of times without being read again, which is what a loop over it needs.
     #[inline]
-    pub fn read<C, F>(
-        &self,
+    pub fn read<'q, C, F>(
+        &'q self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> Result<Seared<'s, 'b, C::Output, By<F>>, crate::Stopped>
+    ) -> Result<Seared<'q, 'b, C::Output, By<F>>, crate::Stopped>
     where
         C: Inputs<DbView = Db>,
     {
@@ -599,47 +599,6 @@ impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
             _read: PhantomData,
         })
     }
-}
-
-/// A tracked function, as a value that can be handed out and called without being named.
-///
-/// A tracked method is defined inside the body of the method, where nothing outside can name what it is. What a
-/// method gives out instead is a value of this trait, so that what is done with the function (a call, a read by
-/// a session or a query) is done through the trait, and the types that matter are said by the bounds of the
-/// value and not by its name.
-pub trait TrackedFn<Db: Database> {
-    /// What the function is given besides the database, as one value.
-    type Input<'db>;
-    /// What a call gives back, in the way that the function says it gives it.
-    type Returned<'db>;
-
-    /// A call, as the function is called: with the database that is attached, and no session.
-    #[cfg_attr(feature = "statistics", track_caller)]
-    fn call<'db>(&self, db: &'db Db, input: Self::Input<'db>) -> Self::Returned<'db>;
-}
-
-/// A tracked function of one salsa struct, which a session or a query reads once it has the key of it.
-pub trait KeyedFn<Db: Database>: TrackedFn<Db> {
-    /// The salsa struct the function is keyed by.
-    type Key<'db>: SalsaStructInDb;
-    /// What the function computes, which is what is read.
-    type Output;
-    /// The function as a marker: what a read of it says it is the read of (`By<Self::Marker>`).
-    type Marker;
-
-    /// The value for `key`, read by a session.
-    fn fetch<'s, 'b>(
-        &self,
-        session: &Session<'s, 'b, Db>,
-        key: Branded<'s, 'b, Self::Key<'s>>,
-    ) -> Result<&'s Self::Output, crate::Stopped>;
-
-    /// The value for `key`, read by the running query, and held: see [`Seared`].
-    fn read<'s, 'b, M>(
-        &self,
-        query: &Query<'s, 'b, Db, M>,
-        key: Branded<'s, 'b, Self::Key<'s>>,
-    ) -> Result<Seared<'s, 'b, Self::Output, By<Self::Marker>>, crate::Stopped>;
 }
 
 /// A link in a value that the running query read, which the kind of struct it names can be opened from (`OpensFrom`): what `Query::open`
@@ -1077,11 +1036,11 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     /// `ingredient` finds the query's ingredient in a storage; it is given this session's, so what it
     /// finds is bound to the storage that `key` was found in.
     #[inline]
-    pub fn fetch<C>(
-        &self,
+    pub fn fetch<'q, C>(
+        &'q self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> Result<&'s C::Output, crate::Stopped>
+    ) -> Result<&'q C::Output, crate::Stopped>
     where
         C: Inputs<DbView = Db>,
     {

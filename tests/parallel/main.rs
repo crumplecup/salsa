@@ -5,6 +5,7 @@ macro_rules! ask_cancellable {
         // The value is taken once the session says it was not cancelled: a cancelled read gives an error.
         salsa::with_session($db, |session| {
             $query::in_session(session $(, session.adopt($key).unwrap())*)
+                .map(|value| value.to_owned())
         })
         .map(|got| got.unwrap())
     };

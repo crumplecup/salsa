@@ -164,11 +164,12 @@ fn transient_key<'db, 'b>(
 
 #[cfg(feature = "accumulator")]
 #[salsa::accumulator(persist)]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Diagnostic(u32);
 
 #[cfg(feature = "accumulator")]
 #[salsa::accumulator]
+#[derive(Clone)]
 struct TransientDiagnostic(u32);
 
 trait TestDb: Database {
@@ -221,19 +222,25 @@ macro_rules! ask {
     }};
 }
 
+/// What a session lent, kept after it.
+#[cfg(feature = "accumulator")]
+fn copies<A: Clone>(lent: Vec<&A>) -> Vec<A> {
+    lent.into_iter().cloned().collect()
+}
+
 /// What a query accumulated, read in a session of the database.
 #[cfg(feature = "accumulator")]
 macro_rules! accumulated {
     ($db:expr, $query:ident, $A:ty) => {
         salsa::with_session($db, |session| {
-            $query::accumulated_in::<$A, _>(session).unwrap()
+            copies($query::accumulated_in::<$A, _>(session).unwrap())
         })
         .unwrap()
     };
     ($db:expr, $query:ident, $A:ty, $a:expr) => {{
         let a = $a;
         salsa::with_session($db, |session| {
-            $query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap()).unwrap()
+            copies($query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap()).unwrap())
         })
         .unwrap()
     }};
