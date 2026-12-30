@@ -6,6 +6,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -37,18 +44,11 @@ fn made_elsewhere<'db, 'b>(
     Ok(query.detach(Node::new_in(query, weight).key()))
 }
 
-fn specifies(db: &TestDb, cell: Cell) {
-    let node = salsa::with_session(db, |session| {
-        made_elsewhere::in_session(session, session.adopt(cell).unwrap()).unwrap().to_db(db)
-    })
-    .unwrap();
-    salsa::with_query(db, |query| {
-        // The struct was made by another query: the query can adopt it (it is there to be read), and that is not the proof
-        // that this query made it, which `specify` needs.
-        let adopted = query.adopt_slot(node).unwrap();
-        extra::specify_in(query, adopted, 1);
-    })
-    .unwrap();
+fn specifies<'db, 'b>(query: &salsa::Query<'db, 'b, TestDb>, node: Node<'db>) {
+    // The struct was made by another query: the query can adopt it (it is there to be read), and that is not the proof
+    // that this query made it, which `specify` needs.
+    let adopted = query.adopt_slot(node).unwrap();
+    extra::specify_in(query, adopted, 1);
 }
 
 fn main() {}

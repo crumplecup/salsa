@@ -1,9 +1,16 @@
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Identity<Is = TestDb> {}
 
 #[salsa::db(jars(Cell, double))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
+}
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for TestDb {}
@@ -24,18 +31,20 @@ fn double<'db, 'b>(
 }
 
 fn main() {
-    let a = TestDb::default();
-    let b = TestDb::default();
-    let cell = salsa::with_session(&a, |session| {
-        session.detach(Cell::new_in(session, 1).key()).to_db(&a)
-    })
-    .unwrap();
-    salsa::with_session(&a, |session_a| {
-        let cell = session_a.adopt(cell).unwrap();
-        // A key adopted by one session is not accepted by another.
-        salsa::with_session(&b, |session_b| {
-            double::in_session(session_b, cell).unwrap();
-        });
-    })
-    .unwrap();
+    let (a, mut outside_a) = TestDb::open();
+    let (b, mut outside_b) = TestDb::open();
+    let cell = outside_a
+        .session(&a, |session| {
+            session.detach(Cell::new_in(session, 1).key()).to_db(&a)
+        })
+        .unwrap();
+    outside_a
+        .session(&a, |session_a| {
+            let cell = session_a.adopt(cell).unwrap();
+            // A key adopted by one session is not accepted by another.
+            outside_b.session(&b, |session_b| {
+                double::in_session(session_b, cell).unwrap();
+            });
+        })
+        .unwrap();
 }

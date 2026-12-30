@@ -1,10 +1,10 @@
 error[E0277]: the trait bound `Detached<Name<'static>, DbA>: Lookup<Detached<Name<'static>, DbB>>` is not satisfied
-  --> tests/compile-fail/interned_identity_mismatch.rs:29:46
+  --> tests/compile-fail/interned_identity_mismatch.rs:34:50
    |
-29 |         schema::Path::<DbB>::new_in(session, name);
-   |         ---------------------------          ^^^^ the trait `Lookup<Detached<Name<'static>, DbB>>` is not implemented for `Detached<Name<'static>, DbA>`
-   |         |
-   |         required by a bound introduced by this call
+34 |             schema::Path::<DbB>::new_in(session, name);
+   |             ---------------------------          ^^^^ the trait `Lookup<Detached<Name<'static>, DbB>>` is not implemented for `Detached<Name<'static>, DbA>`
+   |             |
+   |             required by a bound introduced by this call
    |
    = help: the following other types implement trait `Lookup<O>`:
              `&'a T` implements `Lookup<Arc<T>>`
@@ -29,12 +29,12 @@ note: required by a bound in `schema::_::<impl schema::Path<'db, Is>>::new_in`
    = note: this error originates in the macro `salsa::plumbing::setup_interned_struct` which comes from the expansion of the attribute macro `salsa::interned` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the trait bound `Detached<Name<'static>, DbB>: HashEqLike<Detached<Name<'static>, DbA>>` is not satisfied
-  --> tests/compile-fail/interned_identity_mismatch.rs:29:46
+  --> tests/compile-fail/interned_identity_mismatch.rs:34:50
    |
-29 |         schema::Path::<DbB>::new_in(session, name);
-   |         ---------------------------          ^^^^ the trait `HashEqLike<Detached<Name<'static>, DbA>>` is not implemented for `Detached<Name<'static>, DbB>`
-   |         |
-   |         required by a bound introduced by this call
+34 |             schema::Path::<DbB>::new_in(session, name);
+   |             ---------------------------          ^^^^ the trait `HashEqLike<Detached<Name<'static>, DbA>>` is not implemented for `Detached<Name<'static>, DbB>`
+   |             |
+   |             required by a bound introduced by this call
    |
    = help: the following other types implement trait `HashEqLike<O>`:
              `&T` implements `HashEqLike<T>`

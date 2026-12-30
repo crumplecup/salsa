@@ -190,12 +190,3 @@ fn a_query_that_reads_what_another_made_is_run_again_when_its_input_changes() {
     assert_eq!(ask!(outside, &db, read_node, cell), 107);
     assert_eq!(MADE.load(Ordering::SeqCst), 2);
 }
-
-#[test]
-fn a_query_is_not_what_a_plain_call_has() {
-    let (db, _outside) = TestDb::open();
-    assert_eq!(
-        salsa::with_query(&db, |_query| ()),
-        Err(salsa::NoQueryRunning)
-    );
-}

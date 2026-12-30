@@ -9,6 +9,13 @@ struct Db {
     storage: salsa::Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for Db {}
 
 impl Needs for Db {}
@@ -21,8 +28,8 @@ fn greeting<'db, 'b>(
 }
 
 fn main() {
-    let db = Db::default();
+    let (db, mut outside) = Db::open();
     // The database outlives the session, and what the session lent does not.
     let _kept: &String =
-        salsa::with_session(&db, |session| greeting::in_session(session).unwrap()).unwrap();
+        outside.session(&db, |session| greeting::in_session(session).unwrap()).unwrap();
 }

@@ -3,7 +3,6 @@ use salsa::{Database, Query, Seared};
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> {}
 
 #[salsa::db(jars(Cell, double))]
-#[derive(Default)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }
@@ -33,14 +32,10 @@ fn uses<'s, 'b, Db: Database, R>(
     *value
 }
 
-fn mixed(db: &impl Needs, cell: Cell) {
-    salsa::with_query(db, |first| {
-        let read = double::in_query(first, first.adopt(cell).unwrap()).unwrap();
-        salsa::with_query(db, |second| {
-            // It was read by the first query, which is not this one.
-            uses(second, read);
-        });
-    });
+fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, Db>, second: &Query<'s, 'b2, Db>, cell: Cell) {
+    let read = double::in_query(first, first.adopt(cell).unwrap()).unwrap();
+    // It was read by the first query, which is not this one.
+    uses(second, read);
 }
 
 fn main() {}

@@ -1,7 +1,7 @@
 use salsa::Detached;
 
 #[salsa::db(jars(Cell))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Db {
     storage: salsa::Storage<Self>,
 }
@@ -15,8 +15,8 @@ struct Cell {
 
 /// What opens with no check is a handle in a value that the running query read; a handle that was kept from before is not that, and
 /// the door for it is the one that looks.
-fn open_a_kept_handle(kept: Detached<Cell, Db>, db: &Db) {
-    let _ = salsa::with_query(db, |query| query.open::<Cell>(kept));
+fn open_a_kept_handle<'db, 'b>(query: &salsa::Query<'db, 'b, Db>, kept: Detached<Cell, Db>) {
+    let _ = query.open::<Cell>(kept);
 }
 
 fn main() {}

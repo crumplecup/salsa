@@ -1,17 +1,17 @@
 error[E0308]: mismatched types
-  --> tests/compile-fail/tracked_struct_new_outside_a_query.rs:19:58
+  --> tests/compile-fail/tracked_struct_new_outside_a_query.rs:26:54
    |
-19 |     salsa::with_session(&db, |session| MyTracked::new_in(session, 0)).unwrap();
-   |                                        ----------------- ^^^^^^^ expected `&Query<'_, '_, _, _>`, found `&Session<'_, '_, TestDb>`
-   |                                        |
-   |                                        arguments to this function are incorrect
+26 |     outside.session(&db, |session| MyTracked::new_in(session, 0)).unwrap();
+   |                                    ----------------- ^^^^^^^ expected `&Query<'_, '_, _, _>`, found `&Session<'_, '_, TestDb>`
+   |                                    |
+   |                                    arguments to this function are incorrect
    |
    = note: expected reference `&Query<'_, '_, _, _>`
               found reference `&Session<'_, '_, TestDb>`
 note: associated function defined here
-  --> tests/compile-fail/tracked_struct_new_outside_a_query.rs:12:8
+  --> tests/compile-fail/tracked_struct_new_outside_a_query.rs:19:8
    |
-11 | #[salsa::tracked]
+18 | #[salsa::tracked]
    | -----------------
-12 | struct MyTracked<'db> {
+19 | struct MyTracked<'db> {
    |        ^^^^^^^^^

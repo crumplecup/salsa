@@ -1,29 +1,29 @@
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/session_cross_session.rs:37:13
+  --> tests/compile-fail/session_cross_session.rs:46:17
    |
-34 |         let cell = session_a.adopt(cell).unwrap();
-   |             ---- `cell` declared here, outside of the closure body
-35 |         // A key adopted by one session is not accepted by another.
-36 |         salsa::with_session(&b, |session_b| {
-   |                                  --------- `session_b` is only valid in the closure body
-37 |             double::in_session(session_b, cell).unwrap();
-   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `session_b` escapes the closure body here
+43 |             let cell = session_a.adopt(cell).unwrap();
+   |                 ---- `cell` declared here, outside of the closure body
+44 |             // A key adopted by one session is not accepted by another.
+45 |             outside_b.session(&b, |session_b| {
+   |                                    --------- `session_b` is only valid in the closure body
+46 |                 double::in_session(session_b, cell).unwrap();
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `session_b` escapes the closure body here
    |
    = note: requirement occurs because of the type `Branded<'_, '_, Cell, salsa::plumbing::One<salsa::plumbing::input::Value<Cell>>>`, which makes the generic argument `'_` invariant
    = note: the struct `Branded<'s, 'b, S, Sh>` is invariant over the parameter `'b`
    = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
 
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/session_cross_session.rs:37:13
+  --> tests/compile-fail/session_cross_session.rs:46:17
    |
-33 |     salsa::with_session(&a, |session_a| {
-   |                              ---------
-   |                              |
-   |                              `session_a` is only valid in the closure body
-   |                              has type `&Session<'_, '1, TestDb>`
+42 |         .session(&a, |session_a| {
+   |                       ---------
+   |                       |
+   |                       `session_a` is only valid in the closure body
+   |                       has type `&Session<'_, '1, TestDb>`
 ...
-37 |             double::in_session(session_b, cell).unwrap();
-   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |             |
-   |             `session_a` escapes the closure body here
-   |             argument requires that `'1` must outlive `'static`
+46 |                 double::in_session(session_b, cell).unwrap();
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                 |
+   |                 `session_a` escapes the closure body here
+   |                 argument requires that `'1` must outlive `'static`

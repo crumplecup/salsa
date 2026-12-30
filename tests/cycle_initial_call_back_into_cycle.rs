@@ -19,8 +19,10 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 #[salsa::tracked(returns(copy))]
-fn initial_value(db: &impl Needs) -> Result<u32, salsa::Stopped> {
-    salsa::with_query(db, |query| self::query::in_query(query).map(|value| *value)).unwrap()
+fn initial_value<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
+    self::query::in_query(query).map(|value| *value)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]

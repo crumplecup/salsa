@@ -13,10 +13,11 @@ fn double<'db, 'b>(
     Ok(*Cell::value_in(query.slotted(cell), query) * 2)
 }
 
-fn leak(db: &impl Needs, cell: Cell) {
-    // What the query read is held for the length of the query, and is not given back with it: the
+fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, cell: Cell) {
+    // What the query read is held for the length of the query, and is not kept past it: the
     // reading is of this query, and what is kept out of it would be used by one that did not read it.
-    let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell).unwrap()).unwrap());
+    let read = double::in_query(query, query.adopt(cell).unwrap()).unwrap();
+    let kept: Box<dyn std::any::Any> = Box::new(read);
     let _ = kept;
 }
 

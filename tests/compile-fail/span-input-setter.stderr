@@ -1,7 +1,7 @@
 error[E0308]: mismatched types
-  --> tests/compile-fail/span-input-setter.rs:25:31
+  --> tests/compile-fail/span-input-setter.rs:32:31
    |
-25 |     MyInput::set_field(input, 22);
+32 |     MyInput::set_field(input, 22);
    |     ------------------        ^^ expected `&mut _`, found integer
    |     |
    |     arguments to this function are incorrect
@@ -9,14 +9,14 @@ error[E0308]: mismatched types
    = note: expected mutable reference `&mut _`
                            found type `{integer}`
 note: associated function defined here
-  --> tests/compile-fail/span-input-setter.rs:14:5
+  --> tests/compile-fail/span-input-setter.rs:21:5
    |
-12 | #[salsa::input]
+19 | #[salsa::input]
    | ---------------
-13 | pub struct MyInput {
-14 |     field: u32,
+20 | pub struct MyInput {
+21 |     field: u32,
    |     ^^^^^
 help: consider mutably borrowing here
    |
-25 |     MyInput::set_field(input, &mut 22);
+32 |     MyInput::set_field(input, &mut 22);
    |                               ++++

@@ -6,6 +6,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -24,12 +31,12 @@ fn double<'db, 'b>(
 }
 
 fn main() {
-    let db = TestDb::default();
-    let cell = salsa::with_session(&db, |session| {
+    let (db, mut outside) = TestDb::open();
+    let cell = outside.session(&db, |session| {
         session.detach(Cell::new_in(session, 1).key()).to_db(&db)
     })
     .unwrap();
     // A key adopted in a session cannot be kept after it.
-    let kept = salsa::with_session(&db, |session| session.adopt(cell).unwrap()).unwrap();
+    let kept = outside.session(&db, |session| session.adopt(cell).unwrap()).unwrap();
     let _ = kept;
 }

@@ -1,10 +1,10 @@
 error[E0277]: the trait bound `Detached<Cell, Db>: salsa::plumbing::Held<'_, '_, Cell, Db>` is not satisfied
-  --> tests/compile-fail/open_of_a_handle_not_read.rs:19:62
+  --> tests/compile-fail/open_of_a_handle_not_read.rs:19:32
    |
-19 |     let _ = salsa::with_query(db, |query| query.open::<Cell>(kept));
-   |                                                 ----         ^^^^ the trait `salsa::plumbing::Held<'_, '_, Cell, Db>` is not implemented for `Detached<Cell, Db>`
-   |                                                 |
-   |                                                 required by a bound introduced by this call
+19 |     let _ = query.open::<Cell>(kept);
+   |                   ----         ^^^^ the trait `salsa::plumbing::Held<'_, '_, Cell, Db>` is not implemented for `Detached<Cell, Db>`
+   |                   |
+   |                   required by a bound introduced by this call
    |
 help: the trait `salsa::plumbing::Held<'s, 'b, S, Is>` is implemented for `Seared<'s, 'b, Detached<<S as salsa::plumbing::Detachable>::Static, Is, B>, R>`
   --> src/session.rs

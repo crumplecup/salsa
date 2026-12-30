@@ -17,11 +17,11 @@ struct NonPersistedInput {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn query(db: &impl Needs) -> Result<usize, salsa::Stopped> {
-    Ok(salsa::with_query(db, |query| {
-        NonPersistedInput::value_in(NonPersistedInput::get_in(query).unwrap(), query)
-    })
-    .unwrap())
+fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Stopped> {
+    Ok(NonPersistedInput::value_in(
+        NonPersistedInput::get_in(query).unwrap(),
+        query,
+    ))
 }
 
 #[test]

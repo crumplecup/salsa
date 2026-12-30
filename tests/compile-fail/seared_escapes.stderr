@@ -1,21 +1,35 @@
 error: lifetime may not live long enough
-  --> tests/compile-fail/seared_escapes.rs:19:46
+  --> tests/compile-fail/seared_escapes.rs:20:40
    |
-19 |     let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell).unwrap()).unwrap());
-   |                                       ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
-   |                                       |    |
-   |                                       |    return type of closure is Seared<'2, '_, u32, By<double>>
-   |                                       has type `&'1 Query<'_, '_, impl Needs>`
+16 | fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, cell: Cell) {
+   |         --- lifetime `'db` defined here
+...
+20 |     let kept: Box<dyn std::any::Any> = Box::new(read);
+   |                                        ^^^^^^^^^^^^^^ coercion requires that `'db` must outlive `'static`
 
 error: lifetime may not live long enough
-  --> tests/compile-fail/seared_escapes.rs:19:46
+  --> tests/compile-fail/seared_escapes.rs:20:40
    |
-19 |     let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell).unwrap()).unwrap());
-   |                                       ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'3` must outlive `'4`
-   |                                       |    |
-   |                                       |    return type of closure is Seared<'_, '4, u32, By<double>>
-   |                                       has type `&Query<'_, '3, impl Needs>`
+16 | fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, cell: Cell) {
+   |              -- lifetime `'b` defined here
+...
+20 |     let kept: Box<dyn std::any::Any> = Box::new(read);
+   |                                        ^^^^^^^^^^^^^^ coercion requires that `'b` must outlive `'static`
+
+error: lifetime may not live long enough
+  --> tests/compile-fail/seared_escapes.rs:20:40
    |
-   = note: requirement occurs because of the type `Seared<'_, '_, u32, By<double>>`, which makes the generic argument `'_` invariant
-   = note: the struct `Seared<'s, 'b, T, R>` is invariant over the parameter `'b`
-   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
+16 | fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, cell: Cell) {
+   |                         - let's call the lifetime of this reference `'1`
+...
+20 |     let kept: Box<dyn std::any::Any> = Box::new(read);
+   |                                        ^^^^^^^^^^^^^^ coercion requires that `'1` must outlive `'static`
+
+error: one or more lifetime errors were found in this item
+  --> tests/compile-fail/seared_escapes.rs:16:4
+   |
+16 | fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, cell: Cell) {
+   |    ^^^^
+   |
+   = help: replace `'db` with `'static`
+   = help: replace `'b` with `'static`

@@ -66,14 +66,21 @@ pub struct Db {
     storage: salsa::Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for Db {}
 
 impl Needs for Db {}
 
 #[allow(deprecated)]
 fn main() {
-    let db = Db::default();
-    salsa::with_session(&db, |session| {
+    let (db, mut outside) = Db::open();
+    outside.session(&db, |session| {
         assert_eq!(before::in_session(session).unwrap(), 1);
         assert_eq!(after::in_session(session).unwrap(), 2);
         assert_eq!(Input_before::in_session(session).unwrap(), 3);

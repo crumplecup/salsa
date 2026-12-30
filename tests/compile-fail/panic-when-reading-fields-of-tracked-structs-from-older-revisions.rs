@@ -8,6 +8,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -32,18 +39,18 @@ fn tracked_fn<'db, 'b>(
 }
 
 fn main() {
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside.session(&db, |session| {
         session.detach(MyInput::new_in(session, 22).key()).to_db(&db)
     })
     .unwrap();
-    let tracked = salsa::with_session(&db, |session| {
+    let tracked = outside.session(&db, |session| {
         tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap().to_db(&db)
     })
     .unwrap();
     MyInput::set_field(input, &mut db).to(24);
     // tracked comes from prior revision
-    salsa::with_session(&db, |session| {
+    outside.session(&db, |session| {
         MyTracked::field_in(session.slotted(session.adopt(tracked).unwrap()), session)
     })
     .unwrap();

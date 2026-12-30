@@ -9,6 +9,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -33,8 +40,8 @@ impl Input {
 }
 
 fn main() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
+    let (db, mut outside) = TestDb::open();
+    outside.session(&db, |session| {
         query::in_session(session);
         Input_method::in_session(session);
     })

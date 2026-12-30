@@ -1,29 +1,38 @@
-error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/seared_of_another_query.rs:41:13
+error: lifetime may not live long enough
+  --> tests/compile-fail/seared_of_another_query.rs:36:16
    |
-38 |         let read = double::in_query(first, first.adopt(cell).unwrap()).unwrap();
-   |             ---- `read` declared here, outside of the closure body
-39 |         salsa::with_query(db, |second| {
-   |                                ------ `second` is only valid in the closure body
-40 |             // It was read by the first query, which is not this one.
-41 |             uses(second, read);
-   |             ^^^^^^^^^^^^^^^^^^ `second` escapes the closure body here
+35 | fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, Db>, second: &Query<'s, 'b2, Db>, cell: Cell) {
+   |              ---  --- lifetime `'b2` defined here
+   |              |
+   |              lifetime `'b1` defined here
+36 |     let read = double::in_query(first, first.adopt(cell).unwrap()).unwrap();
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ argument requires that `'b2` must outlive `'b1`
    |
-   = note: requirement occurs because of the type `Seared<'_, '_, u32, By<double>>`, which makes the generic argument `'_` invariant
-   = note: the struct `Seared<'s, 'b, T, R>` is invariant over the parameter `'b`
+   = help: consider adding the following bound: `'b2: 'b1`
+   = note: requirement occurs because of the type `Query<'_, '_, Db>`, which makes the generic argument `'_` invariant
+   = note: the struct `Query<'s, 'b, Db, M>` is invariant over the parameter `'b`
    = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
 
-error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/seared_of_another_query.rs:41:13
+error: lifetime may not live long enough
+  --> tests/compile-fail/seared_of_another_query.rs:38:5
    |
-37 |     salsa::with_query(db, |first| {
-   |                            -----
-   |                            |
-   |                            `first` is only valid in the closure body
-   |                            has type `&Query<'_, '1, impl Needs>`
+35 | fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, Db>, second: &Query<'s, 'b2, Db>, cell: Cell) {
+   |              ---  --- lifetime `'b2` defined here
+   |              |
+   |              lifetime `'b1` defined here
 ...
-41 |             uses(second, read);
-   |             ^^^^^^^^^^^^^^^^^^
-   |             |
-   |             `first` escapes the closure body here
-   |             argument requires that `'1` must outlive `'static`
+38 |     uses(second, read);
+   |     ^^^^^^^^^^^^^^^^^^ argument requires that `'b1` must outlive `'b2`
+   |
+   = help: consider adding the following bound: `'b1: 'b2`
+   = note: requirement occurs because of the type `Query<'_, '_, Db>`, which makes the generic argument `'_` invariant
+   = note: the struct `Query<'s, 'b, Db, M>` is invariant over the parameter `'b`
+   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
+
+error: one or more lifetime errors were found in this item
+  --> tests/compile-fail/seared_of_another_query.rs:35:4
+   |
+35 | fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, Db>, second: &Query<'s, 'b2, Db>, cell: Cell) {
+   |    ^^^^^
+   |
+   = help: `'b1` and `'b2` must be the same: replace one with the other
