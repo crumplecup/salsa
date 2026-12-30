@@ -26,6 +26,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -63,16 +70,18 @@ fn default_fn<'db, 'b>(
 
 #[test]
 fn default_test() {
-    salsa::with_session(&TestDb::default(), |session| {
-        let input = DefaultInput::new_in(session, "Test".into());
-        let _: &String = DefaultInput::text_in(input, session);
-        let x: &String = default_fn::in_session(session, input.key()).unwrap();
-        expect_test::expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = DefaultInput::new_in(session, "Test".into());
+            let _: &String = DefaultInput::text_in(input, session);
+            let x: &String = default_fn::in_session(session, input.key()).unwrap();
+            expect_test::expect![[r#"
             "Test"
         "#]]
-        .assert_debug_eq(x);
-    })
-    .unwrap()
+            .assert_debug_eq(x);
+        })
+        .unwrap()
 }
 
 #[salsa::input]
@@ -92,15 +101,17 @@ fn copy_fn<'db, 'b>(
 
 #[test]
 fn copy_test() {
-    salsa::with_session(&TestDb::default(), |session| {
-        let input = CopyInput::new_in(session, "Test");
-        let x: &str = copy_fn::in_session(session, input.key()).unwrap();
-        expect_test::expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = CopyInput::new_in(session, "Test");
+            let x: &str = copy_fn::in_session(session, input.key()).unwrap();
+            expect_test::expect![[r#"
             "Test"
         "#]]
-        .assert_debug_eq(&x);
-    })
-    .unwrap()
+            .assert_debug_eq(&x);
+        })
+        .unwrap()
 }
 
 #[salsa::input]
@@ -120,15 +131,17 @@ fn clone_fn<'db, 'b>(
 
 #[test]
 fn clone_test() {
-    salsa::with_session(&TestDb::default(), |session| {
-        let input = CloneInput::new_in(session, "Test".into());
-        let x: String = clone_fn::in_session(session, input.key()).unwrap();
-        expect_test::expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = CloneInput::new_in(session, "Test".into());
+            let x: String = clone_fn::in_session(session, input.key()).unwrap();
+            expect_test::expect![[r#"
             "Test"
         "#]]
-        .assert_debug_eq(&x);
-    })
-    .unwrap()
+            .assert_debug_eq(&x);
+        })
+        .unwrap()
 }
 
 #[salsa::input]
@@ -148,15 +161,17 @@ fn ref_fn<'db, 'b>(
 
 #[test]
 fn ref_test() {
-    salsa::with_session(&TestDb::default(), |session| {
-        let input = RefInput::new_in(session, "Test".into());
-        let x: &String = ref_fn::in_session(session, input.key()).unwrap();
-        expect_test::expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = RefInput::new_in(session, "Test".into());
+            let x: &String = ref_fn::in_session(session, input.key()).unwrap();
+            expect_test::expect![[r#"
             "Test"
         "#]]
-        .assert_debug_eq(&x);
-    })
-    .unwrap()
+            .assert_debug_eq(&x);
+        })
+        .unwrap()
 }
 
 #[salsa::input]
@@ -176,15 +191,17 @@ fn deref_fn<'db, 'b>(
 
 #[test]
 fn deref_test() {
-    salsa::with_session(&TestDb::default(), |session| {
-        let input = DerefInput::new_in(session, "Test".into());
-        let x: &str = deref_fn::in_session(session, input.key()).unwrap();
-        expect_test::expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = DerefInput::new_in(session, "Test".into());
+            let x: &str = deref_fn::in_session(session, input.key()).unwrap();
+            expect_test::expect![[r#"
             "Test"
         "#]]
-        .assert_debug_eq(&x);
-    })
-    .unwrap()
+            .assert_debug_eq(&x);
+        })
+        .unwrap()
 }
 
 #[salsa::input]
@@ -204,17 +221,19 @@ fn as_ref_fn<'db, 'b>(
 
 #[test]
 fn as_ref_test() {
-    salsa::with_session(&TestDb::default(), |session| {
-        let input = AsRefInput::new_in(session, Some("Test".into()));
-        let x: Option<&String> = as_ref_fn::in_session(session, input.key()).unwrap();
-        expect_test::expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = AsRefInput::new_in(session, Some("Test".into()));
+            let x: Option<&String> = as_ref_fn::in_session(session, input.key()).unwrap();
+            expect_test::expect![[r#"
             Some(
                 "Test",
             )
         "#]]
-        .assert_debug_eq(&x);
-    })
-    .unwrap()
+            .assert_debug_eq(&x);
+        })
+        .unwrap()
 }
 
 #[salsa::input]
@@ -246,31 +265,35 @@ impl AsDerefInput {
 
 #[test]
 fn as_deref_test() {
-    salsa::with_session(&TestDb::default(), |session| {
-        let input = AsDerefInput::new_in(session, Some("Test".into()));
-        let x: Option<&str> = as_deref_fn::in_session(session, input.key()).unwrap();
-        expect_test::expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = AsDerefInput::new_in(session, Some("Test".into()));
+            let x: Option<&str> = as_deref_fn::in_session(session, input.key()).unwrap();
+            expect_test::expect![[r#"
             Some(
                 "Test",
             )
         "#]]
-        .assert_debug_eq(&x);
-    })
-    .unwrap();
+            .assert_debug_eq(&x);
+        })
+        .unwrap();
 }
 
 #[test]
 fn as_deref_method_test() {
-    salsa::with_session(&TestDb::default(), |session| {
-        let input = AsDerefInput::new_in(session, Some("Test".into()));
-        let x: Option<&str> =
-            AsDerefInput_as_deref_method::in_session(session, input.key()).unwrap();
-        expect_test::expect![[r#"
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let input = AsDerefInput::new_in(session, Some("Test".into()));
+            let x: Option<&str> =
+                AsDerefInput_as_deref_method::in_session(session, input.key()).unwrap();
+            expect_test::expect![[r#"
             Some(
                 "Test",
             )
         "#]]
-        .assert_debug_eq(&x);
-    })
-    .unwrap();
+            .assert_debug_eq(&x);
+        })
+        .unwrap();
 }

@@ -70,6 +70,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 #[salsa::tracked(persist, returns(ref))]
@@ -102,9 +109,9 @@ fn composite<'db, 'b>(
 
 /// A new struct, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+    ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
@@ -112,38 +119,54 @@ macro_rules! make {
 }
 
 /// What `saved` gives for the source.
-fn saved_of(db: &Db, source: salsa::Detached<Source, Db>) -> Vec<u32> {
-    salsa::with_session(db, |session| {
-        saved::in_session(session, session.attach(source).unwrap())
-            .unwrap()
-            .clone()
-    })
-    .unwrap()
+fn saved_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    source: salsa::Detached<Source, Db>,
+) -> Vec<u32> {
+    outside
+        .session(db, |session| {
+            saved::in_session(session, session.attach(source).unwrap())
+                .unwrap()
+                .clone()
+        })
+        .unwrap()
 }
 
 /// What `transient` gives for the source.
-fn transient_of(db: &Db, source: salsa::Detached<Source, Db>) -> u32 {
-    salsa::with_session(db, |session| {
-        transient::in_session(session, session.attach(source).unwrap()).unwrap()
-    })
-    .unwrap()
+fn transient_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    source: salsa::Detached<Source, Db>,
+) -> u32 {
+    outside
+        .session(db, |session| {
+            transient::in_session(session, session.attach(source).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 /// What `composite` gives for the source and the offset.
-fn composite_of(db: &Db, source: salsa::Detached<Source, Db>, offset: u32) -> u32 {
-    salsa::with_session(db, |session| {
-        composite::in_session(session, session.attach(source).unwrap(), offset).unwrap()
-    })
-    .unwrap()
+fn composite_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    source: salsa::Detached<Source, Db>,
+    offset: u32,
+) -> u32 {
+    outside
+        .session(db, |session| {
+            composite::in_session(session, session.attach(source).unwrap(), offset).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 fn cached_keys_skip_missing_dropped_stale_and_composite_memos() {
-    let mut db = Db::default();
-    let selected = make!(&db, Source, 1);
-    let other = make!(&db, Source, 2);
-    let missing = make!(&db, Source, 3);
-    let unused = make!(&db, Unused, 4).id();
+    let (mut db, mut outside) = Db::open();
+    let selected = make!(outside, &db, Source, 1);
+    let other = make!(outside, &db, Source, 2);
+    let missing = make!(outside, &db, Source, 3);
+    let unused = make!(outside, &db, Unused, 4).id();
     let inputs = [
         selected.id(),
         other.id(),
@@ -151,9 +174,9 @@ fn cached_keys_skip_missing_dropped_stale_and_composite_memos() {
         missing.id(),
         unused,
     ];
-    saved_of(&db, selected);
-    transient_of(&db, other);
-    composite_of(&db, missing, 5);
+    saved_of(&mut outside, &db, selected);
+    transient_of(&mut outside, &db, other);
+    composite_of(&mut outside, &db, missing, 5);
     let before = EXECUTIONS.load(Ordering::SeqCst);
     assert_eq!(db.cached_query_keys(&inputs, &["saved"]), [selected.id()]);
     assert_eq!(db.cached_query_keys(&inputs, &["transient"]), [other.id()]);
@@ -173,9 +196,9 @@ fn cached_keys_skip_missing_dropped_stale_and_composite_memos() {
         "stale values are not validated"
     );
     assert_eq!(EXECUTIONS.load(Ordering::SeqCst), before);
-    assert_eq!(saved_of(&db, selected), [8; 16]);
+    assert_eq!(saved_of(&mut outside, &db, selected), [8; 16]);
     assert_eq!(db.cached_query_keys(&inputs, &[]), [selected.id()]);
-    transient_of(&db, other);
+    transient_of(&mut outside, &db, other);
     assert_eq!(
         db.cached_query_keys(&inputs, &[]),
         [selected.id(), other.id()]
@@ -188,28 +211,29 @@ fn cached_keys_include_encoded_values_without_decoding_them() {
     process::across_restart(
         TEST,
         || {
-            let mut db = Db::default();
-            let source = make!(&db, Source, 7);
-            saved_of(&db, source);
-            transient_of(&db, source);
+            let (mut db, mut outside) = Db::open();
+            let source = make!(outside, &db, Source, 7);
+            saved_of(&mut outside, &db, source);
+            transient_of(&mut outside, &db, source);
             let encoded = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
             (source.id().as_bits(), encoded)
         },
         |(bits, encoded)| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut rmp_serde::Deserializer::new(encoded.as_slice()),
             )
             .unwrap();
             // A handle is not carried to another process: its number is, and the storage that was restored names the same slot by it.
-            let source = salsa::with_session(&restored, |session| {
-                let key = session
-                    .adopt_id::<Source>(salsa::Id::from_bits(bits))
-                    .unwrap();
-                session.detach(key)
-            })
-            .unwrap();
+            let source = outside
+                .session(&restored, |session| {
+                    let key = session
+                        .adopt_id::<Source>(salsa::Id::from_bits(bits))
+                        .unwrap();
+                    session.detach(key)
+                })
+                .unwrap();
             let before = EXECUTIONS.load(Ordering::SeqCst);
             assert_eq!(
                 restored.cached_query_keys(&[source.id()], &["saved"]),
@@ -227,7 +251,7 @@ fn cached_keys_include_encoded_values_without_decoding_them() {
                 "metadata inspection leaves the saved value encoded"
             );
             assert_eq!(EXECUTIONS.load(Ordering::SeqCst), before);
-            assert_eq!(saved_of(&restored, source), [7; 16]);
+            assert_eq!(saved_of(&mut outside, &restored, source), [7; 16]);
             assert_eq!(EXECUTIONS.load(Ordering::SeqCst), before);
         },
     );
@@ -235,10 +259,10 @@ fn cached_keys_include_encoded_values_without_decoding_them() {
 
 #[test]
 fn repeated_storage_inspection_preserves_current_cached_values() {
-    let mut db = Db::default();
-    let source = make!(&db, Source, 7);
-    saved_of(&db, source);
-    transient_of(&db, source);
+    let (mut db, mut outside) = Db::open();
+    let source = make!(outside, &db, Source, 7);
+    saved_of(&mut outside, &db, source);
+    transient_of(&mut outside, &db, source);
     let inputs = [source.id()];
     let revision = salsa::plumbing::current_revision(&db);
     let executions = EXECUTIONS.load(Ordering::SeqCst);
@@ -270,18 +294,17 @@ fn repeated_storage_inspection_preserves_current_cached_values() {
     assert_eq!(EXECUTIONS.load(Ordering::SeqCst), executions);
     Source::set_value(source, &mut db).to(9);
     assert!(db.cached_query_keys(&inputs, &[]).is_empty());
-    assert_eq!(saved_of(&db, source), [9; 16]);
-    assert_eq!(transient_of(&db, source), 9);
+    assert_eq!(saved_of(&mut outside, &db, source), [9; 16]);
+    assert_eq!(transient_of(&mut outside, &db, source), 9);
 }
 
 #[test]
 fn storage_inspection_cancels_another_handle_before_reading_memos() {
     let (cancelled, wait_for_cancellation) = std::sync::mpsc::channel();
-    let mut db = Db {
-        storage: Storage::new(Quiet(Some(Cancelled(cancelled)))),
-    };
-    let source = make!(&db, Source, 7);
-    saved_of(&db, source);
+    let (storage, mut outside) = Storage::open_with(Quiet(Some(Cancelled(cancelled))));
+    let mut db = Db { storage };
+    let source = make!(outside, &db, Source, 7);
+    saved_of(&mut outside, &db, source);
     let other = db.clone();
     let worker = std::thread::spawn(move || {
         wait_for_cancellation
@@ -294,5 +317,5 @@ fn storage_inspection_cancels_another_handle_before_reading_memos() {
         [source.id()]
     );
     worker.join().unwrap();
-    assert_eq!(saved_of(&db, source), [7; 16]);
+    assert_eq!(saved_of(&mut outside, &db, source), [7; 16]);
 }

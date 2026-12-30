@@ -57,6 +57,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// Not persisted: what a persisted query of the group reaches goes through here, so its set is the group's cells and the library.
@@ -94,49 +101,55 @@ struct Fixture {
 }
 
 /// A new cell, as the database holds it.
-fn cell(db: &Db, value: usize) -> salsa::Detached<Cell, Db> {
-    salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key())
-    })
-    .unwrap()
+fn cell(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) -> salsa::Detached<Cell, Db> {
+    outside
+        .session(db, |session| {
+            session.detach(Cell::new_in(session, value).key())
+        })
+        .unwrap()
 }
 
 impl Fixture {
-    fn new(db: &Db) -> Self {
-        salsa::with_session(db, |session| {
-            Library::builder(10)
-                .durability(salsa::Durability::HIGH)
-                .new_in(session);
-        })
-        .unwrap();
-        let common: Vec<salsa::Detached<Cell, Db>> = (0..COMMON).map(|n| cell(db, n)).collect();
+    fn new(outside: &mut salsa::Outside<Db>, db: &Db) -> Self {
+        outside
+            .session(db, |session| {
+                Library::builder(10)
+                    .durability(salsa::Durability::HIGH)
+                    .new_in(session);
+            })
+            .unwrap();
+        let common: Vec<salsa::Detached<Cell, Db>> =
+            (0..COMMON).map(|n| cell(outside, db, n)).collect();
         let groups = (0..GROUPS)
             .map(|group| {
-                let own: Vec<salsa::Detached<Cell, Db>> =
-                    (0..OWN).map(|n| cell(db, 1000 * (group + 1) + n)).collect();
+                let own: Vec<salsa::Detached<Cell, Db>> = (0..OWN)
+                    .map(|n| cell(outside, db, 1000 * (group + 1) + n))
+                    .collect();
                 let cells = common.iter().copied().chain(own).collect();
-                salsa::with_session(db, |session| {
-                    session.detach(Group::new_in(session, cells).key())
-                })
-                .unwrap()
+                outside
+                    .session(db, |session| {
+                        session.detach(Group::new_in(session, cells).key())
+                    })
+                    .unwrap()
             })
             .collect();
         Self {
             groups,
-            unread: cell(db, 5),
+            unread: cell(outside, db, 5),
         }
     }
 
-    fn ask_all(&self, db: &Db) {
-        salsa::with_session(db, |session| {
-            for (group, handle) in self.groups.iter().enumerate() {
-                for n in 0..2 {
-                    let key = session.detach(Key::new_in(session, group * 2 + n).key());
-                    member::in_session(session, session.attach(*handle).unwrap(), key).unwrap();
+    fn ask_all(&self, outside: &mut salsa::Outside<Db>, db: &Db) {
+        outside
+            .session(db, |session| {
+                for (group, handle) in self.groups.iter().enumerate() {
+                    for n in 0..2 {
+                        let key = session.detach(Key::new_in(session, group * 2 + n).key());
+                        member::in_session(session, session.attach(*handle).unwrap(), key).unwrap();
+                    }
                 }
-            }
-        })
-        .unwrap();
+            })
+            .unwrap();
     }
 }
 
@@ -160,50 +173,51 @@ impl Fixture {
     }
 
     /// The fixture as a restored database holds it.
-    fn of(db: &Db, ids: &FixtureIds) -> Self {
-        salsa::with_session(db, |session| {
-            let adopt = |bits: u64| {
-                let id = salsa::Id::from_bits(bits);
-                (
-                    session.adopt_id::<Group>(id).map(|key| session.detach(key)),
-                    session.adopt_id::<Cell>(id).map(|key| session.detach(key)),
-                )
-            };
-            Self {
-                groups: ids
-                    .groups
-                    .iter()
-                    .map(|&bits| adopt(bits).0.unwrap())
-                    .collect(),
-                unread: adopt(ids.unread).1.unwrap(),
-            }
-        })
-        .unwrap()
+    fn of(outside: &mut salsa::Outside<Db>, db: &Db, ids: &FixtureIds) -> Self {
+        outside
+            .session(db, |session| {
+                let adopt = |bits: u64| {
+                    let id = salsa::Id::from_bits(bits);
+                    (
+                        session.adopt_id::<Group>(id).map(|key| session.detach(key)),
+                        session.adopt_id::<Cell>(id).map(|key| session.detach(key)),
+                    )
+                };
+                Self {
+                    groups: ids
+                        .groups
+                        .iter()
+                        .map(|&bits| adopt(bits).0.unwrap())
+                        .collect(),
+                    unread: adopt(ids.unread).1.unwrap(),
+                }
+            })
+            .unwrap()
     }
 }
 
 /// A database that asked everything of the fixture, saved; and `after` run on what is restored from it in a new process, with the
 /// fixture in the database that was restored.
-fn after_a_round_trip(test: &str, after: impl FnOnce(Db, Fixture)) {
+fn after_a_round_trip(test: &str, after: impl FnOnce(Db, salsa::Outside<Db>, Fixture)) {
     process::across_restart(
         test,
         || {
-            let mut db = Db::default();
-            let fixture = Fixture::new(&db);
-            fixture.ask_all(&db);
+            let (mut db, mut outside) = Db::open();
+            let fixture = Fixture::new(&mut outside, &db);
+            fixture.ask_all(&mut outside, &db);
             let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
                 .expect("serializing");
             (saved, fixture.ids())
         },
         |(saved, ids): (String, FixtureIds)| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .expect("deserializing");
-            let fixture = Fixture::of(&restored, &ids);
-            after(restored, fixture);
+            let fixture = Fixture::of(&mut outside, &restored, &ids);
+            after(restored, outside, fixture);
         },
     );
 }
@@ -212,11 +226,11 @@ fn after_a_round_trip(test: &str, after: impl FnOnce(Db, Fixture)) {
 fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
     after_a_round_trip(
         "what_overlapping_sets_share_is_looked_at_once_in_a_revision",
-        |mut restored, fixture| {
+        |mut restored, mut outside, fixture| {
             // A write that nothing reads is a new revision: every memo is verified through its set, and none finds anything changed.
             Cell::set_value(fixture.unread, &mut restored).to(6);
             let before = salsa::set_verifications();
-            fixture.ask_all(&restored);
+            fixture.ask_all(&mut outside, &restored);
             let now = salsa::set_verifications();
             let (references, checks, members) =
                 (now.0 - before.0, now.1 - before.1, now.2 - before.2);
@@ -249,10 +263,10 @@ fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
 fn what_is_known_of_a_list_is_stepped_over_and_not_walked() {
     after_a_round_trip(
         "what_is_known_of_a_list_is_stepped_over_and_not_walked",
-        |mut restored, fixture| {
+        |mut restored, mut outside, fixture| {
             Cell::set_value(fixture.unread, &mut restored).to(6);
             let before = salsa::set_positions_scanned();
-            fixture.ask_all(&restored);
+            fixture.ask_all(&mut outside, &restored);
             let scanned = salsa::set_positions_scanned() - before;
 
             let universe = (COMMON + GROUPS * OWN + 1) as u64;

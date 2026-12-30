@@ -40,6 +40,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
@@ -70,35 +77,39 @@ fn keys<'db, 'b>(
         .collect())
 }
 
-fn populate(db: &Db) {
-    salsa::with_session(db, |session| {
-        for key in keys::in_session(session).unwrap() {
-            derived::in_session(session, session.attach::<Key<'static>>(*key).unwrap()).unwrap();
-        }
-    })
-    .unwrap();
+fn populate(outside: &mut salsa::Outside<Db>, db: &Db) {
+    outside
+        .session(db, |session| {
+            for key in keys::in_session(session).unwrap() {
+                derived::in_session(session, session.attach::<Key<'static>>(*key).unwrap())
+                    .unwrap();
+            }
+        })
+        .unwrap();
 }
 
 /// What `derived` gives for the key that `keys` has at the position.
-fn derived_of(db: &Db, position: usize) -> String {
-    salsa::with_session(db, |session| {
-        let key = keys::in_session(session).unwrap()[position];
-        derived::in_session(session, session.attach::<Key<'static>>(key).unwrap())
-            .unwrap()
-            .clone()
-    })
-    .unwrap()
+fn derived_of(outside: &mut salsa::Outside<Db>, db: &Db, position: usize) -> String {
+    outside
+        .session(db, |session| {
+            let key = keys::in_session(session).unwrap()[position];
+            derived::in_session(session, session.attach::<Key<'static>>(key).unwrap())
+                .unwrap()
+                .clone()
+        })
+        .unwrap()
 }
 
 /// A database with the source, and what is derived of the keys.
-fn populated() -> Db {
-    let db = Db::default();
-    salsa::with_session(&db, |session| {
-        Source::new_in(session, 1);
-    })
-    .unwrap();
-    populate(&db);
-    db
+fn populated() -> (Db, salsa::Outside<Db>) {
+    let (db, mut outside) = Db::open();
+    outside
+        .session(&db, |session| {
+            Source::new_in(session, 1);
+        })
+        .unwrap();
+    populate(&mut outside, &db);
+    (db, outside)
 }
 
 /// The header and each ingredient, as the bytes a file would hold.
@@ -124,8 +135,8 @@ fn save(mut db: Db) -> Saved {
     Saved { header, segments }
 }
 
-fn restore(saved: &Saved) -> Db {
-    let mut db = Db::default();
+fn restore(saved: &Saved) -> (Db, salsa::Outside<Db>) {
+    let (mut db, outside) = Db::open();
     let header: salsa::SegmentHeader =
         rmp_serde::from_slice(&saved.header).expect("a header reads back");
     for (index, name, bytes) in &saved.segments {
@@ -138,14 +149,14 @@ fn restore(saved: &Saved) -> Db {
         .unwrap_or_else(|error| panic!("restoring {name}: {error}"));
     }
     salsa::PersistenceExt::finish_segments(&mut db, header);
-    db
+    (db, outside)
 }
 
 #[test]
 fn a_state_restored_from_segments_reuses_what_it_saved() {
     process::across_restart(
         "a_state_restored_from_segments_reuses_what_it_saved",
-        || save(populated()),
+        || save(populated().0),
         |saved: Saved| {
             assert!(
                 saved.segments.len() >= 3,
@@ -153,15 +164,15 @@ fn a_state_restored_from_segments_reuses_what_it_saved() {
                 saved.segments.iter().map(|s| &s.1).collect::<Vec<_>>()
             );
 
-            let restored = restore(&saved);
+            let (restored, mut outside) = restore(&saved);
             let executed = EXECUTED.load(Ordering::SeqCst);
-            populate(&restored);
+            populate(&mut outside, &restored);
             assert_eq!(
                 EXECUTED.load(Ordering::SeqCst),
                 executed,
                 "every memo came from the segments"
             );
-            assert_eq!(derived_of(&restored, 3), "3:1");
+            assert_eq!(derived_of(&mut outside, &restored, 3), "3:1");
         },
     );
 }
@@ -170,10 +181,10 @@ fn a_state_restored_from_segments_reuses_what_it_saved() {
 fn a_state_saved_again_from_a_restore_is_the_same_bytes() {
     process::across_restart(
         "a_state_saved_again_from_a_restore_is_the_same_bytes",
-        || save(populated()),
+        || save(populated().0),
         |first: Saved| {
-            let restored = restore(&first);
-            populate(&restored);
+            let (restored, mut outside) = restore(&first);
+            populate(&mut outside, &restored);
             let second = save(restored);
 
             assert_eq!(first.header, second.header, "the runtime is the same");
@@ -192,16 +203,17 @@ fn a_state_saved_again_from_a_restore_is_the_same_bytes() {
 fn a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date() {
     process::across_restart(
         "a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date",
-        || save(populated()),
+        || save(populated().0),
         |saved: Saved| {
-            let mut restored = restore(&saved);
-            let source = salsa::with_session(&restored, |session| {
-                session.detach(Source::get_in(session).unwrap().key())
-            })
-            .unwrap();
+            let (mut restored, mut outside) = restore(&saved);
+            let source = outside
+                .session(&restored, |session| {
+                    session.detach(Source::get_in(session).unwrap().key())
+                })
+                .unwrap();
             Source::set_value(source, &mut restored).to(2);
             let executed = EXECUTED.load(Ordering::SeqCst);
-            assert_eq!(derived_of(&restored, 3), "3:2");
+            assert_eq!(derived_of(&mut outside, &restored, 3), "3:2");
             assert!(EXECUTED.load(Ordering::SeqCst) > executed, "it ran again");
         },
     );
