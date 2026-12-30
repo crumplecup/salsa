@@ -209,6 +209,18 @@ attempt numbers, `settle_members`.
   `Settled` is spent, so no unfinished memo has any; flattening a head's edges takes `&Round`, which is how it finds a member.
   A read of a member looks in the round (current iteration, then parents) before the slot; a read of a head in its own path is the
   round's `previous`, which is the last iteration's, or the initial value; a new iteration rotates `current` into `previous`.
+- **Where the guarantees were being dropped (2026-12-30), and the rule for the round.** `MayPublish` was made by `Claim::insert` from
+  `&self` while the `Unlost` of every caller was bound to `_unlost`: fixed (`efc3c89d`): a publication's right is spent from the proof of
+  its run. What is left of the same kind on this path: `InCycle::publish_initial` makes a `MayPublish` from a bare `Keyed` (the round
+  replaces it); `Published._converged` is held and not read (`settle_members` judges members by `validate_provisional`'s run-time
+  status, not by what `Converged` says); a member's claim is handed to its head by the flag `keep_for_head` and the list
+  `claims().members()`, and the head finds each member again through `ingredient_at_function(..).memo(..)`. **Rule: what a producer
+  holds is what it puts in, and what settling needs comes out of what was put in.** An entry of a round is put with `&Claim` in hand
+  (only a claim's holder can put), so a member's key and memo travel together, and settling is a walk of the round's own entries,
+  never of the claims' list and never a lookup by key. *Lifetime fact found by building it:* a cell the round writes through `&self`
+  is invariant in the zalsa lifetime, and every reader under a head has its own shorter `'db`, so the entry cannot hold `Keyed<'db>`
+  or the claim; it holds the lifetime-free part the claim proves (the tag) and the memo, and settling opens the slot again from the
+  allocator, which says `Gone` (typed) if the struct died, and a member whose struct is gone has no slot to settle into.
 - The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
   is green only when none of those logs changed, except the one accepted above.
 
