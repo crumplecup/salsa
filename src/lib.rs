@@ -336,10 +336,10 @@ mod key;
 #[cfg(feature = "persistence")]
 pub mod keyed;
 mod memo_ingredient_indices;
-#[cfg(feature = "persistence")]
 mod outside;
 #[cfg(feature = "persistence")]
 mod ownership;
+#[cfg(feature = "persistence")]
 mod persist;
 mod return_mode;
 mod revision;
