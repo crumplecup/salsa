@@ -1415,6 +1415,13 @@ mod field_inspection_tests {
         storage: crate::Storage<Self>,
     }
 
+    impl TestDb {
+        fn open() -> (Self, salsa::Outside<Self>) {
+            let (storage, outside) = salsa::Storage::open();
+            (Self { storage }, outside)
+        }
+    }
+
     impl Database for TestDb {}
 
     impl Needs for TestDb {}
@@ -1429,21 +1436,27 @@ mod field_inspection_tests {
     }
 
     /// A setting holding `value`.
-    fn new_setting(db: &TestDb, value: u32) -> Setting {
-        salsa::with_session(db, |session| {
-            session
-                .detach(Setting::new_in(session, value).key())
-                .to_db(db)
-        })
-        .unwrap()
+    fn new_setting(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Setting {
+        outside
+            .session(db, |session| {
+                session
+                    .detach(Setting::new_in(session, value).key())
+                    .to_db(db)
+            })
+            .unwrap()
     }
 
     /// What `make` gives for `setting`.
-    fn made(db: &TestDb, setting: Setting) -> salsa::Detached<Output<'static>, TestDb> {
-        salsa::with_session(db, |session| {
-            *make::in_session(session, session.adopt(setting).unwrap()).unwrap()
-        })
-        .unwrap()
+    fn made(
+        outside: &mut salsa::Outside<TestDb>,
+        db: &TestDb,
+        setting: Setting,
+    ) -> salsa::Detached<Output<'static>, TestDb> {
+        outside
+            .session(db, |session| {
+                *make::in_session(session, session.adopt(setting).unwrap()).unwrap()
+            })
+            .unwrap()
     }
 
     #[salsa::tracked(returns(ref))]
@@ -1456,9 +1469,9 @@ mod field_inspection_tests {
 
     #[test]
     fn field_inspection_checks_changes_and_rejects_invalid_slot_identities() {
-        let mut db = TestDb::default();
-        let setting = new_setting(&db, 10);
-        let id = made(&db, setting).id();
+        let (mut db, mut outside) = TestDb::open();
+        let setting = new_setting(&mut outside, &db, 10);
+        let id = made(&mut outside, &db, setting).id();
         let index = db
             .zalsa()
             .ingredient_index(id.of_kind::<crate::table::column::Many>());
@@ -1474,7 +1487,7 @@ mod field_inspection_tests {
             assert!(ingredient.struct_fields_changed_after(missing, before));
         }
         Setting::set_value(setting, &mut db).to(20);
-        assert_eq!(made(&db, setting).id(), id);
+        assert_eq!(made(&mut outside, &db, setting).id(), id);
         let memos = db.zalsa_mut_for_inspection().exclusive_memos();
         let inspection = memos.inspection();
         let ingredient = inspection.ingredient(index);

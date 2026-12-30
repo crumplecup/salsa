@@ -143,21 +143,27 @@ mod tests {
     }
 
     /// A source with `text`.
-    fn new_source(db: &TestDb, text: &str) -> Source {
-        salsa::with_session(db, |session| {
-            session
-                .detach(Source::new_in(session, text.into()).key())
-                .to_db(db)
-        })
-        .unwrap()
+    fn new_source(outside: &mut salsa::Outside<TestDb>, db: &TestDb, text: &str) -> Source {
+        outside
+            .session(db, |session| {
+                session
+                    .detach(Source::new_in(session, text.into()).key())
+                    .to_db(db)
+            })
+            .unwrap()
     }
 
     /// What `intern` gives for `source`.
-    fn interned(db: &TestDb, source: Source) -> salsa::Detached<Symbol<'static>, TestDb> {
-        salsa::with_session(db, |session| {
-            *intern::in_session(session, session.adopt(source).unwrap()).unwrap()
-        })
-        .unwrap()
+    fn interned(
+        outside: &mut salsa::Outside<TestDb>,
+        db: &TestDb,
+        source: Source,
+    ) -> salsa::Detached<Symbol<'static>, TestDb> {
+        outside
+            .session(db, |session| {
+                *intern::in_session(session, session.adopt(source).unwrap()).unwrap()
+            })
+            .unwrap()
     }
 
     /// The database of these tests.
@@ -167,21 +173,29 @@ mod tests {
         storage: salsa::Storage<Self>,
     }
 
+    impl TestDb {
+        fn open() -> (Self, salsa::Outside<Self>) {
+            let (storage, outside) = salsa::Storage::open();
+            (Self { storage }, outside)
+        }
+    }
+
     impl salsa::Database for TestDb {}
 
     #[test]
     fn retained_fields_survive_concurrent_reuse_pressure() {
         crate::in_execution(|| {
-            let mut db = TestDb::default();
-            let source = new_source(&db, "first");
-            let id = interned(&db, source).id();
+            let (mut db, mut outside) = TestDb::open();
+            let source = new_source(&mut outside, &db, "first");
+            let id = interned(&mut outside, &db, source).id();
             Source::set_text(source, &mut db).to("second".into());
             let writer = db.clone();
             let slot = ValidatedSlot::new(Symbol::ingredient_bound(db.zalsa()), id).unwrap();
             let borrowed = &slot.fields().0.0;
-            let next = crate::sync::thread::spawn(move || interned(&writer, source).id())
-                .join()
-                .unwrap();
+            let next =
+                crate::sync::thread::spawn(move || interned(&mut outside, &writer, source).id())
+                    .join()
+                    .unwrap();
             assert_ne!(next.index(), id.index());
             assert_eq!(borrowed, "first");
             assert_eq!(slot.fields().0.0, "first");
@@ -191,11 +205,11 @@ mod tests {
     #[test]
     fn validation_rejects_missing_wrongly_typed_stale_and_future_ids() {
         crate::in_execution(|| {
-            let mut db = TestDb::default();
-            let source = new_source(&db, "first");
-            let old = interned(&db, source).id();
+            let (mut db, mut outside) = TestDb::open();
+            let source = new_source(&mut outside, &db, "first");
+            let old = interned(&mut outside, &db, source).id();
             Source::set_text(source, &mut db).to("second".into());
-            let new = interned(&db, source).id();
+            let new = interned(&mut outside, &db, source).id();
             assert_eq!(new, old.next_generation().unwrap());
             let ingredient = Symbol::ingredient_bound(db.zalsa());
             for invalid in [
@@ -216,13 +230,14 @@ mod tests {
     #[test]
     fn validation_preserves_the_non_reusable_stamp() {
         crate::in_execution(|| {
-            let db = TestDb::default();
-            let symbol = salsa::with_session(&db, |session| {
-                session
-                    .detach(Symbol::new_in(session, SameShard("outside a query".into())).key())
-                    .to_db(&db)
-            })
-            .unwrap();
+            let (db, mut outside) = TestDb::open();
+            let symbol = outside
+                .session(&db, |session| {
+                    session
+                        .detach(Symbol::new_in(session, SameShard("outside a query".into())).key())
+                        .to_db(&db)
+                })
+                .unwrap();
             let slot =
                 ValidatedSlot::new(Symbol::ingredient_bound(db.zalsa()), symbol.as_id()).unwrap();
             assert_eq!(
@@ -237,11 +252,11 @@ mod tests {
     #[cfg(feature = "salsa_unstable")]
     fn entries_retain_the_selected_generation_after_the_entry_is_dropped() {
         crate::in_execution(|| {
-            let mut db = TestDb::default();
-            let source = new_source(&db, "first");
-            let old = interned(&db, source).id();
+            let (mut db, mut outside) = TestDb::open();
+            let source = new_source(&mut outside, &db, "first");
+            let old = interned(&mut outside, &db, source).id();
             Source::set_text(source, &mut db).to("second".into());
-            let current = interned(&db, source).id();
+            let current = interned(&mut outside, &db, source).id();
             assert_eq!(current, old.next_generation().unwrap());
             Source::set_text(source, &mut db).to("third".into());
             let writer = db.clone();
@@ -254,9 +269,10 @@ mod tests {
                 assert_eq!(entry.as_struct().as_id(), current);
                 entry.fields()
             };
-            let next = crate::sync::thread::spawn(move || interned(&writer, source).id())
-                .join()
-                .unwrap();
+            let next =
+                crate::sync::thread::spawn(move || interned(&mut outside, &writer, source).id())
+                    .join()
+                    .unwrap();
             assert_ne!(next.index(), current.index());
             assert_eq!(fields.0.0, "second");
         });

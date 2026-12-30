@@ -1611,21 +1611,30 @@ mod publication_tests {
         storage: crate::Storage<Self>,
     }
 
+    impl TestDb {
+        fn open() -> (Self, salsa::Outside<Self>) {
+            let (storage, outside) = salsa::Storage::open();
+            (Self { storage }, outside)
+        }
+    }
+
     impl Database for TestDb {}
 
     impl Needs for TestDb {}
 
     #[test]
     fn publication_retires_displaced_allocations_on_unwinding_and_normal_drop() {
-        let db = TestDb::default();
-        let key = crate::with_session(&db, |session| {
-            session.detach(Key::new_in(session).key()).to_db(&db)
-        })
-        .unwrap();
-        crate::with_session(&db, |session| {
-            payload::in_session(session, session.adopt(key).unwrap()).unwrap();
-        })
-        .unwrap();
+        let (db, mut outside) = TestDb::open();
+        let key = outside
+            .session(&db, |session| {
+                session.detach(Key::new_in(session).key()).to_db(&db)
+            })
+            .unwrap();
+        outside
+            .session(&db, |session| {
+                payload::in_session(session, session.adopt(key).unwrap()).unwrap();
+            })
+            .unwrap();
         let zalsa = db.zalsa();
         let ingredient = payload::fn_ingredient_(&db, zalsa);
         // Borrowed of the storage, as no session can lend it: it is what a replacement must leave in place.
