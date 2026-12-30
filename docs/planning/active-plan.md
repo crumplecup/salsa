@@ -263,18 +263,16 @@ attempt numbers, `settle_members`.
   4. **Done: `Ingredient::enter` is given the reader's `Local`.** It made its own, dropping the rounds lent down from the iterating
      query, so a cycle that closed on a query below it had no round to put its value in and the read was refused
      (`parallel/cycle_nested_deep_panic`). A refused cycle is an event now (`lesson::found`) that says which rounds the reader runs under.
-  5. **Left: the head's initial memo.** `put_initial` makes an `Unsettled` in user code deep below the head, and the head finds it again
-     by looking in its round (`unreachable!`). Looked at and not done, because the obvious fixes are wrong: "the round holds a memo for my
-     tag" cannot stand for "I depend on myself", since from the second iteration the round holds the memo the head put itself, whether
-     or not the body reached the cycle again; and `depends_on_self` is a bool from the walk, not tied to the cell. What is missing is a
-     typed deposit by the reader that hit the cycle (it holds the `Unsettled` and drops it), taken by the head: it is the same channel
-     as the heads (`DbLocal`, by depth), typed by the query, which a head's `Local` could hold for the query it is the head of.
+  5. **Done: the head's initial memo** is the `Hit` (item 10): the head's round records that its query was read in cycle, in this lap,
+     by a reader that held the memo, and gives the head the proof with that memo. The `unreachable!` and `depends_on_self` are gone.
   6. **Done: `Outer`.** The outer head of a cycle is found in the rounds the run is under (`Placed::outer`: the outermost round whose
      query is one of the run's heads), and what comes of it is the proof (`Outer`, which holds the `Unfinished` the run hands up with).
      The search of the stack and of the claims is gone, and so is `Finish::of_cycle`, which made a participant with no round final.
-     **Left of it:** a run with heads that does not depend on itself and has no outer head still panics; it needs the heads a run
-     collects to come with the round each is in (the cell an `Unsettled` was read from), so that every head has a round on the chain by
-     construction. The walk `collect_recursive` expects the memo of a head in the chain (`expect`) for the same reason.
+     **Left of it:** a run with heads that has no hit and no outer head still panics, and the walk `collect_recursive` expects the memo of
+     a head on the chain or in a slot (`expect`). Both rest on one fact: the memo of each head a memo names is held by a round on the
+     chain (a nested head's, after it was handed up) or by its slot. A head's round is not always on the chain (a nested head's is gone,
+     its memos are in its parent's), so the proof is of the memo and not of the round: whichever token is made for it has to be made
+     by `absorb`, which is where the memo moves.
   7. **Looked at: `Found` and `MemoRef`.** `MemoRef` is a `&MemoHeader<Db>` and whether it holds a value: the part of a memo
      that does not depend on the query, in one copy for all of them (a measured choice, see `verified`). It is never dispatched by
      a number, and nothing a walk needs is forgotten, so it is not an erasure that a proof is lost in. At most a rename (`MemoHeaderRef`).
@@ -287,8 +285,8 @@ attempt numbers, `settle_members`.
   9. **Done: `ErasedMemo` is `MemoRef`**: the reference to a memo's header, which is what it is.
   10. **Next: the tokens the invariant needs.** A head in a run's heads is live while the round its query owns is on the run's chain and
      holds its provisional memo. Tokens, each made by whoever is entitled to it:
-     - `Iterating<'r, C>`, made only by `Round::of`; a `HeadKey` is made from one or from another head, so the walk goes from a head to
-       its round by it, with no lookup that can miss (the `expect` in `collect_recursive`).
+     - `Held<'r, C>`: the memo of a head that a round holds (made by `Round::put`, `Round::absorb` or a slot), which a `HeadKey` is
+       given with, so the walk goes from a head to its memo with no lookup that can miss (the `expect` in `collect_recursive`).
      - **Done: `Hit<'r, C>`.** The round of the head records the lap its query was last read in by one that found it claimed
        (`Round::mark_hit`, which takes the `Unsettled` the reader holds), and `Round::hit` gives the proof, with the memo that was read,
        found where the reader found it (in the rounds the head runs under: a nested head's memo is in its parent's, from the lap before).
