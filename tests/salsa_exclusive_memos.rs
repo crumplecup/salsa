@@ -708,7 +708,7 @@ fn bulk_payload_access_does_not_freeze_unverified_tracked_fields() {
 fn untracked_value<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
-    query.db().report_untracked_read();
+    query.report_untracked_read();
     Ok(Setting::value_in(Setting::get_in(query).unwrap(), query))
 }
 

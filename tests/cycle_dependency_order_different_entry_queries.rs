@@ -74,7 +74,7 @@ fn query_b<'db, 'b>(
 ) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Stopped> {
     query_c::in_query(query)?;
     // Keep this value reusable so the test still covers validation ordering.
-    query.db().report_untracked_read();
+    query.report_untracked_read();
     Ok(interned(query, 2))
 }
 

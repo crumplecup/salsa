@@ -1523,4 +1523,31 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     pub fn zalsa_local(&self) -> Local<'s, Db> {
         self.zalsa_local
     }
+
+    /// Reports that the query depends on some state unknown to salsa.
+    ///
+    /// Queries which report untracked reads will be re-executed in the next revision.
+    pub fn report_untracked_read(&self) {
+        self.zalsa_local
+            .report_untracked_read(self.zalsa.current_revision());
+    }
+
+    /// Whether the query that is running may go on. Query implementations that compute for long call this, so that a
+    /// cancellation is met sooner than at their next read.
+    ///
+    /// An `Err` is returned as the query's own, with `?`. The query that was told it publishes nothing, whatever it goes on to
+    /// return.
+    ///
+    /// Every read checks for this by itself. A `salsa_event` is emitted when it is checked.
+    pub fn check_cancelled(&self) -> Result<(), crate::Stopped> {
+        match self.zalsa.check_cancellation(&self.zalsa_local) {
+            None => Ok(()),
+            Some(cancelled) => {
+                self.zalsa_local.mark_stopped();
+                Err(self
+                    .zalsa_local
+                    .refused(crate::Failed::cancelled(cancelled)))
+            }
+        }
+    }
 }

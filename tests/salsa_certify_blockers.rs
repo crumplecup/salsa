@@ -31,7 +31,7 @@ fn reads_untracked<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
-    query.db().report_untracked_read();
+    query.report_untracked_read();
     Ok(Cell::value_in(query.slotted(cell), query))
 }
 

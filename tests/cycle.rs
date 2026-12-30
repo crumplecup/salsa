@@ -123,7 +123,7 @@ impl Input {
         Ok(match *self {
             Self::Value(value) => value,
             Self::UntrackedRead(value) => {
-                query.db().report_untracked_read();
+                query.report_untracked_read();
                 value
             }
             Self::MinIterate(inputs) => {
@@ -167,7 +167,7 @@ impl Input {
         Ok(match *self {
             Self::Value(value) => value,
             Self::UntrackedRead(value) => {
-                session.db().report_untracked_read();
+                session.report_untracked_read();
                 value
             }
             Self::MinIterate(inputs) => {

@@ -521,7 +521,7 @@ fn native_guarded_variant<'db, 'b>(
     TransientDiagnostic(80).accumulate_in(query);
     match *Key::n_in(query.slotted(key), query) {
         0 => {
-            query.db().report_untracked_read();
+            query.report_untracked_read();
             *transient::in_query(query)?
         }
         1 => *untracked_forwarding::in_query(query)?,
@@ -587,7 +587,7 @@ fn untracked_forwarding<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().record("untracked_forwarding");
-    query.db().report_untracked_read();
+    query.report_untracked_read();
     Ok(*transient::in_query(query)?)
 }
 

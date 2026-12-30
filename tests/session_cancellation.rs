@@ -91,7 +91,7 @@ fn polls<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, sals
     if CANCEL_ONCE.swap(false, Ordering::SeqCst) {
         query.db().cancellation_token().cancel();
     }
-    Ok(match query.db().check_cancelled() {
+    Ok(match query.check_cancelled() {
         Ok(()) => 1,
         Err(_) => 0,
     })

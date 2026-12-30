@@ -183,7 +183,7 @@ fn volatile<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
-    query.db().report_untracked_read();
+    query.report_untracked_read();
     Ok(payload(query, arguments))
 }
 
@@ -830,7 +830,7 @@ fn cancellable<'db, 'b>(
     if let Some(started) = started {
         started.send(()).unwrap();
         loop {
-            query.db().check_cancelled()?;
+            query.check_cancelled()?;
             std::thread::yield_now();
         }
     }

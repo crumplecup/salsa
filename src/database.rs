@@ -394,15 +394,6 @@ pub trait Database: Send + ZalsaDatabase + Identity {
         self.zalsa_local().cancellation_token()
     }
 
-    /// Reports that the query depends on some state unknown to salsa.
-    ///
-    /// Queries which report untracked reads will be re-executed in the next
-    /// revision.
-    fn report_untracked_read(&self) {
-        let (zalsa, zalsa_local) = self.zalsas();
-        zalsa_local.report_untracked_read(zalsa.current_revision())
-    }
-
     /// Return the "debug name" (i.e., the struct name, etc) for an "ingredient",
     /// which are the fine-grained components we use to track data. This is intended
     /// for debugging and the contents of the returned string are not semver-guaranteed.
@@ -410,26 +401,6 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// Ingredient indices can be extracted from [`DatabaseKeyIndex`](`crate::DatabaseKeyIndex`) values.
     fn ingredient_debug_name(&self, ingredient_index: IngredientIndex) -> Cow<'_, str> {
         Cow::Borrowed(self.zalsa().ingredient_at(ingredient_index).debug_name())
-    }
-
-    /// Whether the query that is running may go on. Query implementations that compute for long call this, so that a
-    /// cancellation is met sooner than at their next read.
-    ///
-    /// An `Err` is returned as the query's own, with `?`. The query that was told it publishes nothing, whatever it goes on to
-    /// return.
-    ///
-    /// Every read checks for this by itself. A `salsa_event` is emitted when it is checked.
-    ///
-    /// This method should not be overridden by `Database` implementors.
-    fn check_cancelled(&self) -> Result<(), crate::Stopped> {
-        let (zalsa, zalsa_local) = self.zalsas();
-        match zalsa.check_cancellation(&zalsa_local) {
-            None => Ok(()),
-            Some(cancelled) => {
-                zalsa_local.mark_stopped();
-                Err(zalsa_local.refused(crate::Failed::cancelled(cancelled)))
-            }
-        }
     }
 
     /// Execute `op` with the database in thread-local storage for debug print-outs.
