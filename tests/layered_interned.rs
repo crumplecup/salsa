@@ -55,38 +55,48 @@ struct Db {
     storage: salsa::Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for Db {}
 impl schema::Needs for Db {}
 
 #[test]
 fn nested_handles_keep_the_application_identity() {
-    let db = Db::default();
-    let path = salsa::with_session(&db, |session| {
-        let name = schema::Name::new_in(session, "crate");
-        let kept = session.detach(name.key());
-        let path = schema::Path::new_in(session, kept);
-        session.detach(path.key())
-    })
-    .unwrap();
-    salsa::with_session(&db, |session| {
-        let key = session.attach(path).unwrap();
-        assert_eq!(schema::text::in_session(session, key).unwrap(), "crate");
-        assert_eq!(schema::text::in_session(session, key).unwrap(), "crate");
-        assert_eq!(RUNS.load(Ordering::Relaxed), 1);
-        let slot = session.slotted(key);
-        let name = schema::Path::name_in(slot, session);
-        let name = session.slotted(session.attach(name).unwrap());
-        assert_eq!(schema::Name::text_in(name, session), "crate");
-    })
-    .unwrap();
+    let (db, mut outside) = Db::open();
+    let path = outside
+        .session(&db, |session| {
+            let name = schema::Name::new_in(session, "crate");
+            let kept = session.detach(name.key());
+            let path = schema::Path::new_in(session, kept);
+            session.detach(path.key())
+        })
+        .unwrap();
+    outside
+        .session(&db, |session| {
+            let key = session.attach(path).unwrap();
+            assert_eq!(schema::text::in_session(session, key).unwrap(), "crate");
+            assert_eq!(schema::text::in_session(session, key).unwrap(), "crate");
+            assert_eq!(RUNS.load(Ordering::Relaxed), 1);
+            let slot = session.slotted(key);
+            let name = schema::Path::name_in(slot, session);
+            let name = session.slotted(session.attach(name).unwrap());
+            assert_eq!(schema::Name::text_in(name, session), "crate");
+        })
+        .unwrap();
 }
 
-fn answer(db: &Db) -> String {
-    salsa::with_session(db, |session| {
-        let path = Root::path_in(Root::get_in(session).unwrap(), session);
-        schema::text::in_session(session, session.attach(path).unwrap()).unwrap()
-    })
-    .unwrap()
+fn answer(outside: &mut salsa::Outside<Db>, db: &Db) -> String {
+    outside
+        .session(db, |session| {
+            let path = Root::path_in(Root::get_in(session).unwrap(), session);
+            schema::text::in_session(session, session.attach(path).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
@@ -94,15 +104,16 @@ fn nested_identity_and_memo_survive_restart() {
     process::across_restart(
         "nested_identity_and_memo_survive_restart",
         || {
-            let mut db = Db::default();
-            salsa::with_session(&db, |session| {
-                let name = schema::Name::new_in(session, "saved");
-                let name = session.detach(name.key());
-                let path = schema::Path::new_in(session, name);
-                Root::new_in(session, session.detach(path.key()));
-            })
-            .unwrap();
-            assert_eq!(answer(&db), "saved");
+            let (mut db, mut outside) = Db::open();
+            outside
+                .session(&db, |session| {
+                    let name = schema::Name::new_in(session, "saved");
+                    let name = session.detach(name.key());
+                    let path = schema::Path::new_in(session, name);
+                    Root::new_in(session, session.detach(path.key()));
+                })
+                .unwrap();
+            assert_eq!(answer(&mut outside, &db), "saved");
             assert_eq!(RUNS.load(Ordering::Relaxed), 1);
             let directory =
                 std::env::temp_dir().join(format!("salsa-layered-interned-{}", std::process::id()));
@@ -112,12 +123,12 @@ fn nested_identity_and_memo_survive_restart() {
             path
         },
         |path: std::path::PathBuf| {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             SavedFile::open(&path)
                 .unwrap()
                 .restore(&mut db, &|_| true)
                 .unwrap();
-            assert_eq!(answer(&db), "saved");
+            assert_eq!(answer(&mut outside, &db), "saved");
             assert_eq!(RUNS.load(Ordering::Relaxed), 0, "the memo was restored");
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         },
@@ -181,32 +192,41 @@ fn identity_parameter_does_not_prevent_reclamation() {
     struct GcDb {
         storage: salsa::Storage<Self>,
     }
+    impl GcDb {
+        fn open() -> (Self, salsa::Outside<Self>) {
+            let (storage, outside) = salsa::Storage::open();
+            (Self { storage }, outside)
+        }
+    }
     impl salsa::Database for GcDb {}
     impl Needs for GcDb {}
 
-    let mut db = GcDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 0).key())
-    })
-    .unwrap();
-    let first = salsa::with_session(&db, |session| {
-        intern_value::in_session(session, session.attach(input).unwrap()).unwrap()
-    })
-    .unwrap();
+    let (mut db, mut outside) = GcDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 0).key())
+        })
+        .unwrap();
+    let first = outside
+        .session(&db, |session| {
+            intern_value::in_session(session, session.attach(input).unwrap()).unwrap()
+        })
+        .unwrap();
     let mut reused = false;
     for value in 1..10 {
         Input::set_value(input, &mut db).to(value);
-        salsa::with_session(&db, |session| {
-            let current =
-                intern_value::in_session(session, session.attach(input).unwrap()).unwrap();
-            if current.id().index() == first.id().index() {
-                assert_ne!(current, first, "reuse must advance the generation");
-                reused = true;
-            }
-            let slot = session.slotted(session.attach(current).unwrap());
-            assert_eq!(Value::value_in(slot, session).0, value);
-        })
-        .unwrap();
+        outside
+            .session(&db, |session| {
+                let current =
+                    intern_value::in_session(session, session.attach(input).unwrap()).unwrap();
+                if current.id().index() == first.id().index() {
+                    assert_ne!(current, first, "reuse must advance the generation");
+                    reused = true;
+                }
+                let slot = session.slotted(session.attach(current).unwrap());
+                assert_eq!(Value::value_in(slot, session).0, value);
+            })
+            .unwrap();
     }
     assert!(reused, "the first slot was reused");
     assert_eq!(DROPPED_FIRST.load(Ordering::Relaxed), 1);

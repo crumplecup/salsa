@@ -35,9 +35,9 @@ impl Needs for LoggerDatabase {}
 
 /// A new input, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+    ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
@@ -46,26 +46,27 @@ macro_rules! make {
 
 /// A new input of a durability.
 macro_rules! make_durable {
-    ($db:expr, $value:expr, $durability:expr) => {{
+    ($outside:ident, $db:expr, $value:expr, $durability:expr) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
-            session.detach(
-                Input::builder($value)
-                    .durability($durability)
-                    .new_in(session)
-                    .key(),
-            )
-        })
-        .unwrap()
+        $outside
+            .session(db, |session| {
+                session.detach(
+                    Input::builder($value)
+                        .durability($durability)
+                        .new_in(session)
+                        .key(),
+                )
+            })
+            .unwrap()
     }};
 }
 
 /// What a query that is keyed on an input gives, with the arguments that follow the input.
 macro_rules! ask {
-    ($db:expr, $query:ident, $input:expr $(, $arg:expr)*) => {{
+    ($outside:ident, $db:expr, $query:ident, $input:expr $(, $arg:expr)*) => {{
         let db = &*$db;
         let input = $input;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             $query::in_session(session, session.attach(input).unwrap() $(, $arg)*).unwrap()
         })
         .unwrap()
@@ -74,10 +75,10 @@ macro_rules! ask {
 
 /// What a query that is keyed on an input and more gives, with the arguments that follow the input.
 macro_rules! ask_keyed {
-    ($db:expr, $query:ident, $input:expr $(, $arg:expr)*) => {{
+    ($outside:ident, $db:expr, $query:ident, $input:expr $(, $arg:expr)*) => {{
         let db = &*$db;
         let input = $input;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             $query::in_session(session, session.attach(input).unwrap() $(, $arg)*).unwrap()
         })
         .unwrap()
@@ -86,29 +87,32 @@ macro_rules! ask_keyed {
 
 /// What a query that is keyed on an interned value that was kept gives.
 macro_rules! ask_kept {
-    ($db:expr, $query:ident, $struct:ident, $kept:expr) => {{
+    ($outside:ident, $db:expr, $query:ident, $struct:ident, $kept:expr) => {{
         let db = &*$db;
         let kept = $kept;
-        salsa::with_session(db, |session| {
-            $query::in_session(session, session.attach::<$struct<'static>>(kept).unwrap()).unwrap()
-        })
-        .unwrap()
+        $outside
+            .session(db, |session| {
+                $query::in_session(session, session.attach::<$struct<'static>>(kept).unwrap())
+                    .unwrap()
+            })
+            .unwrap()
     }};
 }
 
 /// What the first field of an interned value that was kept holds.
 macro_rules! first_field {
-    ($db:expr, $struct:ident, $kept:expr) => {{
+    ($outside:ident, $db:expr, $struct:ident, $kept:expr) => {{
         let db = &*$db;
         let kept = $kept;
-        salsa::with_session(db, |session| {
-            $struct::field1_in(
-                session.slotted(session.attach::<$struct<'static>>(kept).unwrap()),
-                session,
-            )
-            .0
-        })
-        .unwrap()
+        $outside
+            .session(db, |session| {
+                $struct::field1_in(
+                    session.slotted(session.attach::<$struct<'static>>(kept).unwrap()),
+                    session,
+                )
+                .0
+            })
+            .unwrap()
     }};
 }
 
@@ -176,20 +180,22 @@ fn intern_panicking<'db, 'b>(
 fn panic_during_reuse_does_not_orphan_slot() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    let mut db = LoggerDatabase::default();
-    let input = make!(&db, Input, 0);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let input = make!(outside, &db, Input, 0);
 
-    let first_id = ask!(&db, intern_panicking, input);
+    let first_id = ask!(outside, &db, intern_panicking, input);
     Input::set_field1(input, &mut db).to(1);
-    let second_id = ask!(&db, intern_panicking, input);
+    let second_id = ask!(outside, &db, intern_panicking, input);
     assert_eq!(second_id, first_id.next_generation().unwrap());
 
     Input::set_field1(input, &mut db).to(2);
-    let result = catch_unwind(AssertUnwindSafe(|| ask!(&db, intern_panicking, input)));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        ask!(outside, &db, intern_panicking, input)
+    }));
     assert!(result.is_err());
 
     Input::set_field1(input, &mut db).to(3);
-    let recovered_id = ask!(&db, intern_panicking, input);
+    let recovered_id = ask!(outside, &db, intern_panicking, input);
     assert_eq!(recovered_id, second_id.next_generation().unwrap());
 }
 
@@ -225,17 +231,17 @@ fn test_intern_new() {
         }))
     }
 
-    let mut db = EventLoggerDatabase::default();
-    let input = make!(&db, Input, 0);
+    let (mut db, mut outside) = EventLoggerDatabase::open();
+    let input = make!(outside, &db, Input, 0);
 
-    let result_in_rev_1 = ask!(&db, function, input);
-    assert_eq!(first_field!(&db, Interned, result_in_rev_1), 0);
+    let result_in_rev_1 = ask!(outside, &db, function, input);
+    assert_eq!(first_field!(outside, &db, Interned, result_in_rev_1), 0);
 
     // Modify the input to force a new value to be created.
     Input::set_field1(input, &mut db).to(1);
 
-    let result_in_rev_2 = ask!(&db, function, input);
-    assert_eq!(first_field!(&db, Interned, result_in_rev_2), 1);
+    let result_in_rev_2 = ask!(outside, &db, function, input);
+    assert_eq!(first_field!(outside, &db, Interned, result_in_rev_2), 1);
 
     db.assert_logs(expect![[r#"
         [
@@ -278,10 +284,10 @@ fn test_reintern() {
         }))
     }
 
-    let mut db = EventLoggerDatabase::default();
+    let (mut db, mut outside) = EventLoggerDatabase::open();
 
-    let input = make!(&db, Input, 0);
-    let result_in_rev_1 = ask!(&db, function, input);
+    let input = make!(outside, &db, Input, 0);
+    let result_in_rev_1 = ask!(outside, &db, function, input);
     db.assert_logs(expect![[r#"
         [
             "WillCheckCancellation",
@@ -289,12 +295,12 @@ fn test_reintern() {
             "DidInternValue { key: Interned(Id(80)), revision: R1 }",
         ]"#]]);
 
-    assert_eq!(first_field!(&db, Interned, result_in_rev_1), 0);
+    assert_eq!(first_field!(outside, &db, Interned, result_in_rev_1), 0);
 
     // Modify the input to force the value to be re-interned.
     Input::set_field1(input, &mut db).to(1);
 
-    let result_in_rev_2 = ask!(&db, function, input);
+    let result_in_rev_2 = ask!(outside, &db, function, input);
     db.assert_logs(expect![[r#"
         [
             "DidSetCancellationFlag",
@@ -303,7 +309,7 @@ fn test_reintern() {
             "DidValidateInternedValue { key: Interned(Id(80)), revision: R2 }",
         ]"#]]);
 
-    assert_eq!(first_field!(&db, Interned, result_in_rev_2), 0);
+    assert_eq!(first_field!(outside, &db, Interned, result_in_rev_2), 0);
 }
 
 #[test]
@@ -332,18 +338,18 @@ fn test_durability() {
         Ok(query.detach({ Interned::new_in(query, BadHash(0)).key() }))
     }
 
-    let mut db = EventLoggerDatabase::default();
-    let input = make!(&db, Input, 0);
+    let (mut db, mut outside) = EventLoggerDatabase::open();
+    let input = make!(outside, &db, Input, 0);
 
-    let result_in_rev_1 = ask!(&db, function, input);
-    assert_eq!(first_field!(&db, Interned, result_in_rev_1), 0);
+    let result_in_rev_1 = ask!(outside, &db, function, input);
+    assert_eq!(first_field!(outside, &db, Interned, result_in_rev_1), 0);
 
     // Modify the input to bump the revision without re-interning the value, as there
     // is no read dependency.
     Input::set_field1(input, &mut db).to(1);
 
-    let result_in_rev_2 = ask!(&db, function, input);
-    assert_eq!(first_field!(&db, Interned, result_in_rev_2), 0);
+    let result_in_rev_2 = ask!(outside, &db, function, input);
+    assert_eq!(first_field!(outside, &db, Interned, result_in_rev_2), 0);
 
     db.assert_logs(expect![[r#"
         [
@@ -389,15 +395,15 @@ fn test_non_reusable_new_value_does_not_record_dependency() {
         "test_non_reusable_new_value_does_not_record_dependency",
         &[Durability::MEDIUM, Durability::HIGH],
         |&durability| {
-            let mut db = EventLoggerDatabase::default();
-            let input = make_durable!(&db, 0, durability);
+            let (mut db, mut outside) = EventLoggerDatabase::open();
+            let input = make_durable!(outside, &db, 0, durability);
 
-            let _ = ask!(&db, function, input);
+            let _ = ask!(outside, &db, function, input);
             db.clear_logs();
 
             db.synthetic_write(durability);
 
-            let _ = ask!(&db, function, input);
+            let _ = ask!(outside, &db, function, input);
             db.assert_logs(expect![[r#"
             [
                 "DidSetCancellationFlag",
@@ -441,17 +447,17 @@ fn test_non_reusable_existing_value_does_not_record_dependency() {
         "test_non_reusable_existing_value_does_not_record_dependency",
         &[Durability::MEDIUM, Durability::HIGH],
         |&durability| {
-            let mut db = EventLoggerDatabase::default();
-            let input0 = make_durable!(&db, 0, durability);
-            let input1 = make_durable!(&db, 0, durability);
+            let (mut db, mut outside) = EventLoggerDatabase::open();
+            let input0 = make_durable!(outside, &db, 0, durability);
+            let input1 = make_durable!(outside, &db, 0, durability);
 
-            let _ = ask!(&db, function, input0);
-            let _ = ask!(&db, function, input1);
+            let _ = ask!(outside, &db, function, input0);
+            let _ = ask!(outside, &db, function, input1);
             db.clear_logs();
 
             db.synthetic_write(durability);
 
-            let _ = ask!(&db, function, input1);
+            let _ = ask!(outside, &db, function, input1);
             db.assert_logs(expect![[r#"
             [
                 "DidSetCancellationFlag",
@@ -511,29 +517,35 @@ fn test_non_reusable_value_still_updates_query_stamp() {
         }))
     }
 
-    let mut db = EventLoggerDatabase::default();
-    let input = make!(&db, Input, 0);
+    let (mut db, mut outside) = EventLoggerDatabase::open();
+    let input = make!(outside, &db, Input, 0);
 
     // Create an interned value with low durability in a revision after the outer query's other
     // inputs last changed. This makes the outer query's `changed_at` depend on the interned value.
     db.synthetic_write(Durability::LOW);
-    assert!(ask!(&db, outer, input));
+    assert!(ask!(outside, &db, outer, input));
 
     // Collect the original interned value, then recreate it outside an active query. This gives the
     // new generation high durability, making it non-reusable.
     for key in 1..10 {
         db.synthetic_write(Durability::LOW);
-        let _ = ask!(&db, intern_from_input, make!(&db, Input, key));
+        let _ = ask!(
+            outside,
+            &db,
+            intern_from_input,
+            make!(outside, &db, Input, key)
+        );
     }
-    salsa::with_session(&db, |session| {
-        Interned::new_in(session, BadHash(0));
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            Interned::new_in(session, BadHash(0));
+        })
+        .unwrap();
 
     // Revalidating `outer` observes that the old interned value was collected and executes it
     // again. Even though the replacement is non-reusable and needs no dependency edge, its revision
     // must still contribute to the new query stamp.
-    assert!(ask!(&db, outer, input));
+    assert!(ask!(outside, &db, outer, input));
 }
 
 #[salsa::interned(revisions = usize::MAX)]
@@ -581,24 +593,24 @@ fn test_revisions_above_inline_capacity() {
         }))
     }
 
-    let mut db = EventLoggerDatabase::default();
-    let input = make!(&db, Input, 0);
+    let (mut db, mut outside) = EventLoggerDatabase::open();
+    let input = make!(outside, &db, Input, 0);
 
-    let result = ask!(&db, function, input);
-    assert_eq!(first_field!(&db, SpilledInterned, result), 0);
+    let result = ask!(outside, &db, function, input);
+    assert_eq!(first_field!(outside, &db, SpilledInterned, result), 0);
     assert_eq!(result.id().generation(), 0);
 
     for i in 1..4 {
         Input::set_field1(input, &mut db).to(i);
 
-        let result = ask!(&db, function, input);
-        assert_eq!(first_field!(&db, SpilledInterned, result), i);
+        let result = ask!(outside, &db, function, input);
+        assert_eq!(first_field!(outside, &db, SpilledInterned, result), i);
         assert_eq!(result.id().generation(), 0);
     }
 
     Input::set_field1(input, &mut db).to(4);
-    let result = ask!(&db, function, input);
-    assert_eq!(first_field!(&db, SpilledInterned, result), 4);
+    let result = ask!(outside, &db, function, input);
+    assert_eq!(first_field!(outside, &db, SpilledInterned, result), 4);
     assert_eq!(result.id().generation(), 1);
 }
 
@@ -634,19 +646,19 @@ fn test_immortal() {
         }))
     }
 
-    let mut db = EventLoggerDatabase::default();
-    let input = make!(&db, Input, 0);
+    let (mut db, mut outside) = EventLoggerDatabase::open();
+    let input = make!(outside, &db, Input, 0);
 
-    let result = ask!(&db, function, input);
-    assert_eq!(first_field!(&db, Immortal, result), 0);
+    let result = ask!(outside, &db, function, input);
+    assert_eq!(first_field!(outside, &db, Immortal, result), 0);
 
     // Modify the input to bump the revision and intern a new value.
     //
     // No values should ever be reused with `revisions = usize::MAX`.
     for i in 1..if cfg!(miri) { 50 } else { 1000 } {
         Input::set_field1(input, &mut db).to(i);
-        let result = ask!(&db, function, input);
-        assert_eq!(first_field!(&db, Immortal, result), i);
+        let result = ask!(outside, &db, function, input);
+        assert_eq!(first_field!(outside, &db, Immortal, result), i);
         assert_eq!(result.id().generation(), 0);
     }
 }
@@ -683,11 +695,11 @@ fn test_reuse() {
         }))
     }
 
-    let mut db = EventLoggerDatabase::default();
-    let input = make!(&db, Input, 0);
+    let (mut db, mut outside) = EventLoggerDatabase::open();
+    let input = make!(outside, &db, Input, 0);
 
-    let result = ask!(&db, function, input);
-    assert_eq!(first_field!(&db, Interned, result), 0);
+    let result = ask!(outside, &db, function, input);
+    assert_eq!(first_field!(outside, &db, Interned, result), 0);
 
     // Modify the input to bump the revision and intern a new value.
     //
@@ -696,14 +708,14 @@ fn test_reuse() {
     for i in 1..10 {
         Input::set_field1(input, &mut db).to(i);
 
-        let result = ask!(&db, function, input);
-        assert_eq!(first_field!(&db, Interned, result), i);
+        let result = ask!(outside, &db, function, input);
+        assert_eq!(first_field!(outside, &db, Interned, result), i);
     }
 
     // Values that have been reused should be re-interned.
     for i in 1..10 {
-        let result = ask!(&db, function, make!(&db, Input, i));
-        assert_eq!(first_field!(&db, Interned, result), i);
+        let result = ask!(outside, &db, function, make!(outside, &db, Input, i));
+        assert_eq!(first_field!(outside, &db, Interned, result), i);
     }
 
     db.assert_logs(expect![[r#"
@@ -820,17 +832,17 @@ fn reuse_discards_memos_for_old_generation() {
         Ok(Interned::field1_in(query.slotted(interned), query).0)
     }
 
-    let mut db = DiscardLoggerDatabase::default();
-    let input = make!(&db, Input, 0);
-    let first = ask!(&db, intern, input);
+    let (mut db, mut outside) = DiscardLoggerDatabase::open();
+    let input = make!(outside, &db, Input, 0);
+    let first = ask!(outside, &db, intern, input);
     let first_id = first.id();
-    assert_eq!(ask_kept!(&db, read, Interned, first), 0);
+    assert_eq!(ask_kept!(outside, &db, read, Interned, first), 0);
     db.clear_logs();
 
     let mut reused = false;
     for value in 1..10 {
         Input::set_field1(input, &mut db).to(value);
-        if ask!(&db, intern, input).id().index() == first_id.index() {
+        if ask!(outside, &db, intern, input).id().index() == first_id.index() {
             reused = true;
             break;
         }
@@ -877,17 +889,18 @@ fn enumerated_entries_remain_live_during_interning() {
         }))
     }
 
-    let mut db = LoggerDatabase::default();
-    let first_id = ask!(&db, intern, make!(&db, Input, 0)).id();
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let first_id = ask!(outside, &db, intern, make!(outside, &db, Input, 0)).id();
 
     // Age the first value without collecting it. Re-interning the same other value
     // records active revisions without needing to reuse a slot.
     for _ in 0..3 {
         db.synthetic_write(Durability::LOW);
-        salsa::with_session(&db, |session| {
-            Interned::new_in(session, BadHash(999));
-        })
-        .unwrap();
+        outside
+            .session(&db, |session| {
+                Interned::new_in(session, BadHash(999));
+            })
+            .unwrap();
     }
 
     let entry =
@@ -895,7 +908,7 @@ fn enumerated_entries_remain_live_during_interning() {
             .find(|entry| entry.key().key_index() == first_id)
             .unwrap();
 
-    let replacement = ask!(&db, intern, make!(&db, Input, 1));
+    let replacement = ask!(outside, &db, intern, make!(outside, &db, Input, 1));
     assert_ne!(entry.key().key_index().index(), replacement.id().index());
 }
 
@@ -945,32 +958,32 @@ fn test_reuse_indirect() {
         }))
     }
 
-    let mut db = EventLoggerDatabase::default();
-    let input = make_durable!(&db, 0, Durability::LOW);
+    let (mut db, mut outside) = EventLoggerDatabase::open();
+    let input = make_durable!(outside, &db, 0, Durability::LOW);
 
     // Intern `i0`.
-    let i0 = ask_keyed!(&db, intern, input, 0);
+    let i0 = ask_keyed!(outside, &db, intern, input, 0);
     let i0_id = i0.id();
-    assert_eq!(first_field!(&db, Interned, i0), 0);
+    assert_eq!(first_field!(outside, &db, Interned, i0), 0);
 
     // Get the garbage collector to consider `i0` stale.
     for x in 1.. {
         db.synthetic_write(Durability::LOW);
 
-        let ix = ask_keyed!(&db, intern, input, x);
+        let ix = ask_keyed!(outside, &db, intern, input, x);
         let ix_id = ix.id();
 
         // We reused the slot of `i0`.
         if ix_id.index() == i0_id.index() {
-            assert_eq!(first_field!(&db, Interned, ix), x);
+            assert_eq!(first_field!(outside, &db, Interned, ix), x);
 
             // Re-intern and read `i0` from a new slot.
             //
             // Note that the only writes have been synthetic, so none of the query dependencies
             // have changed directly. The interned value dependency should be enough to force
             // the inner query to update.
-            let i0 = ask_keyed!(&db, intern, input, 0);
-            assert_eq!(first_field!(&db, Interned, i0), 0);
+            let i0 = ask_keyed!(outside, &db, intern, input, 0);
+            assert_eq!(first_field!(outside, &db, Interned, i0), 0);
 
             break;
         }
@@ -1025,19 +1038,19 @@ fn test_reuse_interned_input() {
         Ok(Interned::field1_in(query.slotted(interned), query).0)
     }
 
-    let mut db = EventLoggerDatabase::default();
-    let input = make!(&db, Input, 0);
+    let (mut db, mut outside) = EventLoggerDatabase::open();
+    let input = make!(outside, &db, Input, 0);
 
     // Create and use I0 in R0.
-    let interned = ask!(&db, create_interned, input);
-    let result = ask_kept!(&db, use_interned, Interned, interned);
+    let interned = ask!(outside, &db, create_interned, input);
+    let result = ask_kept!(outside, &db, use_interned, Interned, interned);
     assert_eq!(result, 0);
 
     // Create and use I1 in a number of revisions, marking I0 as stale.
     Input::set_field1(input, &mut db).to(1);
     for _ in 0..10 {
-        let interned = ask!(&db, create_interned, input);
-        let result = ask_kept!(&db, use_interned, Interned, interned);
+        let interned = ask!(outside, &db, create_interned, input);
+        let result = ask_kept!(outside, &db, use_interned, Interned, interned);
         assert_eq!(result, 1);
 
         // Trigger a new revision.
@@ -1046,11 +1059,11 @@ fn test_reuse_interned_input() {
 
     // Create I2, reusing the stale slot of I0.
     Input::set_field1(input, &mut db).to(2);
-    let interned = ask!(&db, create_interned, input);
+    let interned = ask!(outside, &db, create_interned, input);
 
     // Use I2. The function should not be memoized with the value of I0, despite I2 and I0
     // sharing the same slot.
-    let result = ask_kept!(&db, use_interned, Interned, interned);
+    let result = ask_kept!(outside, &db, use_interned, Interned, interned);
     assert_eq!(result, 2);
 }
 
@@ -1138,21 +1151,27 @@ fn test_reuse_multiple_interned_input() {
         .0)
     }
 
-    let mut db = EventLoggerDatabase::default();
-    let input = make!(&db, Input, 0);
+    let (mut db, mut outside) = EventLoggerDatabase::open();
+    let input = make!(outside, &db, Input, 0);
 
     // Create and use NI0, which wraps I0, in R0.
-    let interned = ask!(&db, create_interned, input);
+    let interned = ask!(outside, &db, create_interned, input);
     let i0_id = interned.id();
-    let nested_interned = ask_kept!(&db, create_nested_interned, Interned, interned);
-    let result = ask_kept!(&db, use_nested_interned, NestedInterned, nested_interned);
+    let nested_interned = ask_kept!(outside, &db, create_nested_interned, Interned, interned);
+    let result = ask_kept!(
+        outside,
+        &db,
+        use_nested_interned,
+        NestedInterned,
+        nested_interned
+    );
     assert_eq!(result, 0);
 
     // Create and use I1 in a number of revisions, marking I0 as stale.
     Input::set_field1(input, &mut db).to(1);
     for _ in 0..10 {
-        let interned = ask!(&db, create_interned, input);
-        let result = ask_kept!(&db, use_interned, Interned, interned);
+        let interned = ask!(outside, &db, create_interned, input);
+        let result = ask_kept!(outside, &db, use_interned, Interned, interned);
         assert_eq!(result, 1);
 
         // Trigger a new revision.
@@ -1161,17 +1180,23 @@ fn test_reuse_multiple_interned_input() {
 
     // Create I2, reusing the stale slot of I0.
     Input::set_field1(input, &mut db).to(2);
-    let interned = ask!(&db, create_interned, input);
+    let interned = ask!(outside, &db, create_interned, input);
 
     let i2_id = interned.id();
     assert_ne!(i0_id, i2_id);
 
     // Create NI1 wrapping I2 instead of I0.
-    let nested_interned = ask_kept!(&db, create_nested_interned, Interned, interned);
+    let nested_interned = ask_kept!(outside, &db, create_nested_interned, Interned, interned);
 
     // Use NI1. The function should not be memoized with the value of NI0,
     // despite I2 and I0 sharing the same ID.
-    let result = ask_kept!(&db, use_nested_interned, NestedInterned, nested_interned);
+    let result = ask_kept!(
+        outside,
+        &db,
+        use_nested_interned,
+        NestedInterned,
+        nested_interned
+    );
     assert_eq!(result, 2);
 }
 
@@ -1205,19 +1230,24 @@ fn test_durability_increase() {
         }))
     }
 
-    let mut db = EventLoggerDatabase::default();
+    let (mut db, mut outside) = EventLoggerDatabase::open();
 
-    let high_durability = make_durable!(&db, 0, Durability::HIGH);
-    let low_durability = make_durable!(&db, 1, Durability::LOW);
+    let high_durability = make_durable!(outside, &db, 0, Durability::HIGH);
+    let low_durability = make_durable!(outside, &db, 1, Durability::LOW);
 
     // Intern `i0`.
-    let _i0 = ask_keyed!(&db, intern, low_durability, 0);
+    let _i0 = ask_keyed!(outside, &db, intern, low_durability, 0);
     // Re-intern `i0`, this time using a high-durability.
-    let _i0 = ask_keyed!(&db, intern, high_durability, 0);
+    let _i0 = ask_keyed!(outside, &db, intern, high_durability, 0);
 
     // Get the garbage collector to consider `i0` stale.
     for _ in 0..100 {
-        let _dummy = first_field!(&db, Interned, ask_keyed!(&db, intern, low_durability, 1000));
+        let _dummy = first_field!(
+            outside,
+            &db,
+            Interned,
+            ask_keyed!(outside, &db, intern, low_durability, 1000)
+        );
         db.synthetic_write(Durability::LOW);
     }
 
@@ -1225,18 +1255,18 @@ fn test_durability_increase() {
     //
     // The slot of `i0` should not be reused as it is high-durability, and there
     // were no high-durability writes.
-    let _i1 = ask_keyed!(&db, intern, low_durability, 1);
+    let _i1 = ask_keyed!(outside, &db, intern, low_durability, 1);
 
     // Re-intern and read `i0`.
     //
     // If the slot was reused, the memo would be shallow-verified and we would
     // read `i1` incorrectly.
-    let value = ask_keyed!(&db, intern, high_durability, 0);
-    assert_eq!(first_field!(&db, Interned, value), 0);
+    let value = ask_keyed!(outside, &db, intern, high_durability, 0);
+    assert_eq!(first_field!(outside, &db, Interned, value), 0);
 
     db.synthetic_write(Durability::LOW);
 
     // We should have the same issue even after a low-durability write.
-    let value = ask_keyed!(&db, intern, high_durability, 0);
-    assert_eq!(first_field!(&db, Interned, value), 0);
+    let value = ask_keyed!(outside, &db, intern, high_durability, 0);
+    assert_eq!(first_field!(outside, &db, Interned, value), 0);
 }

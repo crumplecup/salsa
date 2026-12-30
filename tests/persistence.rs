@@ -21,17 +21,22 @@ where
 
 /// The handle for the input that `bits` names in `db`, a storage that a state was restored into: a handle is not carried to another
 /// process, its number is.
-fn reseat<Db: salsa::Database>(db: &Db, bits: u64) -> MyInput
+fn reseat<Db: salsa::Database>(
+    outside: &mut salsa::Outside<<Db as salsa::Identity>::Is>,
+    db: &Db,
+    bits: u64,
+) -> MyInput
 where
     MyInput: salsa::plumbing::InDb<Db>,
 {
-    salsa::with_session(db, |session| {
-        let key = session
-            .adopt_id::<MyInput>(salsa::Id::from_bits(bits))
-            .unwrap();
-        session.detach(key).to_db(db)
-    })
-    .unwrap()
+    outside
+        .session(db, |session| {
+            let key = session
+                .adopt_id::<MyInput>(salsa::Id::from_bits(bits))
+                .unwrap();
+            session.detach(key).to_db(db)
+        })
+        .unwrap()
 }
 
 use expect_test::expect;
@@ -162,9 +167,9 @@ fn input_pair_to_string<'db, 'b>(
 
 /// A new struct, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+    ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
@@ -199,10 +204,10 @@ fn everything() {
     process::across_restart(
         TEST,
         || {
-            let mut db = LoggerDatabase::default();
+            let (mut db, mut outside) = LoggerDatabase::open();
 
-            let _input1 = make!(&db, MyInput, 1);
-            let _input2 = make!(&db, MyInput, 2);
+            let _input1 = make!(outside, &db, MyInput, 1);
+            let _input2 = make!(outside, &db, MyInput, 2);
 
             let serialized =
                 serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
@@ -251,9 +256,9 @@ fn everything() {
 
             assert_serialized(expected, &serialized);
 
-            let input1 = make!(&db, MyInput, 1);
-            let input2 = make!(&db, MyInput, 2);
-            let _singleton = make!(&db, MySingleton, 1);
+            let input1 = make!(outside, &db, MyInput, 1);
+            let input2 = make!(outside, &db, MyInput, 2);
+            let _singleton = make!(outside, &db, MySingleton, 1);
 
             let _out = ask!(&db, unit_to_interned);
             let _out = ask!(&db, input_to_tracked, input1);
@@ -499,7 +504,7 @@ fn everything() {
             )
         },
         |(serialized, input1, input2)| {
-            let mut db = EventLoggerDatabase::default();
+            let (mut db, mut outside) = EventLoggerDatabase::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
                 &mut serde_json::Deserializer::from_str(&serialized),
@@ -507,15 +512,19 @@ fn everything() {
             .unwrap();
 
             assert_eq!(
-                salsa::with_session(&db, |session| MySingleton::field_in(
-                    MySingleton::get_in(session).unwrap(),
-                    session
-                ))
-                .unwrap(),
+                outside
+                    .session(&db, |session| MySingleton::field_in(
+                        MySingleton::get_in(session).unwrap(),
+                        session
+                    ))
+                    .unwrap(),
                 1
             );
 
-            let (input1, input2) = (reseat(&db, input1), reseat(&db, input2));
+            let (input1, input2) = (
+                reseat(&mut outside, &db, input1),
+                reseat(&mut outside, &db, input2),
+            );
             let _out = ask!(&db, unit_to_interned);
             let _out = ask!(&db, input_to_tracked, input1);
             let _out = ask!(&db, input_pair_to_string, input1, input2);
@@ -574,9 +583,9 @@ fn partial_query() {
         || {
             // Note that the inner query is not persisted, but we should still preserve the dependency on `input.field`.
 
-            let mut db = EventLoggerDatabase::default();
+            let (mut db, mut outside) = EventLoggerDatabase::open();
 
-            let input = make!(&db, MyInput, 0);
+            let input = make!(outside, &db, MyInput, 0);
 
             let result = ask!(&db, query, input);
             assert_eq!(result, 1);
@@ -656,7 +665,7 @@ fn partial_query() {
             serialized
         },
         |serialized| {
-            let mut db = EventLoggerDatabase::default();
+            let (mut db, _outside) = EventLoggerDatabase::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
                 &mut serde_json::Deserializer::from_str(&serialized),
@@ -756,18 +765,19 @@ fn partial_query_interned() {
         || {
             // Note that the inner query is not persisted, but we should still preserve the dependency on `MyInterned`.
 
-            let mut db = EventLoggerDatabase::default();
-            let input = salsa::with_session(&db, |session| {
-                session
-                    .detach(
-                        MyInput::builder(0)
-                            .durability(Durability::LOW)
-                            .new_in(session)
-                            .key(),
-                    )
-                    .to_db(&db)
-            })
-            .unwrap();
+            let (mut db, mut outside) = EventLoggerDatabase::open();
+            let input = outside
+                .session(&db, |session| {
+                    session
+                        .detach(
+                            MyInput::builder(0)
+                                .durability(Durability::LOW)
+                                .new_in(session)
+                                .key(),
+                        )
+                        .to_db(&db)
+                })
+                .unwrap();
 
             // Intern `i0`.
             let i0 = ask_intern!(&db, input, 0);
@@ -876,7 +886,7 @@ fn partial_query_interned() {
             serialized
         },
         |serialized| {
-            let mut db = EventLoggerDatabase::default();
+            let (mut db, mut outside) = EventLoggerDatabase::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
                 &mut serde_json::Deserializer::from_str(&serialized),
@@ -898,10 +908,11 @@ fn partial_query_interned() {
             .key()
             .key_index();
             assert_eq!(
-                salsa::with_session(&db, |session| MyInterned::new_in(session, "0".to_string())
-                    .key()
-                    .id())
-                .unwrap(),
+                outside
+                    .session(&db, |session| MyInterned::new_in(session, "0".to_string())
+                        .key()
+                        .id())
+                    .unwrap(),
                 restored_i0_id
             );
 
@@ -979,7 +990,7 @@ fn invalid_specified_dependency() {
         Ok(0)
     }
 
-    let mut db = LoggerDatabase::default();
+    let (mut db, _outside) = LoggerDatabase::open();
 
     ask!(&db, specify);
 
@@ -989,7 +1000,7 @@ fn invalid_specified_dependency() {
 
 #[test]
 fn serialize_nothing() {
-    let mut db = LoggerDatabase::default();
+    let (mut db, _outside) = LoggerDatabase::open();
 
     let serialized =
         serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();

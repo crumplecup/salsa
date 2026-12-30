@@ -29,6 +29,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -177,12 +184,13 @@ impl LengthNeeds for TestDb {}
 
 /// A new input, as the database holds it.
 macro_rules! make_input {
-    ($db:expr, $field:expr) => {{
+    ($outside:ident, $db:expr, $field:expr) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
-            session.detach(MyInput::new_in(session, $field).key())
-        })
-        .unwrap()
+        $outside
+            .session(db, |session| {
+                session.detach(MyInput::new_in(session, $field).key())
+            })
+            .unwrap()
     }};
 }
 
@@ -202,11 +210,11 @@ macro_rules! ask {
 fn test() {
     use expect_test::expect;
 
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let input1 = make_input!(&db, "a".repeat(50));
-    let input2 = make_input!(&db, "a".repeat(150));
-    let input3 = make_input!(&db, "a".repeat(250));
+    let input1 = make_input!(outside, &db, "a".repeat(50));
+    let input2 = make_input!(outside, &db, "a".repeat(150));
+    let input3 = make_input!(outside, &db, "a".repeat(250));
 
     let _tracked1 = ask!(&db, input_to_tracked, input1);
     let _tracked2 = ask!(&db, input_to_tracked, input2);
@@ -217,12 +225,14 @@ fn test() {
     let _interned2 = ask!(&db, input_to_interned, input2);
     let _interned3 = ask!(&db, input_to_interned, input3);
 
-    let _string1 =
-        salsa::with_session(&db, |session| input_to_string::in_session(session).unwrap()).unwrap();
-    let _string2 = salsa::with_session(&db, |session| {
-        input_to_string_get_size::in_session(session).unwrap()
-    })
-    .unwrap();
+    let _string1 = outside
+        .session(&db, |session| input_to_string::in_session(session).unwrap())
+        .unwrap();
+    let _string2 = outside
+        .session(&db, |session| {
+            input_to_string_get_size::in_session(session).unwrap()
+        })
+        .unwrap();
 
     let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
 
@@ -599,9 +609,9 @@ fn test() {
 
 #[test]
 fn cancellation_does_not_allocate_extra_for_ordinary_memos() {
-    let mut db = TestDb::default();
-    let input1 = make_input!(&db, "a".repeat(50));
-    let input2 = make_input!(&db, "a".repeat(150));
+    let (mut db, mut outside) = TestDb::open();
+    let input1 = make_input!(outside, &db, "a".repeat(50));
+    let input2 = make_input!(outside, &db, "a".repeat(150));
 
     assert_eq!(ask!(&db, input_to_length, input1), 50);
     let before = salsa::MemoryUsageExt::memory_usage(&mut db);
@@ -620,17 +630,18 @@ fn cancellation_does_not_allocate_extra_for_ordinary_memos() {
 #[test]
 #[cfg(not(feature = "persistence"))]
 fn never_change_query_discards_edges() {
-    let mut db = TestDb::default();
-    let never_change = salsa::with_session(&db, |session| {
-        session.detach(
-            MyInput::builder("a".repeat(50))
-                .durability(salsa::Durability::NEVER_CHANGE)
-                .new_in(session)
-                .key(),
-        )
-    })
-    .unwrap();
-    let mutable = make_input!(&db, "a".repeat(150));
+    let (mut db, mut outside) = TestDb::open();
+    let never_change = outside
+        .session(&db, |session| {
+            session.detach(
+                MyInput::builder("a".repeat(50))
+                    .durability(salsa::Durability::NEVER_CHANGE)
+                    .new_in(session)
+                    .key(),
+            )
+        })
+        .unwrap();
+    let mutable = make_input!(outside, &db, "a".repeat(150));
 
     assert_eq!(ask!(&db, input_to_length, never_change), 50);
     let before = salsa::MemoryUsageExt::memory_usage(&mut db);
@@ -647,17 +658,18 @@ fn never_change_query_discards_edges() {
 #[test]
 #[cfg(not(feature = "persistence"))]
 fn never_change_cycle_query_discards_edges_after_converging() {
-    let mut db = TestDb::default();
-    let never_change = salsa::with_session(&db, |session| {
-        session.detach(
-            MyInput::builder("a".repeat(50))
-                .durability(salsa::Durability::NEVER_CHANGE)
-                .new_in(session)
-                .key(),
-        )
-    })
-    .unwrap();
-    let mutable = make_input!(&db, "a".repeat(150));
+    let (mut db, mut outside) = TestDb::open();
+    let never_change = outside
+        .session(&db, |session| {
+            session.detach(
+                MyInput::builder("a".repeat(50))
+                    .durability(salsa::Durability::NEVER_CHANGE)
+                    .new_in(session)
+                    .key(),
+            )
+        })
+        .unwrap();
+    let mutable = make_input!(outside, &db, "a".repeat(150));
 
     assert_eq!(ask!(&db, cycle_input_to_length, never_change), 50);
     let before = salsa::MemoryUsageExt::memory_usage(&mut db);
@@ -677,27 +689,29 @@ fn never_change_cycle_query_discards_edges_after_converging() {
 /// checks every read the measuring makes.
 #[test]
 fn structs_that_hold_memos_are_measured_through_their_slots() {
-    let mut db = TestDb::default();
-    let input = make_input!(&db, "a".repeat(10));
+    let (mut db, mut outside) = TestDb::open();
+    let input = make_input!(outside, &db, "a".repeat(10));
     assert_eq!(ask!(&db, input_to_length, input), 10);
     let tracked = ask!(&db, input_to_tracked, input);
     assert_eq!(
-        salsa::with_session(&db, |session| tracked_field_length::in_session(
-            session,
-            session.attach::<MyTracked<'static>>(tracked).unwrap()
-        )
-        .unwrap())
-        .unwrap(),
+        outside
+            .session(&db, |session| tracked_field_length::in_session(
+                session,
+                session.attach::<MyTracked<'static>>(tracked).unwrap()
+            )
+            .unwrap())
+            .unwrap(),
         10
     );
     let interned = ask!(&db, input_to_interned, input);
     assert_eq!(
-        salsa::with_session(&db, |session| interned_field_length::in_session(
-            session,
-            session.attach::<MyInterned<'static>>(interned).unwrap()
-        )
-        .unwrap())
-        .unwrap(),
+        outside
+            .session(&db, |session| interned_field_length::in_session(
+                session,
+                session.attach::<MyInterned<'static>>(interned).unwrap()
+            )
+            .unwrap())
+            .unwrap(),
         10
     );
 
@@ -715,8 +729,8 @@ fn structs_that_hold_memos_are_measured_through_their_slots() {
 
 #[test]
 fn page_info_tracks_allocated_slots_after_tracked_struct_deletion() {
-    let mut db = TestDb::default();
-    let input = make_input!(&db, "value".to_owned());
+    let (mut db, mut outside) = TestDb::open();
+    let input = make_input!(outside, &db, "value".to_owned());
 
     assert!(ask!(&db, maybe_input_to_tracked, input).is_some());
     MyInput::set_field(input, &mut db).to(String::new());
@@ -780,10 +794,9 @@ mod cancellation {
     #[test]
     fn memory_usage_waits_for_snapshots() {
         let (cancelled_tx, cancelled_rx) = mpsc::channel();
-        let mut db = TestDatabase {
-            storage: salsa::Storage::new(Cancelled(cancelled_tx)),
-        };
-        let input = make_input!(&db, "value".to_owned());
+        let (storage, mut outside) = salsa::Storage::open_with(Cancelled(cancelled_tx));
+        let mut db = TestDatabase { storage };
+        let input = make_input!(outside, &db, "value".to_owned());
         assert_eq!(ask!(&db, input_to_length, input), 5);
 
         let snapshot = db.clone();
