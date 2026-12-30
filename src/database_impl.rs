@@ -30,6 +30,12 @@ impl<L: Jars<Self>> DatabaseImpl<L> {
         Self::default()
     }
 
+    /// A new database, and the first [`Outside`](crate::Outside) of it.
+    pub fn open() -> (Self, crate::Outside<Self>) {
+        let (storage, outside) = Storage::open_with(crate::event::TraceEvents);
+        (Self { storage }, outside)
+    }
+
     pub fn storage(&self) -> &Storage<Self> {
         &self.storage
     }

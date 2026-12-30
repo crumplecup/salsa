@@ -337,8 +337,9 @@ mod key;
 pub mod keyed;
 mod memo_ingredient_indices;
 #[cfg(feature = "persistence")]
-mod ownership;
+mod outside;
 #[cfg(feature = "persistence")]
+mod ownership;
 mod persist;
 mod return_mode;
 mod revision;
@@ -441,6 +442,7 @@ pub use self::input::setter::Setter;
 pub use self::key::DatabaseKeyIndex;
 #[cfg(feature = "persistence")]
 pub use self::keyed::describer_executions;
+pub use self::outside::Outside;
 #[cfg(feature = "persistence")]
 pub use self::ownership::{
     OwnerIndexLayout, OwnerIndexStats, OwnerRetirementError, OwnerRetirementReport,

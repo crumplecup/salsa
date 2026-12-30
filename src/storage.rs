@@ -143,6 +143,33 @@ impl<Db: HasStorage> Storage<Db> {
         Self::with_spill(events, Default::default())
     }
 
+    /// Creates the storage, and with it the first [`Outside`](crate::Outside) of it: what opens a session.
+    pub fn open() -> (Self, crate::Outside<Db>)
+    where
+        <Db as crate::storage_layout::HasJars>::Events: Default,
+        <Db as crate::storage_layout::HasJars>::Spill: Default,
+    {
+        Self::open_with(Default::default())
+    }
+
+    /// [`Self::open`], with the sink of its events.
+    pub fn open_with(
+        events: <Db as crate::storage_layout::HasJars>::Events,
+    ) -> (Self, crate::Outside<Db>)
+    where
+        <Db as crate::storage_layout::HasJars>::Spill: Default,
+    {
+        Self::open_with_spill(events, Default::default())
+    }
+
+    /// [`Self::open`], with the sink of its events and the store that it spills to.
+    pub fn open_with_spill(
+        events: <Db as crate::storage_layout::HasJars>::Events,
+        spill: <Db as crate::storage_layout::HasJars>::Spill,
+    ) -> (Self, crate::Outside<Db>) {
+        (Self::with_spill(events, spill), crate::Outside::born())
+    }
+
     /// As [`Self::new`], with the store that the database spills to: its type is the one that the database names in `spill(..)`, and
     /// `salsa::NoSpill` if it names none.
     pub fn with_spill(

@@ -333,6 +333,14 @@ pub fn with_session<'s, R, Db: Database>(
     db: &'s Db,
     job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
 ) -> Result<R, Cancelled> {
+    open_session(db, job)
+}
+
+/// What [`with_session`] and [`Outside::session`](crate::Outside::session) do, whatever they ask to be shown first.
+pub(crate) fn open_session<'s, R, Db: Database>(
+    db: &'s Db,
+    job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
+) -> Result<R, Cancelled> {
     let mark = Cancelled::mark();
     let ran = Cancelled::catch(AssertUnwindSafe(|| {
         crate::attach::attach_query(db, |zalsa, zalsa_local| {
