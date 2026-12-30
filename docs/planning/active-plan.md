@@ -233,7 +233,10 @@ is its own step, with instruction counts for the hit path before and after.
 - Between edits run only the tests of what changed (`--lib`, `--test NAME`). The full suite when a change reaches every test, or at the
   end of a step, not as insurance. Shuttle only when claim or waiting code changes.
 - Never two cargo runs at once. `CARGO_INCREMENTAL=0`. Gates before commits: run, read the output, then commit.
-- Lint sets: `--all-targets --all-features`; `--no-default-features --features macros --lib --tests --examples`; `--all-targets`;
-  `--features persistence --lib --tests`. `cargo fmt --check`. Fix every warning; no `allow`.
+- Lint the feature sets that compile what changed, and no more (never `cargo hack` unless asked). Changed test files: `--all-targets
+  --all-features` and `--all-targets`. Changed `src/` that is gated by a feature, or a module declaration (`mod` lines carry the gates
+  of their neighbours: that is how `outside` broke the default build): add `--no-default-features --features macros --lib --tests
+  --examples` and `--features persistence --lib --tests`, each as far as the gate touches it. `cargo fmt --check`. Fix every warning;
+  no `allow`.
 - Instructions by callgrind, per `benches/CHECKPOINTS.md`. Say what was run and what was not.
 - Push only the salsa branch and only when useful; never push rust-analyzer; never force. `prototypes/` is never committed.
