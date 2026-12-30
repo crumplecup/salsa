@@ -11,7 +11,7 @@ macro_rules! make {
     ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -76,11 +76,11 @@ fn double<'db, 'b>(
 fn node_for(
     outside: &mut salsa::Outside<TestDb>,
     db: &TestDb,
-    cell: Cell,
+    cell: salsa::Detached<Cell, TestDb>,
 ) -> Option<salsa::Detached<Node<'static>, TestDb>> {
     outside
         .session(db, |session| {
-            node_of::in_session(session, session.adopt(cell).unwrap()).unwrap()
+            node_of::in_session(session, session.attach(cell).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -108,7 +108,9 @@ fn what_was_detached_is_found_again_in_a_later_session() {
 
     // Nothing of the first session is kept but the handle.
     let kept: Detached<Cell, TestDb> = outside
-        .session(&db, |session| session.detach(session.adopt(cell).unwrap()))
+        .session(&db, |session| {
+            session.detach(session.attach::<Cell>(cell).unwrap())
+        })
         .unwrap();
 
     let got = outside
@@ -125,7 +127,7 @@ fn a_handle_goes_to_another_thread_and_is_attached_by_a_player() {
     let (db, mut outside) = TestDb::open();
     let cell = make!(outside, &db, Cell, 4);
     let got = salsa::with_movement(&db, |movement| {
-        let kept = movement.detach(movement.adopt(cell).unwrap());
+        let kept = movement.detach(movement.attach::<Cell>(cell).unwrap());
         let handle = db.clone();
         thread::scope(|scope| {
             scope
@@ -149,7 +151,7 @@ fn a_handle_goes_to_another_thread_and_is_attached_by_a_player() {
 fn a_handle_of_a_tracked_and_an_interned_struct_is_found_again() {
     let (db, mut outside) = TestDb::open();
     let cell = make!(outside, &db, Cell, 5);
-    let node = node_for(&mut outside, &db, cell).unwrap().to_db(&db);
+    let node = node_for(&mut outside, &db, cell).unwrap();
     let name = make!(outside, &db, Name, "hello".to_string());
     let (node_kept, name_kept): (
         Detached<Node<'static>, TestDb>,
@@ -157,8 +159,8 @@ fn a_handle_of_a_tracked_and_an_interned_struct_is_found_again() {
     ) = outside
         .session(&db, |session| {
             (
-                session.detach(session.adopt(node).unwrap()),
-                session.detach(session.adopt(name).unwrap()),
+                session.detach(session.attach::<Node<'static>>(node).unwrap()),
+                session.detach(session.attach::<Name<'static>>(name).unwrap()),
             )
         })
         .unwrap();
@@ -180,9 +182,9 @@ fn the_same_struct_is_the_same_handle() {
     let (da, da_again, db_) = outside
         .session(&db, |session| {
             (
-                session.detach(session.adopt(a).unwrap()),
-                session.detach(session.adopt(a).unwrap()),
-                session.detach(session.adopt(b).unwrap()),
+                session.detach(session.attach::<Cell>(a).unwrap()),
+                session.detach(session.attach::<Cell>(a).unwrap()),
+                session.detach(session.attach::<Cell>(b).unwrap()),
             )
         })
         .unwrap();
@@ -196,9 +198,11 @@ fn the_same_struct_is_the_same_handle() {
 fn a_handle_of_a_tracked_struct_that_no_longer_exists_is_not_attached() {
     let (mut db, mut outside) = TestDb::open();
     let cell = make!(outside, &db, Cell, 5);
-    let node = node_for(&mut outside, &db, cell).unwrap().to_db(&db);
+    let node = node_for(&mut outside, &db, cell).unwrap();
     let kept = outside
-        .session(&db, |session| session.detach(session.adopt(node).unwrap()))
+        .session(&db, |session| {
+            session.detach(session.attach::<Node<'static>>(node).unwrap())
+        })
         .unwrap();
 
     // The query that made the struct runs again and does not make it.
@@ -220,9 +224,9 @@ fn a_handle_given_back_as_a_plain_one_is_adopted_as_the_same_key() {
     let (node_kept, name_kept, cell_kept) = outside
         .session(&db, |session| {
             (
-                session.detach(session.adopt(node.to_db(&db)).unwrap()),
-                session.detach(session.adopt(name).unwrap()),
-                session.detach(session.adopt(cell).unwrap()),
+                session.detach(session.attach::<Node<'static>>(node).unwrap()),
+                session.detach(session.attach::<Name<'static>>(name).unwrap()),
+                session.detach(session.attach::<Cell>(cell).unwrap()),
             )
         })
         .unwrap();
@@ -231,11 +235,11 @@ fn a_handle_given_back_as_a_plain_one_is_adopted_as_the_same_key() {
     // As a plain handle, which is of the database and no session: it is adopted as the key it names.
     outside
         .session(&db, |session| {
-            let node = session.slotted(session.adopt(node_kept.to_db(&db)).unwrap());
+            let node = session.slotted(session.attach(node_kept).unwrap());
             assert_eq!(*Node::weight_in(node, session), 105);
-            let name = session.slotted(session.adopt(name_kept.to_db(&db)).unwrap());
+            let name = session.slotted(session.attach(name_kept).unwrap());
             assert_eq!(Name::text_in(name, session), "hello");
-            let cell = session.slotted(session.adopt(cell_kept.to_db(&db)).unwrap());
+            let cell = session.slotted(session.attach(cell_kept).unwrap());
             assert_eq!(*Cell::value_in(cell, session), 5);
         })
         .unwrap();
@@ -246,7 +250,7 @@ fn a_handle_given_back_as_a_plain_one_is_adopted_as_the_same_key() {
 fn a_number_that_is_no_slot_of_the_kind_is_not_adopted() {
     let (db, mut outside) = TestDb::open();
     let cell = make!(outside, &db, Cell, 1);
-    let cell_id = salsa::plumbing::AsId::as_id(&cell);
+    let cell_id = cell.id();
     outside
         .session(&db, |session| {
             // The slot of the cell is of another kind than a name.
@@ -282,8 +286,16 @@ fn a_supertype_is_adopted_for_the_slots_of_any_variant_and_no_other() {
     let node = node_for(&mut outside, &a, cell).unwrap();
     outside
         .session(&a, |session| {
-            assert!(session.adopt(Either::Cell(cell)).is_ok());
-            assert!(session.adopt(Either::Name(name)).is_ok());
+            assert!(
+                session
+                    .attach::<Either<'static>>(cell.widen::<Either<'static>>().any())
+                    .is_ok()
+            );
+            assert!(
+                session
+                    .attach::<Either<'static>>(name.widen::<Either<'static>>().any())
+                    .is_ok()
+            );
             // The slot of a node is of a kind that is not a variant.
             assert_eq!(
                 session.adopt_id::<Either>(node.id()).err(),

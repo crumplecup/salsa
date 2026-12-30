@@ -166,8 +166,7 @@ fn check_string(
         .session(&db, |session| {
             session.detach(SourceProgram::new_in(session, source_text.to_string()).key())
         })
-        .unwrap()
-        .to_db(&db);
+        .unwrap();
 
     // Invoke the parser and read out any diagnostics
     let rendered_diagnostics: String = outside

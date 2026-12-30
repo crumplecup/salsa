@@ -86,17 +86,15 @@ fn cached_same_revision_supertype() {
                 outside
                     .session(&db, |session| {
                         if value % 2 == 0 {
-                            SupertypeInput::A(
-                                session
-                                    .detach(QueryInput::new_in(session, value).key())
-                                    .to_db(&db),
-                            )
+                            session
+                                .detach(QueryInput::new_in(session, value).key())
+                                .widen::<SupertypeInput>()
+                                .any()
                         } else {
-                            SupertypeInput::B(
-                                session
-                                    .detach(OtherQueryInput::new_in(session, value).key())
-                                    .to_db(&db),
-                            )
+                            session
+                                .detach(OtherQueryInput::new_in(session, value).key())
+                                .widen::<SupertypeInput>()
+                                .any()
                         }
                     })
                     .unwrap()
@@ -193,19 +191,17 @@ fn inputs(
     outside: &mut salsa::Outside<TestDb>,
     db: &TestDb,
     durability: Durability,
-) -> Vec<QueryInput> {
+) -> Vec<salsa::Detached<QueryInput, TestDb>> {
     outside
         .session(db, |session| {
             (0..ROOTS)
                 .map(|value| {
-                    session
-                        .detach(
-                            QueryInput::builder(value)
-                                .durability(durability)
-                                .new_in(session)
-                                .key(),
-                        )
-                        .to_db(db)
+                    session.detach(
+                        QueryInput::builder(value)
+                            .durability(durability)
+                            .new_in(session)
+                            .key(),
+                    )
                 })
                 .collect()
         })
@@ -215,14 +211,15 @@ fn inputs(
 fn compute_roots(
     outside: &mut salsa::Outside<TestDb>,
     db: &TestDb,
-    inputs: &[QueryInput],
+    inputs: &[salsa::Detached<QueryInput, TestDb>],
 ) -> usize {
     outside
         .session(black_box(db), |session| {
             let mut sum = 0;
 
             for input in inputs.iter().copied() {
-                sum += root::in_session(session, session.adopt(black_box(input)).unwrap()).unwrap();
+                sum +=
+                    root::in_session(session, session.attach(black_box(input)).unwrap()).unwrap();
             }
 
             sum
@@ -233,7 +230,7 @@ fn compute_roots(
 fn compute_supertype_roots(
     outside: &mut salsa::Outside<TestDb>,
     db: &TestDb,
-    inputs: &[SupertypeInput],
+    inputs: &[salsa::Detached<SupertypeInput, TestDb>],
 ) -> usize {
     outside
         .session(black_box(db), |session| {
@@ -241,7 +238,7 @@ fn compute_supertype_roots(
 
             for input in inputs.iter().copied() {
                 sum +=
-                    supertype_root::in_session(session, session.adopt(black_box(input)).unwrap())
+                    supertype_root::in_session(session, session.attach(black_box(input)).unwrap())
                         .unwrap();
             }
 

@@ -42,14 +42,14 @@ impl Needs for TestDb {}
 #[salsa::input]
 struct Use {
     #[returns(clone)]
-    reaching_definitions: Vec<Definition>,
+    reaching_definitions: Vec<salsa::Detached<Definition, TestDb>>,
 }
 
 /// A Definition of a symbol, either of the form `base + increment` or `0 + increment`.
 #[salsa::input]
 struct Definition {
     #[returns(copy)]
-    base: Option<Use>,
+    base: Option<salsa::Detached<Use, TestDb>>,
     #[returns(copy)]
     increment: usize,
 }
@@ -88,8 +88,8 @@ fn infer_use<'db, 'b>(
     u: salsa::Branded<'db, 'b, Use>,
 ) -> Result<Type, salsa::Stopped> {
     let defs = Use::reaching_definitions_in(query.slotted(u), query);
-    let infer = |def: Definition| {
-        (*infer_definition::in_query(query, query.adopt(def).unwrap()).unwrap()).clone()
+    let infer = |def: salsa::Detached<Definition, TestDb>| {
+        (*infer_definition::in_query(query, query.attach(def).unwrap()).unwrap()).clone()
     };
     Ok(match defs[..] {
         [] => Type::Bottom,
@@ -106,7 +106,7 @@ fn infer_definition<'db, 'b>(
     let def = query.slotted(def);
     let increment_ty = Type::Values(Box::from([Definition::increment_in(def, query)]));
     Ok(if let Some(base) = Definition::base_in(def, query) {
-        let base_ty = (*infer_use::in_query(query, query.adopt(base).unwrap())?).clone();
+        let base_ty = (*infer_use::in_query(query, query.attach(base).unwrap())?).clone();
         add(&base_ty, &increment_ty)
     } else {
         increment_ty
@@ -117,41 +117,49 @@ fn infer_definition<'db, 'b>(
 fn new_definition(
     outside: &mut salsa::Outside<TestDb>,
     db: &TestDb,
-    base: Option<Use>,
+    base: Option<salsa::Detached<Use, TestDb>>,
     increment: usize,
-) -> Definition {
+) -> salsa::Detached<Definition, TestDb> {
     outside
         .session(db, |session| {
-            session
-                .detach(Definition::new_in(session, base, increment).key())
-                .to_db(db)
+            session.detach(Definition::new_in(session, base, increment).key())
         })
         .unwrap()
 }
 
 /// A use reached by `definitions`, as the plain handle that the cases keep.
-fn new_use(outside: &mut salsa::Outside<TestDb>, db: &TestDb, definitions: Vec<Definition>) -> Use {
+fn new_use(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    definitions: Vec<salsa::Detached<Definition, TestDb>>,
+) -> salsa::Detached<Use, TestDb> {
     outside
         .session(db, |session| {
-            session
-                .detach(Use::new_in(session, definitions).key())
-                .to_db(db)
+            session.detach(Use::new_in(session, definitions).key())
         })
         .unwrap()
 }
 
-fn type_of_use(outside: &mut salsa::Outside<TestDb>, db: &TestDb, u: Use) -> Type {
+fn type_of_use(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    u: salsa::Detached<Use, TestDb>,
+) -> Type {
     outside
         .session(db, |session| {
-            infer_use::in_session(session, session.adopt(u).unwrap()).unwrap()
+            infer_use::in_session(session, session.attach(u).unwrap()).unwrap()
         })
         .unwrap()
 }
 
-fn type_of_definition(outside: &mut salsa::Outside<TestDb>, db: &TestDb, def: Definition) -> Type {
+fn type_of_definition(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    def: salsa::Detached<Definition, TestDb>,
+) -> Type {
     outside
         .session(db, |session| {
-            infer_definition::in_session(session, session.adopt(def).unwrap()).unwrap()
+            infer_definition::in_session(session, session.attach(def).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -333,7 +341,7 @@ fn acyclic_fixpoint_chain() {
 /// A use reached by an initial assignment `x = 0` and 512 loop assignments
 /// `x = x + 0`, all reading the same use. The type stabilizes at `{0}`
 /// regardless of the number of assignments.
-fn loop_assignments() -> (TestDb, Use, salsa::Outside<TestDb>) {
+fn loop_assignments() -> (TestDb, salsa::Detached<Use, TestDb>, salsa::Outside<TestDb>) {
     let (mut db, mut outside) = TestDb::open();
     let x = new_use(&mut outside, &db, Vec::new());
     let mut defs = vec![new_definition(&mut outside, &db, None, 0)];
@@ -359,7 +367,7 @@ fn verify_cycle() {
         let (mut db, x, mut outside) = loop_assignments();
         let defs = outside
             .session(&db, |session| {
-                Use::reaching_definitions_in(session.slotted(session.adopt(x).unwrap()), session)
+                Use::reaching_definitions_in(session.slotted(session.attach(x).unwrap()), session)
             })
             .unwrap();
         assert_eq!(

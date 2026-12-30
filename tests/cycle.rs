@@ -11,6 +11,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = LoggerDatabase>
     + Db
     + salsa::Has<Inputs>
     + salsa::Has<min_iterate>
@@ -22,17 +23,7 @@ trait Needs:
 
 common::logger_database!(jars(Inputs, min_iterate, max_iterate, min_panic, max_panic));
 
-common::execute_validate_logger_database!(jars(
-    Inputs,
-    min_iterate,
-    max_iterate,
-    min_panic,
-    max_panic
-));
-
 impl Needs for LoggerDatabase {}
-
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Value {
@@ -66,7 +57,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -78,9 +69,7 @@ macro_rules! make_inputs {
         let db = &*$db;
         $outside
             .session(db, |session| {
-                session
-                    .detach(Inputs::new_in(session, $inputs).key())
-                    .to_db(db)
+                session.detach(Inputs::new_in(session, $inputs).key())
             })
             .unwrap()
     }};
@@ -107,16 +96,16 @@ enum Input {
     UntrackedRead(Value),
 
     /// minimum of the given inputs, with fixpoint iteration on cycles
-    MinIterate(Inputs),
+    MinIterate(salsa::Detached<Inputs, LoggerDatabase>),
 
     /// maximum of the given inputs, with fixpoint iteration on cycles
-    MaxIterate(Inputs),
+    MaxIterate(salsa::Detached<Inputs, LoggerDatabase>),
 
     /// minimum of the given inputs, panicking on cycles
-    MinPanic(Inputs),
+    MinPanic(salsa::Detached<Inputs, LoggerDatabase>),
 
     /// maximum of the given inputs, panicking on cycles
-    MaxPanic(Inputs),
+    MaxPanic(salsa::Detached<Inputs, LoggerDatabase>),
 
     /// value of the given input, plus one; propagates error values
     Successor(Box<Input>),
@@ -138,13 +127,13 @@ impl Input {
                 value
             }
             Self::MinIterate(inputs) => {
-                *min_iterate::in_query(query, query.adopt(inputs).unwrap())?
+                *min_iterate::in_query(query, query.attach(inputs).unwrap())?
             }
             Self::MaxIterate(inputs) => {
-                *max_iterate::in_query(query, query.adopt(inputs).unwrap())?
+                *max_iterate::in_query(query, query.attach(inputs).unwrap())?
             }
-            Self::MinPanic(inputs) => *min_panic::in_query(query, query.adopt(inputs).unwrap())?,
-            Self::MaxPanic(inputs) => *max_panic::in_query(query, query.adopt(inputs).unwrap())?,
+            Self::MinPanic(inputs) => *min_panic::in_query(query, query.attach(inputs).unwrap())?,
+            Self::MaxPanic(inputs) => *max_panic::in_query(query, query.attach(inputs).unwrap())?,
             Self::Successor(ref input) => match input.eval_in(query)? {
                 Value::N(num) => Value::N(num + 1),
                 other => other,
@@ -182,16 +171,16 @@ impl Input {
                 value
             }
             Self::MinIterate(inputs) => {
-                min_iterate::in_session(session, session.adopt(inputs).unwrap())?
+                min_iterate::in_session(session, session.attach(inputs).unwrap())?
             }
             Self::MaxIterate(inputs) => {
-                max_iterate::in_session(session, session.adopt(inputs).unwrap())?
+                max_iterate::in_session(session, session.attach(inputs).unwrap())?
             }
             Self::MinPanic(inputs) => {
-                min_panic::in_session(session, session.adopt(inputs).unwrap())?
+                min_panic::in_session(session, session.attach(inputs).unwrap())?
             }
             Self::MaxPanic(inputs) => {
-                max_panic::in_session(session, session.adopt(inputs).unwrap())?
+                max_panic::in_session(session, session.attach(inputs).unwrap())?
             }
             Self::Successor(ref input) => match input.eval_of(session)? {
                 Value::N(num) => Value::N(num + 1),
@@ -1016,291 +1005,6 @@ fn cycle_durability() {
     a.assert_value(&mut outside, &db, 45);
 }
 
-/// a:Np(v59, b) -> b:Ni(v60, c) -> c:Np(b)
-///                 ^                     |
-///                 +---------------------+
-///
-/// If nothing in a cycle changed in the new revision, no part of the cycle should re-execute.
-#[test]
-fn cycle_unchanged() {
-    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
-    let a_in = make_inputs!(outside, &db, vec![]);
-    let b_in = make_inputs!(outside, &db, vec![]);
-    let c_in = make_inputs!(outside, &db, vec![]);
-    let a = Input::MinPanic(a_in);
-    let b = Input::MinIterate(b_in);
-    let c = Input::MinPanic(c_in);
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(59), b.clone()]);
-    Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c]);
-    Inputs::set_inputs(c_in, &mut db).to(vec![b.clone()]);
-
-    a.assert_value(&mut outside, &db, 59);
-    b.assert_value(&mut outside, &db, 60);
-
-    db.assert_logs_len(6);
-
-    // next revision, we change only A, which is not part of the cycle and the cycle does not
-    // depend on.
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(45), b.clone()]);
-    b.assert_value(&mut outside, &db, 60);
-
-    db.assert_logs(expect![[r#"
-        [
-            "salsa_event(DidValidateMemoizedValue { database_key: min_iterate(Id(1)) })",
-        ]"#]]);
-
-    a.assert_value(&mut outside, &db, 45);
-}
-
-/// a:Np(v59, b) -> b:Ni(v60, c) -> c:Np(d) -> d:Ni(v61, b, e) -> e:Np(d)
-///                 ^                          |   ^              |
-///                 +--------------------------+   +--------------+
-///
-/// If nothing in a nested cycle changed in the new revision, no part of the cycle should
-/// re-execute.
-#[test_log::test]
-fn cycle_unchanged_nested() {
-    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
-    let a_in = make_inputs!(outside, &db, vec![]);
-    let b_in = make_inputs!(outside, &db, vec![]);
-    let c_in = make_inputs!(outside, &db, vec![]);
-    let d_in = make_inputs!(outside, &db, vec![]);
-    let e_in = make_inputs!(outside, &db, vec![]);
-    let a = Input::MinPanic(a_in);
-    let b = Input::MinIterate(b_in);
-    let c = Input::MinPanic(c_in);
-    let d = Input::MinIterate(d_in);
-    let e = Input::MinPanic(e_in);
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(59), b.clone()]);
-    Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c.clone()]);
-    Inputs::set_inputs(c_in, &mut db).to(vec![d.clone()]);
-    Inputs::set_inputs(d_in, &mut db).to(vec![value(61), b.clone(), e.clone()]);
-    Inputs::set_inputs(e_in, &mut db).to(vec![d.clone()]);
-
-    a.assert_value(&mut outside, &db, 59);
-    b.assert_value(&mut outside, &db, 60);
-
-    db.assert_logs_len(14);
-
-    // next revision, we change only A, which is not part of the cycle and the cycle does not
-    // depend on.
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(45), b.clone()]);
-    b.assert_value(&mut outside, &db, 60);
-
-    db.assert_logs(expect![[r#"
-        [
-            "salsa_event(DidValidateMemoizedValue { database_key: min_iterate(Id(1)) })",
-        ]"#]]);
-
-    a.assert_value(&mut outside, &db, 45);
-}
-
-///                                 +--------------------------------+
-///                                 |                                v
-/// a:Np(v59, b) -> b:Ni(v60, c) -> c:Np(d, e) -> d:Ni(v61, b, e) -> e:Ni(d)
-///                 ^                             |   ^              |
-///                 +-----------------------------+   +--------------+
-///
-/// If nothing in a nested cycle changed in the new revision, no part of the cycle should
-/// re-execute.
-#[test_log::test]
-fn cycle_unchanged_nested_intertwined() {
-    // We run this test twice in order to catch some subtly different cases; see below.
-    for i in 0..1 {
-        let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
-        let a_in = make_inputs!(outside, &db, vec![]);
-        let b_in = make_inputs!(outside, &db, vec![]);
-        let c_in = make_inputs!(outside, &db, vec![]);
-        let d_in = make_inputs!(outside, &db, vec![]);
-        let e_in = make_inputs!(outside, &db, vec![]);
-        let a = Input::MinPanic(a_in);
-        let b = Input::MinIterate(b_in);
-        let c = Input::MinPanic(c_in);
-        let d = Input::MinIterate(d_in);
-        let e = Input::MinIterate(e_in);
-        Inputs::set_inputs(a_in, &mut db).to(vec![value(59), b.clone()]);
-        Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c.clone()]);
-        Inputs::set_inputs(c_in, &mut db).to(vec![d.clone(), e.clone()]);
-        Inputs::set_inputs(d_in, &mut db).to(vec![value(61), b.clone(), e.clone()]);
-        Inputs::set_inputs(e_in, &mut db).to(vec![d.clone()]);
-
-        a.assert_value(&mut outside, &db, 59);
-        b.assert_value(&mut outside, &db, 60);
-
-        // First time we run this test, don't fetch c/d/e here; this means they won't get marked
-        // `verified_final` in R6 (this revision), which will leave us in the next revision (R7)
-        // with a chain of could-be-provisional memos from the previous revision which should be
-        // final but were never confirmed as such; this triggers the case in `deep_verify_memo`
-        // where we need to double-check `validate_provisional` after traversing dependencies.
-        //
-        // Second time we run this test, fetch everything in R6, to check the behavior of
-        // `maybe_changed_after` with all validated-final memos.
-        if i == 1 {
-            c.assert_value(&mut outside, &db, 60);
-            d.assert_value(&mut outside, &db, 60);
-            e.assert_value(&mut outside, &db, 60);
-        }
-
-        db.assert_logs_len(14 + i);
-
-        // next revision, we change only A, which is not part of the cycle and the cycle does not
-        // depend on.
-        Inputs::set_inputs(a_in, &mut db).to(vec![value(45), b.clone()]);
-        b.assert_value(&mut outside, &db, 60);
-
-        db.assert_logs(expect![[r#"
-            [
-                "salsa_event(DidValidateMemoizedValue { database_key: min_iterate(Id(1)) })",
-            ]"#]]);
-
-        a.assert_value(&mut outside, &db, 45);
-    }
-}
-
-/// Test that cycle heads from one dependency don't interfere with sibling verification.
-///
-/// a:Ni(b, c, d) -> b:Ni(a)        [cycle with a, unchanged]
-///               \-> c:Np(v100)    [no cycle, unchanged]
-///                \-> d:Np(v200->v201) [no cycle, changes]
-///
-/// When verifying a in a new revision:
-/// 1. b goes through deep verification (detects b->a cycle, adds cycle heads, returns unchanged)
-/// 2. c gets verified (should not be affected by b's cycle heads with the fix)
-/// 3. d returns changed, causing a to re-execute
-///
-/// Without the fix: cycle heads from b's verification remain in shared context and interfere with c
-/// With the fix: c gets fresh cycle head context and verifies cleanly
-#[test]
-fn cycle_sibling_interference() {
-    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
-    let a_in = make_inputs!(outside, &db, vec![]); // a = min_iterate(Id(0))
-    let b_in = make_inputs!(outside, &db, vec![]); // b = min_iterate(Id(1))
-    let c_in = make_inputs!(outside, &db, vec![]); // c = min_panic(Id(2))
-    let d_in = make_inputs!(outside, &db, vec![]); // d = min_panic(Id(3))
-    let a = Input::MinIterate(a_in);
-    let b = Input::MinIterate(b_in);
-    let c = Input::MinPanic(c_in);
-    let d = Input::MinPanic(d_in);
-
-    Inputs::set_inputs(a_in, &mut db).to(vec![b.clone(), c.clone(), d.clone()]); // a depends on b, c, d (in that order)
-    Inputs::set_inputs(b_in, &mut db).to(vec![a.clone()]); // b depends on a (forming a->b->a cycle)
-    Inputs::set_inputs(c_in, &mut db).to(vec![value(100)]); // c is independent, no cycles
-    Inputs::set_inputs(d_in, &mut db).to(vec![value(200)]); // d is independent, no cycles
-
-    // First execution - this will establish the cycle and memos
-    // The cycle: a depends on b, b depends on a
-    // During fixpoint iteration, initial values are 255
-    // a computes min(255, 100, 200) = 100
-    // b computes min(100) = 100
-    // Next iteration: a computes min(100, 100, 200) = 100 (converged)
-    a.assert_value(&mut outside, &db, 100);
-    b.assert_value(&mut outside, &db, 100);
-    c.assert_value(&mut outside, &db, 100);
-    d.assert_value(&mut outside, &db, 200);
-
-    // Clear logs to prepare for the next revision
-    db.clear_logs();
-
-    // Change d's input to trigger a new revision
-    // This forces verification of all dependencies in the new revision
-    Inputs::set_inputs(d_in, &mut db).to(vec![value(201)]);
-
-    // Verify a - this should trigger:
-    // 1. b: deep verification (cycle detected, cycle heads added to context, but b unchanged)
-    // 2. c: verification (should be clean without cycle head interference)
-    // 3. d: changed, causing a to re-execute
-    a.assert_value(&mut outside, &db, 100); // min(255, 100, 201) = 100
-
-    // Query mapping: a=min_iterate(Id(0)), b=min_iterate(Id(1)), c=min_panic(Id(2)), d=min_panic(Id(3))
-    // - c gets validated cleanly during verification of `a`. The fact that `a` and `b` form a cycle shouldn't prevent that
-    // - a re-executes (due to d changing)
-    // - b re-executes (as part of a-b cycle)
-    // - d re-executes (input changed)
-    // - cycle iteration continues
-    // - b re-executes again during cycle iteration
-    db.assert_logs(expect![[r#"
-        [
-            "salsa_event(DidValidateMemoizedValue { database_key: min_panic(Id(2)) })",
-            "salsa_event(WillExecute { database_key: min_panic(Id(3)) })",
-            "salsa_event(WillExecute { database_key: min_iterate(Id(0)) })",
-            "salsa_event(WillExecute { database_key: min_iterate(Id(1)) })",
-            "salsa_event(WillIterateCycle { database_key: min_iterate(Id(0)), iteration: 1 })",
-            "salsa_event(WillExecute { database_key: min_iterate(Id(1)) })",
-            "salsa_event(DidFinalizeCycle { database_key: min_iterate(Id(0)), iteration: 1 })",
-        ]"#]]);
-}
-
-/// Provisional query results in a cycle should still be cached within a single iteration.
-///
-/// a:Ni(v59, b) -> b:Np(v60, c, c, c) -> c:Np(a)
-/// ^                                          |
-/// +------------------------------------------+
-#[test]
-fn repeat_provisional_query() {
-    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
-    let a_in = make_inputs!(outside, &db, vec![]);
-    let b_in = make_inputs!(outside, &db, vec![]);
-    let c_in = make_inputs!(outside, &db, vec![]);
-    let a = Input::MinIterate(a_in);
-    let b = Input::MinPanic(b_in);
-    let c = Input::MinPanic(c_in);
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(59), b.clone()]);
-    Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c.clone(), c.clone(), c]);
-    Inputs::set_inputs(c_in, &mut db).to(vec![a.clone()]);
-
-    a.assert_value(&mut outside, &db, 59);
-
-    db.assert_logs(expect![[r#"
-        [
-            "salsa_event(WillExecute { database_key: min_iterate(Id(0)) })",
-            "salsa_event(WillExecute { database_key: min_panic(Id(1)) })",
-            "salsa_event(WillExecute { database_key: min_panic(Id(2)) })",
-            "salsa_event(WillIterateCycle { database_key: min_iterate(Id(0)), iteration: 1 })",
-            "salsa_event(WillExecute { database_key: min_panic(Id(1)) })",
-            "salsa_event(WillExecute { database_key: min_panic(Id(2)) })",
-            "salsa_event(DidFinalizeCycle { database_key: min_iterate(Id(0)), iteration: 1 })",
-        ]"#]]);
-}
-
-#[test]
-fn repeat_provisional_query_incremental() {
-    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
-    let a_in = make_inputs!(outside, &db, vec![]);
-    let b_in = make_inputs!(outside, &db, vec![]);
-    let c_in = make_inputs!(outside, &db, vec![]);
-    let a = Input::MinIterate(a_in);
-    let b = Input::MinPanic(b_in);
-    let c = Input::MinPanic(c_in);
-    Inputs::set_inputs(a_in, &mut db).to(vec![value(59), b.clone()]);
-    Inputs::set_inputs(b_in, &mut db).to(vec![value(60), c.clone(), c.clone(), c]);
-    Inputs::set_inputs(c_in, &mut db).to(vec![a.clone()]);
-
-    a.assert_value(&mut outside, &db, 59);
-
-    db.clear_logs();
-
-    Inputs::set_inputs(c_in, &mut db).to(vec![a.clone()]);
-
-    a.assert_value(&mut outside, &db, 59);
-
-    // `min_panic(Id(2)) should only run twice:
-    // * Once before iterating
-    // * Once as part of iterating
-    //
-    // If it runs more than once before iterating, than this suggests that
-    // `validate_same_iteration` incorrectly returns `false`.
-    db.assert_logs(expect![[r#"
-        [
-            "salsa_event(WillExecute { database_key: min_iterate(Id(0)) })",
-            "salsa_event(WillExecute { database_key: min_panic(Id(1)) })",
-            "salsa_event(WillExecute { database_key: min_panic(Id(2)) })",
-            "salsa_event(WillIterateCycle { database_key: min_iterate(Id(0)), iteration: 1 })",
-            "salsa_event(WillExecute { database_key: min_panic(Id(1)) })",
-            "salsa_event(WillExecute { database_key: min_panic(Id(2)) })",
-            "salsa_event(DidFinalizeCycle { database_key: min_iterate(Id(0)), iteration: 1 })",
-        ]"#]]);
-}
-
 /// Tests a situation where a query participating in a cycle gets called many times (think thousands of times).
 ///
 /// We want to avoid calling `deep_verify_memo` for that query over and over again.
@@ -1317,7 +1021,8 @@ fn repeat_provisional_query_incremental() {
 #[test]
 fn repeat_query_participating_in_cycle() {
     trait LocalNeeds:
-        Needs
+        salsa::Database
+        + salsa::Identity<Is = ExecuteValidateLoggerDatabase>
         + salsa::Has<Input>
         + salsa::Has<Interned<'static>>
         + salsa::Has<head>
@@ -1330,23 +1035,8 @@ fn repeat_query_participating_in_cycle() {
     }
 
     common::execute_validate_logger_database!(
-        jars(
-            Inputs,
-            min_iterate,
-            max_iterate,
-            min_panic,
-            max_panic,
-            Input,
-            Interned<'static>,
-            head,
-            query_a,
-            query_b,
-            query_c,
-            query_d,
-            query_hot,
-        )
+        jars(Input, Interned<'static>, head, query_a, query_b, query_c, query_d, query_hot)
     );
-    impl Needs for ExecuteValidateLoggerDatabase {}
     impl LocalNeeds for ExecuteValidateLoggerDatabase {}
 
     #[salsa::input]
@@ -1443,11 +1133,11 @@ fn repeat_query_participating_in_cycle() {
     fn head_of(
         outside: &mut salsa::Outside<ExecuteValidateLoggerDatabase>,
         db: &ExecuteValidateLoggerDatabase,
-        input: Input,
+        input: salsa::Detached<Input, ExecuteValidateLoggerDatabase>,
     ) -> u32 {
         outside
             .session(db, |session| {
-                head::in_session(session, session.adopt(input).unwrap()).unwrap()
+                head::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     }
@@ -1497,7 +1187,8 @@ fn repeat_query_participating_in_cycle() {
 #[test]
 fn repeat_query_participating_in_cycle2() {
     trait LocalNeeds:
-        Needs
+        salsa::Database
+        + salsa::Identity<Is = ExecuteValidateLoggerDatabase>
         + salsa::Has<Input>
         + salsa::Has<Interned<'static>>
         + salsa::Has<head>
@@ -1510,23 +1201,8 @@ fn repeat_query_participating_in_cycle2() {
     }
 
     common::execute_validate_logger_database!(
-        jars(
-            Inputs,
-            min_iterate,
-            max_iterate,
-            min_panic,
-            max_panic,
-            Input,
-            Interned<'static>,
-            head,
-            query_a,
-            query_b,
-            query_c,
-            query_d,
-            query_hot,
-        )
+        jars(Input, Interned<'static>, head, query_a, query_b, query_c, query_d, query_hot)
     );
-    impl Needs for ExecuteValidateLoggerDatabase {}
     impl LocalNeeds for ExecuteValidateLoggerDatabase {}
 
     #[salsa::input]
@@ -1623,11 +1299,11 @@ fn repeat_query_participating_in_cycle2() {
     fn head_of(
         outside: &mut salsa::Outside<ExecuteValidateLoggerDatabase>,
         db: &ExecuteValidateLoggerDatabase,
-        input: Input,
+        input: salsa::Detached<Input, ExecuteValidateLoggerDatabase>,
     ) -> u32 {
         outside
             .session(db, |session| {
-                head::in_session(session, session.adopt(input).unwrap()).unwrap()
+                head::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     }

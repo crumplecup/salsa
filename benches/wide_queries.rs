@@ -229,12 +229,17 @@ wide! {
 }
 
 /// Runs the first `types` functions for every cell, in a session: each cell is adopted once, and every query is run for what was found.
-fn run_all(outside: &mut salsa::Outside<TestDb>, db: &TestDb, cells: &[Cell], types: usize) -> u32 {
+fn run_all(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cells: &[salsa::Detached<Cell, TestDb>],
+    types: usize,
+) -> u32 {
     outside
         .session(db, |session| {
             let mut sum = 0_u32;
             for &cell in cells {
-                let cell = session.adopt(black_box(cell)).unwrap();
+                let cell = session.attach(black_box(cell)).unwrap();
                 for query in &QUERIES_IN[..types] {
                     sum = sum.wrapping_add(query(session, cell).unwrap());
                 }
@@ -244,11 +249,11 @@ fn run_all(outside: &mut salsa::Outside<TestDb>, db: &TestDb, cells: &[Cell], ty
         .unwrap()
 }
 
-fn cells(outside: &mut salsa::Outside<TestDb>, db: &TestDb) -> Vec<Cell> {
+fn cells(outside: &mut salsa::Outside<TestDb>, db: &TestDb) -> Vec<salsa::Detached<Cell, TestDb>> {
     outside
         .session(db, |session| {
             (0..ROWS as u32)
-                .map(|value| session.detach(Cell::new_in(session, value).key()).to_db(db))
+                .map(|value| session.detach(Cell::new_in(session, value).key()))
                 .collect()
         })
         .unwrap()
@@ -290,7 +295,7 @@ fn verified(types: usize) {
         let cells = cells(&mut outside, &db);
         let other = outside
             .session(&db, |session| {
-                session.detach(Other::new_in(session, 0).key()).to_db(&db)
+                session.detach(Other::new_in(session, 0).key())
             })
             .unwrap();
         let expected = run_all(&mut outside, &db, &cells, types);
@@ -354,7 +359,7 @@ fn attach_cells() {
             .session(&db, |session| {
                 cells
                     .iter()
-                    .map(|&cell| session.detach(session.adopt(cell).unwrap()))
+                    .map(|&cell| session.detach(session.attach::<Cell>(cell).unwrap()))
                     .collect()
             })
             .unwrap();
@@ -376,7 +381,11 @@ const PLAYERS: usize = 8;
 const PLAYER_TYPES: usize = 8;
 
 /// Each handler opens a session of its own, which admits every cell again.
-fn run_players_sessions(outside: &mut salsa::Outside<TestDb>, db: &TestDb, cells: &[Cell]) -> u32 {
+fn run_players_sessions(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cells: &mut [salsa::Detached<Cell, TestDb>],
+) -> u32 {
     let mut sum = 0_u32;
     for _ in 0..PLAYERS {
         sum = sum.wrapping_add(run_all(outside, db, cells, PLAYER_TYPES));
@@ -385,11 +394,15 @@ fn run_players_sessions(outside: &mut salsa::Outside<TestDb>, db: &TestDb, cells
 }
 
 /// The handlers are the players of one movement, whose conductor admits every cell once.
-fn run_players_movement(outside: &mut salsa::Outside<TestDb>, db: &TestDb, cells: &[Cell]) -> u32 {
+fn run_players_movement(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cells: &mut [salsa::Detached<Cell, TestDb>],
+) -> u32 {
     salsa::with_movement(db, |movement| {
         let keys: Vec<_> = cells
             .iter()
-            .map(|&cell| movement.adopt(black_box(cell)).unwrap())
+            .map(|&cell| movement.attach(black_box(cell)).unwrap())
             .collect();
         let mut sum = 0_u32;
         for _ in 0..PLAYERS {
@@ -531,12 +544,16 @@ fn pairs_cached() {
 }
 
 /// Runs every query of two arguments for every cell, in one session.
-fn pairs_sum(outside: &mut salsa::Outside<TestDb>, db: &TestDb, cells: &[Cell]) -> u32 {
+fn pairs_sum(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cells: &[salsa::Detached<Cell, TestDb>],
+) -> u32 {
     outside
         .session(db, |session| {
             let mut sum = 0_u32;
             for &cell in cells.iter() {
-                let cell = session.adopt(black_box(cell)).unwrap();
+                let cell = session.attach(black_box(cell)).unwrap();
                 for query in PAIRS_IN {
                     sum = sum.wrapping_add(query(session, cell, 7).unwrap());
                 }
@@ -566,7 +583,7 @@ fn field_reads() {
             .session(db, |session| {
                 for _ in 0..FIELD_PASSES {
                     for &cell in cells.iter() {
-                        let slot = session.adopt_slot(black_box(cell)).unwrap();
+                        let slot = session.attach_slot(black_box(cell)).unwrap();
                         for _ in 0..READS {
                             sum = sum.wrapping_add(Cell::value_in(slot, session));
                         }
@@ -608,14 +625,12 @@ fn tracked_reads() {
     };
     let (db, outside, cells) = &mut state;
     timed(|| {
-        let nodes: Vec<Node<'_>> = outside
+        let nodes: Vec<salsa::Detached<Node<'static>, TestDb>> = outside
             .session(&*db, |session| {
                 cells
                     .iter()
                     .map(|&cell| {
-                        node_of::in_session(session, session.adopt(cell).unwrap())
-                            .unwrap()
-                            .to_db(session.db())
+                        node_of::in_session(session, session.attach(cell).unwrap()).unwrap()
                     })
                     .collect()
             })
@@ -625,7 +640,7 @@ fn tracked_reads() {
             .session(db, |session| {
                 for _ in 0..FIELD_PASSES {
                     for &node in &nodes {
-                        let slot = session.adopt_slot(black_box(node)).unwrap();
+                        let slot = session.attach_slot(black_box(node)).unwrap();
                         for _ in 0..READS {
                             sum = sum.wrapping_add(*Node::weight_in(slot, session));
                         }
@@ -646,15 +661,11 @@ fn interned_reads() {
     };
     let (db, outside, names) = &mut state;
     timed(|| {
-        let names: Vec<Name<'_>> = outside
+        let names: Vec<salsa::Detached<Name<'static>, TestDb>> = outside
             .session(&*db, |session| {
                 names
                     .iter()
-                    .map(|n| {
-                        session
-                            .detach(Name::new_in(session, format!("name {n}")).key())
-                            .to_db(session.db())
-                    })
+                    .map(|n| session.detach(Name::new_in(session, format!("name {n}")).key()))
                     .collect()
             })
             .unwrap();
@@ -663,7 +674,7 @@ fn interned_reads() {
             .session(db, |session| {
                 for _ in 0..FIELD_PASSES {
                     for &name in &names {
-                        let slot = session.adopt_slot(black_box(name)).unwrap();
+                        let slot = session.attach_slot(black_box(name)).unwrap();
                         for _ in 0..READS {
                             sum = sum.wrapping_add(Name::text_in(slot, session).len());
                         }
@@ -744,24 +755,30 @@ fn incremental(types: usize) {
 }
 
 /// The configuration that has the parents read the first `types` functions.
-fn new_config(outside: &mut salsa::Outside<TestDb>, db: &TestDb, types: usize) -> Config {
+fn new_config(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    types: usize,
+) -> salsa::Detached<Config, TestDb> {
     outside
         .session(db, |session| {
-            session
-                .detach(Config::new_in(session, types, 0).key())
-                .to_db(db)
+            session.detach(Config::new_in(session, types, 0).key())
         })
         .unwrap()
 }
 
 /// Runs every parent, one for each cell, in one session.
-fn run_parents(outside: &mut salsa::Outside<TestDb>, db: &TestDb, cells: &[Cell]) -> u32 {
+fn run_parents(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    cells: &[salsa::Detached<Cell, TestDb>],
+) -> u32 {
     outside
         .session(db, |session| {
             cells
                 .iter()
                 .map(|&cell| {
-                    parent::in_session(session, session.adopt(black_box(cell)).unwrap()).unwrap()
+                    parent::in_session(session, session.attach(black_box(cell)).unwrap()).unwrap()
                 })
                 .fold(0, u32::wrapping_add)
         })
@@ -769,12 +786,16 @@ fn run_parents(outside: &mut salsa::Outside<TestDb>, db: &TestDb, cells: &[Cell]
 }
 
 /// Changes every cell.
-fn change_cells(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, cells: &[Cell]) {
+fn change_cells(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &mut TestDb,
+    cells: &[salsa::Detached<Cell, TestDb>],
+) {
     let values: Vec<u32> = outside
         .session(&*db, |session| {
             cells
                 .iter()
-                .map(|&cell| Cell::value_in(session.adopt_slot(cell).unwrap(), session))
+                .map(|&cell| Cell::value_in(session.attach_slot(cell).unwrap(), session))
                 .collect()
         })
         .unwrap();

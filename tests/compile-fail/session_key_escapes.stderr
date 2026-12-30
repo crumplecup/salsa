@@ -1,8 +1,8 @@
 error: lifetime may not live long enough
   --> tests/compile-fail/session_key_escapes.rs:40:47
    |
-40 |     let kept = outside.session(&db, |session| session.adopt(cell).unwrap()).unwrap();
-   |                                      -------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+40 |     let kept = outside.session(&db, |session| session.attach::<Cell>(cell).unwrap()).unwrap();
+   |                                      -------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                      |      |
    |                                      |      return type of closure is Branded<'_, '2, Cell, salsa::plumbing::One<salsa::plumbing::input::Value<Cell>>>
    |                                      has type `&Session<'_, '1, TestDb>`

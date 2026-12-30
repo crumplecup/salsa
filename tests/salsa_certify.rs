@@ -40,7 +40,7 @@ struct Cell {
 #[salsa::input(persist, singleton)]
 struct World {
     #[returns(ref)]
-    cells: Vec<Cell>,
+    cells: Vec<salsa::Detached<Cell, Db>>,
 }
 
 /// An input that rarely changes: what a saved state keeps as one edge for every memo that read it.
@@ -154,7 +154,7 @@ macro_rules! database_and_subject {
         fn cell<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, n: usize) -> usize {
             let world = World::get_in(query).unwrap();
             let cell = World::cells_in(world, query)[n % CELLS];
-            Cell::value_in(query.adopt_slot(cell).unwrap(), query)
+            Cell::value_in(query.attach_slot(cell).unwrap(), query)
         }
 
         fn run<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, node: usize) -> usize {
@@ -233,7 +233,7 @@ macro_rules! database_and_subject {
         ran: Ran,
         /// How many interned slots were given to a new value.
         reused: Arc<std::sync::atomic::AtomicU64>,
-        cells: Vec<Cell>,
+        cells: Vec<salsa::Detached<Cell, $Db>>,
     }
 
     impl $Subject {
@@ -253,12 +253,12 @@ macro_rules! database_and_subject {
             let ran = Ran::default();
             let reused = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let (db, mut outside) = Self::empty(&ran, &reused);
-            let cells: Vec<Cell> = outside.session(&db, |session| {
-                let cells: Vec<Cell> = (0..CELLS)
+            let cells: Vec<salsa::Detached<Cell, $Db>> = outside.session(&db, |session| {
+                let cells: Vec<salsa::Detached<Cell, $Db>> = (0..CELLS)
                     .map(|n| {
                         session
                             .detach(Cell::new_in(session, n % MODULUS).key())
-                            .to_db(&db)
+
                     })
                     .collect();
                 World::new_in(session, cells.clone());
@@ -281,7 +281,7 @@ macro_rules! database_and_subject {
             let library = self.outside.session(&self.db, |session| {
                 session
                     .detach(Library::get_in(session).unwrap().key())
-                    .to_db(&self.db)
+
             })
             .unwrap();
             Library::set_value(library, &mut self.db)

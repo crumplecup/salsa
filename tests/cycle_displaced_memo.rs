@@ -81,28 +81,30 @@ fn displaced_memo_cannot_expose_unvalidated_interned_memos() {
 fn run_consumer(
     outside: &mut salsa::Outside<TestDb>,
     db: &TestDb,
-    input: Input,
+    input: salsa::Detached<Input, TestDb>,
 ) -> Option<salsa::Detached<Value<'static>, TestDb>> {
     outside
         .session(db, |session| {
-            consumer::in_session(session, session.adopt(input).unwrap()).unwrap()
+            consumer::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }
 
-fn displaced_memo() -> (TestDb, Input, salsa::Outside<TestDb>) {
+fn displaced_memo() -> (
+    TestDb,
+    salsa::Detached<Input, TestDb>,
+    salsa::Outside<TestDb>,
+) {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(Input::new_in(session, false).key())
-                .to_db(&db)
+            session.detach(Input::new_in(session, false).key())
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
         outside
             .session(db, |session| {
-                let input = session.adopt(input).unwrap();
+                let input = session.attach(input).unwrap();
                 outer::in_session(session, input).unwrap();
                 recursive_reader::in_session(session, input).unwrap();
                 consumer::in_session(session, input).unwrap();
@@ -115,7 +117,7 @@ fn displaced_memo() -> (TestDb, Input, salsa::Outside<TestDb>) {
     Input::set_enabled(input, &mut db).to(true);
     outside
         .session(&db, |session| {
-            let input = session.adopt(input).unwrap();
+            let input = session.attach(input).unwrap();
             consumer::in_session(session, input).unwrap();
             producer::in_session(session, input).unwrap();
         })

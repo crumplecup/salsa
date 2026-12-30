@@ -47,7 +47,7 @@ Eviction benchmark at `b00359ab` (callgrind, `no_eviction`): `fast_path` 94319, 
 | | |
 |---|---|
 | Must never happen | A query body opens a session, or otherwise reads through something that does not carry its round (step 2) |
-| Token | `salsa::Outside<Db>`, zero-sized. `outside.session(&db, ..)` takes it `&mut` and the database shared, so handles from `to_db(&db)` stand |
+| Token | `salsa::Outside<Db>`, zero-sized. `outside.session(&db, ..)` takes it `&mut` and the database shared, so a `Detached` key stands for the database it names |
 | Mint | `Storage::open` (and `open_with`, `open_with_spill`, `DatabaseImpl::open`); more only by `outside.another()` |
 | The caller gets | The token itself, to keep in its own types and pass to what must run outside a query |
 
@@ -96,15 +96,16 @@ Then, in order (**done 2026-12-30** except 5):
 `Detached`, which borrows nothing, and `attach` it, which looks up only whether the struct is still there.
 
 - Done: setters are associated functions, `MyInput::set_field(key, &mut db)`, and take a `Detached`; singletons' `try_get` returns one.
-  A setter still accepts a plain struct (`SetterKey for S`) for the callers that hold one.
-- Next: callers come off `to_db` (318 calls in 200 files at `05b88693`; 108 in 48 at `99ee73a2`, 12 of them compile-fail cases) and
-  `adopt` becomes `attach` where the key is detached. `attach_slot` was missing and is added. A query generic over its database that
-  attaches a stored key needs `salsa::Identity<Is = Db>` in its bound.
+- Done: every caller is off `to_db` (318 calls in 200 files at `05b88693`), and `adopt` is `attach` where the key is detached.
+  `attach_slot` was missing and is added. A query generic over its database that attaches a stored key needs
+  `salsa::Identity<Is = Db>` in its bound. A salsa struct whose field holds a key names one database, so `tests/cycle.rs` keeps the
+  graph of `LoggerDatabase` and the six tests that read executions and validations moved to `tests/cycle_execute_validate.rs`,
+  which builds its own graph on `ExecuteValidateLoggerDatabase`.
 - Was blocked, now built (`Detached`'s fourth parameter): a supertype key knows its variant by a zero-sized `Is<V>`. `widen`,
   `narrow`, `any`, and `attach_case`, which opens the variant's slot and searches nothing. The derive says `VariantOf` and
   `Detachable`. A key is one id in every state (a model in `prototypes/iterate/exchange.rs`). What the tests built from plain structs,
   `Thing::Cell(plain)`, they now get from `cell.widen::<Thing>()`.
-- Then: delete `to_db` and `SetterKey for S`. The setter's proof holds from there.
+- Done: `to_db` and `SetterKey for S` are deleted. The setter's proof holds: only a `Detached` names the input to set.
 
 How a batch is made (tools in `prototypes/migrate/outside/`, untracked):
 
@@ -172,7 +173,7 @@ Outside, to the caller (**candidates from reading signatures; each to be confirm
 
 | Where the proof is dropped | What is lost | What the caller does instead |
 |---|---|---|
-| `Detached<S, Db>::to_db(&db)` | Which database the key is of: the result is a plain `S<'db>` | `adopt` looks it up again and can fail (being removed, step 1) |
+| `Detached<S, Db>::to_db(&db)` (deleted) | Which database the key is of: the result was a plain `S<'db>` | Keep the `Detached`; `attach` in a session |
 | Cycle callbacks' input arguments | Which database a plain input struct is of | `query.adopt` looks it up again |
 | Making a `Supertype` from a variant | Which variant, and which database | Done: `widen`, with the variant in the type (`Is<V>`) |
 | A supertype key (`Many`) in the engine | Which variant it is, in every column, claim, edge and eviction list | **Next, below** |

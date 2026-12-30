@@ -26,7 +26,7 @@ fn main() {
     let input = outside.session(&db, |session| {
         let input = MyInput::new_in(session, 22);
         MyInput::field_in(input, session);
-        session.detach(input.key()).to_db(&db)
+        session.detach(input.key())
     })
     .unwrap();
     MyInput::set_field(input, 22);

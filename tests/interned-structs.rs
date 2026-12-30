@@ -385,17 +385,18 @@ fn interning_with_packed_handles() {
     assert_eq!(std::mem::offset_of!(Tagged<'_>, 1), 1);
 
     let (db, mut outside) = TestDb::open();
-    let handle = |outside: &mut salsa::Outside<TestDb>, text: &'static str| {
-        outside
-            .session(&db, |session| {
-                session
-                    .detach(PackedString::new_in(session, text).key())
-                    .to_db(&db)
-            })
-            .unwrap()
-    };
-    let tagged = Tagged(0, handle(&mut outside, "hello"));
-    assert_eq!(tagged.1, handle(&mut outside, "hello"));
+    outside
+        .session(&db, |session| {
+            PackedString::new_in(session, "hello");
+        })
+        .unwrap();
+    // The plain struct, as the database lists it.
+    let entries = salsa::plumbing::interned::IngredientImpl::entries(
+        PackedString::ingredient_bound(salsa::plumbing::ZalsaDatabase::zalsa(&db)),
+    )
+    .collect::<Vec<_>>();
+    let tagged = Tagged(0, entries[0].as_struct());
+    assert_eq!(tagged.1, entries[0].as_struct());
     let held = tagged.1;
     outside
         .session(&db, |session| {
@@ -662,8 +663,8 @@ fn interning_with_type_parameters() {
         .session(&db, |session| {
             let first = Generic::<String, Identity>::new_in(session, "text", PhantomData);
             let second = Generic::<String, Identity>::new_in(session, "text", PhantomData);
-            let first = session.detach(first.key()).to_db(&db);
-            let second = session.detach(second.key()).to_db(&db);
+            let first = session.detach(first.key());
+            let second = session.detach(second.key());
             assert_eq!(first, second);
             let mut handles = std::collections::HashSet::new();
             handles.insert(first);

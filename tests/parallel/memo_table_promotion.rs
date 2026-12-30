@@ -47,7 +47,7 @@ fn promotion_preserves_a_concurrent_replacement() {
         let lines = thread::spawn(move || ask!(other_outside, &other, line_count, file));
         let (len, again) = outside
             .session(&db, |session| {
-                let key = session.adopt(file).unwrap();
+                let key = session.attach(file).unwrap();
                 let len = byte_len::in_session(session, key).unwrap();
                 // Recomputing a lost memo would give the same value at a different address.
                 (

@@ -77,12 +77,10 @@ fn new_input(
     outside: &mut salsa::Outside<LoggerDatabase>,
     db: &LoggerDatabase,
     field: u32,
-) -> MyInput {
+) -> salsa::Detached<MyInput, LoggerDatabase> {
     outside
         .session(db, |session| {
-            session
-                .detach(MyInput::new_in(session, field).key())
-                .to_db(db)
+            session.detach(MyInput::new_in(session, field).key())
         })
         .unwrap()
 }
@@ -91,11 +89,11 @@ fn new_input(
 fn potato(
     outside: &mut salsa::Outside<LoggerDatabase>,
     db: &LoggerDatabase,
-    input: MyInput,
+    input: salsa::Detached<MyInput, LoggerDatabase>,
 ) -> u32 {
     outside
         .session(db, |session| {
-            get_hot_potato::in_session(session, session.adopt(input).unwrap())
+            get_hot_potato::in_session(session, session.attach(input).unwrap())
                 .unwrap()
                 .0
         })
@@ -105,11 +103,11 @@ fn potato(
 fn potato2(
     outside: &mut salsa::Outside<LoggerDatabase>,
     db: &LoggerDatabase,
-    input: MyInput,
+    input: salsa::Detached<MyInput, LoggerDatabase>,
 ) -> u32 {
     outside
         .session(db, |session| {
-            get_hot_potato2::in_session(session, session.adopt(input).unwrap()).unwrap()
+            get_hot_potato2::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -132,7 +130,7 @@ fn lru_works() {
 fn lru_can_be_changed_at_runtime() {
     let (mut db, mut outside) = LoggerDatabase::open();
     assert_eq!(load_n_potatoes(), 0);
-    let inputs: Vec<(u32, MyInput)> = (0..32)
+    let inputs: Vec<(u32, salsa::Detached<MyInput, LoggerDatabase>)> = (0..32)
         .map(|i| (i, new_input(&mut outside, &db, i)))
         .collect();
     for &(i, input) in inputs.iter() {
@@ -180,7 +178,7 @@ fn lru_keeps_dependency_info() {
 
     // Invoke `get_hot_potato2` 33 times. This will (in turn) invoke
     // `get_hot_potato`, which will trigger LRU after 8 executions.
-    let inputs: Vec<MyInput> = (0..(capacity + 1))
+    let inputs: Vec<salsa::Detached<MyInput, LoggerDatabase>> = (0..(capacity + 1))
         .map(|i| new_input(&mut outside, &db, i as u32))
         .collect();
 
@@ -222,17 +220,13 @@ fn eviction_defaults_to_lru() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let [a, b, c] = outside
         .session(&db, |session| {
-            [0, 1, 2].map(|field| {
-                session
-                    .detach(MyInput::new_in(session, field).key())
-                    .to_db(&db)
-            })
+            [0, 1, 2].map(|field| session.detach(MyInput::new_in(session, field).key()))
         })
         .unwrap();
-    let mut read_of = |db: &LoggerDatabase, input: MyInput| {
+    let mut read_of = |db: &LoggerDatabase, input: salsa::Detached<MyInput, LoggerDatabase>| {
         outside
             .session(db, |session| {
-                read::in_session(session, session.adopt(input).unwrap()).unwrap()
+                read::in_session(session, session.attach(input).unwrap()).unwrap()
             })
             .unwrap()
     };

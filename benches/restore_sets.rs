@@ -53,7 +53,7 @@ struct Node {
 #[salsa::input(persist, singleton)]
 struct Nodes {
     #[returns(ref)]
-    all: Vec<Node>,
+    all: Vec<salsa::Detached<Node, Db>>,
 }
 
 /// What `member` reads through: not saved, so that what `member` is saved as reading is the edges this reaches, as a set.
@@ -64,7 +64,7 @@ fn reach<'db, 'b>(
     own: usize,
 ) -> Result<usize, salsa::Stopped> {
     let nodes = Nodes::all_in(query.slotted(nodes), query);
-    let read = |at: usize| Node::value_in(query.slotted(query.adopt(nodes[at]).unwrap()), query);
+    let read = |at: usize| Node::value_in(query.slotted(query.attach(nodes[at]).unwrap()), query);
     // The scatter of the inputs all the memos share, and one that is its own: a write to that changes one memo.
     Ok(read(NODES + own)
         + (0..SCATTER)
@@ -93,7 +93,7 @@ fn group_sum<'db, 'b>(
     Ok((0..GROUP)
         .map(|at| {
             Node::value_in(
-                query.slotted(query.adopt(all[(at * 2_731) % GROUP]).unwrap()),
+                query.slotted(query.attach(all[(at * 2_731) % GROUP]).unwrap()),
                 query,
             )
         })
@@ -108,7 +108,7 @@ fn wide_reach<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     let own_node = Nodes::all_in(query.slotted(nodes), query)[GROUP + own];
     Ok(*group_sum::in_query(query, nodes)?
-        + Node::value_in(query.slotted(query.adopt(own_node).unwrap()), query))
+        + Node::value_in(query.slotted(query.attach(own_node).unwrap()), query))
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -127,17 +127,21 @@ fn plain<'db, 'b>(
     own: usize,
 ) -> Result<usize, salsa::Stopped> {
     let at = Nodes::all_in(query.slotted(nodes), query)[own % NODES];
-    Ok(Node::value_in(query.slotted(query.adopt(at).unwrap()), query) + own)
+    Ok(Node::value_in(query.slotted(query.attach(at).unwrap()), query) + own)
 }
 
 /// The set of `count` inputs, as the plain handle that the cases keep.
-fn new_nodes(outside: &mut salsa::Outside<Db>, db: &Db, count: usize) -> Nodes {
+fn new_nodes(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    count: usize,
+) -> salsa::Detached<Nodes, Db> {
     outside
         .session(db, |session| {
-            let all: Vec<Node> = (0..count)
-                .map(|n| session.detach(Node::new_in(session, n).key()).to_db(db))
+            let all: Vec<salsa::Detached<Node, Db>> = (0..count)
+                .map(|n| session.detach(Node::new_in(session, n).key()))
                 .collect();
-            session.detach(Nodes::new_in(session, all).key()).to_db(db)
+            session.detach(Nodes::new_in(session, all).key())
         })
         .unwrap()
 }
@@ -146,13 +150,13 @@ fn new_nodes(outside: &mut salsa::Outside<Db>, db: &Db, count: usize) -> Nodes {
 fn each(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    nodes: Nodes,
+    nodes: salsa::Detached<Nodes, Db>,
     count: usize,
     ask: impl for<'db, 'b> Fn(&salsa::Session<'db, 'b, Db>, salsa::Branded<'db, 'b, Nodes>, usize),
 ) {
     outside
         .session(db, |session| {
-            let nodes = session.adopt(nodes).unwrap();
+            let nodes = session.attach(nodes).unwrap();
             for own in 0..count {
                 ask(session, nodes, own);
             }
@@ -176,7 +180,7 @@ impl Db {
 impl Database for Db {}
 
 /// A database with every `member` made.
-fn built() -> (Db, Nodes, salsa::Outside<Db>) {
+fn built() -> (Db, salsa::Detached<Nodes, Db>, salsa::Outside<Db>) {
     let (db, mut outside) = Db::open();
     let nodes = new_nodes(&mut outside, &db, NODES + MEMOS);
     each(&mut outside, &db, nodes, MEMOS, |session, nodes, own| {
@@ -186,7 +190,7 @@ fn built() -> (Db, Nodes, salsa::Outside<Db>) {
 }
 
 /// The input at `at` of the set that the database holds.
-fn node_at(outside: &mut salsa::Outside<Db>, db: &Db, at: usize) -> Node {
+fn node_at(outside: &mut salsa::Outside<Db>, db: &Db, at: usize) -> salsa::Detached<Node, Db> {
     outside
         .session(db, |session| {
             Nodes::all_in(Nodes::get_in(session).unwrap(), session)[at]
@@ -195,12 +199,10 @@ fn node_at(outside: &mut salsa::Outside<Db>, db: &Db, at: usize) -> Node {
 }
 
 /// The set of inputs that a restored database holds, as the plain handle that `each` takes.
-fn nodes_of(outside: &mut salsa::Outside<Db>, db: &Db) -> Nodes {
+fn nodes_of(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Nodes, Db> {
     outside
         .session(db, |session| {
-            session
-                .detach(Nodes::get_in(session).unwrap().key())
-                .to_db(db)
+            session.detach(Nodes::get_in(session).unwrap().key())
         })
         .unwrap()
 }
@@ -296,7 +298,7 @@ fn main() {
 }
 
 /// A database with every `wide` made.
-fn wide_built() -> (Db, Nodes, salsa::Outside<Db>) {
+fn wide_built() -> (Db, salsa::Detached<Nodes, Db>, salsa::Outside<Db>) {
     let (db, mut outside) = Db::open();
     let nodes = new_nodes(&mut outside, &db, GROUP + WIDE);
     each(&mut outside, &db, nodes, WIDE, |session, nodes, own| {

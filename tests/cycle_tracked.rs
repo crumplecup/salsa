@@ -69,7 +69,7 @@ struct Node<'db> {
     edges: Vec<Edge>,
 
     #[returns(copy)]
-    graph: GraphInput,
+    graph: salsa::Detached<GraphInput, EventLoggerDatabase>,
 }
 
 #[salsa::input(debug)]
@@ -86,7 +86,7 @@ fn create_graph<'db, 'b>(
     input: salsa::Branded<'db, 'b, GraphInput>,
 ) -> Result<Graph, salsa::Stopped> {
     let simple = GraphInput::simple_in(query.slotted(input), query);
-    let input = query.detach(input).to_db(query.db());
+    let input = query.detach(input);
     Ok(if simple {
         let a = Node::new_in(query, "a".to_string(), vec![], input);
         let b = Node::new_in(
@@ -152,7 +152,7 @@ fn cost_to_start<'db, 'b>(
     let node = query.slotted(node);
     let mut min_cost = usize::MAX;
     let graph_input = Node::graph_in(node, query);
-    let graph = create_graph::in_query(query, query.adopt(graph_input).unwrap())?;
+    let graph = create_graph::in_query(query, query.attach(graph_input).unwrap())?;
 
     for edge in Node::edges_in(node, query) {
         if edge.to == 0 {

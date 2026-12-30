@@ -4,7 +4,6 @@ mod common;
 #[path = "common/process.rs"]
 mod process;
 
-use salsa::plumbing::AsId;
 use salsa::{
     Database, Id, QueryOwnership, Setter, SpillKey, SpillStore, SpillWriteError,
     SpillWriteErrorKind,
@@ -203,7 +202,7 @@ macro_rules! make {
     ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -231,18 +230,25 @@ macro_rules! seen {
         let input = $input;
         $outside
             .session(db, |session| {
-                Seen::of($query::in_session(session, session.adopt(input).unwrap()).unwrap())
+                Seen::of($query::in_session(session, session.attach(input).unwrap()).unwrap())
             })
             .unwrap()
     }};
 }
 
-fn either_of_input(outside: &mut salsa::Outside<Db>, db: &Db, input: Input) -> Seen {
+fn either_of_input(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    input: salsa::Detached<Input, Db>,
+) -> Seen {
     outside
         .session(db, |session| {
             Seen::of(
-                either_payload::in_session(session, session.adopt(Either::Input(input)).unwrap())
-                    .unwrap(),
+                either_payload::in_session(
+                    session,
+                    session.attach(input.widen::<Either>().any()).unwrap(),
+                )
+                .unwrap(),
             )
         })
         .unwrap()
@@ -265,14 +271,19 @@ fn alternate_key(outside: &mut salsa::Outside<Db>, db: &Db, value: u32) -> Id {
         .unwrap()
 }
 
-fn paired_of(outside: &mut salsa::Outside<Db>, db: &Db, first: Input, second: Input) -> Seen {
+fn paired_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    first: salsa::Detached<Input, Db>,
+    second: salsa::Detached<Input, Db>,
+) -> Seen {
     outside
         .session(db, |session| {
             Seen::of(
                 paired_payload::in_session(
                     session,
-                    session.adopt(first).unwrap(),
-                    session.adopt(second).unwrap(),
+                    session.attach(first).unwrap(),
+                    session.attach(second).unwrap(),
                 )
                 .unwrap(),
             )
@@ -284,11 +295,11 @@ fn paired_of(outside: &mut salsa::Outside<Db>, db: &Db, first: Input, second: In
 fn reusable_of(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    input: Input,
+    input: salsa::Detached<Input, Db>,
 ) -> salsa::Detached<Reusable<'static>, Db> {
     outside
         .session(db, |session| {
-            reusable::in_session(session, session.adopt(input).unwrap()).unwrap()
+            reusable::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -315,11 +326,11 @@ fn reusable_seen(
 fn produced_of(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    input: Input,
+    input: salsa::Detached<Input, Db>,
 ) -> salsa::Detached<Produced<'static>, Db> {
     outside
         .session(db, |session| {
-            produced::in_session(session, session.adopt(input).unwrap()).unwrap()
+            produced::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -457,7 +468,7 @@ struct Fixture {
     outside: salsa::Outside<Db>,
     store: Arc<Store>,
     root: Id,
-    inputs: [Input; 2],
+    inputs: [salsa::Detached<Input, Db>; 2],
     alive: [Weak<()>; 2],
     _guard: MutexGuard<'static, ()>,
     _reset: Reset,
@@ -486,7 +497,7 @@ impl Fixture {
         }
         salsa::register_query_ownership::<memo, Db>(&mut db, owners).unwrap();
         salsa::register_query_ownership::<transient, Db>(&mut db, owners).unwrap();
-        let root = make!(outside, &db, Input, 0, None).as_id();
+        let root = make!(outside, &db, Input, 0, None).id();
         salsa::activate_owner_roots(&mut db, &[root]);
         let inputs = [
             make!(outside, &db, Input, 1, Some(root)),
@@ -574,7 +585,7 @@ fn failed_writes_preserve_the_entire_batch_and_foreign_source_chains() {
                 fixture
                     .inputs
                     .iter()
-                    .any(|input| input.as_id().as_bits() == key.id)
+                    .any(|input| input.id().as_bits() == key.id)
             );
             assert_eq!(fixture.store.puts.load(Ordering::SeqCst), 2);
             assert_eq!(fixture.store.flushes.load(Ordering::SeqCst), 0);
@@ -632,7 +643,7 @@ fn codec_errors_are_typed_and_leave_every_value_and_link_available_for_retry() {
     let error = fixture.db.try_spill_persisted().unwrap_err();
     assert_eq!(error.location().line(), line);
     assert!(
-        matches!(error.kind(), SpillWriteErrorKind::Encode { query: "memo", key } if key.id == fixture.inputs[1].as_id().as_bits())
+        matches!(error.kind(), SpillWriteErrorKind::Encode { query: "memo", key } if key.id == fixture.inputs[1].id().as_bits())
     );
     assert!(error.source().unwrap().is::<rmp_serde::encode::Error>());
     assert_eq!(fixture.store.flushes.load(Ordering::SeqCst), 0);
@@ -645,7 +656,7 @@ fn codec_errors_are_typed_and_leave_every_value_and_link_available_for_retry() {
 fn input_selection_limits_writes_and_release_and_an_empty_selection_does_not_flush() {
     let mut fixture = Fixture::new();
     fixture.mode(Mode::FlushIo);
-    let selected = [fixture.inputs[0].as_id(), fixture.inputs[0].as_id()];
+    let selected = [fixture.inputs[0].id(), fixture.inputs[0].id()];
     #[track_caller]
     fn helper(db: &mut impl Needs, inputs: &[Id]) -> Result<salsa::SpillReport, SpillWriteError> {
         db.try_spill_persisted_for_inputs(inputs)
@@ -815,7 +826,7 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
             let mut fixture = Fixture::new();
             let snapshot =
                 rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut fixture.db)).unwrap();
-            let inputs = fixture.inputs.map(|input| input.as_id().as_bits());
+            let inputs = fixture.inputs.map(|input| input.id().as_bits());
             (snapshot, inputs)
         },
         |(snapshot, bits): (Vec<u8>, [u64; 2])| {
@@ -835,7 +846,7 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
                         let key = session
                             .adopt_id::<Input>(salsa::Id::from_bits(bits))
                             .unwrap();
-                        session.detach(key).to_db(&restored)
+                        session.detach(key)
                     })
                     .unwrap()
             });

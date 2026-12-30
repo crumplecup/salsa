@@ -43,16 +43,24 @@ fn double<'db, 'b>(
 }
 
 /// A new cell, as the database holds it.
-fn new_cell(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Cell {
+fn new_cell(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    value: u32,
+) -> salsa::Detached<Cell, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Cell::new_in(session, value).key()).to_db(db)
+            session.detach(Cell::new_in(session, value).key())
         })
         .unwrap()
 }
 
 /// A database whose handle was asked to cancel, so that the next query it is asked for gives no value.
-fn cancelled_db() -> (TestDb, Cell, salsa::Outside<TestDb>) {
+fn cancelled_db() -> (
+    TestDb,
+    salsa::Detached<Cell, TestDb>,
+    salsa::Outside<TestDb>,
+) {
     let (db, mut outside) = TestDb::open();
     let cell = new_cell(&mut outside, &db, 4);
     db.cancellation_token().cancel();
@@ -94,7 +102,7 @@ fn a_job_that_is_not_cancelled_is_ok() {
     let (db, mut outside) = TestDb::open();
     let cell = new_cell(&mut outside, &db, 4);
     let got = outside.session(&db, |session| {
-        double::in_session(session, session.adopt(cell).unwrap()).unwrap()
+        double::in_session(session, session.attach(cell).unwrap()).unwrap()
     });
     assert_eq!(got.unwrap(), 8);
 }
@@ -103,7 +111,7 @@ fn a_job_that_is_not_cancelled_is_ok() {
 fn a_cancellation_that_ends_the_job_is_given_back() {
     let (db, cell, mut outside) = cancelled_db();
     let got = outside.session(&db, |session| {
-        double::in_session(session, session.adopt(cell).unwrap())
+        double::in_session(session, session.attach(cell).unwrap())
     });
     assert!(matches!(got, Err(Cancelled::Local)), "{got:?}");
 }
@@ -112,7 +120,7 @@ fn a_cancellation_that_ends_the_job_is_given_back() {
 fn a_read_that_is_cancelled_says_why() {
     let (db, cell, mut outside) = cancelled_db();
     let _ = outside.session(&db, |session| {
-        let key = session.adopt(cell).unwrap();
+        let key = session.attach(cell).unwrap();
         let stopped = double::in_session(session, key).unwrap_err();
         let why = session.why(stopped).unwrap();
         assert!(matches!(why.reason(), Reason::Cancelled(Cancelled::Local)));
@@ -124,7 +132,7 @@ fn a_cancellation_the_job_swallowed_is_given_back_all_the_same() {
     let (db, cell, mut outside) = cancelled_db();
     let got = outside.session(&db, |session| {
         // The job takes the error and goes on, as code that is careless of it may.
-        let _ = double::in_session(session, session.adopt(cell).unwrap());
+        let _ = double::in_session(session, session.attach(cell).unwrap());
         "finished as if nothing happened"
     });
     assert!(matches!(got, Err(Cancelled::Local)), "{got:?}");
@@ -138,7 +146,7 @@ fn a_query_that_carries_on_after_a_cancelled_read_publishes_nothing() {
     CANCEL_ONCE.store(true, Ordering::SeqCst);
     let mut ask = || {
         outside.session(&db, |session| {
-            carries_on::in_session(session, session.adopt(cell).unwrap())
+            carries_on::in_session(session, session.attach(cell).unwrap())
         })
     };
     assert!(matches!(ask(), Err(Cancelled::Local)));
@@ -159,14 +167,14 @@ fn a_query_that_is_told_to_stop_and_does_not_publishes_nothing() {
 fn a_cancellation_does_not_outlast_its_session() {
     let (db, cell, mut outside) = cancelled_db();
     let first = outside.session(&db, |session| {
-        double::in_session(session, session.adopt(cell).unwrap())
+        double::in_session(session, session.attach(cell).unwrap())
     });
     assert!(first.is_err());
 
     // The cancellation ended with the session that it ended: the next one on the same thread is not cancelled.
     let cell = new_cell(&mut outside, &db, 5);
     let second = outside.session(&db, |session| {
-        double::in_session(session, session.adopt(cell).unwrap())
+        double::in_session(session, session.attach(cell).unwrap())
     });
     assert_eq!(second.unwrap(), Ok(10));
 }
@@ -178,7 +186,7 @@ fn a_cancelled_session_inside_a_session_cancels_the_one_around_it() {
     let got = outside.session(&db, |_outer| {
         // The inner result is dropped, so the outer job would return normally.
         let _ = inner.session(&db, |session| {
-            double::in_session(session, session.adopt(cell).unwrap())
+            double::in_session(session, session.attach(cell).unwrap())
         });
         7
     });

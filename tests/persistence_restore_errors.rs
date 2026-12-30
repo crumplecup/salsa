@@ -10,14 +10,15 @@ use salsa::{
 
 /// The struct that `key` names in the storage that was restored: the id is what a saved state keeps, and the storage it is read in is
 /// another one than the handle was made in.
-fn same_id<'s, 'b, Db, S>(session: &salsa::Session<'s, 'b, Db>, key: S) -> salsa::Branded<'s, 'b, S>
+fn same_id<'s, 'b, Db, S>(
+    session: &salsa::Session<'s, 'b, Db>,
+    key: salsa::Detached<S, Db>,
+) -> salsa::Branded<'s, 'b, S>
 where
     Db: salsa::Database,
-    S: salsa::plumbing::InDb<Db> + salsa::plumbing::AsId,
+    S: salsa::plumbing::SalsaStructInDb + salsa::plumbing::InDb<Db>,
 {
-    session
-        .adopt_id::<S>(salsa::plumbing::AsId::as_id(&key))
-        .unwrap()
+    session.adopt_id::<S>(key.id()).unwrap()
 }
 use serde::ser::{SerializeMap, SerializeTuple};
 use serde_json::{Value, json};
@@ -103,9 +104,7 @@ macro_rules! make_entry {
         let db = &*$db;
         $outside
             .session(db, |session| {
-                session
-                    .detach(Entry::new_in(session, $value).key())
-                    .to_db(db)
+                session.detach(Entry::new_in(session, $value).key())
             })
             .unwrap()
     }};
@@ -707,9 +706,7 @@ fn full_restore_replaces_populated_state_only_after_success() {
         // New writes and allocations use the replacement's storage and local page caches.
         let setting = outside
             .session(&db, |session| {
-                session
-                    .detach(Setting::get_in(session).unwrap().key())
-                    .to_db(&db)
+                session.detach(Setting::get_in(session).unwrap().key())
             })
             .unwrap();
         Setting::set_value(setting, &mut db).to(100);
@@ -1204,7 +1201,7 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
             make!(outside, &source, Token, "incoming".to_owned());
             let bytes =
                 rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
-            (salsa::plumbing::AsId::as_id(&first).as_bits(), bytes)
+            (first.id().as_bits(), bytes)
         },
         |(first, bytes): (u64, Vec<u8>)| {
             let (mut db, mut outside) = Db::open();
@@ -1224,7 +1221,7 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
                     let key = session
                         .adopt_id::<Entry>(salsa::Id::from_bits(first))
                         .unwrap();
-                    session.detach(key).to_db(&db)
+                    session.detach(key)
                 })
                 .unwrap();
             assert_eq!(node_value!(outside, &db, first), 41);
@@ -1240,7 +1237,7 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
             for (value, &entry) in entries.iter().enumerate() {
                 outside
                     .session(&db, |session| {
-                        let slot = session.adopt_slot(entry).unwrap();
+                        let slot = session.attach_slot(entry).unwrap();
                         assert_eq!(Entry::value_in(slot, session), value as u32);
                     })
                     .unwrap();

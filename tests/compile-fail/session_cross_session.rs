@@ -35,12 +35,12 @@ fn main() {
     let (b, mut outside_b) = TestDb::open();
     let cell = outside_a
         .session(&a, |session| {
-            session.detach(Cell::new_in(session, 1).key()).to_db(&a)
+            session.detach(Cell::new_in(session, 1).key())
         })
         .unwrap();
     outside_a
         .session(&a, |session_a| {
-            let cell = session_a.adopt(cell).unwrap();
+            let cell = session_a.attach::<Cell>(cell).unwrap();
             // A key adopted by one session is not accepted by another.
             outside_b.session(&b, |session_b| {
                 double::in_session(session_b, cell).unwrap();

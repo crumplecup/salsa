@@ -9,14 +9,15 @@ use salsa::{Database, Durability, Setter};
 
 /// The struct that `key` names in the storage that was restored: the id is what a saved state keeps, and the storage that was
 /// restored is the one of a later process than the handle was made in.
-fn same_id<'s, 'b, Db, S>(session: &salsa::Session<'s, 'b, Db>, key: S) -> salsa::Branded<'s, 'b, S>
+fn same_id<'s, 'b, Db, S>(
+    session: &salsa::Session<'s, 'b, Db>,
+    key: salsa::Detached<S, Db>,
+) -> salsa::Branded<'s, 'b, S>
 where
     Db: salsa::Database,
-    S: salsa::plumbing::InDb<Db> + salsa::plumbing::AsId,
+    S: salsa::plumbing::SalsaStructInDb + salsa::plumbing::InDb<Db>,
 {
-    session
-        .adopt_id::<S>(salsa::plumbing::AsId::as_id(&key))
-        .unwrap()
+    session.adopt_id::<S>(key.id()).unwrap()
 }
 
 /// The handle for the input that `bits` names in `db`, a storage that a state was restored into: a handle is not carried to another
@@ -25,7 +26,7 @@ fn reseat<Db: salsa::Database>(
     outside: &mut salsa::Outside<<Db as salsa::Identity>::Is>,
     db: &Db,
     bits: u64,
-) -> MyInput
+) -> salsa::Detached<MyInput, <Db as salsa::Identity>::Is>
 where
     MyInput: salsa::plumbing::InDb<Db>,
 {
@@ -34,7 +35,7 @@ where
             let key = session
                 .adopt_id::<MyInput>(salsa::Id::from_bits(bits))
                 .unwrap();
-            session.detach(key).to_db(db)
+            session.detach(key)
         })
         .unwrap()
 }
@@ -170,7 +171,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -498,11 +499,7 @@ fn everything() {
 
             assert_serialized(expected, &serialized);
 
-            (
-                serialized,
-                salsa::plumbing::AsId::as_id(&input1).as_bits(),
-                salsa::plumbing::AsId::as_id(&input2).as_bits(),
-            )
+            (serialized, input1.id().as_bits(), input2.id().as_bits())
         },
         |(serialized, input1, input2)| {
             let (mut db, mut outside) = EventLoggerDatabase::open();
@@ -673,11 +670,16 @@ fn partial_query() {
             )
             .unwrap();
 
-            let input = MyInput::ingredient(&db)
+            let listed = MyInput::ingredient(&db)
                 .entries()
                 .next()
                 .unwrap()
                 .as_struct();
+            let input = reseat(
+                &mut outside,
+                &db,
+                salsa::plumbing::AsId::as_id(&listed).as_bits(),
+            );
 
             let result = ask!(outside, &db, query, input);
             assert_eq!(result, 1);
@@ -770,14 +772,12 @@ fn partial_query_interned() {
             let (mut db, mut outside) = EventLoggerDatabase::open();
             let input = outside
                 .session(&db, |session| {
-                    session
-                        .detach(
-                            MyInput::builder(0)
-                                .durability(Durability::LOW)
-                                .new_in(session)
-                                .key(),
-                        )
-                        .to_db(&db)
+                    session.detach(
+                        MyInput::builder(0)
+                            .durability(Durability::LOW)
+                            .new_in(session)
+                            .key(),
+                    )
                 })
                 .unwrap();
 
@@ -895,11 +895,16 @@ fn partial_query_interned() {
             )
             .unwrap();
 
-            let input = MyInput::ingredient(&db)
+            let listed = MyInput::ingredient(&db)
                 .entries()
                 .next()
                 .unwrap()
                 .as_struct();
+            let input = reseat(
+                &mut outside,
+                &db,
+                salsa::plumbing::AsId::as_id(&listed).as_bits(),
+            );
 
             // Directly re-intern the restored value to exercise the rebuilt key map.
             let restored_i0_id = salsa::plumbing::interned::IngredientImpl::entries(

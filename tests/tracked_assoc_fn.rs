@@ -118,15 +118,17 @@ impl<'db> TrackedTrait<'db> for UntrackedHelper {
     }
 }
 
-fn new_input<Db>(outside: &mut salsa::Outside<Db>, db: &Db, field: u32) -> MyInput
+fn new_input<Db>(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    field: u32,
+) -> salsa::Detached<MyInput, Db>
 where
     Db: salsa::Database + salsa::Identity<Is = Db> + salsa::Has<MyInput>,
 {
     outside
         .session(db, |session| {
-            session
-                .detach(MyInput::new_in(session, field).key())
-                .to_db(db)
+            session.detach(MyInput::new_in(session, field).key())
         })
         .unwrap()
 }
@@ -138,7 +140,7 @@ fn execute() {
 
     outside
         .session(&db, |session| {
-            let input = session.adopt(input).unwrap();
+            let input = session.attach(input).unwrap();
             assert_eq!(MyInput_tracked_fn::in_session(session, input).unwrap(), 44);
             assert_eq!(
                 *MyInput_tracked_fn_ref::in_session(session, input).unwrap(),
@@ -165,7 +167,7 @@ fn debug_name() {
         .session(&db, |session| {
             MyOutput_TrackedTrait_tracked_trait_fn::in_session(
                 session,
-                session.adopt(input).unwrap(),
+                session.attach(input).unwrap(),
             )
             .unwrap()
         })

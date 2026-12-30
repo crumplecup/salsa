@@ -19,7 +19,7 @@ error[E0521]: borrowed data escapes outside of closure
 error[E0521]: borrowed data escapes outside of closure
   --> tests/compile-fail/movement_player_key_not_of_movement.rs:48:25
    |
-44 |             let key = session.adopt(cell).unwrap();
+44 |             let key = session.attach::<Cell>(cell).unwrap();
    |                 --- `key` declared here, outside of the closure body
 45 |             salsa::with_movement(&db, |movement| {
    |                                        -------- `movement` is only valid in the closure body

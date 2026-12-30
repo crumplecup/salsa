@@ -5,6 +5,7 @@ use salsa::Setter as _;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = MyDbImpl>
     + MyDb
     + salsa::Has<Input>
     + salsa::Has<Interned<'static>>
@@ -22,9 +23,7 @@ fn low_durability_cycle_enter_from_different_head() {
     // Start with 0, the same as returned by cycle initial
     let input = outside
         .session(&db, |session| {
-            session
-                .detach(Input::builder(0).new_in(session).key())
-                .to_db(&db)
+            session.detach(Input::builder(0).new_in(session).key())
         })
         .unwrap();
     db.input = Some(input);
@@ -53,14 +52,14 @@ struct Input {
 }
 
 trait MyDb: salsa::Database {
-    fn input(&self) -> Input;
+    fn input(&self) -> salsa::Detached<Input, MyDbImpl>;
 }
 
 #[salsa::db(jars(Input, Interned<'static>, query_a, query_b, query_c))]
 #[derive(Clone)]
 struct MyDbImpl {
     storage: salsa::Storage<Self>,
-    input: Option<Input>,
+    input: Option<salsa::Detached<Input, MyDbImpl>>,
 }
 
 impl MyDbImpl {
@@ -79,7 +78,7 @@ impl MyDbImpl {
 impl salsa::Database for MyDbImpl {}
 
 impl MyDb for MyDbImpl {
-    fn input(&self) -> Input {
+    fn input(&self) -> salsa::Detached<Input, MyDbImpl> {
         self.input.unwrap()
     }
 }
@@ -88,7 +87,7 @@ impl MyDb for MyDbImpl {
 fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
     query_b::in_query(query)?;
     Ok(Input::value_in(
-        query.slotted(query.adopt(query.db().input()).unwrap()),
+        query.slotted(query.attach(query.db().input()).unwrap()),
         query,
     ))
 }

@@ -259,7 +259,11 @@ struct Mixed {
 }
 
 impl Mixed {
-    fn rounds<I: Item>(&self, mut keys: Vec<I>, seed: u64) -> Vec<Vec<I>> {
+    fn rounds<I: Item>(
+        &self,
+        mut keys: Vec<salsa::Detached<I, Db>>,
+        seed: u64,
+    ) -> Vec<Vec<salsa::Detached<I, Db>>> {
         let mut rng = fastrand::Rng::with_seed(seed);
         rng.shuffle(&mut keys);
         let mut rounds = Vec::with_capacity(REVISIONS);
@@ -348,7 +352,7 @@ impl Benchmark for Parallel {
 fn access_each_repeatedly<I: Item>(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    items: &[I],
+    items: &[salsa::Detached<I, Db>],
     count: usize,
 ) -> Value {
     access_all(

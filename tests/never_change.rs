@@ -163,20 +163,26 @@ fn specified<'db, 'b>(
     Ok(0)
 }
 
-fn new_input<Db>(outside: &mut salsa::Outside<Db>, db: &Db, value: u32) -> MyInput
+fn new_input<Db>(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    value: u32,
+) -> salsa::Detached<MyInput, Db>
 where
     Db: salsa::Database + salsa::Identity<Is = Db> + salsa::Has<MyInput>,
 {
     outside
         .session(db, |session| {
-            session
-                .detach(MyInput::new_in(session, value).key())
-                .to_db(db)
+            session.detach(MyInput::new_in(session, value).key())
         })
         .unwrap()
 }
 
-fn never_change_input<Db>(outside: &mut salsa::Outside<Db>, db: &Db, value: u32) -> MyInput
+fn never_change_input<Db>(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    value: u32,
+) -> salsa::Detached<MyInput, Db>
 where
     Db: salsa::Database + salsa::Identity<Is = Db> + salsa::Has<MyInput>,
 {
@@ -185,7 +191,7 @@ where
             let input = MyInput::builder(value)
                 .durability(Durability::NEVER_CHANGE)
                 .new_in(session);
-            session.detach(input.key()).to_db(db)
+            session.detach(input.key())
         })
         .unwrap()
 }
@@ -195,15 +201,15 @@ where
 fn mixed<Db: Needs + salsa::Identity<Is = Db>>(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    a: MyInput,
-    b: MyInput,
+    a: salsa::Detached<MyInput, Db>,
+    b: salsa::Detached<MyInput, Db>,
 ) -> u32 {
     outside
         .session(db, |session| {
             mixed_value::in_session(
                 session,
-                session.adopt(a).unwrap(),
-                session.adopt(b).unwrap(),
+                session.attach(a).unwrap(),
+                session.attach(b).unwrap(),
             )
             .unwrap()
         })
@@ -215,15 +221,15 @@ fn mixed<Db: Needs + salsa::Identity<Is = Db>>(
 fn mixed_input<Db: Needs + salsa::Identity<Is = Db>>(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    a: MyInput,
-    b: MyInput,
+    a: salsa::Detached<MyInput, Db>,
+    b: salsa::Detached<MyInput, Db>,
 ) -> u32 {
     outside
         .session(db, |session| {
             mixed_input_value::in_session(
                 session,
-                session.adopt(a).unwrap(),
-                session.adopt(b).unwrap(),
+                session.attach(a).unwrap(),
+                session.attach(b).unwrap(),
             )
             .unwrap()
         })
@@ -307,23 +313,25 @@ fn callers_can_omit_edges_to_never_change_lru_queries() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let input1 = never_change_input(&mut outside, &db, 10);
     let input2 = never_change_input(&mut outside, &db, 20);
-    let from_lru =
-        |outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase, input: MyInput| {
-            outside
-                .session(db, |session| {
-                    value_from_lru::in_session(session, session.adopt(input).unwrap()).unwrap()
-                })
-                .unwrap()
-        };
-    let with_lru =
-        |outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase, input: MyInput| {
-            outside
-                .session(db, |session| {
-                    immutable_value_with_lru::in_session(session, session.adopt(input).unwrap())
-                        .unwrap()
-                })
-                .unwrap()
-        };
+    let from_lru = |outside: &mut salsa::Outside<LoggerDatabase>,
+                    db: &LoggerDatabase,
+                    input: salsa::Detached<MyInput, LoggerDatabase>| {
+        outside
+            .session(db, |session| {
+                value_from_lru::in_session(session, session.attach(input).unwrap()).unwrap()
+            })
+            .unwrap()
+    };
+    let with_lru = |outside: &mut salsa::Outside<LoggerDatabase>,
+                    db: &LoggerDatabase,
+                    input: salsa::Detached<MyInput, LoggerDatabase>| {
+        outside
+            .session(db, |session| {
+                immutable_value_with_lru::in_session(session, session.attach(input).unwrap())
+                    .unwrap()
+            })
+            .unwrap()
+    };
 
     assert_eq!(from_lru(&mut outside, &db, input1), 10);
     assert_eq!(with_lru(&mut outside, &db, input2), 20);
@@ -346,9 +354,9 @@ fn never_change_lru_query_recreates_outputs_after_eviction() {
     let (mut db, mut outside) = DiscardLoggerDatabase::open();
     let input1 = never_change_input(&mut outside, &db, 10);
     let input2 = never_change_input(&mut outside, &db, 20);
-    let make = |input: MyInput| {
+    let make = |input: salsa::Detached<MyInput, DiscardLoggerDatabase>| {
         move |session: &salsa::Session<'_, '_, DiscardLoggerDatabase>| {
-            output_with_lru::in_session(session, session.adopt(input).unwrap()).unwrap()
+            output_with_lru::in_session(session, session.attach(input).unwrap()).unwrap()
         }
     };
 
@@ -366,7 +374,7 @@ fn becoming_never_change_preserves_recreated_outputs() {
     let input = new_input(&mut outside, &db, 10);
     let make = || {
         move |session: &salsa::Session<'_, '_, DiscardLoggerDatabase>| {
-            output::in_session(session, session.adopt(input).unwrap()).unwrap()
+            output::in_session(session, session.attach(input).unwrap()).unwrap()
         }
     };
 

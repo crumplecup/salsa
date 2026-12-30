@@ -5,7 +5,7 @@ mod process;
 
 use std::sync::{Arc, Mutex};
 
-use salsa::plumbing::{AsId, DatabaseKeyIndex, ZalsaDatabase, current_revision};
+use salsa::plumbing::{DatabaseKeyIndex, ZalsaDatabase, current_revision};
 use salsa::{Database, EventKind, Setter, Storage};
 
 trait Needs:
@@ -140,7 +140,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -156,10 +156,14 @@ macro_rules! ask {
     }};
 }
 
-fn payload_of(outside: &mut salsa::Outside<Db>, db: &Db, key: Key<'_>) -> Vec<u32> {
+fn payload_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    key: salsa::Detached<Key<'static>, Db>,
+) -> Vec<u32> {
     outside
         .session(db, |session| {
-            payload::in_session(session, session.adopt(key).unwrap())
+            payload::in_session(session, session.attach(key).unwrap())
                 .unwrap()
                 .clone()
         })
@@ -309,10 +313,14 @@ fn mixed_value<'db, 'b>(
     })
 }
 
-fn mixed_of(outside: &mut salsa::Outside<Db>, db: &Db, key: MixedKey<'_>) -> u32 {
+fn mixed_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    key: salsa::Detached<MixedKey<'static>, Db>,
+) -> u32 {
     outside
         .session(db, |session| {
-            mixed_value::in_session(session, session.adopt(key).unwrap()).unwrap()
+            mixed_value::in_session(session, session.attach(key).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -323,11 +331,21 @@ fn inspection_covers_each_supertype_leaf_and_rejects_mismatched_memo_keys() {
     let setting = make!(outside, &db, Setting, 10);
     let key = make!(outside, &db, Key, 7);
     let cell = ask!(outside, &db, maker);
-    let ids = [key.as_id(), setting.as_id(), cell.id()];
-    assert_eq!(mixed_of(&mut outside, &db, MixedKey::Key(key)), 7);
-    assert_eq!(mixed_of(&mut outside, &db, MixedKey::Setting(setting)), 10);
+    let ids = [key.id(), setting.id(), cell.id()];
     assert_eq!(
-        mixed_of(&mut outside, &db, MixedKey::Cell(cell.to_db(&db))),
+        mixed_of(&mut outside, &db, key.widen::<MixedKey<'static>>().any()),
+        7
+    );
+    assert_eq!(
+        mixed_of(
+            &mut outside,
+            &db,
+            setting.widen::<MixedKey<'static>>().any()
+        ),
+        10
+    );
+    assert_eq!(
+        mixed_of(&mut outside, &db, cell.widen::<MixedKey<'static>>().any()),
         1
     );
     payload_of(&mut outside, &db, key);
@@ -438,7 +456,7 @@ fn certification_retains_interned_dependencies_like_ordinary_verification() {
             assert_eq!(ask!(outside, &db, read_reusable_number), 0);
         }
         let next = make!(outside, &db, ReusableKey, ReusableNumber(1));
-        assert_ne!(next.as_id(), first_id.next_generation().unwrap());
+        assert_ne!(next.id(), first_id.next_generation().unwrap());
         assert_eq!(ask!(outside, &db, read_reusable_number), 0);
     });
 }
@@ -554,11 +572,15 @@ fn paired_value<'db, 'b>(
     Ok(Setting::value_in(query.slotted(setting), query) + *Key::n_in(query.slotted(key), query))
 }
 
-fn paired_of(outside: &mut salsa::Outside<Db>, db: &Db, setting: Setting, key: Key<'_>) -> u32 {
+fn paired_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    setting: salsa::Detached<Setting, Db>,
+    key: salsa::Detached<Key<'static>, Db>,
+) -> u32 {
     outside
         .session(db, |session| {
-            let key = session.detach(session.adopt(key).unwrap());
-            paired_value::in_session(session, session.adopt(setting).unwrap(), key).unwrap()
+            paired_value::in_session(session, session.attach(setting).unwrap(), key).unwrap()
         })
         .unwrap()
 }
@@ -569,11 +591,21 @@ fn bulk_payload_access_covers_supertype_leaves_and_generated_argument_keys() {
     let setting = make!(outside, &db, Setting, 10);
     let key = make!(outside, &db, Key, 7);
     let cell = ask!(outside, &db, maker);
-    let inputs = [setting.as_id(), key.as_id(), cell.id(), setting.as_id()];
-    assert_eq!(mixed_of(&mut outside, &db, MixedKey::Setting(setting)), 10);
-    assert_eq!(mixed_of(&mut outside, &db, MixedKey::Key(key)), 7);
+    let inputs = [setting.id(), key.id(), cell.id(), setting.id()];
     assert_eq!(
-        mixed_of(&mut outside, &db, MixedKey::Cell(cell.to_db(&db))),
+        mixed_of(
+            &mut outside,
+            &db,
+            setting.widen::<MixedKey<'static>>().any()
+        ),
+        10
+    );
+    assert_eq!(
+        mixed_of(&mut outside, &db, key.widen::<MixedKey<'static>>().any()),
+        7
+    );
+    assert_eq!(
+        mixed_of(&mut outside, &db, cell.widen::<MixedKey<'static>>().any()),
         1
     );
     assert_eq!(paired_of(&mut outside, &db, setting, key), 17);
@@ -735,7 +767,7 @@ fn closure_verification_retains_idle_dependency_keys_like_ordinary_verification(
             assert_eq!(ask!(outside, &db, persisted_reusable_number), 0);
         }
         let next = make!(outside, &db, ReusableKey, ReusableNumber(1));
-        assert_ne!(next.as_id(), first_id.next_generation().unwrap());
+        assert_ne!(next.id(), first_id.next_generation().unwrap());
         assert_eq!(ask!(outside, &db, persisted_reusable_number), 0);
     });
 }

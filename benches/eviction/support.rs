@@ -80,32 +80,44 @@ pub(crate) fn lru_value<'db, 'b>(
     Ok(compute_value(Lru::value_in(query.slotted(item), query)))
 }
 
-pub(crate) trait Item: Copy + Send + Sync {
-    fn new_in<'db, 'b>(session: &salsa::Session<'db, 'b, Db>, value: u64) -> Self;
+/// A policy's input struct; what is made and kept of it is its `Detached` key.
+pub(crate) trait Item: salsa::plumbing::SalsaStructInDb + Sized + Send + Sync {
+    fn new_in<'db, 'b>(
+        session: &salsa::Session<'db, 'b, Db>,
+        value: u64,
+    ) -> salsa::Detached<Self, Db>;
     fn set_capacity(db: &mut Db, capacity: usize);
-    fn fetch<'db, 'b>(self, session: &salsa::Session<'db, 'b, Db>) -> Value;
+    fn fetch<'db, 'b>(
+        item: salsa::Detached<Self, Db>,
+        session: &salsa::Session<'db, 'b, Db>,
+    ) -> Value;
 }
 
 impl Item for NoEviction {
-    fn new_in<'db, 'b>(session: &salsa::Session<'db, 'b, Db>, value: u64) -> Self {
-        session
-            .detach(NoEviction::new_in(session, value).key())
-            .to_db(session.db())
+    fn new_in<'db, 'b>(
+        session: &salsa::Session<'db, 'b, Db>,
+        value: u64,
+    ) -> salsa::Detached<Self, Db> {
+        session.detach(NoEviction::new_in(session, value).key())
     }
 
     fn set_capacity(_db: &mut Db, _capacity: usize) {}
 
     #[inline]
-    fn fetch<'db, 'b>(self, session: &salsa::Session<'db, 'b, Db>) -> Value {
-        no_eviction_value::in_session(session, session.adopt(self).unwrap()).unwrap()
+    fn fetch<'db, 'b>(
+        item: salsa::Detached<Self, Db>,
+        session: &salsa::Session<'db, 'b, Db>,
+    ) -> Value {
+        no_eviction_value::in_session(session, session.attach(item).unwrap()).unwrap()
     }
 }
 
 impl Item for Lru {
-    fn new_in<'db, 'b>(session: &salsa::Session<'db, 'b, Db>, value: u64) -> Self {
-        session
-            .detach(Lru::new_in(session, value).key())
-            .to_db(session.db())
+    fn new_in<'db, 'b>(
+        session: &salsa::Session<'db, 'b, Db>,
+        value: u64,
+    ) -> salsa::Detached<Self, Db> {
+        session.detach(Lru::new_in(session, value).key())
     }
 
     fn set_capacity(db: &mut Db, capacity: usize) {
@@ -113,8 +125,11 @@ impl Item for Lru {
     }
 
     #[inline]
-    fn fetch<'db, 'b>(self, session: &salsa::Session<'db, 'b, Db>) -> Value {
-        lru_value::in_session(session, session.adopt(self).unwrap()).unwrap()
+    fn fetch<'db, 'b>(
+        item: salsa::Detached<Self, Db>,
+        session: &salsa::Session<'db, 'b, Db>,
+    ) -> Value {
+        lru_value::in_session(session, session.attach(item).unwrap()).unwrap()
     }
 }
 
@@ -137,10 +152,11 @@ pub(crate) fn sieve_value<'db, 'b>(
 
 #[cfg(feature = "salsa_unstable")]
 impl Item for Sieve {
-    fn new_in<'db, 'b>(session: &salsa::Session<'db, 'b, Db>, value: u64) -> Self {
-        session
-            .detach(Sieve::new_in(session, value).key())
-            .to_db(session.db())
+    fn new_in<'db, 'b>(
+        session: &salsa::Session<'db, 'b, Db>,
+        value: u64,
+    ) -> salsa::Detached<Self, Db> {
+        session.detach(Sieve::new_in(session, value).key())
     }
 
     fn set_capacity(db: &mut Db, capacity: usize) {
@@ -148,8 +164,11 @@ impl Item for Sieve {
     }
 
     #[inline]
-    fn fetch<'db, 'b>(self, session: &salsa::Session<'db, 'b, Db>) -> Value {
-        sieve_value::in_session(session, session.adopt(self).unwrap()).unwrap()
+    fn fetch<'db, 'b>(
+        item: salsa::Detached<Self, Db>,
+        session: &salsa::Session<'db, 'b, Db>,
+    ) -> Value {
+        sieve_value::in_session(session, session.attach(item).unwrap()).unwrap()
     }
 }
 
@@ -196,7 +215,10 @@ impl Policy {
     }
 }
 
-pub(crate) fn setup<I: Item>(capacity: usize, count: usize) -> (Db, Vec<I>, salsa::Outside<Db>) {
+pub(crate) fn setup<I: Item>(
+    capacity: usize,
+    count: usize,
+) -> (Db, Vec<salsa::Detached<I, Db>>, salsa::Outside<Db>) {
     let (mut db, mut outside) = Db::open();
     I::set_capacity(&mut db, capacity);
     let items = outside
@@ -212,20 +234,24 @@ pub(crate) fn setup<I: Item>(capacity: usize, count: usize) -> (Db, Vec<I>, sals
 pub(crate) fn access_all<I: Item>(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    items: impl IntoIterator<Item = I>,
+    items: impl IntoIterator<Item = salsa::Detached<I, Db>>,
 ) -> Value {
     outside
         .session(black_box(db), |session| {
             let mut sum = 0u64;
             for item in items {
-                sum = sum.wrapping_add(black_box(item).fetch(session).0);
+                sum = sum.wrapping_add(I::fetch(black_box(item), session).0);
             }
             Value(sum)
         })
         .unwrap()
 }
 
-pub(crate) fn prewarm<I: Item>(outside: &mut salsa::Outside<Db>, db: &Db, items: &[I]) {
+pub(crate) fn prewarm<I: Item>(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    items: &[salsa::Detached<I, Db>],
+) {
     black_box(access_all(outside, db, items.iter().copied()));
 }
 

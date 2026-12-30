@@ -143,12 +143,14 @@ mod tests {
     }
 
     /// A source with `text`.
-    fn new_source(outside: &mut salsa::Outside<TestDb>, db: &TestDb, text: &str) -> Source {
+    fn new_source(
+        outside: &mut salsa::Outside<TestDb>,
+        db: &TestDb,
+        text: &str,
+    ) -> salsa::Detached<Source, TestDb> {
         outside
             .session(db, |session| {
-                session
-                    .detach(Source::new_in(session, text.into()).key())
-                    .to_db(db)
+                session.detach(Source::new_in(session, text.into()).key())
             })
             .unwrap()
     }
@@ -157,11 +159,11 @@ mod tests {
     fn interned(
         outside: &mut salsa::Outside<TestDb>,
         db: &TestDb,
-        source: Source,
+        source: salsa::Detached<Source, TestDb>,
     ) -> salsa::Detached<Symbol<'static>, TestDb> {
         outside
             .session(db, |session| {
-                *intern::in_session(session, session.adopt(source).unwrap()).unwrap()
+                *intern::in_session(session, session.attach(source).unwrap()).unwrap()
             })
             .unwrap()
     }
@@ -213,7 +215,7 @@ mod tests {
             assert_eq!(new, old.next_generation().unwrap());
             let ingredient = Symbol::ingredient_bound(db.zalsa());
             for invalid in [
-                source.as_id(),
+                source.id(),
                 old,
                 new.next_generation().unwrap(),
                 Id::from_bits(u64::from(u32::MAX)),
@@ -235,11 +237,10 @@ mod tests {
                 .session(&db, |session| {
                     session
                         .detach(Symbol::new_in(session, SameShard("outside a query".into())).key())
-                        .to_db(&db)
                 })
                 .unwrap();
             let slot =
-                ValidatedSlot::new(Symbol::ingredient_bound(db.zalsa()), symbol.as_id()).unwrap();
+                ValidatedSlot::new(Symbol::ingredient_bound(db.zalsa()), symbol.id()).unwrap();
             assert_eq!(
                 slot.value.value().lru.last_interned_at.load(),
                 crate::Revision::max()

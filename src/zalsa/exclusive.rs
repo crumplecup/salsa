@@ -1384,7 +1384,6 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
 #[cfg(all(test, feature = "macros", feature = "persistence", not(shuttle)))]
 mod field_inspection_tests {
     use crate as salsa;
-    use crate::id::AsId;
     use crate::zalsa::ZalsaDatabase;
     use crate::{Database, Setter};
 
@@ -1436,12 +1435,14 @@ mod field_inspection_tests {
     }
 
     /// A setting holding `value`.
-    fn new_setting(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Setting {
+    fn new_setting(
+        outside: &mut salsa::Outside<TestDb>,
+        db: &TestDb,
+        value: u32,
+    ) -> salsa::Detached<Setting, TestDb> {
         outside
             .session(db, |session| {
-                session
-                    .detach(Setting::new_in(session, value).key())
-                    .to_db(db)
+                session.detach(Setting::new_in(session, value).key())
             })
             .unwrap()
     }
@@ -1450,11 +1451,11 @@ mod field_inspection_tests {
     fn made(
         outside: &mut salsa::Outside<TestDb>,
         db: &TestDb,
-        setting: Setting,
+        setting: salsa::Detached<Setting, TestDb>,
     ) -> salsa::Detached<Output<'static>, TestDb> {
         outside
             .session(db, |session| {
-                *make::in_session(session, session.adopt(setting).unwrap()).unwrap()
+                *make::in_session(session, session.attach(setting).unwrap()).unwrap()
             })
             .unwrap()
     }
@@ -1482,7 +1483,7 @@ mod field_inspection_tests {
             let ingredient = inspection.ingredient(index);
             assert!(!ingredient.struct_fields_changed_after(id, before));
             assert!(ingredient.struct_fields_changed_after(id.next_generation().unwrap(), before,));
-            assert!(ingredient.struct_fields_changed_after(setting.as_id(), before));
+            assert!(ingredient.struct_fields_changed_after(setting.id(), before));
             let missing = crate::Id::from_bits(u64::from(u32::MAX));
             assert!(ingredient.struct_fields_changed_after(missing, before));
         }

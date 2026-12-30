@@ -55,25 +55,31 @@ fn create_tracked<'db, 'b>(
 #[test]
 fn execute() {
     let (db, mut outside) = TestDb::open();
-    let (input1, input2, t0, t1) = outside
+    outside
         .session(&db, |session| {
             let input1 = Input::new_in(session, 20);
             let input2 = Input::new_in(session, 10);
-            let t0 = create_tracked::in_session(session, input1.key()).unwrap();
-            let t1 = create_tracked::in_session(session, input2.key()).unwrap();
-            (
-                session.detach(input1.key()),
-                session.detach(input2.key()),
-                t0,
-                t1,
-            )
+            create_tracked::in_session(session, input1.key()).unwrap();
+            create_tracked::in_session(session, input2.key()).unwrap();
         })
         .unwrap();
-    let (input1, input2): (Input, Input) = (input1.to_db(&db), input2.to_db(&db));
+
+    // The structs the database lists, in the order they were made: the first has the greater value.
+    let inputs: Vec<Input> = Input::ingredient(&db)
+        .entries()
+        .map(|entry| entry.as_struct())
+        .collect();
+    let [input1, input2] = inputs[..] else {
+        panic!("two inputs were made")
+    };
 
     // Compares by ID and not by value.
     assert!(input1 <= input2);
 
-    let (t0, t1): (MyTracked, MyTracked) = (t0.to_db(&db), t1.to_db(&db));
-    assert!(t0 <= t1);
+    let tracked = salsa::plumbing::tracked_struct::IngredientImpl::entries(
+        MyTracked::ingredient_bound(salsa::plumbing::ZalsaDatabase::zalsa(&db)),
+    )
+    .collect::<Vec<_>>();
+    assert_eq!(tracked.len(), 2);
+    assert!(tracked[0].as_struct() <= tracked[1].as_struct());
 }

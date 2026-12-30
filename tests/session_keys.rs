@@ -156,10 +156,10 @@ fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept(
             let cell = Cell::new_in(session, 5);
             let node = make::in_session(session, cell.key()).unwrap();
             let made_name = Name::new_in(session, "hello".to_string());
-            let name = session.detach(made_name.key()).to_db(&db);
+            let name = session.detach(made_name.key());
 
             // An interned struct that was made elsewhere is adopted, and one made in the session is not.
-            let adopted = session.adopt_slot(name).unwrap();
+            let adopted = session.attach_slot(name).unwrap();
             assert_eq!(Name::text_in(adopted, session), "hello");
             let made = Name::new_in(session, "hello".to_string());
             assert_eq!(Name::text_in(made, session), "hello");
@@ -171,7 +171,7 @@ fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept(
             assert_ne!(other.id(), made.id());
 
             // A tracked struct's fields, tracked and not.
-            let slot = session.adopt_slot(node.to_db(&db)).unwrap();
+            let slot = session.attach_slot(node).unwrap();
             assert_eq!(*Node::weight_in(slot, session), 105);
             assert_eq!(weight_of::in_session(session, slot.key()).unwrap(), 210);
         })

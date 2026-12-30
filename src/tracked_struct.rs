@@ -2125,12 +2125,14 @@ mod slot_lifecycle_tests {
     type Made = salsa::Detached<Output<'static>, TestDb>;
 
     /// A source that is `present`.
-    fn new_source(outside: &mut salsa::Outside<TestDb>, db: &TestDb, present: bool) -> Source {
+    fn new_source(
+        outside: &mut salsa::Outside<TestDb>,
+        db: &TestDb,
+        present: bool,
+    ) -> salsa::Detached<Source, TestDb> {
         outside
             .session(db, |session| {
-                session
-                    .detach(Source::new_in(session, present).key())
-                    .to_db(db)
+                session.detach(Source::new_in(session, present).key())
             })
             .unwrap()
     }
@@ -2139,11 +2141,11 @@ mod slot_lifecycle_tests {
     fn original_of(
         outside: &mut salsa::Outside<TestDb>,
         db: &TestDb,
-        source: Source,
+        source: salsa::Detached<Source, TestDb>,
     ) -> Option<Made> {
         outside
             .session(db, |session| {
-                *original::in_session(session, session.adopt(source).unwrap()).unwrap()
+                *original::in_session(session, session.attach(source).unwrap()).unwrap()
             })
             .unwrap()
     }
@@ -2173,8 +2175,9 @@ mod slot_lifecycle_tests {
     ) -> String {
         outside
             .session(db, |session| {
-                let output = output.to_db(db);
-                let either = session.adopt(Either::Output(output)).unwrap();
+                let either = session
+                    .attach(output.widen::<Either<'static>>().any())
+                    .unwrap();
                 text_of_either::in_session(session, either).unwrap()
             })
             .unwrap()
@@ -2516,7 +2519,7 @@ mod slot_lifecycle_tests {
             WriteSlot::new(ingredient, id).err(),
             Some(WriteSlotError::Replaced)
         );
-        for invalid in [source.as_id(), Id::from_bits(u64::from(u32::MAX))] {
+        for invalid in [source.id(), Id::from_bits(u64::from(u32::MAX))] {
             assert_eq!(
                 WriteSlot::new(ingredient, invalid).err(),
                 Some(WriteSlotError::Missing)
@@ -2599,7 +2602,7 @@ mod slot_lifecycle_tests {
         let (db, mut outside) = TestDb::open();
         let source = new_source(&mut outside, &db, true);
         original_of(&mut outside, &db, source);
-        for invalid in [source.as_id(), Id::from_bits(u64::from(u32::MAX))] {
+        for invalid in [source.id(), Id::from_bits(u64::from(u32::MAX))] {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 Output::ingredient_(db.zalsa())
                     .metadata(db.zalsa().table(), invalid)

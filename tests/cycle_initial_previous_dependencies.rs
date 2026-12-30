@@ -117,28 +117,34 @@ fn new_input(
     db: &TestDb,
     initial: u32,
     payload: u32,
-) -> Input {
+) -> salsa::Detached<Input, TestDb> {
     outside
         .session(db, |session| {
-            session
-                .detach(Input::new_in(session, initial, payload).key())
-                .to_db(db)
+            session.detach(Input::new_in(session, initial, payload).key())
         })
         .unwrap()
 }
 
-fn run_choose(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: Input) -> u32 {
+fn run_choose(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    input: salsa::Detached<Input, TestDb>,
+) -> u32 {
     outside
         .session(db, |session| {
-            choose::in_session(session, session.adopt(input).unwrap()).unwrap()
+            choose::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }
 
-fn run_value(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: Input) -> u32 {
+fn run_value(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    input: salsa::Detached<Input, TestDb>,
+) -> u32 {
     outside
         .session(db, |session| {
-            value::in_session(session, session.adopt(input).unwrap()).unwrap()
+            value::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }

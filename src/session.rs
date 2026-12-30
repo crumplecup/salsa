@@ -314,16 +314,6 @@ where
     }
 }
 
-impl<D: Detachable, Is, B> Detached<D, Is, B> {
-    /// The struct, for as long as `db` is borrowed, when there is no session to attach it in (a query
-    /// body, for one). The database is the one the handle is of, which its type says, so nothing is
-    /// looked at; what is at the slot is looked at when it is read, as for any key.
-    #[inline]
-    pub fn to_db<'db, Db: Database + crate::Identity<Is = Is>>(self, db: &'db Db) -> D::At<'db> {
-        <D::At<'db> as crate::id::FromTagIn>::from_tag(self.id, db.zalsa())
-    }
-}
-
 /// The key of a struct as the interner of a query with several arguments keeps it: the id, of the struct whose type is `D`, and nothing
 /// else. The interner is the storage's own, so its keys are of the storage that holds it and say nothing of which that is.
 pub struct Keyed<D: SalsaStructInDb> {

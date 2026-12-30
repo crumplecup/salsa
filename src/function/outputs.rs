@@ -127,7 +127,7 @@ mod tests {
     use crate::Setter;
     use crate::function::Reentrancy;
     use crate::function::sync::ClaimResult;
-    use crate::plumbing::{AsId, ZalsaDatabase};
+    use crate::plumbing::ZalsaDatabase;
 
     #[salsa::input(persist)]
     struct Source {
@@ -162,12 +162,14 @@ mod tests {
     }
 
     /// A source with `value`.
-    fn new_source(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: &str) -> Source {
+    fn new_source(
+        outside: &mut salsa::Outside<TestDb>,
+        db: &TestDb,
+        value: &str,
+    ) -> salsa::Detached<Source, TestDb> {
         outside
             .session(db, |session| {
-                session
-                    .detach(Source::new_in(session, value.into()).key())
-                    .to_db(db)
+                session.detach(Source::new_in(session, value.into()).key())
             })
             .unwrap()
     }
@@ -176,11 +178,11 @@ mod tests {
     fn made(
         outside: &mut salsa::Outside<TestDb>,
         db: &TestDb,
-        source: Source,
+        source: salsa::Detached<Source, TestDb>,
     ) -> salsa::Detached<Output<'static>, TestDb> {
         outside
             .session(db, |session| {
-                *make::in_session(session, session.adopt(source).unwrap()).unwrap()
+                *make::in_session(session, session.attach(source).unwrap()).unwrap()
             })
             .unwrap()
     }
@@ -215,11 +217,9 @@ mod tests {
 
     impl salsa::Database for TestDb {}
 
-    fn claim(db: &TestDb, source: Source) -> ClaimGuard<'_, TestDb> {
+    fn claim(db: &TestDb, source: salsa::Detached<Source, TestDb>) -> ClaimGuard<'_, TestDb> {
         let function = make::fn_ingredient_(db, db.zalsa()).ingredient();
-        let (tag, slot) = function
-            .memo_slot_tagged(db.zalsa(), source.as_id())
-            .unwrap();
+        let (tag, slot) = function.memo_slot_tagged(db.zalsa(), source.id()).unwrap();
         let Some(ClaimResult::Claimed(claim)) = function.sync_table.try_claim(
             db.zalsa(),
             db.zalsa_local(),
@@ -279,7 +279,7 @@ mod tests {
             );
             assert!(ingredient.tracked_output_stamps(id).is_some());
             for invalid in [
-                source.as_id(),
+                source.id(),
                 id.next_generation().unwrap(),
                 Id::from_bits(u64::from(u32::MAX)),
             ] {

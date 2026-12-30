@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use salsa::plumbing::{AsId, ZalsaDatabase};
+use salsa::plumbing::ZalsaDatabase;
 use salsa::{Database, Id, QueryOwnership, Setter, SpillKey, SpillStore, Storage};
 
 trait Needs:
@@ -47,7 +47,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -98,7 +98,7 @@ struct Source {
 
 #[salsa::interned(persist)]
 struct Arguments<'db> {
-    source: Source,
+    source: salsa::Detached<Source, Db>,
     offset: u8,
 }
 
@@ -143,7 +143,7 @@ fn source_of<'db, 'b>(
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> salsa::Slotted<'db, 'b, Source> {
     session
-        .adopt_slot(*Arguments::source_in(session.slotted(arguments), session))
+        .attach_slot(*Arguments::source_in(session.slotted(arguments), session))
         .unwrap()
 }
 
@@ -206,7 +206,12 @@ fn register(db: &mut Db) {
 }
 
 /// The id of the arguments for the source and the offset.
-fn arguments_id(outside: &mut salsa::Outside<Db>, db: &Db, source: Source, offset: u8) -> Id {
+fn arguments_id(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    source: salsa::Detached<Source, Db>,
+    offset: u8,
+) -> Id {
     outside
         .session(db, |session| {
             Arguments::new_in(session, source, offset).key().id()
@@ -215,7 +220,12 @@ fn arguments_id(outside: &mut salsa::Outside<Db>, db: &Db, source: Source, offse
 }
 
 /// The id of the arguments for the source and the offset, which `persisted` has been asked for.
-fn persisted_id(outside: &mut salsa::Outside<Db>, db: &Db, source: Source, offset: u8) -> Id {
+fn persisted_id(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    source: salsa::Detached<Source, Db>,
+    offset: u8,
+) -> Id {
     outside
         .session(db, |session| {
             let key = Arguments::new_in(session, source, offset).key();
@@ -225,10 +235,10 @@ fn persisted_id(outside: &mut salsa::Outside<Db>, db: &Db, source: Source, offse
         .unwrap()
 }
 
-fn fixture() -> (Db, Id, Source, Id, salsa::Outside<Db>) {
+fn fixture() -> (Db, Id, salsa::Detached<Source, Db>, Id, salsa::Outside<Db>) {
     let (mut db, mut outside) = Db::open();
     register(&mut db);
-    let root = make!(outside, &db, Source, vec![], 0).as_id();
+    let root = make!(outside, &db, Source, vec![], 0).id();
     salsa::activate_owner_roots(&mut db, &[root]);
     let source = make!(outside, &db, Source, vec![root], 7);
     let key = arguments_id(&mut outside, &db, source, 0);
@@ -571,7 +581,7 @@ fn decoder_panic_does_not_attach_a_disk_only_memo() {
 
 #[salsa::interned(revisions = 1)]
 struct Reusable<'db> {
-    source: Source,
+    source: salsa::Detached<Source, Db>,
     number: u32,
 }
 
@@ -581,7 +591,7 @@ fn keys<'db, 'b>(
     source: salsa::Branded<'db, 'b, Source>,
 ) -> Result<Vec<salsa::Detached<Reusable<'static>, Db>>, salsa::Stopped> {
     let revision = u32::from(Source::value_in(query.slotted(source), query));
-    let plain: Source = query.detach(source).to_db(query.db());
+    let plain = query.detach(source);
     Ok((0..1024)
         .map(|number| query.detach(Reusable::new_in(query, plain, revision * 1024 + number).key()))
         .collect())
@@ -602,7 +612,7 @@ fn reused_owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership
     let owners = {
         let key = session.slotted(session.adopt_id::<Reusable>(id).unwrap());
         let source = session
-            .adopt_slot(*Reusable::source_in(key, session))
+            .attach_slot(*Reusable::source_in(key, session))
             .unwrap();
         Source::owners_in(source, session).clone()
     };
@@ -622,7 +632,7 @@ fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
         db.memo_keys(&["reused_payload"]);
         outside
             .session(&db, |session| {
-                let source = session.adopt(source).unwrap();
+                let source = session.attach(source).unwrap();
                 for key in keys::in_session(session, source).unwrap() {
                     reused |= key.id().generation() > 0;
                     let key = session.attach::<Reusable<'static>>(*key).unwrap();
@@ -647,7 +657,7 @@ fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
 
 #[salsa::tracked]
 struct Assigned<'db> {
-    source: Source,
+    source: salsa::Detached<Source, Db>,
 }
 
 #[salsa::tracked(specify, returns(ref))]
@@ -663,7 +673,7 @@ fn assign<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
 ) -> Result<salsa::Detached<Assigned<'static>, Db>, salsa::Stopped> {
-    let plain: Source = query.detach(source).to_db(query.db());
+    let plain = query.detach(source);
     let key = Assigned::new_in(query, plain);
     assigned::specify_in(
         query,
@@ -680,7 +690,7 @@ fn assigned_owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnersh
     let owners = {
         let key = session.slotted(session.adopt_id::<Assigned>(id).unwrap());
         let source = session
-            .adopt_slot(*Assigned::source_in(key, session))
+            .attach_slot(*Assigned::source_in(key, session))
             .unwrap();
         Source::owners_in(source, session).clone()
     };
@@ -694,7 +704,7 @@ fn assigned_values_refuse_retirement_without_changing_revision() {
     salsa::register_query_ownership::<assigned, Db>(&mut db, assigned_owners).unwrap();
     let alive = outside
         .session(&db, |session| {
-            let key = assign::in_session(session, session.adopt(source).unwrap()).unwrap();
+            let key = assign::in_session(session, session.attach(source).unwrap()).unwrap();
             let key = session.attach::<Assigned<'static>>(key).unwrap();
             Arc::downgrade(&assigned::in_session(session, key).unwrap().alive)
         })
@@ -824,7 +834,7 @@ fn restored_encoded_population_retires_by_owner_without_decoding_or_scanning_nei
                 let (mut db, mut outside) = Db::open();
                 register(&mut db);
                 let roots: Vec<_> = (0..contexts)
-                    .map(|_| make!(outside, &db, Source, vec![], 0).as_id())
+                    .map(|_| make!(outside, &db, Source, vec![], 0).id())
                     .collect();
                 salsa::activate_owner_roots(&mut db, &roots);
                 let local_keys: Vec<_> = roots

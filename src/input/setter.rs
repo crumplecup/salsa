@@ -24,14 +24,6 @@ where
     }
 }
 
-/// The plain struct, which does not say what database it is of. It goes when the last caller that sets through one does.
-impl<S: Tagged, Is> SetterKey<S, Is> for S {
-    #[inline]
-    fn setter_tag(self) -> Id<S::Kind> {
-        self.tag()
-    }
-}
-
 /// Setter for a field of an input.
 pub trait Setter: Sized {
     type FieldTy;

@@ -41,11 +41,11 @@ fn tracked_fn<'db, 'b>(
 fn run(
     outside: &mut salsa::Outside<ExecuteValidateLoggerDatabase>,
     db: &ExecuteValidateLoggerDatabase,
-    input: MyInput,
+    input: salsa::Detached<MyInput, ExecuteValidateLoggerDatabase>,
 ) -> u32 {
     outside
         .session(db, |session| {
-            tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+            tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -58,8 +58,7 @@ fn execute() {
         .session(&db, |session| {
             session.detach(MyInput::new_in(session, 22).key())
         })
-        .unwrap()
-        .to_db(&db);
+        .unwrap();
     assert_eq!(run(&mut outside, &db, input), 44);
 
     db.assert_logs(expect![[r#"

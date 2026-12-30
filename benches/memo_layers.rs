@@ -156,20 +156,22 @@ fn render(scaled: usize) -> String {
     (0..16).map(|line| format!("{line}: {scaled}\n")).collect()
 }
 
-fn computed(keys: usize) -> (TestDb, salsa::Outside<TestDb>, Setting, Vec<Item>) {
+/// A database, its token, the setting and the items that read it.
+type Computed = (
+    TestDb,
+    salsa::Outside<TestDb>,
+    salsa::Detached<Setting, TestDb>,
+    Vec<salsa::Detached<Item, TestDb>>,
+);
+
+fn computed(keys: usize) -> Computed {
     let (db, mut outside) = TestDb::open();
     let (setting, items) = outside
         .session(&db, |session| {
-            let setting = session
-                .detach(Setting::new_in(session, BASE).key())
-                .to_db(&db);
+            let setting = session.detach(Setting::new_in(session, BASE).key());
             // Start at one: an item scaled to zero by either setting would be reused anyway.
             let items: Vec<_> = (1..=keys)
-                .map(|value| {
-                    session
-                        .detach(Item::new_in(session, value).key())
-                        .to_db(&db)
-                })
+                .map(|value| session.detach(Item::new_in(session, value).key()))
                 .collect();
             (setting, items)
         })
@@ -178,13 +180,17 @@ fn computed(keys: usize) -> (TestDb, salsa::Outside<TestDb>, Setting, Vec<Item>)
     (db, outside, setting, items)
 }
 
-fn read_all(outside: &mut salsa::Outside<TestDb>, db: &TestDb, items: &[Item]) -> usize {
+fn read_all(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    items: &[salsa::Detached<Item, TestDb>],
+) -> usize {
     outside
         .session(db, |session| {
             items
                 .iter()
                 .map(|&item| {
-                    report::in_session(session, session.adopt(black_box(item)).unwrap())
+                    report::in_session(session, session.attach(black_box(item)).unwrap())
                         .unwrap()
                         .len()
                 })
@@ -200,8 +206,8 @@ fn expected(keys: usize, setting: usize) -> usize {
 fn record_flip(
     outside: &mut salsa::Outside<TestDb>,
     db: &mut TestDb,
-    setting: Setting,
-    items: &[Item],
+    setting: salsa::Detached<Setting, TestDb>,
+    items: &[salsa::Detached<Item, TestDb>],
 ) -> MemoLayer<TestDb> {
     salsa::Database::record_memo_layer(db);
     Setting::set_value(setting, db).to(FLIPPED);

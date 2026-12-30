@@ -57,8 +57,8 @@ fn node_of<'db, 'b>(
 fn adopt_all(
     outside: &mut salsa::Outside<TestDb>,
     db: &TestDb,
-    cells: &[Cell],
-    nodes: &[Node<'_>],
+    cells: &[salsa::Detached<Cell, TestDb>],
+    nodes: &[salsa::Detached<Node<'static>, TestDb>],
     rounds: usize,
 ) -> usize {
     outside
@@ -66,11 +66,11 @@ fn adopt_all(
             let mut sum = 0;
             for _ in 0..rounds {
                 for &cell in cells {
-                    let key = session.adopt(black_box(cell)).unwrap();
+                    let key = session.attach::<Cell>(black_box(cell)).unwrap();
                     sum += session.detach(key).id().index() as usize;
                 }
                 for &node in nodes {
-                    let key = session.adopt(black_box(node)).unwrap();
+                    let key = session.attach::<Node<'static>>(black_box(node)).unwrap();
                     sum += session.detach(key).id().index() as usize;
                 }
             }
@@ -85,22 +85,18 @@ fn main() {
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
     let (db, mut outside) = TestDb::open();
-    let cells: Vec<Cell> = outside
+    let cells: Vec<salsa::Detached<Cell, TestDb>> = outside
         .session(&db, |session| {
             (0..CELLS)
-                .map(|i| session.detach(Cell::new_in(session, i).key()).to_db(&db))
+                .map(|i| session.detach(Cell::new_in(session, i).key()))
                 .collect()
         })
         .unwrap();
-    let nodes: Vec<Node<'_>> = outside
+    let nodes: Vec<salsa::Detached<Node<'static>, TestDb>> = outside
         .session(&db, |session| {
             cells
                 .iter()
-                .map(|&cell| {
-                    node_of::in_session(session, session.adopt(cell).unwrap())
-                        .unwrap()
-                        .to_db(&db)
-                })
+                .map(|&cell| node_of::in_session(session, session.attach(cell).unwrap()).unwrap())
                 .collect()
         })
         .unwrap();

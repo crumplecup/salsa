@@ -8,7 +8,6 @@ mod common;
 #[path = "common/process.rs"]
 mod process;
 
-use salsa::plumbing::AsId;
 use salsa::{Accumulator, Database, Setter, Storage};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -161,9 +160,7 @@ macro_rules! singleton {
         let db = &*$db;
         $outside
             .session(db, |session| {
-                session
-                    .detach($Struct::get_in(session).unwrap().key())
-                    .to_db(db)
+                session.detach($Struct::get_in(session).unwrap().key())
             })
             .unwrap()
     }};
@@ -190,7 +187,7 @@ macro_rules! ask {
         let a = $a;
         $outside
             .session($db, |session| {
-                $query::in_session(session, session.adopt(a).unwrap()).unwrap()
+                $query::in_session(session, session.attach(a).unwrap()).unwrap()
             })
             .unwrap()
     }};
@@ -214,7 +211,9 @@ macro_rules! accumulated {
         let a = $a;
         $outside
             .session($db, |session| {
-                copies($query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap()).unwrap())
+                copies(
+                    $query::accumulated_in::<$A, _>(session, session.attach(a).unwrap()).unwrap(),
+                )
             })
             .unwrap()
     }};
@@ -233,19 +232,16 @@ macro_rules! try_accumulated {
         let a = $a;
         $outside
             .session($db, |session| {
-                $query::accumulated_in::<$A, _>(session, session.adopt(a).unwrap()).map(copies)
+                $query::accumulated_in::<$A, _>(session, session.attach(a).unwrap()).map(copies)
             })
             .unwrap()
     }};
 }
 
 /// The interned key of a number, as the database holds it.
-fn new_key<'db>(outside: &mut salsa::Outside<Db>, db: &'db Db, n: u32) -> Key<'db> {
-    let db_ref = db;
+fn new_key(outside: &mut salsa::Outside<Db>, db: &Db, n: u32) -> salsa::Detached<Key<'static>, Db> {
     outside
-        .session(db, |session| {
-            session.detach(Key::new_in(session, n).key()).to_db(db_ref)
-        })
+        .session(db, |session| session.detach(Key::new_in(session, n).key()))
         .unwrap()
 }
 
@@ -973,11 +969,11 @@ fn accumulator_reads_return_codec_errors_with_tracked_call_sites() {
     #[track_caller]
     fn inner<'q, 'db>(
         session: &'q salsa::Session<'db, '_, Db>,
-        key: Key<'db>,
+        key: salsa::Detached<Key<'static>, Db>,
         keyed: bool,
     ) -> Result<Vec<&'q Opaque>, salsa::AccumulatorReadError> {
         if keyed {
-            leaf::accumulated_in::<Opaque, _>(session, session.adopt(key).unwrap())
+            leaf::accumulated_in::<Opaque, _>(session, session.attach(key).unwrap())
         } else {
             root::accumulated_in::<Opaque, _>(session)
         }
@@ -986,7 +982,7 @@ fn accumulator_reads_return_codec_errors_with_tracked_call_sites() {
     #[track_caller]
     fn outer<'q, 'db>(
         session: &'q salsa::Session<'db, '_, Db>,
-        key: Key<'db>,
+        key: salsa::Detached<Key<'static>, Db>,
         keyed: bool,
     ) -> Result<Vec<&'q Opaque>, salsa::AccumulatorReadError> {
         inner(session, key, keyed)
@@ -994,7 +990,7 @@ fn accumulator_reads_return_codec_errors_with_tracked_call_sites() {
 
     fn untracked<'q, 'db>(
         session: &'q salsa::Session<'db, '_, Db>,
-        key: Key<'db>,
+        key: salsa::Detached<Key<'static>, Db>,
         keyed: bool,
         line: &Cell<u32>,
     ) -> Result<Vec<&'q Opaque>, salsa::AccumulatorReadError> {
@@ -1024,7 +1020,7 @@ fn accumulator_reads_return_codec_errors_with_tracked_call_sites() {
                                     line.set(line!() + 1);
                                     leaf::accumulated_in::<Opaque, _>(
                                         session,
-                                        session.adopt(key).unwrap(),
+                                        session.attach(key).unwrap(),
                                     )
                                 }
                                 0 => {
@@ -3049,7 +3045,7 @@ fn output_owner_variants_reattach_ownership_after_retirement() {
                 &mut db,
             );
             salsa::register_query_ownership::<output_owner, Db>(&mut db, leaf_owner).unwrap();
-            let owners = [singleton!(outside, &db, State).as_id()];
+            let owners = [singleton!(outside, &db, State).id()];
             salsa::activate_owner_roots(&mut db, &owners);
             capture_output_owner(&mut outside, &mut db, mode);
 
@@ -4149,7 +4145,7 @@ fn native_output_owners_reenter_after_variant_retirement() {
                 .unwrap();
             salsa::register_query_ownership::<side_output_producer, Db>(&mut db, leaf_owner)
                 .unwrap();
-            let owners = [singleton!(outside, &db, State).as_id()];
+            let owners = [singleton!(outside, &db, State).id()];
             salsa::activate_owner_roots(&mut db, &owners);
             capture_side_output_variant(&mut outside, &mut db);
 
@@ -4193,7 +4189,7 @@ fn native_variant_reuse_reattaches_ownership_after_retirement() {
             let (mut db, mut outside) = new_db(3);
             salsa::register_query_ownership::<native_variant, Db>(&mut db, leaf_owner).unwrap();
             salsa::register_query_ownership::<native_producer, Db>(&mut db, leaf_owner).unwrap();
-            let owners = [singleton!(outside, &db, State).as_id()];
+            let owners = [singleton!(outside, &db, State).id()];
             salsa::activate_owner_roots(&mut db, &owners);
             capture_native_variant(&mut outside, &mut db);
 
@@ -4259,8 +4255,6 @@ fn native_variant_reuse_reattaches_ownership_after_retirement() {
 
 #[test]
 fn retiring_owned_values_preserves_native_contributions_and_reentry() {
-    use salsa::plumbing::AsId;
-
     const TEST: &str = "retiring_owned_values_preserves_native_contributions_and_reentry";
     // Persistent values are retained without a store, or spilled with one.
     process::each(TEST, &[false, true], |&spill| {
@@ -4277,7 +4271,7 @@ fn retiring_owned_values_preserves_native_contributions_and_reentry() {
             || {
                 let (mut db, mut outside) = new_db(3);
                 salsa::register_query_ownership::<leaf, Db>(&mut db, leaf_owner).unwrap();
-                let owners = [singleton!(outside, &db, State).as_id()];
+                let owners = [singleton!(outside, &db, State).id()];
                 salsa::activate_owner_roots(&mut db, &owners);
                 assert_eq!(diagnostics(&mut outside, &db), [99, 0, 10, 1, 11]);
                 db.executed.lock().unwrap().clear();
@@ -5022,9 +5016,9 @@ fn keyed_invalidations_refresh_diagnostics_without_executing_equal_valued_parent
                 State::set_bits(singleton!(outside, db, State), db).to(bits);
                 if touch_scope {
                     let scope = if n == 0 {
-                        singleton!(outside, db, State).as_id()
+                        singleton!(outside, db, State).id()
                     } else {
-                        singleton!(outside, db, Order).as_id()
+                        singleton!(outside, db, Order).id()
                     };
                     salsa::keyed::touch_all(db, scope);
                 } else {

@@ -26,10 +26,10 @@ fn main() {
     let (db, mut outside) = TestDb::open();
     let cell = outside
         .session(&db, |session| {
-            session.detach(Cell::new_in(session, 1).key()).to_db(&db)
+            session.detach(Cell::new_in(session, 1).key())
         })
         .unwrap();
     // A key of a movement does not outlast it, so it cannot be used in a later movement.
-    let kept = salsa::with_movement(&db, |movement| movement.adopt(cell).unwrap()).unwrap();
+    let kept = salsa::with_movement(&db, |movement| movement.attach::<Cell>(cell).unwrap()).unwrap();
     let _ = kept;
 }

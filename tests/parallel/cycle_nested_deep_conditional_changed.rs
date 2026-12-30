@@ -114,6 +114,13 @@ fn initial(
     MIN
 }
 
+/// What the threads of the test share: the database, its input, and a token for the first thread.
+type Shared = (
+    TestDb,
+    salsa::Detached<Input, TestDb>,
+    salsa::Outside<TestDb>,
+);
+
 #[test_log::test]
 fn the_test() {
     use crate::sync;
@@ -122,12 +129,15 @@ fn the_test() {
         tracing::debug!("Starting new run");
 
         // This is a bit silly but it works around https://github.com/awslabs/shuttle/issues/192
-        static INITIALIZE: sync::Mutex<Option<(TestDb, Input, salsa::Outside<TestDb>)>> =
-            sync::Mutex::new(None);
+        static INITIALIZE: sync::Mutex<Option<Shared>> = sync::Mutex::new(None);
 
         fn get_db(
-            f: impl FnOnce(&mut salsa::Outside<TestDb>, &TestDb, Input),
-        ) -> (TestDb, salsa::Outside<TestDb>, Input) {
+            f: impl FnOnce(&mut salsa::Outside<TestDb>, &TestDb, salsa::Detached<Input, TestDb>),
+        ) -> (
+            TestDb,
+            salsa::Outside<TestDb>,
+            salsa::Detached<Input, TestDb>,
+        ) {
             let mut shared = INITIALIZE.lock().unwrap();
 
             if let Some((db, input, outside)) = shared.as_mut() {

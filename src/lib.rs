@@ -228,8 +228,8 @@
 //!
 //! Salsa keeps tracked and interned fields and memoized query results after the database borrow
 //! that produced them has ended, so each of them is `'static`: a salsa struct is kept as a
-//! [`Detached`], a lifetime-free id typed by the database it names, and opened again with
-//! [`Detached::to_db`].
+//! [`Detached`], a lifetime-free id typed by the database it names, and opened again in a session
+//! with `attach`.
 //!
 //! [`Deref`]: std::ops::Deref
 //! [`Hash`]: std::hash::Hash

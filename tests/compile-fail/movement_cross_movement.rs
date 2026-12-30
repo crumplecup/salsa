@@ -35,11 +35,11 @@ fn main() {
     let (b, mut outside_b) = TestDb::open();
     let cell = outside_a
         .session(&a, |session| {
-            session.detach(Cell::new_in(session, 1).key()).to_db(&a)
+            session.detach(Cell::new_in(session, 1).key())
         })
         .unwrap();
     salsa::with_movement(&a, |movement_a| {
-        let cell = movement_a.adopt(cell).unwrap();
+        let cell = movement_a.attach::<Cell>(cell).unwrap();
         // A key that one movement admitted is not accepted by the players of another.
         salsa::with_movement(&b, |movement_b| {
             movement_b

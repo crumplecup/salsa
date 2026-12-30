@@ -30,14 +30,13 @@ fn read<'db, 'b>(
     Ok(field)
 }
 
-fn new_inputs(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase) -> [MyInput; 3] {
+fn new_inputs(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+) -> [salsa::Detached<MyInput, LoggerDatabase>; 3] {
     outside
         .session(db, |session| {
-            [0, 1, 2].map(|field| {
-                session
-                    .detach(MyInput::new_in(session, field).key())
-                    .to_db(db)
-            })
+            [0, 1, 2].map(|field| session.detach(MyInput::new_in(session, field).key()))
         })
         .unwrap()
 }
@@ -45,11 +44,11 @@ fn new_inputs(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase)
 fn read_of(
     outside: &mut salsa::Outside<LoggerDatabase>,
     db: &LoggerDatabase,
-    input: MyInput,
+    input: salsa::Detached<MyInput, LoggerDatabase>,
 ) -> u32 {
     outside
         .session(db, |session| {
-            read::in_session(session, session.adopt(input).unwrap()).unwrap()
+            read::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
 }

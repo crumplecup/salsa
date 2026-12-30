@@ -38,7 +38,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -53,7 +53,7 @@ struct Node {
 #[salsa::input(persist, singleton)]
 struct Group {
     #[returns(ref)]
-    nodes: Vec<Node>,
+    nodes: Vec<salsa::Detached<Node, Db>>,
 }
 
 /// Reads every input of the group.
@@ -61,7 +61,7 @@ struct Group {
 fn group_sum<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Stopped> {
     Ok(Group::nodes_in(Group::get_in(query).unwrap(), query)
         .iter()
-        .map(|n| Node::value_in(query.adopt_slot(*n).unwrap(), query))
+        .map(|n| Node::value_in(query.attach_slot(*n).unwrap(), query))
         .sum())
 }
 
@@ -88,10 +88,10 @@ fn member<'db, 'b>(
 }
 
 /// What `member` gives for a node.
-fn member_of(outside: &mut salsa::Outside<Db>, db: &Db, node: Node) -> usize {
+fn member_of(outside: &mut salsa::Outside<Db>, db: &Db, node: salsa::Detached<Node, Db>) -> usize {
     outside
         .session(db, |session| {
-            member::in_session(session, session.adopt(node).unwrap()).unwrap()
+            member::in_session(session, session.attach(node).unwrap()).unwrap()
         })
         .unwrap()
 }
@@ -101,23 +101,23 @@ fn nodes_of(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
     numbers: impl IntoIterator<Item = usize>,
-) -> Vec<Node> {
+) -> Vec<salsa::Detached<Node, Db>> {
     outside
         .session(db, |session| {
             numbers
                 .into_iter()
-                .map(|n| session.detach(Node::new_in(session, n).key()).to_db(db))
+                .map(|n| session.detach(Node::new_in(session, n).key()))
                 .collect()
         })
         .unwrap()
 }
 
 /// Every node read through `member`, as a host reads them.
-fn read_all(outside: &mut salsa::Outside<Db>, db: &Db, nodes: &[Node]) {
+fn read_all(outside: &mut salsa::Outside<Db>, db: &Db, nodes: &Vec<salsa::Detached<Node, Db>>) {
     outside
         .session(db, |session| {
             for &node in nodes {
-                member::in_session(session, session.adopt(node).unwrap()).unwrap();
+                member::in_session(session, session.attach(node).unwrap()).unwrap();
             }
         })
         .unwrap();
@@ -139,15 +139,16 @@ impl Db {
 impl Database for Db {}
 
 /// What a saved state keeps of structs, and what is carried to the process that restores it: a handle is not carried, its number is.
-fn bits(nodes: &[Node]) -> Vec<u64> {
-    nodes
-        .iter()
-        .map(|node| salsa::plumbing::AsId::as_id(node).as_bits())
-        .collect()
+fn bits(nodes: &[salsa::Detached<Node, Db>]) -> Vec<u64> {
+    nodes.iter().map(|node| node.id().as_bits()).collect()
 }
 
 /// The handles of the structs that `bits` names in `db`, a storage that a state was restored into.
-fn handles(outside: &mut salsa::Outside<Db>, db: &Db, bits: &[u64]) -> Vec<Node> {
+fn handles(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    bits: &[u64],
+) -> Vec<salsa::Detached<Node, Db>> {
     outside
         .session(db, |session| {
             bits.iter()
@@ -155,7 +156,7 @@ fn handles(outside: &mut salsa::Outside<Db>, db: &Db, bits: &[u64]) -> Vec<Node>
                     let key = session
                         .adopt_id::<Node>(salsa::Id::from_bits(bits))
                         .unwrap();
-                    session.detach(key).to_db(db)
+                    session.detach(key)
                 })
                 .collect()
         })
@@ -205,9 +206,9 @@ fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_r
             std::fs::remove_dir_all(&directory).ok();
             std::fs::create_dir_all(&directory).unwrap();
             let (mut db, mut outside) = Db::open();
-            let group: Vec<Node> = nodes_of(&mut outside, &db, 0..GROUP);
+            let group: Vec<salsa::Detached<Node, Db>> = nodes_of(&mut outside, &db, 0..GROUP);
             make!(outside, &db, Group, group);
-            let members: Vec<Node> = nodes_of(&mut outside, &db, 0..MEMBERS);
+            let members: Vec<salsa::Detached<Node, Db>> = nodes_of(&mut outside, &db, 0..MEMBERS);
             read_all(&mut outside, &db, &members);
             let made = save(&mut db, b"", None, &path(&directory, 1)).unwrap();
             eprintln!("first save:     {}", written(&made));
@@ -299,9 +300,9 @@ fn a_save_says_why_it_encodes_what_it_does() {
             std::fs::remove_dir_all(&directory).ok();
             std::fs::create_dir_all(&directory).unwrap();
             let (mut db, mut outside) = Db::open();
-            let group: Vec<Node> = nodes_of(&mut outside, &db, 0..GROUP);
+            let group: Vec<salsa::Detached<Node, Db>> = nodes_of(&mut outside, &db, 0..GROUP);
             make!(outside, &db, Group, group);
-            let members: Vec<Node> = nodes_of(&mut outside, &db, 0..2_000);
+            let members: Vec<salsa::Detached<Node, Db>> = nodes_of(&mut outside, &db, 0..2_000);
             read_all(&mut outside, &db, &members);
             save(&mut db, b"", None, &path(&directory, 1)).unwrap();
             return (directory, bits(&members));
@@ -364,12 +365,13 @@ fn a_table_that_sets_were_added_to_restores_what_was_saved_over_generations() {
                 std::fs::remove_dir_all(&directory).ok();
                 std::fs::create_dir_all(&directory).unwrap();
                 let (mut db, mut outside) = Db::open();
-                let group: Vec<Node> = nodes_of(&mut outside, &db, 0..GROUP);
+                let group: Vec<salsa::Detached<Node, Db>> = nodes_of(&mut outside, &db, 0..GROUP);
                 make!(outside, &db, Group, group);
-                let nodes: Vec<(Node, usize)> = nodes_of(&mut outside, &db, 0..3_000)
-                    .into_iter()
-                    .zip(0..)
-                    .collect();
+                let nodes: Vec<(salsa::Detached<Node, Db>, usize)> =
+                    nodes_of(&mut outside, &db, 0..3_000)
+                        .into_iter()
+                        .zip(0..)
+                        .collect();
                 for &(node, own) in &nodes {
                     assert_eq!(member_of(&mut outside, &db, node), answer(own));
                 }
@@ -382,7 +384,7 @@ fn a_table_that_sets_were_added_to_restores_what_was_saved_over_generations() {
                 return (directory, numbers, path);
             };
             let (file, mut db, mut outside) = restored(&path);
-            let mut nodes: Vec<(Node, usize)> = handles(
+            let mut nodes: Vec<(salsa::Detached<Node, Db>, usize)> = handles(
                 &mut outside,
                 &db,
                 &numbers.iter().map(|&(bits, _)| bits).collect::<Vec<_>>(),
@@ -450,14 +452,12 @@ fn unread_memos_are_not_written_again(test: &str, high: bool) {
         };
         outside
             .session(db, |session| {
-                session
-                    .detach(
-                        Node::builder(n)
-                            .durability(durability)
-                            .new_in(session)
-                            .key(),
-                    )
-                    .to_db(db)
+                session.detach(
+                    Node::builder(n)
+                        .durability(durability)
+                        .new_in(session)
+                        .key(),
+                )
             })
             .unwrap()
     };
@@ -468,7 +468,8 @@ fn unread_memos_are_not_written_again(test: &str, high: bool) {
             std::fs::remove_dir_all(&directory).ok();
             std::fs::create_dir_all(&directory).unwrap();
             let (mut db, mut outside) = Db::open();
-            let group: Vec<Node> = (0..GROUP).map(|n| make(&mut outside, &db, n)).collect();
+            let group: Vec<salsa::Detached<Node, Db>> =
+                (0..GROUP).map(|n| make(&mut outside, &db, n)).collect();
             outside
                 .session(&db, |session| {
                     Group::builder(group)
@@ -480,7 +481,8 @@ fn unread_memos_are_not_written_again(test: &str, high: bool) {
                         .new_in(session);
                 })
                 .unwrap();
-            let members: Vec<Node> = (0..MEMBERS).map(|n| make(&mut outside, &db, n)).collect();
+            let members: Vec<salsa::Detached<Node, Db>> =
+                (0..MEMBERS).map(|n| make(&mut outside, &db, n)).collect();
             let unrelated = make!(outside, &db, Node, 0);
             read_all(&mut outside, &db, &members);
             save(&mut db, b"", None, &directory.join("1.saved")).unwrap();
@@ -557,9 +559,9 @@ fn certifying_memos_looks_at_each_edge_of_the_sets_once_and_not_once_for_each_se
             let path = directory.join("1.saved");
 
             let (mut db, mut outside) = Db::open();
-            let group: Vec<Node> = nodes_of(&mut outside, &db, 0..GROUP);
+            let group: Vec<salsa::Detached<Node, Db>> = nodes_of(&mut outside, &db, 0..GROUP);
             make!(outside, &db, Group, group);
-            let members: Vec<Node> = nodes_of(&mut outside, &db, 0..MEMBERS);
+            let members: Vec<salsa::Detached<Node, Db>> = nodes_of(&mut outside, &db, 0..MEMBERS);
             let unrelated = make!(outside, &db, Node, 0);
             read_all(&mut outside, &db, &members);
             save(&mut db, b"", None, &path).unwrap();
@@ -604,9 +606,9 @@ fn a_save_after_an_edit_says_where_its_time_went() {
                 .collect();
 
             let (mut db, mut outside) = Db::open();
-            let group: Vec<Node> = nodes_of(&mut outside, &db, 0..GROUP);
+            let group: Vec<salsa::Detached<Node, Db>> = nodes_of(&mut outside, &db, 0..GROUP);
             make!(outside, &db, Group, group);
-            let members: Vec<Node> = nodes_of(&mut outside, &db, 0..MEMBERS);
+            let members: Vec<salsa::Detached<Node, Db>> = nodes_of(&mut outside, &db, 0..MEMBERS);
             read_all(&mut outside, &db, &members);
             save(&mut db, b"", None, &paths[0]).unwrap();
 

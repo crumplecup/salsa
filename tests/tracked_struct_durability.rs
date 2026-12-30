@@ -37,7 +37,7 @@ trait Needs:
 }
 
 trait Db: salsa::Database {
-    fn file(&self, idx: usize) -> File;
+    fn file(&self, idx: usize) -> salsa::Detached<File, Database>;
 }
 
 #[salsa::input]
@@ -50,7 +50,7 @@ struct File {
 struct Definition<'db> {
     #[tracked]
     #[returns(copy)]
-    file: File,
+    file: salsa::Detached<File, Database>,
 }
 
 #[salsa::tracked]
@@ -80,7 +80,7 @@ fn index<'db, 'b>(
     file: salsa::Branded<'db, 'b, File>,
 ) -> Result<salsa::Detached<Index<'static>, Database>, salsa::Stopped> {
     let _ = File::field_in(query.slotted(file), query);
-    let plain = query.detach(file).to_db(query.db());
+    let plain = query.detach(file);
     let definition = query.detach(Definition::new_in(query, plain).slotted().key());
     let definitions = query.detach(Definitions::new_in(query, definition).slotted().key());
     Ok(query.detach(Index::new_in(query, definitions).slotted().key()))
@@ -104,9 +104,9 @@ fn infer<'db, 'b>(
     definition: salsa::Branded<'db, 'b, Definition<'db>>,
 ) -> Result<salsa::Detached<Inference<'static>, Database>, salsa::Stopped> {
     let file = Definition::file_in(query.slotted(definition), query);
-    let file = query.adopt(file).unwrap();
+    let file = query.attach(file).unwrap();
     Ok(if File::field_in(query.slotted(file), query) < 1 {
-        let dependent_file = query.adopt(query.db().file(1)).unwrap();
+        let dependent_file = query.attach(query.db().file(1)).unwrap();
         let defs = *definitions::in_query(query, dependent_file)?;
         let next = Definitions::definition_in(
             query.slotted(query.attach::<Definitions<'static>>(defs).unwrap()),
@@ -115,7 +115,7 @@ fn infer<'db, 'b>(
         *infer::in_query(query, query.attach::<Definition<'static>>(next).unwrap())?
     } else {
         File::field_in(
-            query.slotted(query.adopt(query.db().file(0)).unwrap()),
+            query.slotted(query.attach(query.db().file(0)).unwrap()),
             query,
         );
         index::in_query(query, file)?;
@@ -144,7 +144,7 @@ fn check<'db, 'b>(
 #[derive(Clone)]
 struct Database {
     storage: salsa::Storage<Self>,
-    files: Vec<File>,
+    files: Vec<salsa::Detached<File, Database>>,
 }
 
 impl Database {
@@ -165,23 +165,27 @@ impl salsa::Database for Database {}
 impl Needs for Database {}
 
 impl Db for Database {
-    fn file(&self, idx: usize) -> File {
+    fn file(&self, idx: usize) -> salsa::Detached<File, Database> {
         self.files[idx]
     }
 }
 
 /// What checking the file gives: the field of the file of the definition that it was inferred of.
-fn checked(outside: &mut salsa::Outside<Database>, db: &Database, file: File) -> usize {
+fn checked(
+    outside: &mut salsa::Outside<Database>,
+    db: &Database,
+    file: salsa::Detached<File, Database>,
+) -> usize {
     outside
         .session(db, |session| {
-            let inference = check::in_session(session, session.adopt(file).unwrap()).unwrap();
+            let inference = check::in_session(session, session.attach(file).unwrap()).unwrap();
             let inference =
                 session.slotted(session.attach::<Inference<'static>>(inference).unwrap());
             let definition = Inference::definition_in(inference, session);
             let definition =
                 session.slotted(session.attach::<Definition<'static>>(definition).unwrap());
             let file = Definition::file_in(definition, session);
-            File::field_in(session.slotted(session.adopt(file).unwrap()), session)
+            File::field_in(session.slotted(session.attach(file).unwrap()), session)
         })
         .unwrap()
 }
@@ -193,14 +197,14 @@ fn execute() {
     // Create a file 0 with low durability, and a file 1 with high durability.
     let file0 = outside
         .session(&db, |session| {
-            session.detach(File::new_in(session, 0).key()).to_db(&db)
+            session.detach(File::new_in(session, 0).key())
         })
         .unwrap();
     db.files.push(file0);
 
     let file1 = outside
         .session(&db, |session| {
-            session.detach(File::new_in(session, 1).key()).to_db(&db)
+            session.detach(File::new_in(session, 1).key())
         })
         .unwrap();
     File::set_field(file1, &mut db)

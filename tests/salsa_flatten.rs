@@ -110,7 +110,7 @@ macro_rules! ask {
         let a = $a;
         $outside
             .session($db, |session| {
-                $query::in_session(session, session.adopt(a).unwrap()).unwrap()
+                $query::in_session(session, session.attach(a).unwrap()).unwrap()
             })
             .unwrap()
     }};
@@ -121,7 +121,7 @@ macro_rules! make_handle {
     ($outside:ident, $db:expr, $Struct:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         $outside.session(db, |session| {
-            session.detach($Struct::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($Struct::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -134,17 +134,15 @@ macro_rules! handle_of {
         $outside
             .session(db, |session| {
                 let id = salsa::Id::from_bits($bits);
-                session
-                    .detach(session.adopt_id::<$Struct>(id).unwrap())
-                    .to_db(db)
+                session.detach(session.adopt_id::<$Struct>(id).unwrap())
             })
             .unwrap()
     }};
 }
 
 /// The number that names a handle's slot.
-fn bits<S: salsa::plumbing::AsId>(handle: &S) -> u64 {
-    salsa::plumbing::AsId::as_id(handle).as_bits()
+fn bits<S: salsa::plumbing::SalsaStructInDb>(handle: &salsa::Detached<S, Db>) -> u64 {
+    handle.id().as_bits()
 }
 
 /// The handle of a singleton input.
@@ -153,21 +151,14 @@ macro_rules! singleton {
         let db = &*$db;
         $outside
             .session(db, |session| {
-                session
-                    .detach($Struct::get_in(session).unwrap().key())
-                    .to_db(db)
+                session.detach($Struct::get_in(session).unwrap().key())
             })
             .unwrap()
     }};
 }
 
 /// The interned key of a number, as the database holds it.
-fn new_key<'db>(outside: &mut salsa::Outside<Db>, db: &'db Db, n: usize) -> Key<'db> {
-    make_handle!(outside, db, Key, n)
-}
-
-/// The key of a number as a query that is given it by value takes it.
-fn detached_key(
+fn new_key(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
     n: usize,
@@ -188,10 +179,10 @@ fn make_library(outside: &mut salsa::Outside<Db>, db: &Db) {
         .unwrap()
 }
 
-fn cell_value(outside: &mut salsa::Outside<Db>, db: &Db, cell: Cell) -> usize {
+fn cell_value(outside: &mut salsa::Outside<Db>, db: &Db, cell: salsa::Detached<Cell, Db>) -> usize {
     outside
         .session(db, |session| {
-            Cell::value_in(session.adopt_slot(cell).unwrap(), session)
+            Cell::value_in(session.attach_slot(cell).unwrap(), session)
         })
         .unwrap()
 }
@@ -791,7 +782,7 @@ struct Page {
 #[salsa::input(persist, singleton)]
 struct Pages {
     #[returns(ref)]
-    all: Vec<Page>,
+    all: Vec<salsa::Detached<Page, Db>>,
 }
 
 static EXECUTED_READERS: AtomicUsize = AtomicUsize::new(0);
@@ -805,7 +796,7 @@ fn reader<'db, 'b>(
     EXECUTED_READERS.fetch_add(1, Ordering::SeqCst);
     let mut sum = 0;
     for &page in single!(query, Pages, all_in) {
-        sum += Page::value_in(query.adopt_slot(page).unwrap(), query);
+        sum += Page::value_in(query.attach_slot(page).unwrap(), query);
     }
     Ok(sum + *Key::n_in(query.slotted(k), query))
 }
@@ -884,7 +875,7 @@ struct Cell {
 #[salsa::input(persist)]
 struct Group {
     #[returns(ref)]
-    cells: Vec<Cell>,
+    cells: Vec<salsa::Detached<Cell, Db>>,
 }
 
 /// Not persisted: everything a persisted query of the group reaches goes through here, so the
@@ -896,7 +887,7 @@ fn total<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     let mut cells = 0;
     for &cell in Group::cells_in(query.slotted(group), query) {
-        cells += Cell::value_in(query.adopt_slot(cell).unwrap(), query);
+        cells += Cell::value_in(query.attach_slot(cell).unwrap(), query);
     }
     Ok(cells + single!(query, Library, value_in))
 }
@@ -920,12 +911,12 @@ fn member<'db, 'b>(
 fn member_of(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    group: Group,
+    group: salsa::Detached<Group, Db>,
     key: salsa::Detached<Key<'static>, Db>,
 ) -> usize {
     outside
         .session(db, |session| {
-            member::in_session(session, session.adopt(group).unwrap(), key).unwrap()
+            member::in_session(session, session.attach(group).unwrap(), key).unwrap()
         })
         .unwrap()
 }
@@ -947,16 +938,16 @@ struct FixtureIds {
 }
 
 struct Fixture {
-    groups: [Group; 2],
-    cells: [Vec<Cell>; 2],
+    groups: [salsa::Detached<Group, Db>; 2],
+    cells: [Vec<salsa::Detached<Cell, Db>>; 2],
     /// A cell no query reads.
-    unread: Cell,
+    unread: salsa::Detached<Cell, Db>,
 }
 
 impl Fixture {
     fn new(outside: &mut salsa::Outside<Db>, db: &Db) -> Self {
         make_library(outside, db);
-        let common: Vec<Cell> = (0..COMMON)
+        let common: Vec<salsa::Detached<Cell, Db>> = (0..COMMON)
             .map(|n| make_handle!(outside, db, Cell, n))
             .collect();
         let cells = [0, 1].map(|group| {
@@ -1006,7 +997,7 @@ impl Fixture {
     fn ask_all(&self, outside: &mut salsa::Outside<Db>, db: &Db) -> [usize; 2] {
         let mut answers = [0, 0];
         for n in 0..MEMBERS * 2 {
-            let key = detached_key(outside, db, n);
+            let key = new_key(outside, db, n);
             answers[n % 2] += member_of(outside, db, self.groups[n % 2], key);
         }
         answers
@@ -1734,7 +1725,7 @@ fn shape<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     Ok(Group::cells_in(query.slotted(group), query)
         .iter()
-        .filter(|&&cell| Cell::value_in(query.adopt_slot(cell).unwrap(), query) >= LARGE)
+        .filter(|&&cell| Cell::value_in(query.attach_slot(cell).unwrap(), query) >= LARGE)
         .count())
 }
 
@@ -1788,11 +1779,11 @@ enum Edit {
 /// The queries asked for, for each of the groups.
 fn ask_sizes(outside: &mut salsa::Outside<Db>, db: &Db, fixture: &Fixture) {
     for n in 0..MEMBERS * 2 {
-        let key = detached_key(outside, db, n);
+        let key = new_key(outside, db, n);
         let group = fixture.groups[n % 2];
         outside
             .session(db, |session| {
-                sized::in_session(session, session.adopt(group).unwrap(), key).unwrap()
+                sized::in_session(session, session.attach(group).unwrap(), key).unwrap()
             })
             .unwrap();
     }
@@ -2009,11 +2000,11 @@ fn sized_through_a_struct<'db, 'b>(
 fn read_through_a_struct_after(test: &str, cutoff: Cutoff, format: Format, edit: Edit) -> usize {
     let ask = |outside: &mut salsa::Outside<Db>, db: &Db, fixture: &Fixture| {
         for n in 0..MEMBERS * 2 {
-            let key = detached_key(outside, db, n);
+            let key = new_key(outside, db, n);
             let group = fixture.groups[n % 2];
             outside
                 .session(db, |session| {
-                    sized_through_a_struct::in_session(session, session.adopt(group).unwrap(), key)
+                    sized_through_a_struct::in_session(session, session.attach(group).unwrap(), key)
                         .unwrap()
                 })
                 .unwrap();

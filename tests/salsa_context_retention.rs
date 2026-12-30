@@ -12,7 +12,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use salsa::plumbing::AsId;
 use salsa::{Database, Setter, SpillKey, SpillStore, Storage};
 
 trait Needs:
@@ -291,7 +290,7 @@ struct ModuleContext {
     #[returns(copy)]
     name: usize,
     #[returns(copy)]
-    dependency: MapInputs,
+    dependency: salsa::Detached<MapInputs, Db>,
 }
 
 /// Returning another query's identity does not make it an output of this query.
@@ -301,7 +300,7 @@ fn referenced_module<'db, 'b>(
     context: salsa::Branded<'db, 'b, ModuleContext>,
 ) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     let dependency = ModuleContext::dependency_in(query.slotted(context), query);
-    Ok(maps::in_query(query, query.adopt(dependency).unwrap())?.module)
+    Ok(maps::in_query(query, query.attach(dependency).unwrap())?.module)
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -346,11 +345,13 @@ fn run<'s, R>(
     outside.session(db, job).unwrap()
 }
 
-fn new_context(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) -> Context {
+fn new_context(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    value: usize,
+) -> salsa::Detached<Context, Db> {
     run(outside, db, |session| {
-        session
-            .detach(Context::new_in(session, value).key())
-            .to_db(db)
+        session.detach(Context::new_in(session, value).key())
     })
 }
 
@@ -360,11 +361,9 @@ fn new_inputs(
     name: usize,
     external: usize,
     local: usize,
-) -> MapInputs {
+) -> salsa::Detached<MapInputs, Db> {
     run(outside, db, |session| {
-        session
-            .detach(MapInputs::new_in(session, name, external, local).key())
-            .to_db(db)
+        session.detach(MapInputs::new_in(session, name, external, local).key())
     })
 }
 
@@ -372,111 +371,145 @@ fn new_module_context(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
     name: usize,
-    dependency: MapInputs,
-) -> ModuleContext {
+    dependency: salsa::Detached<MapInputs, Db>,
+) -> salsa::Detached<ModuleContext, Db> {
     run(outside, db, |session| {
-        session
-            .detach(ModuleContext::new_in(session, name, dependency).key())
-            .to_db(db)
+        session.detach(ModuleContext::new_in(session, name, dependency).key())
     })
 }
 
-fn external_of(outside: &mut salsa::Outside<Db>, db: &Db, inputs: MapInputs) -> usize {
+fn external_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    inputs: salsa::Detached<MapInputs, Db>,
+) -> usize {
     run(outside, db, |session| {
-        MapInputs::external_in(session.adopt_slot(inputs).unwrap(), session)
+        MapInputs::external_in(session.attach_slot(inputs).unwrap(), session)
     })
 }
 
-fn pair_marker(outside: &mut salsa::Outside<Db>, db: &Db, context: Context) -> Weak<()> {
+fn pair_marker(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    context: salsa::Detached<Context, Db>,
+) -> Weak<()> {
     run(outside, db, |session| {
-        let pair = *pair::in_session(session, session.adopt(context).unwrap()).unwrap();
+        let pair = *pair::in_session(session, session.attach(context).unwrap()).unwrap();
         let pair = session.attach::<Pair<'static>>(pair).unwrap();
         Arc::downgrade(&Pair::map_in(session.slotted(pair), session).alive)
     })
 }
 
-fn direct_marker(outside: &mut salsa::Outside<Db>, db: &Db, context: Context) -> Weak<()> {
+fn direct_marker(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    context: salsa::Detached<Context, Db>,
+) -> Weak<()> {
     run(outside, db, |session| {
         Arc::downgrade(
-            &direct::in_session(session, session.adopt(context).unwrap())
+            &direct::in_session(session, session.attach(context).unwrap())
                 .unwrap()
                 .alive,
         )
     })
 }
 
-fn read_map_of(outside: &mut salsa::Outside<Db>, db: &Db, context: Context) -> usize {
+fn read_map_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    context: salsa::Detached<Context, Db>,
+) -> usize {
     run(outside, db, |session| {
-        read_map::in_session(session, session.adopt(context).unwrap()).unwrap()
+        read_map::in_session(session, session.attach(context).unwrap()).unwrap()
     })
 }
 
 fn maps_module(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    inputs: MapInputs,
+    inputs: salsa::Detached<MapInputs, Db>,
 ) -> salsa::Detached<Module<'static>, Db> {
     run(outside, db, |session| {
-        maps::in_session(session, session.adopt(inputs).unwrap())
+        maps::in_session(session, session.attach(inputs).unwrap())
             .unwrap()
             .module
     })
 }
 
-fn maps_external_byte(outside: &mut salsa::Outside<Db>, db: &Db, inputs: MapInputs) -> u8 {
+fn maps_external_byte(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    inputs: salsa::Detached<MapInputs, Db>,
+) -> u8 {
     run(outside, db, |session| {
-        maps::in_session(session, session.adopt(inputs).unwrap())
+        maps::in_session(session, session.attach(inputs).unwrap())
             .unwrap()
             .external
             .bytes[0]
     })
 }
 
-fn external_byte(outside: &mut salsa::Outside<Db>, db: &Db, inputs: MapInputs) -> u8 {
+fn external_byte(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    inputs: salsa::Detached<MapInputs, Db>,
+) -> u8 {
     run(outside, db, |session| {
-        external_map::in_session(session, session.adopt(inputs).unwrap())
+        external_map::in_session(session, session.attach(inputs).unwrap())
             .unwrap()
             .bytes[0]
     })
 }
 
-fn local_byte(outside: &mut salsa::Outside<Db>, db: &Db, inputs: MapInputs) -> u8 {
+fn local_byte(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    inputs: salsa::Detached<MapInputs, Db>,
+) -> u8 {
     run(outside, db, |session| {
-        local_map::in_session(session, session.adopt(inputs).unwrap())
+        local_map::in_session(session, session.attach(inputs).unwrap())
             .unwrap()
             .bytes[0]
     })
 }
 
-fn external_consumer_of(outside: &mut salsa::Outside<Db>, db: &Db, inputs: MapInputs) -> u8 {
+fn external_consumer_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    inputs: salsa::Detached<MapInputs, Db>,
+) -> u8 {
     run(outside, db, |session| {
-        external_consumer::in_session(session, session.adopt(inputs).unwrap()).unwrap()
+        external_consumer::in_session(session, session.attach(inputs).unwrap()).unwrap()
     })
 }
 
-fn local_consumer_of(outside: &mut salsa::Outside<Db>, db: &Db, inputs: MapInputs) -> u8 {
+fn local_consumer_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    inputs: salsa::Detached<MapInputs, Db>,
+) -> u8 {
     run(outside, db, |session| {
-        local_consumer::in_session(session, session.adopt(inputs).unwrap()).unwrap()
+        local_consumer::in_session(session, session.attach(inputs).unwrap()).unwrap()
     })
 }
 
 fn remembered_module_of(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    inputs: MapInputs,
+    inputs: salsa::Detached<MapInputs, Db>,
 ) -> salsa::Detached<Module<'static>, Db> {
     run(outside, db, |session| {
-        remembered_module::in_session(session, session.adopt(inputs).unwrap()).unwrap()
+        remembered_module::in_session(session, session.attach(inputs).unwrap()).unwrap()
     })
 }
 
 fn context_module_of(
     outside: &mut salsa::Outside<Db>,
     db: &Db,
-    context: ModuleContext,
+    context: salsa::Detached<ModuleContext, Db>,
 ) -> salsa::Detached<Module<'static>, Db> {
     run(outside, db, |session| {
-        context_module::in_session(session, session.adopt(context).unwrap()).unwrap()
+        context_module::in_session(session, session.attach(context).unwrap()).unwrap()
     })
 }
 
@@ -573,10 +606,9 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
                         originals.extend(owned);
                         let identities = modules.map(|module| module.id());
                         let mut wanted: Vec<_> =
-                            std::iter::once(context.as_id()).chain(identities).collect();
+                            std::iter::once(context.id()).chain(identities).collect();
                         wanted.sort();
-                        let mut selected =
-                            db.tracked_output_keys(&[context.as_id(), context.as_id()]);
+                        let mut selected = db.tracked_output_keys(&[context.id(), context.id()]);
                         selected.sort();
                         assert_eq!(selected, wanted);
                         let shared = {
@@ -593,7 +625,7 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
                         assert_eq!(live(&ordinary_markers), 2);
                         assert_eq!(live(&shared), 2);
                         assert_eq!(MODULE_PRODUCERS.load(Ordering::SeqCst), producers);
-                        assert_eq!(db.tracked_output_keys(&[context.as_id()]).len(), 4);
+                        assert_eq!(db.tracked_output_keys(&[context.id()]).len(), 4);
                         assert_eq!(held_for(&mut db, &selected, "module_payload"), 0);
                         expected.push((bits_of(&context), identities.map(|id| id.as_bits())));
                     }
@@ -634,7 +666,7 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
                     })
                 });
                 // Inspect and retire before re-entry, including after restoring spilled memos.
-                let selected = db.tracked_output_keys(&[context.as_id()]);
+                let selected = db.tracked_output_keys(&[context.id()]);
                 assert_eq!(selected.len(), 4);
                 for id in &identities {
                     assert!(selected.contains(id));
@@ -688,14 +720,14 @@ fn tracked_output_selection_uses_the_current_producers_after_an_edit() {
     let original = context_module_of(&mut outside, &db, context);
     let original_child = child_module_of(&mut outside, &db, original);
     let previous = [original.id(), original_child.id()];
-    assert_eq!(db.tracked_output_keys(&[context.as_id()]).len(), 3);
+    assert_eq!(db.tracked_output_keys(&[context.id()]).len(), 3);
 
     ModuleContext::set_name(context, &mut db).to(8);
     let changed = context_module_of(&mut outside, &db, context);
     let changed_child = child_module_of(&mut outside, &db, changed);
     assert_eq!(module_payload_byte(&mut outside, &db, changed_child), 9);
     let current = [changed.id(), changed_child.id()];
-    let selected = db.tracked_output_keys(&[context.as_id()]);
+    let selected = db.tracked_output_keys(&[context.id()]);
     assert_eq!(selected.len(), 3);
     assert!(current.iter().all(|id| selected.contains(id)));
     assert!(previous.iter().all(|id| !selected.contains(id)));
@@ -786,9 +818,13 @@ fn context_keyed_payloads_can_have_no_input_dependencies() {
     });
 }
 
-fn markers(outside: &mut salsa::Outside<Db>, db: &Db, inputs: MapInputs) -> [Weak<()>; 2] {
+fn markers(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    inputs: salsa::Detached<MapInputs, Db>,
+) -> [Weak<()>; 2] {
     run(outside, db, |session| {
-        let inputs = session.adopt(inputs).unwrap();
+        let inputs = session.attach(inputs).unwrap();
         let owner = maps::in_session(session, inputs).unwrap();
         assert!(Arc::ptr_eq(
             &owner.external,
@@ -854,7 +890,7 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
                             shared.extend(markers(&mut outside, &db, dependency));
                             assert_eq!(external_consumer_of(&mut outside, &db, dependency), 104);
                         }
-                        let selected = [context.as_id(), context.as_id()];
+                        let selected = [context.id(), context.id()];
                         assert_eq!(held_for(&mut db, &selected, "maps"), 1);
                         let report = retire_inputs(&mut db, &selected);
                         assert_eq!(
@@ -904,7 +940,7 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
                     external_byte(&mut outside, &db, context),
                     external_of(&mut outside, &db, context) as u8
                 );
-                let report = retire_inputs(&mut db, &[context.as_id()]);
+                let report = retire_inputs(&mut db, &[context.id()]);
                 assert!(report.written + report.dropped_again > 0);
                 assert_eq!(live(&decoded), 0);
             }
@@ -932,18 +968,18 @@ fn empty_selection_drops_nothing_and_without_a_store_persisted_owners_remain() {
             let original = markers(&mut outside, &db, inputs);
             assert_eq!(retire_inputs(&mut db, &[]), salsa::SpillReport::default());
             assert_eq!(live(&original), 2);
-            assert_eq!(held_for(&mut db, &[inputs.as_id()], "external_map"), 1);
-            assert_eq!(held_for(&mut db, &[inputs.as_id()], "local_map"), 1);
+            assert_eq!(held_for(&mut db, &[inputs.id()], "external_map"), 1);
+            assert_eq!(held_for(&mut db, &[inputs.id()], "local_map"), 1);
 
             common::set_spill_store(None);
             assert_eq!(
-                retire_inputs(&mut db, &[inputs.as_id()]),
+                retire_inputs(&mut db, &[inputs.id()]),
                 salsa::SpillReport::default()
             );
             assert_eq!(live(&original), 2, "the persisted owner was preserved");
-            assert_eq!(held_for(&mut db, &[inputs.as_id()], "maps"), 1);
-            assert_eq!(held_for(&mut db, &[inputs.as_id()], "external_map"), 0);
-            assert_eq!(held_for(&mut db, &[inputs.as_id()], "local_map"), 0);
+            assert_eq!(held_for(&mut db, &[inputs.id()], "maps"), 1);
+            assert_eq!(held_for(&mut db, &[inputs.id()], "external_map"), 0);
+            assert_eq!(held_for(&mut db, &[inputs.id()], "local_map"), 0);
             (save(&mut db), bits_of(&inputs))
         },
         |(saved, inputs): (String, u64)| {
@@ -952,7 +988,7 @@ fn empty_selection_drops_nothing_and_without_a_store_persisted_owners_remain() {
             assert_eq!(external_byte(&mut outside, &restored, inputs), 2);
             assert_eq!(local_byte(&mut outside, &restored, inputs), 3);
             assert_eq!(OWNERS.load(Ordering::SeqCst), 0);
-            assert_eq!(held_for(&mut restored, &[inputs.as_id()], "maps"), 1);
+            assert_eq!(held_for(&mut restored, &[inputs.id()], "maps"), 1);
         },
     );
 }
@@ -1034,27 +1070,35 @@ fn save(db: &mut Db) -> String {
 }
 
 /// What a saved state keeps of a struct, which a handle is not: its number, carried to the process that restores it.
-fn bits_of(handle: &impl salsa::plumbing::AsId) -> u64 {
-    handle.as_id().as_bits()
+fn bits_of<S: salsa::plumbing::SalsaStructInDb>(handle: &salsa::Detached<S, Db>) -> u64 {
+    handle.id().as_bits()
 }
 
 /// The inputs that `bits` names in `db`, a storage that a state was restored into, or the one that the number came from.
-fn inputs_in(outside: &mut salsa::Outside<Db>, db: &Db, bits: u64) -> MapInputs {
+fn inputs_in(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    bits: u64,
+) -> salsa::Detached<MapInputs, Db> {
     run(outside, db, |session| {
         let key = session
             .adopt_id::<MapInputs>(salsa::Id::from_bits(bits))
             .unwrap();
-        session.detach(key).to_db(db)
+        session.detach(key)
     })
 }
 
 /// The module context that `bits` names in `db`.
-fn module_context_in(outside: &mut salsa::Outside<Db>, db: &Db, bits: u64) -> ModuleContext {
+fn module_context_in(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    bits: u64,
+) -> salsa::Detached<ModuleContext, Db> {
     run(outside, db, |session| {
         let key = session
             .adopt_id::<ModuleContext>(salsa::Id::from_bits(bits))
             .unwrap();
-        session.detach(key).to_db(db)
+        session.detach(key)
     })
 }
 

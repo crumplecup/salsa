@@ -1589,7 +1589,6 @@ pub(crate) mod persistence {
 mod publication_tests {
     use super::*;
     use crate::Database;
-    use crate::id::AsId;
     use crate::zalsa::ZalsaDatabase;
 
     #[salsa::input]
@@ -1626,20 +1625,18 @@ mod publication_tests {
     fn publication_retires_displaced_allocations_on_unwinding_and_normal_drop() {
         let (db, mut outside) = TestDb::open();
         let key = outside
-            .session(&db, |session| {
-                session.detach(Key::new_in(session).key()).to_db(&db)
-            })
+            .session(&db, |session| session.detach(Key::new_in(session).key()))
             .unwrap();
         outside
             .session(&db, |session| {
-                payload::in_session(session, session.adopt(key).unwrap()).unwrap();
+                payload::in_session(session, session.attach(key).unwrap()).unwrap();
             })
             .unwrap();
         let zalsa = db.zalsa();
         let ingredient = payload::fn_ingredient_(&db, zalsa);
         // Borrowed of the storage, as no session can lend it: it is what a replacement must leave in place.
         let original = ingredient
-            .get_memo_from_table_for(zalsa, crate::id::Tagged::tag(key))
+            .get_memo_from_table_for(zalsa, key.tag())
             .and_then(|memo| memo.value(zalsa))
             .unwrap();
         let memo = Box::new(zalsa.store.pools.publishing_once(|publishing| {
@@ -1650,9 +1647,9 @@ mod publication_tests {
                 publishing,
             )
         }));
-        let slot = TypedSlot::of_live(ingredient, crate::id::Tagged::tag(key));
+        let slot = TypedSlot::of_live(ingredient, key.tag());
         let (replacement, retired) =
-            ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot, MayPublish::for_test());
+            ingredient.insert_memo_into_table_for(key.id(), memo, &slot, MayPublish::for_test());
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _retired = retired;
             panic!("interrupted before choosing a retention path");
@@ -1669,7 +1666,7 @@ mod publication_tests {
             )
         }));
         let (latest, retired) =
-            ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot, MayPublish::for_test());
+            ingredient.insert_memo_into_table_for(key.id(), memo, &slot, MayPublish::for_test());
         drop(retired);
         assert_eq!(original, "original");
         assert_eq!(replacement.value(zalsa).unwrap(), &"replacement".to_owned());

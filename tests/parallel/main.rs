@@ -4,7 +4,7 @@ macro_rules! ask_cancellable {
     ($outside:expr, $db:expr, $query:ident $(, $key:expr)*) => {
         // The value is taken once the session says it was not cancelled: a cancelled read gives an error.
         $outside.session($db, |session| {
-            $query::in_session(session $(, session.adopt($key).unwrap())*)
+            $query::in_session(session $(, session.attach($key).unwrap())*)
                 .map(|value| value.to_owned())
         })
         .map(|got| got.unwrap())
@@ -27,7 +27,7 @@ macro_rules! make {
     ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};

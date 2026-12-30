@@ -33,10 +33,10 @@ fn double<'db, 'b>(
 fn main() {
     let (db, mut outside) = TestDb::open();
     let cell = outside.session(&db, |session| {
-        session.detach(Cell::new_in(session, 1).key()).to_db(&db)
+        session.detach(Cell::new_in(session, 1).key())
     })
     .unwrap();
     // A key adopted in a session cannot be kept after it.
-    let kept = outside.session(&db, |session| session.adopt(cell).unwrap()).unwrap();
+    let kept = outside.session(&db, |session| session.attach::<Cell>(cell).unwrap()).unwrap();
     let _ = kept;
 }

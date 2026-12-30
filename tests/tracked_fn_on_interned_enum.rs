@@ -93,36 +93,37 @@ fn execute() {
     let (db, mut outside) = TestDb::open();
     outside
         .session(&db, |session| {
-            let name = session
-                .detach(Name::new_in(session, "Salsa".to_string()).key())
-                .to_db(&db);
-            let name_and_age = session
-                .detach(NameAndAge::new_in(session, "Salsa 3".to_string()).key())
-                .to_db(&db);
-            let age = session.detach(Age::new_in(session, 123).key()).to_db(&db);
-            let input = session
-                .detach(Input::new_in(session, "Hello world!".to_string()).key())
-                .to_db(&db);
+            let name = session.detach(Name::new_in(session, "Salsa".to_string()).key());
+            let name_and_age =
+                session.detach(NameAndAge::new_in(session, "Salsa 3".to_string()).key());
+            let age = session.detach(Age::new_in(session, 123).key());
+            let input = session.detach(Input::new_in(session, "Hello world!".to_string()).key());
 
-            let ask = |key: Enum<'_>| {
-                tracked_fn::in_session(session, session.adopt(key).unwrap()).unwrap()
+            let ask = |key: salsa::Detached<Enum<'static>, TestDb>| {
+                tracked_fn::in_session(session, session.attach(key).unwrap()).unwrap()
             };
-            let ask2 = |key: EnumOfEnum<'_>| {
-                tracked_fn2::in_session(session, session.adopt(key).unwrap()).unwrap()
+            let ask2 = |key: salsa::Detached<EnumOfEnum<'static>, TestDb>| {
+                tracked_fn2::in_session(session, session.attach(key).unwrap()).unwrap()
             };
+            let of_enum = |key: salsa::Detached<Enum<'static>, TestDb>| {
+                key.widen::<EnumOfEnum<'static>>().any()
+            };
+            let name_of = name.widen::<Enum<'static>>().any();
+            let name_and_age_of = name_and_age.widen::<Enum<'static>>().any();
+            let age_of = age.widen::<Enum<'static>>().any();
             // Asked twice, so that the second is a hit.
             for _ in 0..2 {
-                assert_eq!(ask(Enum::Name(name)), "Salsa");
-                assert_eq!(ask(Enum::NameAndAge(name_and_age)), "Salsa 3");
-                assert_eq!(ask(Enum::Age(age)), "123");
+                assert_eq!(ask(name_of), "Salsa");
+                assert_eq!(ask(name_and_age_of), "Salsa 3");
+                assert_eq!(ask(age_of), "123");
 
-                assert_eq!(ask2(EnumOfEnum::Enum(Enum::Name(name))), "Salsa");
+                assert_eq!(ask2(of_enum(name_of)), "Salsa");
+                assert_eq!(ask2(of_enum(name_and_age_of)), "Salsa 3");
+                assert_eq!(ask2(of_enum(age_of)), "123");
                 assert_eq!(
-                    ask2(EnumOfEnum::Enum(Enum::NameAndAge(name_and_age))),
-                    "Salsa 3"
+                    ask2(input.widen::<EnumOfEnum<'static>>().any()),
+                    "Hello world!"
                 );
-                assert_eq!(ask2(EnumOfEnum::Enum(Enum::Age(age))), "123");
-                assert_eq!(ask2(EnumOfEnum::Input(input)), "Hello world!");
             }
         })
         .unwrap();

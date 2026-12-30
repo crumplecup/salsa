@@ -74,30 +74,38 @@ fn execute() {
     )
     .collect::<Vec<_>>();
     assert_eq!(interned.len(), 2);
-    assert_eq!(interned[0].as_struct(), interned1.to_db(&db));
-    assert_eq!(interned[1].as_struct(), interned2.to_db(&db));
+    assert_eq!(
+        salsa::plumbing::AsId::as_id(&interned[0].as_struct()),
+        interned1.id()
+    );
+    assert_eq!(
+        salsa::plumbing::AsId::as_id(&interned[1].as_struct()),
+        interned2.id()
+    );
     assert_eq!(interned[0].fields().0, "Salsa");
     assert_eq!(interned[1].fields().0, "Salsa2");
 
     // test input structs
     let input1 = outside
         .session(&db, |session| {
-            session
-                .detach(InputStruct::new_in(session, 22).key())
-                .to_db(&db)
+            session.detach(InputStruct::new_in(session, 22).key())
         })
         .unwrap();
     let inputs = InputStruct::ingredient(&db).entries().collect::<Vec<_>>();
     assert_eq!(inputs.len(), 1);
-    assert_eq!(inputs[0].as_struct(), input1);
+    assert_eq!(
+        salsa::plumbing::AsId::as_id(&inputs[0].as_struct()),
+        input1.id()
+    );
     assert_eq!(inputs[0].value().fields().0, 22);
 
     // test tracked structs
     let (tracked1, field) = outside
         .session(&db, |session| {
-            let tracked1 = tracked_fn::in_session(session, session.adopt(input1).unwrap()).unwrap();
+            let tracked1 =
+                tracked_fn::in_session(session, session.attach(input1).unwrap()).unwrap();
             let slot = session.slotted(session.attach::<TrackedStruct<'static>>(tracked1).unwrap());
-            (tracked1.to_db(&db), TrackedStruct::field_in(slot, session))
+            (tracked1, TrackedStruct::field_in(slot, session))
         })
         .unwrap();
     assert_eq!(field, 44);
@@ -106,6 +114,9 @@ fn execute() {
     )
     .collect::<Vec<_>>();
     assert_eq!(tracked.len(), 1);
-    assert_eq!(tracked[0].as_struct(), tracked1);
+    assert_eq!(
+        salsa::plumbing::AsId::as_id(&tracked[0].as_struct()),
+        tracked1.id()
+    );
     assert_eq!(tracked[0].fields().0, field);
 }

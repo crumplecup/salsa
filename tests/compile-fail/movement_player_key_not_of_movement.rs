@@ -35,13 +35,13 @@ fn main() {
     let mut player_outside = outside.another();
     let cell = outside
         .session(&db, |session| {
-            session.detach(Cell::new_in(session, 1).key()).to_db(&db)
+            session.detach(Cell::new_in(session, 1).key())
         })
         .unwrap();
     // A key admitted by a plain session is of that session, and a player of a movement does not take it.
     outside
         .session(&db, |session| {
-            let key = session.adopt(cell).unwrap();
+            let key = session.attach::<Cell>(cell).unwrap();
             salsa::with_movement(&db, |movement| {
                 movement
                     .player(&mut player_outside, &db, |player| {
