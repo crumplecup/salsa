@@ -80,13 +80,15 @@ mod producer {
 
     /// `quadruple` is private to `producer`, and is called from `producer`, outside of the module that defines it.
     pub fn quadruple_in_a_session(
-        db: &impl Needs,
+        db: &crate::TestDb,
+        outside: &mut salsa::Outside<crate::TestDb>,
         cell: salsa::Detached<Cell, crate::TestDb>,
     ) -> u32 {
-        salsa::with_session(db, |session| {
-            inner::quadruple::in_session(session, session.attach(cell).unwrap()).unwrap()
-        })
-        .unwrap()
+        outside
+            .session(db, |session| {
+                inner::quadruple::in_session(session, session.attach(cell).unwrap()).unwrap()
+            })
+            .unwrap()
     }
 }
 
@@ -108,9 +110,16 @@ trait Needs:
 }
 
 #[salsa::db(jars(Cell, producer::Item<'static>, double, label, make, number_of, triple, producer::inner::quadruple, reads_in_a_query))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub(crate) struct TestDb {
     storage: salsa::Storage<Self>,
+}
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for TestDb {}
@@ -118,19 +127,24 @@ impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
 /// A cell of the database, as a handle that is kept.
-fn new_cell(db: &TestDb, value: u32) -> salsa::Detached<Cell, TestDb> {
-    salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key())
-    })
-    .unwrap()
+fn new_cell(
+    db: &TestDb,
+    outside: &mut salsa::Outside<TestDb>,
+    value: u32,
+) -> salsa::Detached<Cell, TestDb> {
+    outside
+        .session(db, |session| {
+            session.detach(Cell::new_in(session, value).key())
+        })
+        .unwrap()
 }
 
 #[test]
 fn a_public_query_is_called_in_a_session_from_another_module() {
-    let db = TestDb::default();
-    let cell = new_cell(&db, 4);
+    let (db, mut outside) = TestDb::open();
+    let cell = new_cell(&db, &mut outside, 4);
 
-    let answer = salsa::with_session(&db, |session| {
+    let answer = outside.session(&db, |session| {
         double::in_session(session, session.attach(cell).unwrap()).unwrap()
     });
     assert_eq!(answer.unwrap(), 8);
@@ -138,47 +152,52 @@ fn a_public_query_is_called_in_a_session_from_another_module() {
 
 #[test]
 fn a_query_that_gives_a_borrowed_result_and_one_that_is_crate_visible_are_too() {
-    let db = TestDb::default();
-    let cell = new_cell(&db, 5);
+    let (db, mut outside) = TestDb::open();
+    let cell = new_cell(&db, &mut outside, 5);
 
-    salsa::with_session(&db, |session| {
-        assert_eq!(
-            label::in_session(session, session.attach(cell).unwrap()).unwrap(),
-            "cell 5"
-        );
-        assert_eq!(
-            triple::in_session(session, session.attach(cell).unwrap()).unwrap(),
-            15
-        );
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            assert_eq!(
+                label::in_session(session, session.attach(cell).unwrap()).unwrap(),
+                "cell 5"
+            );
+            assert_eq!(
+                triple::in_session(session, session.attach(cell).unwrap()).unwrap(),
+                15
+            );
+        })
+        .unwrap();
 }
 
 #[test]
 fn a_query_that_is_visible_to_a_parent_module_is_called_from_it() {
-    let db = TestDb::default();
-    let cell = new_cell(&db, 6);
+    let (db, mut outside) = TestDb::open();
+    let cell = new_cell(&db, &mut outside, 6);
 
-    assert_eq!(producer::quadruple_in_a_session(&db, cell), 24);
+    assert_eq!(
+        producer::quadruple_in_a_session(&db, &mut outside, cell),
+        24
+    );
 }
 
 #[test]
 fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session() {
-    let db = TestDb::default();
-    let cell = new_cell(&db, 7);
+    let (db, mut outside) = TestDb::open();
+    let cell = new_cell(&db, &mut outside, 7);
 
-    salsa::with_session(&db, |session| {
-        let item = make::in_session(session, session.attach(cell).unwrap()).unwrap();
-        assert_eq!(
-            number_of::in_session(
-                session,
-                session.attach::<producer::Item<'static>>(item).unwrap()
-            )
-            .unwrap(),
-            107
-        );
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            let item = make::in_session(session, session.attach(cell).unwrap()).unwrap();
+            assert_eq!(
+                number_of::in_session(
+                    session,
+                    session.attach::<producer::Item<'static>>(item).unwrap()
+                )
+                .unwrap(),
+                107
+            );
+        })
+        .unwrap();
 }
 
 #[salsa::tracked(returns(copy))]
@@ -193,12 +212,13 @@ fn reads_in_a_query<'db, 'b>(
 
 #[test]
 fn the_entry_that_a_running_query_reads_with_is_called_from_another_module() {
-    let db = TestDb::default();
-    let cell = new_cell(&db, 2);
+    let (db, mut outside) = TestDb::open();
+    let cell = new_cell(&db, &mut outside, 2);
 
-    let answer = salsa::with_session(&db, |session| {
-        reads_in_a_query::in_session(session, session.attach(cell).unwrap()).unwrap()
-    })
-    .unwrap();
+    let answer = outside
+        .session(&db, |session| {
+            reads_in_a_query::in_session(session, session.attach(cell).unwrap()).unwrap()
+        })
+        .unwrap();
     assert_eq!(answer, 4 + 6);
 }
