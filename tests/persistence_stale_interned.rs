@@ -50,29 +50,35 @@ struct Value<'db> {
 }
 
 /// A new input, as the database holds it.
-fn new_input(outside: &mut salsa::Outside<TestDb>, db: &TestDb, value: u32) -> Input {
+fn new_input(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    value: u32,
+) -> salsa::Detached<Input, TestDb> {
     outside
         .session(db, |session| {
-            session
-                .detach(Input::new_in(session, value).key())
-                .to_db(db)
+            session.detach(Input::new_in(session, value).key())
         })
         .unwrap()
 }
 
 /// What a saved state keeps of an input, and what is carried to the process that restores it: the handle is not carried, its number is.
-fn bits_of(input: &Input) -> u64 {
-    salsa::plumbing::AsId::as_id(input).as_bits()
+fn bits_of(input: &salsa::Detached<Input, TestDb>) -> u64 {
+    input.id().as_bits()
 }
 
 /// The handle for the input that `bits` names in `db`, a storage that a state was restored into.
-fn reseat(outside: &mut salsa::Outside<TestDb>, db: &TestDb, bits: u64) -> Input {
+fn reseat(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    bits: u64,
+) -> salsa::Detached<Input, TestDb> {
     outside
         .session(db, |session| {
             let key = session
                 .adopt_id::<Input>(salsa::Id::from_bits(bits))
                 .unwrap();
-            session.detach(key).to_db(db)
+            session.detach(key)
         })
         .unwrap()
 }
@@ -82,19 +88,23 @@ macro_rules! ask {
     ($db:expr, $query:ident, $input:expr) => {{
         let input = $input;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(input).unwrap()).unwrap()
+            $query::in_session(session, session.attach(input).unwrap()).unwrap()
         })
         .unwrap()
     }};
 }
 
 /// What `payload` gives for the value that `create` made for the input.
-fn payload_of(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: Input) -> u32 {
+fn payload_of(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    input: salsa::Detached<Input, TestDb>,
+) -> u32 {
     outside
         .session(db, |session| {
             let value = session
                 .attach::<Value<'static>>(
-                    create::in_session(session, session.adopt(input).unwrap()).unwrap(),
+                    create::in_session(session, session.attach(input).unwrap()).unwrap(),
                 )
                 .unwrap();
             payload::in_session(session, value).unwrap()

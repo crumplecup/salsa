@@ -69,11 +69,16 @@ fn shout<'db, 'b>(
 }
 
 /// What `shout` gives for the source and the key of the number, which is interned if it is not.
-fn shouted(outside: &mut salsa::Outside<Db>, db: &Db, source: Source, n: usize) -> String {
+fn shouted(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    source: salsa::Detached<Source, Db>,
+    n: usize,
+) -> String {
     outside
         .session(db, |session| {
             let key = session.detach(Key::new_in(session, n).key());
-            shout::in_session(session, session.adopt(source).unwrap(), key)
+            shout::in_session(session, session.attach(source).unwrap(), key)
                 .unwrap()
                 .clone()
         })
@@ -81,13 +86,11 @@ fn shouted(outside: &mut salsa::Outside<Db>, db: &Db, source: Source, n: usize) 
 }
 
 /// A database that has computed `shout` of three keys.
-fn populated() -> (Db, Source) {
+fn populated() -> (Db, salsa::Detached<Source, Db>) {
     let (db, mut outside) = Db::open();
     let source = outside
         .session(&db, |session| {
-            session
-                .detach(Source::new_in(session, "hi".to_owned()).key())
-                .to_db(&db)
+            session.detach(Source::new_in(session, "hi".to_owned()).key())
         })
         .unwrap();
     for n in 0..3 {
@@ -138,9 +141,7 @@ macro_rules! read_as {
 fn executions_after(outside: &mut salsa::Outside<Db>, restored: &Db) -> usize {
     let source = outside
         .session(restored, |session| {
-            session
-                .detach(Source::get_in(session).unwrap().key())
-                .to_db(restored)
+            session.detach(Source::get_in(session).unwrap().key())
         })
         .unwrap();
     let before = EXECUTED.load(Ordering::SeqCst);

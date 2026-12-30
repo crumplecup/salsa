@@ -43,7 +43,7 @@ struct Cell {
 #[salsa::input(persist)]
 struct Group {
     #[returns(ref)]
-    cells: Vec<Cell>,
+    cells: Vec<salsa::Detached<Cell, Db>>,
 }
 
 #[salsa::interned(persist)]
@@ -67,7 +67,7 @@ fn total<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     let cells: usize = Group::cells_in(query.slotted(group), query)
         .iter()
-        .map(|&cell| Cell::value_in(query.slotted(query.adopt(cell).unwrap()), query))
+        .map(|&cell| Cell::value_in(query.slotted(query.attach(cell).unwrap()), query))
         .sum();
     Ok(cells + Library::value_in(Library::get_in(query).unwrap(), query))
 }
@@ -88,15 +88,15 @@ const COMMON: usize = 150;
 const OWN: usize = 10;
 
 struct Fixture {
-    groups: Vec<Group>,
+    groups: Vec<salsa::Detached<Group, Db>>,
     /// A cell no query reads.
-    unread: Cell,
+    unread: salsa::Detached<Cell, Db>,
 }
 
 /// A new cell, as the database holds it.
-fn cell(db: &Db, value: usize) -> Cell {
+fn cell(db: &Db, value: usize) -> salsa::Detached<Cell, Db> {
     salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
+        session.detach(Cell::new_in(session, value).key())
     })
     .unwrap()
 }
@@ -109,15 +109,14 @@ impl Fixture {
                 .new_in(session);
         })
         .unwrap();
-        let common: Vec<Cell> = (0..COMMON).map(|n| cell(db, n)).collect();
+        let common: Vec<salsa::Detached<Cell, Db>> = (0..COMMON).map(|n| cell(db, n)).collect();
         let groups = (0..GROUPS)
             .map(|group| {
-                let own: Vec<Cell> = (0..OWN).map(|n| cell(db, 1000 * (group + 1) + n)).collect();
+                let own: Vec<salsa::Detached<Cell, Db>> =
+                    (0..OWN).map(|n| cell(db, 1000 * (group + 1) + n)).collect();
                 let cells = common.iter().copied().chain(own).collect();
                 salsa::with_session(db, |session| {
-                    session
-                        .detach(Group::new_in(session, cells).key())
-                        .to_db(db)
+                    session.detach(Group::new_in(session, cells).key())
                 })
                 .unwrap()
             })
@@ -133,7 +132,7 @@ impl Fixture {
             for (group, handle) in self.groups.iter().enumerate() {
                 for n in 0..2 {
                     let key = session.detach(Key::new_in(session, group * 2 + n).key());
-                    member::in_session(session, session.adopt(*handle).unwrap(), key).unwrap();
+                    member::in_session(session, session.attach(*handle).unwrap(), key).unwrap();
                 }
             }
         })
@@ -154,9 +153,9 @@ impl Fixture {
             groups: self
                 .groups
                 .iter()
-                .map(|group| salsa::plumbing::AsId::as_id(group).as_bits())
+                .map(|group| group.id().as_bits())
                 .collect(),
-            unread: salsa::plumbing::AsId::as_id(&self.unread).as_bits(),
+            unread: self.unread.id().as_bits(),
         }
     }
 
@@ -166,12 +165,8 @@ impl Fixture {
             let adopt = |bits: u64| {
                 let id = salsa::Id::from_bits(bits);
                 (
-                    session
-                        .adopt_id::<Group>(id)
-                        .map(|key| session.detach(key).to_db(db)),
-                    session
-                        .adopt_id::<Cell>(id)
-                        .map(|key| session.detach(key).to_db(db)),
+                    session.adopt_id::<Group>(id).map(|key| session.detach(key)),
+                    session.adopt_id::<Cell>(id).map(|key| session.detach(key)),
                 )
             };
             Self {

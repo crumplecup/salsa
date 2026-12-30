@@ -76,33 +76,33 @@ fn root<'db, 'b>(
 }
 
 /// The cell that holds `value`, as the plain handle that the benchmark keeps.
-fn new_cell(db: &TestDb, value: usize) -> Cell {
+fn new_cell(db: &TestDb, value: usize) -> salsa::Detached<Cell, TestDb> {
     salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
+        session.detach(Cell::new_in(session, value).key())
     })
     .unwrap()
 }
 
 /// Makes the memos; kept out of `fetch_cached`, which is what is counted.
 #[inline(never)]
-fn warm(db: &TestDb, cells: &[Cell]) -> usize {
+fn warm(db: &TestDb, cells: &[salsa::Detached<Cell, TestDb>]) -> usize {
     salsa::with_session(db, |session| {
         cells
             .iter()
-            .map(|&cell| root::in_session(session, session.adopt(cell).unwrap()).unwrap())
+            .map(|&cell| root::in_session(session, session.attach(cell).unwrap()).unwrap())
             .sum()
     })
     .unwrap()
 }
 
 #[inline(never)]
-fn fetch_cached(db: &TestDb, cells: &[Cell], rounds: usize) -> usize {
+fn fetch_cached(db: &TestDb, cells: &[salsa::Detached<Cell, TestDb>], rounds: usize) -> usize {
     let mut sum = 0;
     for _ in 0..rounds {
         sum += salsa::with_session(black_box(db), |session| {
             let mut sum = 0;
             for &cell in cells {
-                sum += root::in_session(session, session.adopt(black_box(cell)).unwrap()).unwrap();
+                sum += root::in_session(session, session.attach(black_box(cell)).unwrap()).unwrap();
             }
             sum
         })
@@ -113,15 +113,20 @@ fn fetch_cached(db: &TestDb, cells: &[Cell], rounds: usize) -> usize {
 
 /// Each round makes `nested` run again, and fetch the memo of every cell from inside it.
 #[inline(never)]
-fn fetch_nested(db: &mut TestDb, round: Round, cells: Cells, rounds: usize) -> usize {
+fn fetch_nested(
+    db: &mut TestDb,
+    round: salsa::Detached<Round, TestDb>,
+    cells: salsa::Detached<Cells, TestDb>,
+    rounds: usize,
+) -> usize {
     let mut sum = 0;
     for r in 0..rounds {
         Round::set_value(round, db).to(r + 1);
         sum += salsa::with_session(&*db, |session| {
             nested::in_session(
                 session,
-                session.adopt(round).unwrap(),
-                session.adopt(cells).unwrap(),
+                session.attach(round).unwrap(),
+                session.attach(cells).unwrap(),
             )
             .unwrap()
         })
@@ -136,7 +141,8 @@ fn main() {
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
     let mut db = TestDb::default();
-    let cells: Vec<Cell> = (0..ROOTS).map(|value| new_cell(&db, value)).collect();
+    let cells: Vec<salsa::Detached<Cell, TestDb>> =
+        (0..ROOTS).map(|value| new_cell(&db, value)).collect();
     let expected: usize = (0..ROOTS).map(|value| value + 1).sum();
     // Made once, so that every fetch that is counted is of a memo.
     assert_eq!(warm(&db, &cells), expected);
@@ -145,17 +151,16 @@ fn main() {
         .ok()
         .and_then(|it| it.parse::<usize>().ok())
     {
-        let list: Vec<Cell> = (0..count).map(|value| new_cell(&db, value)).collect();
+        let list: Vec<salsa::Detached<Cell, TestDb>> =
+            (0..count).map(|value| new_cell(&db, value)).collect();
         warm(&db, &list);
         let (round, cells) = salsa::with_session(&db, |session| {
-            let round = session.detach(Round::new_in(session, 0).key()).to_db(&db);
+            let round = session.detach(Round::new_in(session, 0).key());
             let list = list
                 .iter()
-                .map(|&cell| session.detach(session.adopt(cell).unwrap()))
+                .map(|&cell| session.detach(session.attach::<Cell>(cell).unwrap()))
                 .collect();
-            let cells = session
-                .detach(Cells::new_in(session, list).key())
-                .to_db(&db);
+            let cells = session.detach(Cells::new_in(session, list).key());
             (round, cells)
         })
         .unwrap();

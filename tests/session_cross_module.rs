@@ -79,9 +79,12 @@ mod producer {
     }
 
     /// `quadruple` is private to `producer`, and is called from `producer`, outside of the module that defines it.
-    pub fn quadruple_in_a_session(db: &impl Needs, cell: Cell) -> u32 {
+    pub fn quadruple_in_a_session(
+        db: &impl Needs,
+        cell: salsa::Detached<Cell, crate::TestDb>,
+    ) -> u32 {
         salsa::with_session(db, |session| {
-            inner::quadruple::in_session(session, session.adopt(cell).unwrap()).unwrap()
+            inner::quadruple::in_session(session, session.attach(cell).unwrap()).unwrap()
         })
         .unwrap()
     }
@@ -115,9 +118,9 @@ impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
 /// A cell of the database, as a handle that is kept.
-fn new_cell(db: &TestDb, value: u32) -> Cell {
+fn new_cell(db: &TestDb, value: u32) -> salsa::Detached<Cell, TestDb> {
     salsa::with_session(db, |session| {
-        session.detach(Cell::new_in(session, value).key()).to_db(db)
+        session.detach(Cell::new_in(session, value).key())
     })
     .unwrap()
 }
@@ -128,7 +131,7 @@ fn a_public_query_is_called_in_a_session_from_another_module() {
     let cell = new_cell(&db, 4);
 
     let answer = salsa::with_session(&db, |session| {
-        double::in_session(session, session.adopt(cell).unwrap()).unwrap()
+        double::in_session(session, session.attach(cell).unwrap()).unwrap()
     });
     assert_eq!(answer.unwrap(), 8);
 }
@@ -140,11 +143,11 @@ fn a_query_that_gives_a_borrowed_result_and_one_that_is_crate_visible_are_too() 
 
     salsa::with_session(&db, |session| {
         assert_eq!(
-            label::in_session(session, session.adopt(cell).unwrap()).unwrap(),
+            label::in_session(session, session.attach(cell).unwrap()).unwrap(),
             "cell 5"
         );
         assert_eq!(
-            triple::in_session(session, session.adopt(cell).unwrap()).unwrap(),
+            triple::in_session(session, session.attach(cell).unwrap()).unwrap(),
             15
         );
     })
@@ -165,7 +168,7 @@ fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session(
     let cell = new_cell(&db, 7);
 
     salsa::with_session(&db, |session| {
-        let item = make::in_session(session, session.adopt(cell).unwrap()).unwrap();
+        let item = make::in_session(session, session.attach(cell).unwrap()).unwrap();
         assert_eq!(
             number_of::in_session(
                 session,
@@ -194,7 +197,7 @@ fn the_entry_that_a_running_query_reads_with_is_called_from_another_module() {
     let cell = new_cell(&db, 2);
 
     let answer = salsa::with_session(&db, |session| {
-        reads_in_a_query::in_session(session, session.adopt(cell).unwrap()).unwrap()
+        reads_in_a_query::in_session(session, session.attach(cell).unwrap()).unwrap()
     })
     .unwrap();
     assert_eq!(answer, 4 + 6);

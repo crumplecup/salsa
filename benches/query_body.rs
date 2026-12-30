@@ -43,7 +43,7 @@ struct Cell {
 #[salsa::input]
 struct Cells {
     #[returns(ref)]
-    list: Vec<Cell>,
+    list: Vec<salsa::Detached<Cell, TestDb>>,
     #[returns(copy)]
     round: usize,
     /// The same cells, as handles with no lifetime: what a memo holds when its handles are not `'db`.
@@ -72,7 +72,7 @@ fn nested_proof<'db, 'b>(
     let _ = Cells::round_in(cells, query);
     Cells::list_in(cells, query)
         .iter()
-        .map(|&cell| root::in_query(query, query.adopt(cell).unwrap()).map(|value| *value))
+        .map(|&cell| root::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
         .sum::<Result<_, salsa::Stopped>>()
 }
 
@@ -93,11 +93,11 @@ fn nested_kept<'db, 'b>(
 }
 
 #[inline(never)]
-fn warm(db: &TestDb, cells: &[Cell]) -> usize {
+fn warm(db: &TestDb, cells: &[salsa::Detached<Cell, TestDb>]) -> usize {
     salsa::with_session(db, |session| {
         cells
             .iter()
-            .map(|&cell| root::in_session(session, session.adopt(cell).unwrap()).unwrap())
+            .map(|&cell| root::in_session(session, session.attach(cell).unwrap()).unwrap())
             .sum()
     })
     .unwrap()
@@ -105,12 +105,17 @@ fn warm(db: &TestDb, cells: &[Cell]) -> usize {
 
 /// Each round makes the query run again, and fetch the memo of every cell from inside it: this is what is counted.
 #[inline(never)]
-fn rerun(db: &mut TestDb, cells: Cells, rounds: usize, mode: Mode) -> usize {
+fn rerun(
+    db: &mut TestDb,
+    cells: salsa::Detached<Cells, TestDb>,
+    rounds: usize,
+    mode: Mode,
+) -> usize {
     let mut sum = 0;
     for r in 0..rounds {
         Cells::set_round(cells, db).to(r + 1);
         sum += salsa::with_session(&*db, |session| {
-            let cells = session.adopt(cells).unwrap();
+            let cells = session.attach(cells).unwrap();
             match mode {
                 Mode::Proof => nested_proof::in_session(session, cells).unwrap(),
                 Mode::Kept => nested_kept::in_session(session, cells).unwrap(),
@@ -136,13 +141,9 @@ fn main() {
     let rounds: usize = args.next().and_then(|it| it.parse().ok()).unwrap_or(1);
     let count: usize = args.next().and_then(|it| it.parse().ok()).unwrap_or(ROOTS);
     let mut db = TestDb::default();
-    let list: Vec<Cell> = salsa::with_session(&db, |session| {
+    let list: Vec<salsa::Detached<Cell, TestDb>> = salsa::with_session(&db, |session| {
         (0..count)
-            .map(|value| {
-                session
-                    .detach(Cell::new_in(session, value).key())
-                    .to_db(&db)
-            })
+            .map(|value| session.detach(Cell::new_in(session, value).key()))
             .collect()
     })
     .unwrap();
@@ -151,14 +152,12 @@ fn main() {
     assert_eq!(warm(&db, &list), expected);
     let kept: Vec<salsa::Detached<Cell, TestDb>> = salsa::with_session(&db, |session| {
         list.iter()
-            .map(|&cell| session.detach(session.adopt(cell).unwrap()))
+            .map(|&cell| session.detach(session.attach::<Cell>(cell).unwrap()))
             .collect()
     })
     .unwrap();
     let cells = salsa::with_session(&db, |session| {
-        session
-            .detach(Cells::new_in(session, list, 0, kept).key())
-            .to_db(&db)
+        session.detach(Cells::new_in(session, list, 0, kept).key())
     })
     .unwrap();
     assert_eq!(

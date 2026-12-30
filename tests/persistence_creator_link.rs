@@ -128,11 +128,9 @@ fn use_link_alone<'db, 'b>(
     Ok(Some(*Child::value_in(query.slotted(child), query)))
 }
 
-fn new_number(db: &Db, value: u32) -> Number {
+fn new_number(db: &Db, value: u32) -> salsa::Detached<Number, Db> {
     salsa::with_session(db, |session| {
-        session
-            .detach(Number::new_in(session, value).key())
-            .to_db(db)
+        session.detach(Number::new_in(session, value).key())
     })
     .unwrap()
 }
@@ -141,7 +139,7 @@ macro_rules! ask {
     ($db:expr, $query:ident, $number:expr) => {{
         let number = $number;
         salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(number).unwrap()).unwrap()
+            $query::in_session(session, session.attach(number).unwrap()).unwrap()
         })
         .unwrap()
     }};
@@ -160,7 +158,7 @@ macro_rules! restored_follows_the_maker {
                 assert_eq!($runs.load(Ordering::Relaxed), 1);
                 let json =
                     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-                (json, salsa::plumbing::AsId::as_id(&number).as_bits())
+                (json, number.id().as_bits())
             },
             |(json, number): (String, u64)| {
                 let mut db = Db::default();
@@ -173,7 +171,7 @@ macro_rules! restored_follows_the_maker {
                     let number = session
                         .adopt_id::<Number>(salsa::Id::from_bits(number))
                         .unwrap();
-                    session.detach(number).to_db(&db)
+                    session.detach(number)
                 })
                 .unwrap();
                 assert_eq!(ask!(&db, $query, number), Some(5));
@@ -227,11 +225,7 @@ fn a_restored_reader_of_a_link_alone_runs_again_when_the_child_is_deleted() {
             assert_eq!(answer, Some(5));
             let json =
                 serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
-            (
-                json,
-                salsa::plumbing::AsId::as_id(&number).as_bits(),
-                holder.id().as_bits(),
-            )
+            (json, number.id().as_bits(), holder.id().as_bits())
         },
         |(json, number, holder): (String, u64, u64)| {
             let mut db = Db::default();
@@ -244,7 +238,7 @@ fn a_restored_reader_of_a_link_alone_runs_again_when_the_child_is_deleted() {
                 let number = session
                     .adopt_id::<Number>(salsa::Id::from_bits(number))
                     .unwrap();
-                session.detach(number).to_db(&db)
+                session.detach(number)
             })
             .unwrap();
             let holder = salsa::with_session(&db, |session| {

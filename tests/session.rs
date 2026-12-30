@@ -5,7 +5,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use salsa::Setter;
 
 trait Needs:
-    salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<label> + salsa::Has<offset>
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Cell>
+    + salsa::Has<double>
+    + salsa::Has<label>
+    + salsa::Has<offset>
 {
 }
 
@@ -49,11 +54,9 @@ fn label<'db, 'b>(
 }
 
 /// A cell of the database, as a handle that is kept.
-fn new_cell(db: &TestDb, value: u32, label: &str) -> Cell {
+fn new_cell(db: &TestDb, value: u32, label: &str) -> salsa::Detached<Cell, TestDb> {
     salsa::with_session(db, |session| {
-        session
-            .detach(Cell::new_in(session, value, label.to_string()).key())
-            .to_db(db)
+        session.detach(Cell::new_in(session, value, label.to_string()).key())
     })
     .unwrap()
 }
@@ -67,7 +70,7 @@ fn a_memo_is_shared_by_the_sessions_of_a_database() {
     // The same memo is read by every session, so the query runs once.
     for _ in 0..2 {
         salsa::with_session(&db, |session| {
-            let cell = session.adopt(cell).unwrap();
+            let cell = session.attach(cell).unwrap();
             assert_eq!(double::in_session(session, cell).unwrap(), 20);
             assert_eq!(double::in_session(session, cell).unwrap(), 20);
             assert_eq!(label::in_session(session, cell).unwrap(), "cell 10");
@@ -80,7 +83,7 @@ fn a_memo_is_shared_by_the_sessions_of_a_database() {
     Cell::set_value(cell, &mut db).to(11);
     for _ in 0..2 {
         salsa::with_session(&db, |session| {
-            let cell = session.adopt(cell).unwrap();
+            let cell = session.attach(cell).unwrap();
             assert_eq!(double::in_session(session, cell).unwrap(), 22);
         })
         .unwrap();
@@ -98,7 +101,7 @@ fn sessions_are_for_threads_that_run_a_job() {
             let db = db.clone();
             threads.spawn(move || {
                 salsa::with_session(&db, |session| {
-                    let cell = session.adopt(cell).unwrap();
+                    let cell = session.attach(cell).unwrap();
                     assert_eq!(double::in_session(session, cell).unwrap(), 6);
                 })
                 .unwrap();
@@ -113,7 +116,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
     let cell = new_cell(&db, 10, "ten");
 
     salsa::with_session(&db, |session| {
-        let slot = session.adopt_slot(cell).unwrap();
+        let slot = session.attach_slot::<Cell>(cell).unwrap();
         assert_eq!(slot.field(session, 0).0, 10);
 
         // The getter that is named for the field gives the field, in its return mode.
@@ -128,7 +131,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
     // A write is seen by the next session.
     Cell::set_value(cell, &mut db).to(11);
     salsa::with_session(&db, |session| {
-        let slot = session.adopt_slot(cell).unwrap();
+        let slot = session.attach_slot::<Cell>(cell).unwrap();
         assert_eq!(slot.field(session, 0).0, 11);
         assert_eq!(double::in_session(session, slot.key()).unwrap(), 22);
     })
@@ -152,7 +155,7 @@ fn an_input_made_in_a_session_is_of_it_and_is_not_adopted() {
     let cell = new_cell(&db, 1, "one");
     Cell::set_value(cell, &mut db).to(2);
     let value = salsa::with_session(&db, |session| {
-        *Cell::value_in(session.adopt_slot(cell).unwrap(), session)
+        *Cell::value_in(session.attach_slot::<Cell>(cell).unwrap(), session)
     })
     .unwrap();
     assert_eq!(value, 2);
@@ -177,7 +180,7 @@ fn a_query_of_several_arguments_is_interned_in_the_session_and_is_the_same_query
     // The arguments intern to the same key in every session, so the memo is the same.
     for _ in 0..2 {
         salsa::with_session(&db, |session| {
-            let cell = session.adopt(cell).unwrap();
+            let cell = session.attach(cell).unwrap();
             assert_eq!(offset::in_session(session, cell, 1).unwrap(), 11);
             assert_eq!(offset::in_session(session, cell, 2).unwrap(), 12);
         })
@@ -187,7 +190,7 @@ fn a_query_of_several_arguments_is_interned_in_the_session_and_is_the_same_query
 
     Cell::set_value(cell, &mut db).to(20);
     salsa::with_session(&db, |session| {
-        let cell = session.adopt(cell).unwrap();
+        let cell = session.attach(cell).unwrap();
         assert_eq!(offset::in_session(session, cell, 1).unwrap(), 21);
         assert_eq!(offset::in_session(session, cell, 2).unwrap(), 22);
     })

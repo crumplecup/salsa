@@ -150,13 +150,13 @@ struct Node {
     #[returns(copy)]
     value: usize,
     #[returns(ref)]
-    children: Vec<Node>,
+    children: Vec<salsa::Detached<Node, TestDb>>,
 }
 
 #[salsa::input(persist, singleton)]
 struct Forest {
     #[returns(ref)]
-    roots: Vec<Node>,
+    roots: Vec<salsa::Detached<Node, TestDb>>,
 }
 
 /// How many times a query ran.
@@ -189,7 +189,7 @@ fn total_saved<'db, 'b>(
     Node::children_in(query.slotted(node), query)
         .iter()
         .try_fold(0, |all: usize, &child| {
-            leaf_saved::in_query(query, query.adopt(child).unwrap())
+            leaf_saved::in_query(query, query.attach(child).unwrap())
                 .map(|value| all.wrapping_add(*value))
         })
 }
@@ -203,7 +203,7 @@ fn total_left<'db, 'b>(
     Node::children_in(query.slotted(node), query)
         .iter()
         .try_fold(0, |all: usize, &child| {
-            leaf_left::in_query(query, query.adopt(child).unwrap())
+            leaf_left::in_query(query, query.attach(child).unwrap())
                 .map(|value| all.wrapping_add(*value))
         })
 }
@@ -231,15 +231,11 @@ fn build(db: &mut TestDb) {
                 let children = (0..WIDTH)
                     .map(|_| {
                         next += 1;
-                        session
-                            .detach(Node::new_in(session, next, Vec::new()).key())
-                            .to_db(session.db())
+                        session.detach(Node::new_in(session, next, Vec::new()).key())
                     })
                     .collect();
                 next += 1;
-                session
-                    .detach(Node::new_in(session, next, children).key())
-                    .to_db(session.db())
+                session.detach(Node::new_in(session, next, children).key())
             })
             .collect();
         Forest::new_in(session, roots);
@@ -253,7 +249,7 @@ fn read_trees(db: &TestDb, leaves: Leaves) -> usize {
         Forest::roots_in(Forest::get_in(session).unwrap(), session)
             .iter()
             .map(|&root| {
-                let root = session.adopt(black_box(root)).unwrap();
+                let root = session.attach(black_box(root)).unwrap();
                 match leaves {
                     Leaves::Saved => total_saved::in_session(session, root).unwrap(),
                     Leaves::Left => total_left::in_session(session, root).unwrap(),
@@ -267,20 +263,22 @@ fn read_trees(db: &TestDb, leaves: Leaves) -> usize {
 /// Changes the first leaf of `changed` of every thousand trees, spread evenly, and says how many.
 fn edit(db: &mut TestDb, changed: usize) -> usize {
     let stride = 1000 / changed;
-    let leaves: Vec<(Node, usize)> = salsa::with_session(&*db, |session| {
-        let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
-        roots
-            .iter()
-            .step_by(stride)
-            .map(|&root| {
-                let root = session.slotted(session.adopt(root).unwrap());
-                let leaf = Node::children_in(root, session)[0];
-                let value = Node::value_in(session.slotted(session.adopt(leaf).unwrap()), session);
-                (leaf, value)
-            })
-            .collect()
-    })
-    .unwrap();
+    let leaves: Vec<(salsa::Detached<Node, TestDb>, usize)> =
+        salsa::with_session(&*db, |session| {
+            let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
+            roots
+                .iter()
+                .step_by(stride)
+                .map(|&root| {
+                    let root = session.slotted(session.attach(root).unwrap());
+                    let leaf = Node::children_in(root, session)[0];
+                    let value =
+                        Node::value_in(session.slotted(session.attach(leaf).unwrap()), session);
+                    (leaf, value)
+                })
+                .collect()
+        })
+        .unwrap();
     let mut edited = 0;
     for (leaf, value) in leaves {
         Node::set_value(leaf, db).to(value + 1_000_000);

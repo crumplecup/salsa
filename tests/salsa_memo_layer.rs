@@ -42,7 +42,7 @@ macro_rules! make {
     ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+            session.detach($input::new_in(session $(, $arg)*).key())
         })
         .unwrap()
     }};
@@ -204,10 +204,14 @@ fn a_maker_whose_struct_the_flip_changed_a_field_of_is_run_again_by_the_swap() {
 }
 
 /// What the marker holds.
-fn marker_value(outside: &mut salsa::Outside<Db>, db: &Db, marker: PersistedMarker) -> u32 {
+fn marker_value(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    marker: salsa::Detached<PersistedMarker, Db>,
+) -> u32 {
     outside
         .session(db, |session| {
-            PersistedMarker::value_in(session.slotted(session.adopt(marker).unwrap()), session)
+            PersistedMarker::value_in(session.slotted(session.attach(marker).unwrap()), session)
         })
         .unwrap()
 }
@@ -215,7 +219,7 @@ fn marker_value(outside: &mut salsa::Outside<Db>, db: &Db, marker: PersistedMark
 fn recorded_fields(
     outside: &mut salsa::Outside<Db>,
     db: &mut Db,
-) -> (Setting, salsa::MemoLayer<Db>) {
+) -> (salsa::Detached<Setting, Db>, salsa::MemoLayer<Db>) {
     let setting = make!(outside, db, Setting, 1);
     salsa::PersistenceExt::keep_fields_over_layers::<Cell<'static>, (usize, usize)>(db);
     assert_eq!(ask!(outside, db, tens), 0);
