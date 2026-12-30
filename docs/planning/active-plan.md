@@ -53,14 +53,30 @@ Eviction benchmark at `b00359ab` (callgrind, `no_eviction`): `fast_path` 94319, 
 
 **The guarantee does not hold yet.** The old doors are all still there.
 
-Left, counted at `8ecce5d3` (a batch of `tests/` was running when this was written, so recount):
+Left, counted at `54492910` (2026-12-30): **428 calls in 108 files** (tests 70, benches 29, examples 4, `src` unit tests 5), down from
+889 in 257. What is in them:
 
-| Where | Files | `with_session` calls | Note |
-|---|---|---|---|
-| `tests/` | 127 | 473 | includes 4 files of `tests/parallel`: a thread needs `outside.another()` |
-| `benches/` | 29 | 126 | |
-| `examples/` | 4 | 9 | |
-| `src/` unit tests | 5 | 16 | |
+- **Tests that the rewrite tries and fails (about 14):** the two accumulator files (about 220 errors between them), `context_retention`,
+  `flatten`, `spill_*`, `container`, `accumulators`, `rows`, `interned-atomic`. Fixtures (`Fixture::new()`), helpers that return a
+  database and not the token, a database made inline. By hand, with the compiler.
+- **Tests with two or three databases (about 14), a database with its own `Default` (4), and files that are half moved (13):** `cycle`,
+  `cycle_tracked`, `interned-structs`, `tracked_method`, `parallel/main.rs` among them. The tool reads one database per file.
+- **Benches (29):** the divan benches make the database in the `with_inputs` closure and use it in the bench closure, so the token
+  goes in the state tuple and is destructured in the other closure. Not started.
+- **Examples (4) and `src` unit tests (5):** not started.
+
+What the tool does (`prototypes/migrate/outside/`: `rewrite.sh`, `gate.sh`, `callbacks.py`, `hoist.py`, `todb.sh`): see the header of each.
+
+**Decided on the way (2026-12-30): a callback that the engine calls is given a session, not a database** (`54492910`). The ownership
+resolver and the describer of keys opened a session on the database they were given, from where the engine is, which for the resolver is
+the frame of a query: the thing the token forbids. They are given a session that the engine makes for the call, as the cycle callbacks
+are given the query.
+
+**Found, not done: the other operations that must not run inside a query are the same guarantee.** `Storage::cancel_others` has
+`debug_assert!(stack.is_empty(), "attempted to cancel within query computation, this is a deadlock")`, which is a check where an `Outside`
+is the proof. Everything that takes `&mut Db` and cancels or writes (setters, persistence, eviction, `synthetic_write`) is open to a
+clone of the database inside a query, since a clone is a handle that a body can make. They should take `&mut Outside<Db>` too. It is
+a larger change than step 1 (601 setter calls), so it follows it.
 
 Then, in order:
 
