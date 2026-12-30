@@ -49,3 +49,5 @@ fast_path	no_eviction	a cycle is published as a whole	94319
 fill_and_evict	no_eviction	a cycle is published as a whole	466747
 fast_path	no_eviction	reads are lent by their reader	94319
 fill_and_evict	no_eviction	reads are lent by their reader	466747
+fast_path	no_eviction	the lesson of a cycle is written for the database	94305
+fill_and_evict	no_eviction	the lesson of a cycle is written for the database	466737

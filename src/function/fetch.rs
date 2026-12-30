@@ -400,7 +400,12 @@ where
             // Only a query that cannot recover is ever said to have another entered before it.
             if matches!(C::CYCLE_STRATEGY, CycleRecoveryStrategy::Panic) && zalsa_local.is_taught()
             {
-                self.enter_heads_of(db, zalsa_local, id)?;
+                super::lesson::enter_first(
+                    db,
+                    self.zalsa(),
+                    zalsa_local,
+                    self.ingredient().function_key(id),
+                )?;
             }
             match self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, at) {
                 Ok(memo) => return Ok(memo),
@@ -492,57 +497,6 @@ where
             db,
             cycle,
         )
-    }
-
-    /// Enters what a cycle has said is to be entered before the query for `id`, where it is not running already.
-    #[cold]
-    #[inline(never)]
-    fn enter_heads_of(
-        self,
-        db: &'db C::DbView,
-        zalsa_local: &'db DbLocal<C::DbView>,
-        id: Id<C::StructShape>,
-    ) -> Result<(), Stopped> {
-        for head in zalsa_local.enter_before(self.ingredient().function_key(id)) {
-            if !zalsa_local.claims().is_on_path(head) {
-                self.zalsa()
-                    .ingredient_at(head.ingredient_index().erase())
-                    .enter(db, head.key_index())?;
-            }
-        }
-        Ok(())
-    }
-
-    /// A read in a cycle of a query that cannot recover from one: what the reader is given instead of a value.
-    #[cold]
-    pub(super) fn cycle_found(
-        self,
-        zalsa_local: &'db DbLocal<C::DbView>,
-        database_key_index: crate::cycle::FunctionKey,
-    ) -> Stopped {
-        // Every cycle needs a query that can recover in it, and it makes no difference which of them was asked first: one on
-        // the path from here back to the closing key is entered before it, and the read starts over. A path with none stops.
-        let zalsa = self.zalsa();
-        let head = zalsa_local
-            .path_from(database_key_index)
-            .into_iter()
-            .skip(1)
-            .filter(|key| {
-                zalsa
-                    .ingredient_at(key.ingredient_index().erase())
-                    .recovers_from_cycles()
-            })
-            .min_by_key(|key| (key.ingredient_index(), key.key_index()));
-        if let Some(head) = head {
-            zalsa_local.learn(database_key_index, head);
-        }
-
-        let stack = zalsa_local.query_stack_keys();
-        zalsa_local.refused(Failed::cycle(format!(
-            "dependency graph cycle when querying {database_key_index:#?}, \
-        set cycle_fn/cycle_initial to fixpoint iterate.\n\
-        Query stack:\n{stack:#?}"
-        )))
     }
 
     /// A read in a cycle of a query that recovers from it: no provisional value of its own is there to be had, so it is made, and

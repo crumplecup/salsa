@@ -53,6 +53,7 @@ mod keep;
 mod layer_slots;
 #[cfg(feature = "persistence")]
 mod layers;
+mod lesson;
 pub(crate) mod maybe_changed_after;
 mod memo;
 #[cfg(feature = "persistence")]

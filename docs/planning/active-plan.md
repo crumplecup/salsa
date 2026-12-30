@@ -188,8 +188,14 @@ rest smaller. The hit path has no symbol of its own: it is inlined into the call
   the engine is the page directory of that variant (a `&Dir<M>`, chosen by a field of a tuple, with nothing to search). The engine is
   generic over the query and the reference, not over the variant. A supertype's directories become a tuple in the order of its variants,
   `Is<V>` selects by type, and the `Box<[(IngredientIndex, Dir)]>` and its `find` and `not_of_a_struct` panic go.
-- **Found by the measurement:** the cycle rule costs every query about 1.2 KB (`cycle_found` and `enter_heads_of`), also those that can
-  never recover. To be looked at: whether a query that cannot recover needs `enter_heads_of` at all, which it does not by type.
+- **Found by the measurement, and fixed:** the cycle rule cost every query that cannot recover about 1.2 KB, as `cycle_found` and
+  `enter_heads_of` were methods of the query's ingredient and used nothing of the query. They are `function/lesson.rs`, written for
+  the database: one copy of each, not one for each query. One query 19,078 to 17,850 bytes; the rule is the same; instructions of a hit
+  and a miss are unchanged (94,305 and 466,737). The rule: **code that does not use the query's types is not a method of its
+  ingredient.**
+- **Candidates of the same class, not yet read:** per query, of the 3 in the bench, `maybe_changed_after` 1.8 KB, `refresh_memo_cold`
+  1.5 KB, `mark_validated_output` 0.5 KB, `read_missed` 0.6 KB, `claim_word` 0.3 KB, `provisional_status` 0.4 KB. Each is to be read for
+  what in it names the value type, and the rest moved out.
 
 Not designed in detail: `TypedSlot` is (column, guard) and would be (directory, position). That is the core of the engine's reads, so it
 is its own step, with instruction counts for the hit path before and after.

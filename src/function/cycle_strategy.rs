@@ -158,7 +158,11 @@ pub(crate) mod sealed {
             C: Inputs,
         {
             let key = this.ingredient().function_key(cycle.tag());
-            Err(this.cycle_found(zalsa_local, key))
+            Err(crate::function::lesson::found(
+                this.zalsa(),
+                zalsa_local,
+                key,
+            ))
         }
     }
 
