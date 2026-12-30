@@ -1473,13 +1473,15 @@ impl<'z, Db: Database> Placed<'z, Db> {
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     pub(crate) fn accumulated_revisions(
         &self,
-        _db: &'z Db,
-        _key_index: Id,
+        db: &'z Db,
+        zalsa_local: crate::zalsa_local::Local<'z, Db>,
+        key_index: Id,
     ) -> Result<Option<&'z crate::zalsa_local::QueryRevisions<Db>>, crate::Stopped> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
-            _db: &'o Db,
-            _key_index: Id,
+            db: &'o Db,
+            zalsa_local: crate::zalsa_local::Local<'o, Db>,
+            key_index: Id,
             _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
@@ -1491,7 +1493,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.accumulated_revisions(self._db, self._key_index.of_kind())
+                ingredient.accumulated_revisions(
+                    self.db,
+                    self.zalsa_local,
+                    self.key_index.of_kind(),
+                )
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1505,8 +1511,9 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 self.jars,
                 slot,
                 Op {
-                    _db,
-                    _key_index,
+                    db,
+                    zalsa_local,
+                    key_index,
                     _o: ::std::marker::PhantomData,
                 },
             ),
@@ -2085,11 +2092,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn accumulated_in(
         &self,
         db: &'z Db,
+        zalsa_local: crate::zalsa_local::Local<'z, Db>,
         key_index: Id,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'z, Db> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db,
+            zalsa_local: crate::zalsa_local::Local<'o, Db>,
             key_index: Id,
             _o: Marker<'o, Db>,
         }
@@ -2102,7 +2111,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.accumulated_in(self.db, self.key_index.of_kind())
+                ingredient.accumulated_in(self.db, self.zalsa_local, self.key_index.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -2120,6 +2129,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     db,
+                    zalsa_local,
                     key_index,
                     _o: ::std::marker::PhantomData,
                 },
@@ -2136,11 +2146,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn accumulated(
         &self,
         db: &'z Db,
+        zalsa_local: crate::zalsa_local::Local<'z, Db>,
         key_index: Id,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'z, Db> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db,
+            zalsa_local: crate::zalsa_local::Local<'o, Db>,
             key_index: Id,
             _o: Marker<'o, Db>,
         }
@@ -2153,7 +2165,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.accumulated(self.db, self.key_index.of_kind())
+                ingredient.accumulated(self.db, self.zalsa_local, self.key_index.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -2171,6 +2183,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     db,
+                    zalsa_local,
                     key_index,
                     _o: ::std::marker::PhantomData,
                 },

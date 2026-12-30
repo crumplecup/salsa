@@ -273,7 +273,7 @@ pub fn read<Db: Database, M>(
     durability: Durability,
 ) {
     READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (zalsa, zalsa_local) = query.db().zalsas();
+    let (zalsa, zalsa_local) = (query.zalsa(), query.zalsa_local());
     let ingredient = KeyedIngredient::of(zalsa);
     zalsa_local.report_tracked_read_simple(
         DatabaseKeyIndex::new(ingredient.index, key),
@@ -287,8 +287,11 @@ pub fn read<Db: Database, M>(
 /// query read would not be recorded either.
 ///
 /// It also says the lowest durability of the fields read, which is the durability of what the reader depends on.
-pub fn unrecorded<R, Db: Database>(db: &Db, read: impl FnOnce() -> R) -> (R, Durability) {
-    let zalsa_local = db.zalsa_local();
+pub fn unrecorded<R, Db: Database>(
+    session: &crate::Session<'_, '_, Db>,
+    read: impl FnOnce() -> R,
+) -> (R, Durability) {
+    let zalsa_local = session.zalsa_local();
     let scope = zalsa_local.unrecorded_scope();
     let read = read();
     let durability = zalsa_local.unrecorded_durability();

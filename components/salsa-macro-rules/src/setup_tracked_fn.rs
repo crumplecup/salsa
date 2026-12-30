@@ -576,7 +576,7 @@ macro_rules! setup_tracked_fn {
                             }
                         };
                         let db = session.db();
-                        $fn_name::fn_ingredient_(db, db.zalsa()).accumulated_by::<A>(db, key)
+                        $fn_name::fn_ingredient_(db, db.zalsa()).accumulated_by::<A>(db, session.zalsa_local(), key)
                     }
 
                 }

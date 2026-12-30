@@ -29,7 +29,7 @@ use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Table;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
-use crate::zalsa_local::QueryEdge;
+use crate::zalsa_local::{Local, QueryEdge};
 use crate::{Id, Revision};
 
 #[cfg(feature = "accumulator")]
@@ -1064,10 +1064,10 @@ where
     fn accumulated_revisions<'db>(
         &'db self,
         db: &'db C::DbView,
+        zalsa_local: Local<'db, C::DbView>,
         key_index: Id<Self::Key>,
     ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>>, crate::Stopped> {
         let view = db;
-        let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
         Ok(Some(
             &Self::refresh_accumulated_memo(Bound::of_own(db, self), view, zalsa_local, key_index)?
                 .header()
@@ -1307,20 +1307,22 @@ where
     fn accumulated_in<'db>(
         &'db self,
         db: &'db C::DbView,
+        zalsa_local: Local<'db, C::DbView>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, C::DbView> {
         let view = db;
-        Bound::of_own(db, self).accumulated_map(view, key_index, db.zalsa().reading())
+        Bound::of_own(db, self).accumulated_map(view, zalsa_local, key_index, db.zalsa().reading())
     }
 
     #[cfg(feature = "accumulator")]
     fn accumulated<'db>(
         &'db self,
         db: &'db C::DbView,
+        zalsa_local: Local<'db, C::DbView>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, C::DbView> {
         let bound = Bound::of_own(db, self);
-        bound.accumulated_map(db, key_index, bound.zalsa().reading())
+        bound.accumulated_map(db, zalsa_local, key_index, bound.zalsa().reading())
     }
 
     fn is_persistable(&self) -> bool {

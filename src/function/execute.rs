@@ -370,7 +370,12 @@ fn search_kept<Db: Database>(
                         // can read-lock their fields. Header variants may supply
                         // contributions without reconstructing return values.
                         let owner = db.zalsa().ingredient_at(key.ingredient_index());
-                        if owner.accumulated_in(db, key.key_index()).is_err() {
+                        let zalsa_local =
+                            Local::of(crate::plumbing::ZalsaDatabase::zalsa_local(db));
+                        if owner
+                            .accumulated_in(db, zalsa_local, key.key_index())
+                            .is_err()
+                        {
                             return false;
                         }
                     }

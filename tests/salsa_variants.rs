@@ -425,7 +425,7 @@ fn looked_up<'db, 'b>(
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     let names = Names::get_in(query).unwrap();
     let wanted = *Name::n_in(query.slotted(name), query);
-    let (found, durability) = salsa::keyed::unrecorded(query.db(), || {
+    let (found, durability) = salsa::keyed::unrecorded(query, || {
         Names::held_in(names, query)
             .iter()
             .find(|(n, _)| *n == wanted)
@@ -457,7 +457,7 @@ fn name_holds(
         )
     };
     Some(
-        salsa::keyed::unrecorded(session.db(), || held_value(session, wanted))
+        salsa::keyed::unrecorded(session, || held_value(session, wanted))
             .0
             .map_or(u64::MAX, |value| value as u64),
     )
@@ -579,7 +579,7 @@ fn looked_up_by_number<'db, 'b>(
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     let names = Names::get_in(query).unwrap();
     let wanted = *Name::n_in(query.slotted(name), query);
-    let (found, durability) = salsa::keyed::unrecorded(query.db(), || {
+    let (found, durability) = salsa::keyed::unrecorded(query, || {
         Names::held_in(names, query)
             .iter()
             .find(|(n, _)| *n == wanted)
@@ -597,7 +597,7 @@ fn number_holds(
 ) -> Option<u64> {
     let n = (key.as_bits() - 1_500_000_001) as usize;
     Some(
-        salsa::keyed::unrecorded(session.db(), || held_value(session, n))
+        salsa::keyed::unrecorded(session, || held_value(session, n))
             .0
             .map_or(u64::MAX, |value| value as u64),
     )
@@ -769,7 +769,7 @@ fn the_held<'db, 'b>(
     HELD_RUNS.fetch_add(1, Ordering::Relaxed);
     let holder = *holder::in_query(query)?;
     let slot = query.slotted(query.attach::<Holder<'static>>(holder).unwrap());
-    let (held, durability) = salsa::keyed::unrecorded(query.db(), || Holder::held_in(slot, query));
+    let (held, durability) = salsa::keyed::unrecorded(query, || Holder::held_in(slot, query));
     salsa::keyed::read_of(query, HELD, holder.id(), holder.id(), durability);
     Ok(held)
 }

@@ -282,6 +282,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn accumulated_revisions<'db>(
         &'db self,
         _db: &'db Db,
+        _zalsa_local: crate::zalsa_local::Local<'db, Db>,
         _key_index: Id<Self::Key>,
     ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<Db>>, crate::Stopped> {
         Ok(None)
@@ -493,9 +494,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn accumulated_in<'db>(
         &'db self,
         db: &'db Db,
+        zalsa_local: crate::zalsa_local::Local<'db, Db>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, Db> {
-        self.accumulated(db, key_index)
+        self.accumulated(db, zalsa_local, key_index)
     }
 
     /// What values were accumulated during the creation of the value at `key_index`
@@ -508,9 +510,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn accumulated<'db>(
         &'db self,
         db: &'db Db,
+        zalsa_local: crate::zalsa_local::Local<'db, Db>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, Db> {
-        let _ = (db, key_index);
+        let _ = (db, zalsa_local, key_index);
         Ok((
             None,
             crate::accumulator::accumulated_map::InputAccumulatedValues::Empty,

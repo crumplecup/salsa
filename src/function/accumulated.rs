@@ -3,8 +3,9 @@ use crate::accumulator::{self};
 use crate::function::IngredientImpl;
 use crate::hash::FxHashSet;
 use crate::ingredient_cache::Bound;
+#[cfg(feature = "persistence")]
 use crate::zalsa::ZalsaDatabase;
-use crate::zalsa_local::QueryOriginRef;
+use crate::zalsa_local::{Local, QueryOriginRef};
 use crate::{AccumulatorReadError, DatabaseKeyIndex, Id};
 
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
@@ -17,6 +18,7 @@ where
     pub fn accumulated_by<A>(
         self,
         db: &'db C::DbView,
+        zalsa_local: Local<'db, C::DbView>,
         key: Id<C::StructShape>,
     ) -> Result<Vec<&'db A>, AccumulatorReadError>
     where
@@ -24,7 +26,6 @@ where
         C::DbView: crate::zalsa::StoresJar<accumulator::JarImpl<A>>,
     {
         let zalsa = self.zalsa();
-        let (_, zalsa_local) = db.zalsas();
         if let Some(cancelled) = zalsa.check_cancellation(&zalsa_local) {
             zalsa_local.mark_stopped();
             let stopped = zalsa_local.refused(crate::Failed::cancelled(cancelled));
@@ -100,7 +101,7 @@ where
             #[cfg(feature = "persistence")]
             let revisions = match zalsa
                 .ingredient_at(k.ingredient_index())
-                .accumulated_revisions(db, k.key_index())
+                .accumulated_revisions(db, zalsa_local, k.key_index())
             {
                 Ok(revisions) => revisions,
                 Err(stopped) => {
@@ -120,13 +121,14 @@ where
                 revisions.accumulated_inputs.load(),
             );
             #[cfg(not(feature = "persistence"))]
-            let (accumulated_map, input) = match ingredient.accumulated(db, k.key_index()) {
-                Ok(accumulated) => accumulated,
-                Err(stopped) => {
-                    zalsa_local.mark_stopped();
-                    return Err(AccumulatorReadError::stopped(stopped));
-                }
-            };
+            let (accumulated_map, input) =
+                match ingredient.accumulated(db, zalsa_local, k.key_index()) {
+                    Ok(accumulated) => accumulated,
+                    Err(stopped) => {
+                        zalsa_local.mark_stopped();
+                        return Err(AccumulatorReadError::stopped(stopped));
+                    }
+                };
             #[cfg(feature = "persistence")]
             if let Some(snapshot) = revisions.contribution_snapshot(zalsa.reading()) {
                 snapshot.extend(&mut visited, &mut output)?;
@@ -181,10 +183,10 @@ where
     pub(super) fn accumulated_map(
         self,
         db: &'db C::DbView,
+        zalsa_local: Local<'db, C::DbView>,
         key: Id<C::StructShape>,
         reading: crate::reading::Reading<'db, C::DbView>,
     ) -> ReadAccumulated<'db, C::DbView> {
-        let (_, zalsa_local) = db.zalsas();
         let header = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key)?.header();
         Ok((
             header.revisions.accumulated(reading),

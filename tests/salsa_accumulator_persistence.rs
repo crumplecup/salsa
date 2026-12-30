@@ -289,7 +289,7 @@ fn keyed_leaf<'db, 'b>(
     } else {
         "keyed_leaf_1"
     });
-    let (bits, durability) = salsa::keyed::unrecorded(query.db(), || {
+    let (bits, durability) = salsa::keyed::unrecorded(query, || {
         State::bits_in(State::get_in(query).unwrap(), query)
     });
     let scope = if n == 0 {

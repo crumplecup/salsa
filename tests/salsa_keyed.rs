@@ -223,7 +223,7 @@ fn contains<'db, 'b>(
         return Ok(Held::names_in(held, query).contains(text));
     }
     let (found, durability) =
-        salsa::keyed::unrecorded(query.db(), || Held::names_in(held, query).contains(text));
+        salsa::keyed::unrecorded(query, || Held::names_in(held, query).contains(text));
     salsa::keyed::read(query, scope_of(query, text), name.key().id(), durability);
     Ok(found)
 }
@@ -235,7 +235,7 @@ fn unrecorded_durability<'db, 'b>(
     held: salsa::Branded<'db, 'b, Held>,
 ) -> Result<Durability, salsa::Stopped> {
     let held = query.slotted(held);
-    Ok(salsa::keyed::unrecorded(query.db(), || Held::names_in(held, query)).1)
+    Ok(salsa::keyed::unrecorded(query, || Held::names_in(held, query)).1)
 }
 
 /// A new input of the names.
