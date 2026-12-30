@@ -45,3 +45,5 @@ fast_path	no_eviction	an unsettled value is its attempt's alone	94305
 fill_and_evict	no_eviction	an unsettled value is its attempt's alone	465484
 fast_path	no_eviction	a cycle recovers whichever query is asked first	94319
 fill_and_evict	no_eviction	a cycle recovers whichever query is asked first	466747
+fast_path	no_eviction	a cycle is published as a whole	94319
+fill_and_evict	no_eviction	a cycle is published as a whole	466747

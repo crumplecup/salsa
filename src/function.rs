@@ -2029,7 +2029,7 @@ impl<Db: crate::Database> memo::MemoHeader<Db> {
             .set_iteration_count(database_key_index, iteration, reading);
     }
 
-    fn finalize_cycle_head(&self) {
+    fn finalize_cycle_head(&self, _converged: &execute::Converged) {
         self.revisions.set_verified_final(true, Ordering::Release);
     }
 

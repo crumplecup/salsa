@@ -7,6 +7,8 @@
 //! trying to claim a key that is already claimed further down gives.
 
 use crate::function::custody::Stop;
+use crate::function::execute::Converged;
+use crate::function::maybe_changed_after::settle_members;
 use crate::function::memo::Memo;
 use crate::function::sync::{ClaimGuard, ClaimResult, Reentrancy};
 use crate::function::{Configuration, IngredientImpl, Inputs};
@@ -24,6 +26,77 @@ impl MayPublish {
     /// For a test of the table, which has no query to claim.
     pub(crate) fn for_test() -> Self {
         Self(())
+    }
+}
+
+/// The head of a converged cycle is in its slot and final, and its claim, which the claims of its members go with, is borrowed
+/// still. Only [`Ending::publish`] makes one, after putting the head there: what judges members takes it, so members are neither
+/// judged against a provisional head nor once their claims are gone.
+pub(super) struct Published<'g, 'db, Db: crate::Database> {
+    claim: &'g ClaimGuard<'db, Db>,
+    _converged: Converged,
+}
+
+impl<'db, Db: crate::Database> Published<'_, 'db, Db> {
+    pub(super) fn zalsa(&self) -> &'db crate::zalsa::Zalsa<Db> {
+        self.claim.zalsa()
+    }
+
+    pub(super) fn zalsa_local(&self) -> &'db DbLocal<Db> {
+        self.claim.zalsa_local()
+    }
+}
+
+/// What a run headed, which says how its memo is published. That a query which cannot recover heads nothing is in its type, so it
+/// has none of a cycle's publishing in it.
+pub trait Ending<C: Configuration> {
+    fn publish<'db>(
+        self,
+        claim: Claim<'db, C>,
+        unlost: Unlost,
+        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        memo: Memo<C>,
+    ) -> &'db Memo<C>
+    where
+        C: Inputs;
+}
+
+/// A run that heads no cycle.
+pub struct Alone;
+
+impl<C: Configuration> Ending<C> for Alone {
+    #[inline(always)]
+    fn publish<'db>(
+        self,
+        claim: Claim<'db, C>,
+        unlost: Unlost,
+        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        memo: Memo<C>,
+    ) -> &'db Memo<C>
+    where
+        C: Inputs,
+    {
+        claim.publish(unlost, ingredient, memo)
+    }
+}
+
+/// A run that may have headed a cycle, and says so if it is the one that converged.
+impl<C: Configuration> Ending<C> for Option<Converged> {
+    #[inline(always)]
+    fn publish<'db>(
+        self,
+        claim: Claim<'db, C>,
+        unlost: Unlost,
+        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        memo: Memo<C>,
+    ) -> &'db Memo<C>
+    where
+        C: Inputs,
+    {
+        match self {
+            None => claim.publish(unlost, ingredient, memo),
+            Some(converged) => claim.publish_cycle(unlost, converged, ingredient, memo),
+        }
     }
 }
 
@@ -238,6 +311,24 @@ impl<'db, C: Inputs> Claim<'db, C> {
         let published = self.insert(ingredient, memo);
         self.guard.done();
         published
+    }
+
+    /// Publishes the head of a cycle that converged, and with it every member: each is made final here, under the claim that the
+    /// head's task still holds of it, and not by whoever next reads it, which may be nobody.
+    fn publish_cycle(
+        self,
+        _unlost: Unlost,
+        converged: Converged,
+        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        memo: Memo<C>,
+    ) -> &'db Memo<C> {
+        let head = self.insert(ingredient, memo);
+        settle_members(Published {
+            claim: &self.guard,
+            _converged: converged,
+        });
+        self.guard.done();
+        head
     }
 
     /// Publishes a memo and keeps the claim: an iteration of a cycle, which the next replaces, or a kept result, whose claim

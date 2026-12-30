@@ -61,6 +61,13 @@ that can, is a lesson: enter that one first. The read from outside every query b
 it can only do with the proof that one was learnt, so it ends. An attempt being its own, nothing has to be undone first. A hit and
 a recovering query pay nothing; a miss of another pays a flag.
 
+**A cycle is published as a whole**, built. When the outermost head converges, every member whose claim its task holds is made
+final, not only those that something reads again: so they are saved, can be evicted, and are verified in the next revision where
+they were run again. The order is in types: `Converged` is made by the head's completion, `Published` by putting that head in its
+slot, and it borrows the head's claim, which the members' go with. Which way a run is published is in the query's type
+(`Ending`). A value specified within a cycle is claimed for no longer than it takes to write, so it is still made final by
+whoever reads it.
+
 The integration tests do not run under shuttle on this branch: each schedule makes a storage, and a process has one
 (`83e15bda`).
 

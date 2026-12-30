@@ -98,7 +98,8 @@ impl<C: Configuration, R: Recovery<C>> CycleStrategy<C> for Recovers<R> {
 
 pub(crate) mod sealed {
     use super::{NoRecovery, Recovers, Recovery};
-    use crate::function::claim::{Claim, InCycle};
+    use crate::function::claim::{Alone, Claim, Ending, InCycle};
+    use crate::function::execute::Converged;
     use crate::function::memo::Previous;
     use crate::function::{Configuration, Inputs, Memo};
     use crate::ingredient_cache::Bound;
@@ -107,13 +108,16 @@ pub(crate) mod sealed {
     /// What the code that runs a query does differently by how the query is in a cycle: each is a body of the strategy, and the one
     /// of a query that cannot recover has nothing of recovery in it.
     pub trait Dispatch<C: Configuration> {
+        /// What a run of the query may have headed: nothing, for one that cannot recover.
+        type Ending: Ending<C>;
+
         /// Runs the query: once if it cannot recover, and to a fixpoint (or to its fallback) if it can.
         fn run<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> crate::function::execute::RunResult<'db, C>
+        ) -> crate::function::execute::RunResult<'db, C, Self::Ending>
         where
             C: Inputs;
 
@@ -129,13 +133,15 @@ pub(crate) mod sealed {
     }
 
     impl<C: Configuration> Dispatch<C> for NoRecovery {
+        type Ending = Alone;
+
         #[inline(always)]
         fn run<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> crate::function::execute::RunResult<'db, C>
+        ) -> crate::function::execute::RunResult<'db, C, Self::Ending>
         where
             C: Inputs,
         {
@@ -157,13 +163,15 @@ pub(crate) mod sealed {
     }
 
     impl<C: Configuration, R: Recovery<C>> Dispatch<C> for Recovers<R> {
+        type Ending = Option<Converged>;
+
         #[inline(always)]
         fn run<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
             claim: &mut Claim<'db, C>,
-        ) -> crate::function::execute::RunResult<'db, C>
+        ) -> crate::function::execute::RunResult<'db, C, Self::Ending>
         where
             C: Inputs,
         {

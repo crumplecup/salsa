@@ -2,7 +2,7 @@ use crate::Database;
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
-use crate::function::claim::{Keyed, Tried};
+use crate::function::claim::{Keyed, Published, Tried};
 use crate::function::custody::Stop;
 use crate::function::memo::{ErasedMemo, MemoHeader, Previous, Shown};
 use crate::function::sync::ClaimGuard;
@@ -754,6 +754,32 @@ fn deep_verify_edges<Db: Database>(
     old_revisions.update_accumulated_inputs(zalsa, database_key_index, inputs);
 
     result
+}
+
+/// Makes final every member of the cycle that has just converged: those that the last round reached, which is what
+/// [`validate_provisional`] says of each.
+#[cold]
+pub(super) fn settle_members<Db: Database>(published: Published<'_, '_, Db>) {
+    let zalsa = published.zalsa();
+    let members: Vec<_> = published.zalsa_local().claims().members().collect();
+    for key in members {
+        let Some(memo) = zalsa
+            .ingredient_at_function(key.ingredient_index())
+            .memo(key.key_index())
+        else {
+            continue;
+        };
+        let header = memo.header();
+        if header.may_be_provisional() {
+            validate_provisional(
+                zalsa,
+                key,
+                &header.revisions,
+                header.verified_at.load(),
+                header.cycle_heads(zalsa.reading()),
+            );
+        }
+    }
 }
 
 /// Check if this memo's cycle heads have all been finalized. If so, mark it verified final and
