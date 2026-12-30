@@ -15,13 +15,20 @@ use crate::storage_layout::{HasJars, Jars};
 pub type Cells<Db> = <<Db as HasJars>::Jars as Jars<Db>>::Unfinished;
 
 /// What a round keeps of the query of `C`: the memos it made, each with the key it is of.
-pub type Made<C> = Unfinished<(Id<<C as Configuration>::StructShape>, Memo<C>)>;
+pub type Made<C> = Unfinished<(Id<<C as Configuration>::StructShape>, Lap, Memo<C>)>;
+
+/// Which of the head's iterations a round is at: what was put in it is of the lap it was put in. The head's round goes round again when
+/// the head does, and what was not put in the lap that the cycle converged in was not reached by it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Lap(u32);
 
 /// A memo that a cycle's iteration made and has not settled. Only a round makes one, by putting a memo in it or by finding one there,
 /// so holding one is the proof that the memo is the cycle's and no slot's: a reader that is given one reads what is unsettled, and is
 /// itself the cycle's until the cycle settles.
 pub struct Unsettled<'a, C: crate::function::Inputs> {
     memo: &'a Memo<C>,
+    /// It was put in the lap that its round is at.
+    current: bool,
     round: std::marker::PhantomData<&'a Round<'a, C::DbView>>,
 }
 
@@ -39,6 +46,13 @@ impl<'a, C: crate::function::Inputs> Unsettled<'a, C> {
     pub(crate) fn memo(self) -> &'a Memo<C> {
         self.memo
     }
+
+    /// Whether it was made in the lap that its round is at, which is the only one a reader may reuse it from: it read what the head's
+    /// memo holds now.
+    #[inline(always)]
+    pub(crate) fn is_current(self) -> bool {
+        self.current
+    }
 }
 
 /// The round of a query that can recover from a cycle: what it, and what runs under it, have made and not settled. The query that
@@ -50,6 +64,8 @@ pub struct Round<'p, Db: HasJars> {
     /// The round of the query that this one runs under, if it runs under one.
     parent: Option<&'p Round<'p, Db>>,
     cells: OnceCell<Box<Cells<Db>>>,
+    /// The lap the head's iteration is at.
+    lap: std::cell::Cell<Lap>,
     /// The key of each memo that was put, in the order it was put: what settling goes through.
     keys: Unfinished<crate::cycle::FunctionKey>,
 }
@@ -61,8 +77,19 @@ impl<'p, Db: HasJars> Round<'p, Db> {
             owner,
             parent,
             cells: OnceCell::new(),
+            lap: std::cell::Cell::new(Lap(0)),
             keys: Unfinished::default(),
         }
+    }
+
+    /// The lap the head's iteration is at.
+    pub(crate) fn lap(&self) -> Lap {
+        self.lap.get()
+    }
+
+    /// The head goes round again: what was put so far is not of the lap that follows.
+    pub(crate) fn next_lap(&self) {
+        self.lap.set(Lap(self.lap.get().0 + 1));
     }
 
     /// The query whose iteration this is.
@@ -89,7 +116,8 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         self.keys.push(key);
         let cells = self.cells.get_or_init(Default::default);
         Unsettled {
-            memo: &C::unfinished(cells).push((tag, memo)).1,
+            memo: &C::unfinished(cells).push((tag, self.lap.get(), memo)).2,
+            current: true,
             round: std::marker::PhantomData,
         }
     }
@@ -99,14 +127,19 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     pub(crate) fn absorb<C>(
         &self,
         from: &mut Cells<Db>,
+        from_lap: Lap,
         key_of: impl Fn(Id<C::StructShape>) -> crate::cycle::FunctionKey,
     ) where
         C: crate::function::Inputs<DbView = Db>,
     {
         let cells = self.cells.get_or_init(Default::default);
-        for (tag, memo) in C::unfinished_mut(from).drain() {
+        for (tag, lap, memo) in C::unfinished_mut(from).drain() {
+            // What the lap that ended it did not put was not reached by what it ran in, and is gone.
+            if lap != from_lap {
+                continue;
+            }
             self.keys.push(key_of(tag));
-            C::unfinished(cells).push((tag, memo));
+            C::unfinished(cells).push((tag, self.lap.get(), memo));
         }
     }
 
@@ -120,7 +153,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
             return;
         };
         let made = C::unfinished_mut(cells);
-        let kept: Vec<_> = made.drain().filter(|(at, _)| *at != tag).collect();
+        let kept: Vec<_> = made.drain().filter(|(at, _, _)| *at != tag).collect();
         for entry in kept {
             made.push(entry);
         }
@@ -134,10 +167,11 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         let cells = self.cells.get()?;
         C::unfinished(cells)
             .iter()
-            .filter(|(at, _)| *at == tag)
+            .filter(|(at, _, _)| *at == tag)
             .last()
-            .map(|(_, memo)| Unsettled {
+            .map(|(_, lap, memo)| Unsettled {
                 memo,
+                current: *lap == self.lap.get(),
                 round: std::marker::PhantomData,
             })
     }
@@ -167,6 +201,7 @@ impl<Db: crate::Database> Round<'_, Db> {
             return;
         };
         let keys: Vec<_> = self.keys.drain().collect();
+        let lap = self.lap.get();
         let Some(cells) = self.cells.get_mut() else {
             return;
         };
@@ -179,7 +214,7 @@ impl<Db: crate::Database> Round<'_, Db> {
             done.push(ingredient);
             zalsa
                 .ingredient_at_function(ingredient)
-                .absorb(cells, parent);
+                .absorb(cells, lap, parent);
         }
     }
 }

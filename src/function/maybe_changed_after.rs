@@ -1,7 +1,7 @@
 use crate::Database;
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
-use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
+use crate::cycle::CycleRecoveryStrategy;
 use crate::function::claim::{Keyed, Published, Tried};
 use crate::function::custody::Stop;
 use crate::function::memo::{ErasedMemo, MemoHeader, Previous, Shown};
@@ -9,7 +9,6 @@ use crate::function::sync::ClaimGuard;
 use crate::function::{Fetched, IngredientImpl, Reentrancy, start_again};
 use crate::ingredient_cache::Bound;
 use crate::zalsa_local::Local;
-use std::sync::atomic::Ordering;
 
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::{Zalsa, ZalsaDatabase};
@@ -233,14 +232,9 @@ where
                 });
             }
 
-            // If the memo is not provisional, the generic continuation can check whether it has
-            // an old value and re-execute. The result may equal the old value and be backdated, in
-            // which case the new memo has not logically changed.
-            if !old_header.may_be_provisional() {
-                ColdResult::Reexecute
-            } else {
-                ColdResult::Verified(VerifyResult::changed())
-            }
+            // The generic continuation can check whether it has an old value and re-execute. The result may equal the old value
+            // and be backdated, in which case the new memo has not logically changed.
+            ColdResult::Reexecute
         }
 
         let depth = zalsa_local.claims().depth();
@@ -338,7 +332,7 @@ where
             has_value,
         );
 
-        if !update.yes() || header.may_be_provisional() {
+        if !update.yes() {
             return false;
         }
 
@@ -359,7 +353,6 @@ impl<Db: crate::Database> MemoHeader<Db> {
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> bool {
         let zalsa = claim_guard.zalsa();
-        let zalsa_local = claim_guard.zalsa_local();
         let function_key = claim_guard.database_key_index();
         let database_key_index = function_key.erase();
 
@@ -370,15 +363,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
             #[cfg(feature = "detailed-trace")]
             has_value,
         );
-        if can_shallow_update.yes()
-            && self.validate_may_be_provisional(
-                zalsa,
-                zalsa_local,
-                function_key,
-                #[cfg(feature = "detailed-trace")]
-                has_value,
-            )
-        {
+        if can_shallow_update.yes() {
             if let ShallowUpdate::HigherDurability(unchanged) = can_shallow_update {
                 unchanged.stamp(zalsa, database_key_index);
             }
@@ -462,55 +447,6 @@ impl<Db: crate::Database> MemoHeader<Db> {
         last_changed <= verified_at
     }
 
-    /// Validates this memo if it is a provisional memo. Returns true for:
-    /// * non provisional memos
-    /// * provisional memos that have been successfully marked as verified final, that is, its
-    ///   cycle heads have all been finalized.
-    /// * provisional memos that have been created in the same revision and iteration and are part of the same cycle.
-    #[inline]
-    fn validate_may_be_provisional(
-        &self,
-        zalsa: &Zalsa<Db>,
-        zalsa_local: Local<'_, Db>,
-        database_key_index: crate::cycle::FunctionKey,
-        #[cfg(feature = "detailed-trace")] has_value: bool,
-    ) -> bool {
-        if !self.may_be_provisional() {
-            return true;
-        }
-
-        let cycle_heads = self.cycle_heads(zalsa.reading());
-
-        if cycle_heads.is_empty() {
-            return true;
-        }
-
-        // A pending write can cancel a fixpoint iteration without advancing the revision.
-        // Provisional results from the abandoned execution must not be reused.
-        #[cfg(feature = "detailed-trace")]
-        crate::tracing::trace!(
-            "{database_key_index:?}: validate_may_be_provisional(memo = {memo:#?})",
-            memo = self.tracing_debug(has_value),
-            database_key_index = database_key_index.named(zalsa)
-        );
-
-        let verified_at = self.verified_at.load();
-        validate_provisional(
-            zalsa,
-            zalsa_local.round(),
-            database_key_index,
-            &self.revisions,
-            verified_at,
-            cycle_heads,
-        ) || validate_same_iteration(
-            zalsa,
-            zalsa_local,
-            database_key_index,
-            verified_at,
-            cycle_heads,
-        )
-    }
-
     /// VerifyResult::Unchanged if the memo's value and `changed_at` time is up-to-date in the
     /// current revision. When this returns Unchanged with no cycle heads, it also updates the
     /// memo's `verified_at` field if needed to make future calls cheaper.
@@ -561,20 +497,6 @@ impl<Db: crate::Database> MemoHeader<Db> {
                     old_memo = self.tracing_debug(has_value),
                     database_key_index = database_key_index.named(zalsa)
                 );
-
-                let is_provisional = self.may_be_provisional();
-
-                // If the value is from the same revision but is still provisional, consider it changed
-                // because we're now in a new iteration.
-                if is_provisional {
-                    crate::flatten::own_state_event(
-                        zalsa,
-                        database_key_index,
-                        "provisional",
-                        self.verified_at.load(),
-                    );
-                    return VerifyResult::changed();
-                }
 
                 // If the old memo participate in a cycle, but the query doesn't have cycle handling,
                 // always return changed. The reasoning here is:
@@ -778,35 +700,25 @@ pub(super) fn settle_unfinished<'z, C: crate::function::Inputs>(
     this: Bound<'z, IngredientImpl<C>, C::DbView>,
     published: &mut Published<'_, '_, C::DbView>,
 ) {
-    let zalsa = this.zalsa();
     let ingredient = this.ingredient();
-    // Which of the keys the last round reached: judged with the round as it was iterated, which the heads of each are in.
+    // Which of the keys the last lap reached: those whose newest memo was put in the lap that the cycle converged in.
     let mut passing: Vec<Id<C::StructShape>> = Vec::new();
     {
         let round = published.round();
         let Some(cells) = round.cells() else {
             return;
         };
-        let mut newest: crate::hash::FxIndexMap<Id<C::StructShape>, &crate::function::Memo<C>> =
+        let mut newest: crate::hash::FxIndexMap<Id<C::StructShape>, crate::round::Lap> =
             Default::default();
-        for (tag, memo) in C::unfinished(cells).iter() {
-            newest.insert(*tag, memo);
+        for (tag, lap, _) in C::unfinished(cells).iter() {
+            newest.insert(*tag, *lap);
         }
-        for (tag, memo) in newest {
-            let header = &memo.header;
-            if !header.may_be_provisional()
-                || validate_provisional(
-                    zalsa,
-                    Some(round),
-                    ingredient.function_key(tag),
-                    &header.revisions,
-                    header.verified_at.load(),
-                    header.cycle_heads(zalsa.reading()),
-                )
-            {
-                passing.push(tag);
-            }
-        }
+        passing.extend(
+            newest
+                .into_iter()
+                .filter(|(_, lap)| *lap == round.lap())
+                .map(|(tag, _)| tag),
+        );
     }
     let mut rights: Vec<_> = passing.iter().map(|_| published.right()).collect();
     let Some(cells) = published.round_mut().cells_mut() else {
@@ -815,7 +727,7 @@ pub(super) fn settle_unfinished<'z, C: crate::function::Inputs>(
     let entries: Vec<_> = C::unfinished_mut(cells).drain().collect();
     let mut seen = crate::hash::FxHashSet::default();
     // The latest of a key is the one that counts.
-    for (tag, memo) in entries.into_iter().rev() {
+    for (tag, _, memo) in entries.into_iter().rev() {
         if !seen.insert(tag) || !passing.contains(&tag) {
             continue;
         }
@@ -832,128 +744,6 @@ pub(super) fn settle_unfinished<'z, C: crate::function::Inputs>(
         #[cfg(not(feature = "persistence"))]
         this.insert_memo(key.slot(), memo, keyed.slot(), right);
     }
-}
-
-/// Check if this memo's cycle heads have all been finalized. If so, mark it verified final and
-/// return true, if not return false.
-fn validate_provisional<'r, Db: Database>(
-    zalsa: &Zalsa<Db>,
-    round: Option<&'r crate::round::Round<'r, Db>>,
-    database_key_index: crate::cycle::FunctionKey,
-    memo_revisions: &QueryRevisions<Db>,
-    memo_verified_at: Revision,
-    cycle_heads: &CycleHeads,
-) -> bool {
-    crate::tracing::trace!(
-        "{database_key_index:?}: validate_provisional({database_key_index:?})",
-        database_key_index = database_key_index.named(zalsa)
-    );
-
-    // Test if our cycle heads (with the same revision) are now finalized.
-    for cycle_head in cycle_heads {
-        let Some(provisional_status) = zalsa
-            .ingredient_at(cycle_head.database_key_index.ingredient_index().erase())
-            .provisional_status(cycle_head.database_key_index.key_index(), round)
-        else {
-            return false;
-        };
-
-        match provisional_status {
-            ProvisionalStatus::Provisional { .. } => {
-                return false;
-            }
-            ProvisionalStatus::Final {
-                iteration,
-                verified_at,
-            } => {
-                // Only consider the cycle head if it is from the same revision as the memo
-                if verified_at != memo_verified_at {
-                    return false;
-                }
-
-                // It's important to also account for the iteration for the case where:
-                // thread 1: `b` -> `a` (but only in the first iteration)
-                //               -> `c` -> `b`
-                // thread 2: `a` -> `b`
-                //
-                // If we don't account for the iteration, then `a` (from iteration 0) will be finalized
-                // because its cycle head `b` is now finalized, but `b` never pulled `a` in the last iteration.
-                if iteration != cycle_head.iteration.load() {
-                    return false;
-                }
-            }
-        }
-    }
-    // Relaxed is sufficient here because there are no other writes we need to ensure have
-    // happened before marking this memo as verified-final.
-    memo_revisions.set_verified_final(true, Ordering::Relaxed);
-    true
-}
-
-/// If this is a provisional memo, validate that it was cached in the same iteration of the
-/// same cycle(s) that we are still executing. If so, it is valid for reuse. This avoids
-/// runaway re-execution of the same queries within a fixpoint iteration.
-fn validate_same_iteration<Db: Database>(
-    zalsa: &Zalsa<Db>,
-    zalsa_local: Local<'_, Db>,
-    memo_database_key_index: crate::cycle::FunctionKey,
-    memo_verified_at: Revision,
-    cycle_heads: &CycleHeads,
-) -> bool {
-    crate::tracing::trace!("validate_same_iteration({memo_database_key_index:?})",);
-
-    // This is an optimization to avoid unnecessary re-execution within the same revision.
-    // Don't apply it when verifying memos from past revisions. We want them to re-execute
-    // to verify their cycle heads and all participating queries.
-    if memo_verified_at != zalsa.current_revision() {
-        return false;
-    }
-
-    // Always return `false` for cycle initial values "unless" they are running in the same thread.
-    if cycle_heads
-        .iter_not_eq(memo_database_key_index)
-        .next()
-        .is_none()
-    {
-        let on_stack = zalsa_local.with_query_stack(|stack| {
-            stack
-                .iter()
-                .rev()
-                .any(|query| query.database_key_index == memo_database_key_index)
-        });
-
-        return on_stack;
-    }
-
-    cycle_heads.iter().all(|head| {
-        let head_database_key = head.database_key_index;
-        let head_key_index = head_database_key.key_index();
-        let function = zalsa.ingredient_at_function(head_database_key.ingredient_index());
-
-        // A cycle is one task's: a head that this one has not claimed, or whose struct is gone, is not iterating here.
-        if function
-            .claim_word(head_key_index)
-            .and_then(crate::function::custody::owner)
-            != Some(crate::function::sync::this_task())
-        {
-            return false;
-        }
-
-        match function
-            .provisional_status(head_key_index, zalsa_local.round())
-            .expect("cycle head memo to exist")
-        {
-            ProvisionalStatus::Provisional {
-                iteration,
-                verified_at,
-                ..
-            }
-            | ProvisionalStatus::Final {
-                iteration,
-                verified_at,
-            } => verified_at == memo_verified_at && iteration == head.iteration.load(),
-        }
-    })
 }
 
 pub(super) enum ShallowUpdate<'h, Db: crate::Database> {

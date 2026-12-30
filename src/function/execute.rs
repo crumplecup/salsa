@@ -797,7 +797,7 @@ where
             zalsa_local,
             claim.slot(),
             active_query,
-            opt_old_memo.map(|previous| &previous.memo().header),
+            opt_old_memo.map(Previous::fetched),
         );
 
         // A read gave no value: what was computed without it is nobody's, and the frame is dropped unpublished. The mark is for a
@@ -842,7 +842,7 @@ where
 
         // Our provisional value from the previous iteration, when doing fixpoint iteration.
         // This is different from `opt_old_memo` which might be from a different revision.
-        let mut last_provisional_memo_opt: Option<&Memo<C>> = None;
+        let mut last_provisional_memo_opt: Option<Unsettled<'_, C>> = None;
 
         let mut last_stale_tracked_ids: Vec<(Identity, Id)> = Vec::new();
         let current_revision = zalsa.current_revision();
@@ -854,7 +854,8 @@ where
         // fixpoint queries: a memo from an abandoned cancellation epoch in this revision doesn't
         // seed the retry, while a memo from an older revision remains useful for backdating and
         // output bookkeeping. Cancellation counts are only comparable within a revision.
-        if let Some(old_memo) = opt_old_memo.map(Previous::memo)
+        if let Some(previous) = opt_old_memo
+            && let old_memo = previous.memo()
             && old_memo.header.verified_at.load() == current_revision
         {
             match old_memo.header.previous_iteration(
@@ -864,8 +865,11 @@ where
                 zalsa,
             ) {
                 Some(previous_iteration) => {
-                    if previous_iteration.reuse_as_provisional {
-                        last_provisional_memo_opt = Some(old_memo);
+                    // Only what an iteration of a cycle left is reused as the last of one.
+                    if previous_iteration.reuse_as_provisional
+                        && let Fetched::Unsettled(unsettled) = previous.fetched()
+                    {
+                        last_provisional_memo_opt = Some(unsettled);
                     }
 
                     iteration = previous_iteration.iteration;
@@ -892,8 +896,8 @@ where
                 claim.slot(),
                 active_query,
                 last_provisional_memo_opt
-                    .or(opt_old_memo.map(Previous::memo))
-                    .map(|memo| &memo.header),
+                    .map(Fetched::Unsettled)
+                    .or(opt_old_memo.map(Previous::fetched)),
             );
 
             // A read of the body gave no value.
@@ -973,19 +977,14 @@ where
                 // This is our first time around the loop; a provisional value must have been
                 // inserted into the memo table when the cycle was hit, so let's pull our
                 // initial provisional value from there.
-                let memo = round
-                    .newest::<C>(tag)
-                    .map(Unsettled::memo)
-                    .unwrap_or_else(|| {
-                        unreachable!(
-                            "{database_key_index:#?} is a cycle head, \
+                round.newest::<C>(tag).unwrap_or_else(|| {
+                    unreachable!(
+                        "{database_key_index:#?} is a cycle head, \
                                         but no provisional memo found"
-                        )
-                    });
-
-                debug_assert!(memo.header.may_be_provisional());
-                memo
+                    )
+                })
             });
+            let last_provisional_memo = last_provisional_memo.memo();
 
             let last_provisional_value = last_provisional_memo.value(zalsa);
 
@@ -1090,7 +1089,9 @@ where
                 ),
             );
 
-            last_provisional_memo_opt = Some(new_memo.memo());
+            last_provisional_memo_opt = Some(new_memo);
+            // What the next iteration puts is of the lap that follows: what it does not put again was not reached by it.
+            round.next_lap();
 
             continue;
         };
@@ -1128,10 +1129,22 @@ where
         zalsa_local: Local<'r, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
-        opt_old_header: Option<&MemoHeader<C::DbView>>,
+        opt_old: Option<Fetched<'_, C>>,
     ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'db, C::DbView>) {
-        if let Some(old_header) = opt_old_header {
-            old_header.seed_active_query(zalsa, &active_query);
+        if let Some(old) = opt_old {
+            let old_header = &old.memo().header;
+            // If we already executed this query once, then use the tracked-struct ids from the
+            // previous execution as the starting point for the new one.
+            active_query
+                .seed_tracked_struct_ids(old_header.revisions.tracked_struct_ids(zalsa.reading()));
+            // Carry over outputs and revision metadata from a previous iteration so that
+            // tracked structs owned by the query remain alive even if this iteration no
+            // longer creates them. Inputs are recorded when the previous result is read.
+            if matches!(old, Fetched::Unsettled(_))
+                && old_header.verified_at.load() == zalsa.current_revision()
+            {
+                active_query.seed_iteration(&old_header.revisions, zalsa.reading());
+            }
         }
 
         // Which owners the payload belongs to, resolved inside the query frame.
@@ -1150,7 +1163,7 @@ where
             zalsa_local,
             slot,
             active_query,
-            opt_old_header.is_some(),
+            opt_old.is_some(),
         )
     }
 
@@ -1434,21 +1447,11 @@ impl<Db: crate::Database> MemoHeader<Db> {
             iteration: self.revisions.iteration(reading),
             // Only use the last provisional memo if it was a cycle head in the last iteration. This is to
             // force at least two executions.
-            reuse_as_provisional: self.cycle_heads(reading).contains(&database_key_index),
+            reuse_as_provisional: self
+                .revisions
+                .cycle_heads(reading)
+                .contains(&database_key_index),
         })
-    }
-
-    fn seed_active_query(&self, zalsa: &Zalsa<Db>, active_query: &ActiveQueryGuard<'_, Db>) {
-        // If we already executed this query once, then use the tracked-struct ids from the
-        // previous execution as the starting point for the new one.
-        active_query.seed_tracked_struct_ids(self.revisions.tracked_struct_ids(zalsa.reading()));
-
-        // Carry over outputs and revision metadata from a previous iteration so that
-        // tracked structs owned by the query remain alive even if this iteration no
-        // longer creates them. Inputs are recorded when the previous result is read.
-        if self.may_be_provisional() && self.verified_at.load() == zalsa.current_revision() {
-            active_query.seed_iteration(&self.revisions, zalsa.reading());
-        }
     }
 }
 
@@ -1631,16 +1634,17 @@ fn collect_all_cycle_heads<'r, Db: Database>(
 
         let function = zalsa.ingredient_at_function(current_head.ingredient_index());
 
-        let provisional_status = function
-            .provisional_status(current_head.key_index(), round)
-            .expect("cycle head memo must have been created during the execution");
+        let head_memo = function
+            .memo_in(current_head.key_index(), round)
+            .expect("cycle head memo must have been created during the execution")
+            .memo();
 
-        // A query should only ever depend on other heads that are provisional.
-        // If this invariant is violated, it means that this query participates in a cycle,
-        // but it wasn't executed in the last iteration of said cycle.
-        assert!(provisional_status.is_provisional());
-
-        for (head, known_head) in provisional_status.cycle_heads().left_join(query_heads) {
+        for (head, known_head) in head_memo
+            .header()
+            .revisions
+            .cycle_heads(zalsa.reading())
+            .left_join(query_heads)
+        {
             let iteration = head.iteration.load();
             max_iteration = max_iteration.max(iteration);
 
@@ -1716,10 +1720,6 @@ fn complete_cycle_participant<'db, 'r, Db: Database>(
     });
 
     let mut completed_query = complete_cycle_query(zalsa, Some(round), active_query, iteration);
-
-    completed_query
-        .revisions
-        .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
     completed_query
         .revisions
         .set_cycle_heads(cycle_heads, iteration);
@@ -1769,9 +1769,6 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
         completed_query
             .revisions
             .set_cycle_converged(this_converged);
-        completed_query
-            .revisions
-            .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
 
         return (completed_query, Turn::Nested);
     }
@@ -1785,7 +1782,7 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
 
             let converged = function
                 .memo_in(database_key_index.key_index(), Some(round))
-                .is_none_or(|memo| memo.header().cycle_converged(zalsa.reading()));
+                .is_none_or(|found| found.memo().header().cycle_converged(zalsa.reading()));
 
             if !converged {
                 tracing::debug!(
@@ -1804,19 +1801,6 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
         );
 
         let converged = Agreed(());
-
-        // Set the nested cycles as verified. This is necessary because
-        // `validate_provisional` doesn't follow cycle heads recursively (and the memos now depend on all cycle heads).
-        for head in cycle_heads.iter_not_eq(me) {
-            let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
-            if let Some(memo) = function.memo_in(head.database_key_index.key_index(), Some(round)) {
-                memo.header().finalize_cycle_head(&converged);
-            }
-        }
-
-        completed_query
-            .revisions
-            .set_verified_final(true, std::sync::atomic::Ordering::Relaxed);
 
         zalsa.event(|| {
             Event::new(EventKind::DidFinalizeCycle {
@@ -1850,8 +1834,8 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
     // Update the iteration count of nested cycles.
     for head in cycle_heads.iter_not_eq(me) {
         let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
-        if let Some(memo) = function.memo_in(head.database_key_index.key_index(), Some(round)) {
-            memo.header().set_cycle_iteration_count(
+        if let Some(found) = function.memo_in(head.database_key_index.key_index(), Some(round)) {
+            found.memo().header().set_cycle_iteration_count(
                 head.database_key_index,
                 iteration,
                 zalsa.reading(),
@@ -1865,9 +1849,6 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
     completed_query
         .revisions
         .set_cycle_heads(cycle_heads, iteration);
-    completed_query
-        .revisions
-        .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
 
     (completed_query, Turn::Again(iteration))
 }

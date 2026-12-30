@@ -4,7 +4,7 @@ use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::active_query::CompletedQuery;
 use crate::cycle::CycleHeads;
 use crate::function::IngredientImpl;
-use crate::function::claim::{Keyed, Tried};
+use crate::function::claim::{Alone, Ending, Keyed, Tried, Unfinished};
 use crate::function::memo::{ErasedMemo, Memo, MemoHeader, Previous, Shown};
 use crate::function::sync::Reentrancy;
 use crate::ingredient_cache::Bound;
@@ -142,7 +142,8 @@ where
                     origin_and_extra: OriginAndExtra::assigned(active_query_key),
                     #[cfg(feature = "accumulator")]
                     accumulated_inputs: Default::default(),
-                    flags: crate::sync::atomic::AtomicU8::new(u8::from(!is_provisional)),
+                    #[cfg(feature = "persistence")]
+                    flags: crate::sync::atomic::AtomicU8::new(0),
                 },
                 crate::zalsa_local::QueryRevisionsExtra::default(),
             ),
@@ -188,9 +189,15 @@ where
             memo.tracing_debug(),
             key
         );
-        // Nothing was waited for since the claim was made, so it is still held.
+        // Nothing was waited for since the claim was made, so it is still held. What it made that read what a cycle has not
+        // settled is the cycle's, as what any run makes is, and goes where the run's result goes.
         if let Some(unlost) = claim.unlost() {
-            claim.publish(unlost, this, memo);
+            let ending =
+                match Unfinished::of(claim.guard().zalsa_local()).filter(|_| is_provisional) {
+                    Some(unfinished) => Alone::Unfinished(unfinished),
+                    None => Alone::Final,
+                };
+            ending.publish(claim, unlost, this, memo);
         }
 
         // Record that the current query *specified* a value for this cell.

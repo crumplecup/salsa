@@ -871,12 +871,13 @@ pub struct QueryRevisions<Db: Database> {
     #[cfg(feature = "accumulator")]
     pub(super) accumulated_inputs: AtomicInputAccumulatedValues,
 
-    /// Bit 0: cycle heads are verified final. Bit 1: a layer swap made this
+    /// Bit 1: a layer swap made this
     /// memo out of date regardless of its inputs. Bit 2: its accumulator input
     /// summary changed since restoration. Bit 3: its historical contributions
     /// no longer match. Bit 4: it has contributors or a snapshot, or had (see
     /// `has_accumulator_state`). Sharing one byte preserves
     /// the compact layout of every memo's revisions.
+    #[cfg(feature = "persistence")]
     pub(super) flags: crate::sync::atomic::AtomicU8,
 }
 
@@ -1031,24 +1032,6 @@ impl<Db: Database> QueryRevisions<Db> {
         self.origin_and_extra.give_back(pools);
     }
 
-    #[inline]
-    pub(crate) fn verified_final(&self, order: Ordering) -> bool {
-        self.flags.load(order) & 1 != 0
-    }
-
-    #[inline]
-    pub(crate) fn set_verified_final(&self, value: bool, order: Ordering) {
-        #[cfg(feature = "persistence")]
-        if value {
-            self.flags.fetch_or(1, order);
-        } else {
-            self.flags.fetch_and(!1, order);
-        }
-        // Without persistence no other flag is ever set: a store, as of a plain boolean.
-        #[cfg(not(feature = "persistence"))]
-        self.flags.store(u8::from(value), order);
-    }
-
     #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn out_of_date(&self, order: Ordering) -> bool {
@@ -1098,7 +1081,8 @@ impl<Db: Database> QueryRevisions<Db> {
         let QueryRevisions {
             changed_at: _,
             durability: _,
-            flags: _,
+            #[cfg(feature = "persistence")]
+                flags: _,
             origin_and_extra,
             #[cfg(feature = "accumulator")]
                 accumulated_inputs: _,
@@ -1469,7 +1453,9 @@ impl<Db: Database> fmt::Debug for QueryRevisions<Db> {
             .field("origin_and_extra", &self.origin_and_extra);
         #[cfg(feature = "accumulator")]
         f.field("accumulated_inputs", &self.accumulated_inputs);
-        f.field("flags", &self.flags).finish()
+        #[cfg(feature = "persistence")]
+        f.field("flags", &self.flags);
+        f.finish()
     }
 }
 
@@ -1501,16 +1487,6 @@ impl<Db: Database> QueryRevisions<Db> {
             Some(_) => InputAccumulatedValues::Any,
             None => self.accumulated_inputs.load(),
         }
-    }
-
-    /// True if this may be a provisional cycle-iteration result.
-    #[inline]
-    pub(crate) fn may_be_provisional(&self) -> bool {
-        // Relaxed is OK here, because `verified_final` is only ever mutated in one direction (from
-        // `false` to `true`), and changing it to `true` on memos with cycle heads where it was
-        // ever `false` is purely an optimization; if we read an out-of-date `false`, it just means
-        // we might go validate it again unnecessarily.
-        !self.verified_final(Ordering::Relaxed)
     }
 
     /// Returns a reference to the `CycleHeads` for this query.
@@ -1559,7 +1535,8 @@ impl<Db: Database> QueryRevisions<Db> {
             origin_and_extra: OriginAndExtra::without_edges(DerivedOriginKind::Derived),
             #[cfg(feature = "accumulator")]
             accumulated_inputs: Default::default(),
-            flags: crate::sync::atomic::AtomicU8::new(u8::from(true)),
+            #[cfg(feature = "persistence")]
+            flags: crate::sync::atomic::AtomicU8::new(0),
         }
     }
 }
@@ -1699,8 +1676,6 @@ impl<Db: Database> Building<Db> {
         extra.cycle_heads.insert(query, iteration);
         extra.iteration = iteration.into();
         extra.cycle_converged = false;
-        self.revisions
-            .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
         self
     }
 
@@ -1841,20 +1816,9 @@ impl<Db: Database> Building<Db> {
         QueryRevisionsExtraInner::tracked_struct_ids_of(self.extra_ref())
     }
 
-    /// Whether the revisions are of a result that is final (see [`QueryRevisions::verified_final`]).
-    #[inline(always)]
-    pub(crate) fn verified_final(&self, order: Ordering) -> bool {
-        self.revisions.verified_final(order)
-    }
-
     #[inline(always)]
     pub(crate) fn changed_at(&self) -> Revision {
         self.revisions.changed_at
-    }
-
-    #[inline(always)]
-    pub(crate) fn set_verified_final(&self, value: bool, order: Ordering) {
-        self.revisions.set_verified_final(value, order);
     }
 
     #[cfg(feature = "accumulator")]
@@ -3730,7 +3694,6 @@ pub(crate) mod persistence {
     #[cfg(test)]
     use super::QueryOriginRef;
     use super::{QueryEdge, QueryEdges, QueryRevisions, QueryRevisionsExtra};
-    use crate::sync::atomic::{AtomicBool, Ordering};
     use crate::{Database, DatabaseKeyIndex};
     use crate::{Durability, Revision};
 
@@ -4132,8 +4095,8 @@ pub(crate) mod persistence {
         durability: Durability,
         #[serde(rename = "origin")]
         origin: PersistentQueryOrigin,
-        #[serde(with = "verified_final")]
-        verified_final: AtomicBool,
+        // Saved as it always was, which is as final: only what is final is saved.
+        verified_final: bool,
         extra: Option<MappedQueryRevisionsExtra<'a, Db>>,
         #[cfg(feature = "accumulator")]
         accumulated_inputs: bool,
@@ -4222,7 +4185,7 @@ pub(crate) mod persistence {
                         accumulated: extra.accumulated.for_save(_errors),
                     }),
                 origin: serialized_origin,
-                verified_final: AtomicBool::new(self.verified_final(Ordering::Relaxed)),
+                verified_final: true,
             }
         }
     }
@@ -4234,8 +4197,8 @@ pub(crate) mod persistence {
         durability: Durability,
         #[serde(rename = "origin")]
         origin: PersistentQueryOrigin,
-        #[serde(with = "verified_final")]
-        verified_final: AtomicBool,
+        #[allow(dead_code)]
+        verified_final: bool,
         extra: QueryRevisionsExtra<Db>,
         #[cfg(feature = "accumulator")]
         #[serde(default)]
@@ -4313,8 +4276,7 @@ pub(crate) mod persistence {
             Ok(super::DetachedRevisions {
                 changed_at: revisions.changed_at,
                 durability: revisions.durability,
-                flags: u8::from(revisions.verified_final.load(Ordering::Relaxed))
-                    | accumulator_state_flag,
+                flags: accumulator_state_flag,
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: if revisions.accumulated_inputs
                     || has_contributors
@@ -4328,25 +4290,6 @@ pub(crate) mod persistence {
                     .map_err(crate::restore::dependency_error)?,
                 extra: revisions.extra,
             })
-        }
-    }
-
-    // A workaround the fact that `shuttle` atomic types do not implement `serde::{Serialize, Deserialize}`.
-    pub(super) mod verified_final {
-        use crate::sync::atomic::{AtomicBool, Ordering};
-
-        pub fn serialize<S>(value: &AtomicBool, serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
-            serde::Serialize::serialize(&value.load(Ordering::Relaxed), serializer)
-        }
-
-        pub fn deserialize<'de, D>(deserializer: D) -> Result<AtomicBool, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            serde::Deserialize::deserialize(deserializer).map(AtomicBool::new)
         }
     }
 }
@@ -4434,21 +4377,14 @@ mod tests {
     #[cfg(feature = "persistence")]
     #[test]
     #[cfg(not(shuttle))]
-    fn layer_invalidation_preserves_cycle_finality_and_vice_versa() {
+    fn layer_invalidation_is_set_and_cleared() {
         use std::sync::atomic::Ordering::Relaxed;
 
         let revisions = super::QueryRevisions::<TestDb>::empty();
-        assert!(revisions.verified_final(Relaxed));
         assert!(!revisions.out_of_date(Relaxed));
         revisions.set_out_of_date(true, Relaxed);
-        assert!(revisions.verified_final(Relaxed));
         assert!(revisions.out_of_date(Relaxed));
-        revisions.set_verified_final(false, Relaxed);
-        assert!(!revisions.verified_final(Relaxed));
-        assert!(revisions.out_of_date(Relaxed));
-        revisions.set_verified_final(true, Relaxed);
         revisions.set_out_of_date(false, Relaxed);
-        assert!(revisions.verified_final(Relaxed));
         assert!(!revisions.out_of_date(Relaxed));
     }
 
@@ -4629,7 +4565,7 @@ mod tests {
             accumulated_inputs: super::AtomicInputAccumulatedValues::new(
                 crate::accumulator::accumulated_map::InputAccumulatedValues::Any,
             ),
-            flags: crate::sync::atomic::AtomicU8::new(1),
+            flags: crate::sync::atomic::AtomicU8::new(0),
         }
     }
 
@@ -4702,7 +4638,7 @@ mod tests {
             assert_eq!(read_revisions(&attached, &alone), (edges, with_extra, true));
             #[cfg(feature = "accumulator")]
             assert!(attached.accumulated_inputs.load().is_any());
-            assert_eq!(attached.flags.load(std::sync::atomic::Ordering::Relaxed), 1);
+            assert_eq!(attached.flags.load(std::sync::atomic::Ordering::Relaxed), 0);
             attached.give_back(&alone);
             lanes.release(&pools);
         }

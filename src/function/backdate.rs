@@ -22,7 +22,10 @@ where
         // Said as an event, so that whatever re-ran and was not found to be what it was is told by reading: a value the
         // old memo does not hold in memory cannot be compared, and a query that cannot be backdated never is.
         let old_memo = previous.memo();
-        let verdict = if !old_memo.header.can_backdate(revisions) {
+        // What an iteration of a cycle left is not backdated to: it is not a result.
+        let verdict = if matches!(previous.fetched(), crate::function::Fetched::Unsettled(_))
+            || !old_memo.header.can_backdate(revisions)
+        {
             "not backdated: in a cycle, provisional, or less durable than before"
         } else {
             match previous.value(zalsa) {
@@ -54,7 +57,6 @@ impl<Db: crate::Database> MemoHeader<Db> {
         // TODO: Write a test that demonstrates that backdating queries participating in a cycle isn't safe
         // OR write many tests showing that it is (and fixing the case where it didn't correctly account for today).
         revisions.cycle_heads().is_empty()
-            && !self.may_be_provisional()
             // Careful: if the value became less durable than it
             // used to be, that is a "breaking change" that our
             // consumers must be aware of. Becoming *more* durable

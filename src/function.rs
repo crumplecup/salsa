@@ -1,5 +1,6 @@
 pub(crate) use maybe_changed_after::VerifyResult;
 pub(crate) use memo::ErasedMemo;
+pub(crate) use memo::Found;
 #[cfg(feature = "persistence")]
 pub(crate) use memo::MemoHeader;
 #[cfg(feature = "persistence")]
@@ -13,9 +14,10 @@ use std::any::Any;
 use std::fmt;
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 use std::sync::OnceLock;
+#[cfg(feature = "persistence")]
 use std::sync::atomic::Ordering;
 
-use crate::cycle::{CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};
+use crate::cycle::{CycleRecoveryStrategy, IterationStamp};
 #[cfg(feature = "persistence")]
 use crate::flatten::EdgeFlattener;
 use crate::function::delete::DeletedEntries;
@@ -302,8 +304,7 @@ impl<'db, Db: crate::Database> CertifyView<'db, Db> {
     pub(crate) fn new(memo: ErasedMemo<'db, Db>, zalsa: &'db Zalsa<Db>) -> Self {
         let header = memo.header();
         // A memo that is provisional, or was part of a cycle, is not shown unchanged by what it read.
-        let settled = !header.may_be_provisional()
-            && header.revisions.cycle_heads(zalsa.reading()).is_empty();
+        let settled = header.revisions.cycle_heads(zalsa.reading()).is_empty();
         let out_of_date = header.revisions.out_of_date(Ordering::Acquire);
         let (edges, unshown) = match header.origin(zalsa.reading()) {
             _ if out_of_date => (None, Some(crate::certify::Unshown::OutOfDate)),
@@ -878,7 +879,8 @@ where
 
     type Accumulated = ();
 
-    type Unfinished = crate::round::Unfinished<(Id<C::StructShape>, memo::Memo<C>)>;
+    type Unfinished =
+        crate::round::Unfinished<(Id<C::StructShape>, crate::round::Lap, memo::Memo<C>)>;
 
     type Key = C::StructShape;
 
@@ -1009,9 +1011,10 @@ where
         &self,
         _zalsa: crate::ingredient::OwnZalsa<'_, C::DbView>,
         from: &mut crate::round::Cells<C::DbView>,
+        from_lap: crate::round::Lap,
         into: &crate::round::Round<'_, C::DbView>,
     ) {
-        into.absorb::<C>(from, |tag| self.function_key(tag));
+        into.absorb::<C>(from, from_lap, |tag| self.function_key(tag));
     }
 
     fn settle(
@@ -1030,11 +1033,11 @@ where
         zalsa: &'db Zalsa<C::DbView>,
         round: Option<&'db crate::round::Round<'db, C::DbView>>,
         input: Id<Self::Key>,
-    ) -> Option<ErasedMemo<'db, C::DbView>> {
+    ) -> Option<Found<'db, C::DbView>> {
         round
             .and_then(|round| round.chain().find_map(|round| round.newest::<C>(input)))
-            .map(|unsettled| ErasedMemo::of(unsettled.memo()))
-            .or_else(|| self.memo(zalsa, input))
+            .map(|unsettled| Found::Unsettled(ErasedMemo::of(unsettled.memo())))
+            .or_else(|| self.memo(zalsa, input).map(Found::Settled))
     }
 
     /// A query that specified the value for `output_key` was found green, so the value is valid in the current revision. A query that
@@ -1373,7 +1376,7 @@ where
                     ownership.detach();
                     return Ok(());
                 }
-                if !memo.header.can_evict_value(reading) || memo.header.may_be_provisional() {
+                if !memo.header.can_evict_value(reading) {
                     report.retained += 1;
                     report.refused += 1;
                     return Ok(());
@@ -1975,19 +1978,19 @@ fn flatten_cycle_head_dependencies<Db: Database>(
     flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
     seen: &mut FxHashSet<DatabaseKeyIndex>,
 ) {
-    let Some(memo) = ingredient.memo_in(zalsa, round, database_key_index.key_index().of_kind())
+    let Some(found) = ingredient.memo_in(zalsa, round, database_key_index.key_index().of_kind())
     else {
         return;
     };
 
-    let memo_header = memo.header();
-
-    // Only flatten dependencies of provisional queries, because only those
-    // contain cyclic dependencies.
-    if !memo_header.may_be_provisional() {
-        flattened_input_outputs.insert(QueryEdge::input(database_key_index));
-        return;
-    }
+    // Only flatten dependencies of what a round holds, because only those contain cyclic dependencies.
+    let memo_header = match found {
+        Found::Settled(_) => {
+            flattened_input_outputs.insert(QueryEdge::input(database_key_index));
+            return;
+        }
+        Found::Unsettled(memo) => memo.header(),
+    };
 
     // There's nothing to do if we've visited this query before.
     if !seen.insert(database_key_index) {
@@ -2033,27 +2036,6 @@ fn flatten_cycle_head_dependencies<Db: Database>(
 }
 
 impl<Db: crate::Database> memo::MemoHeader<Db> {
-    pub(crate) fn provisional_status<'a>(
-        &'a self,
-        reading: crate::reading::Reading<'a, Db>,
-    ) -> ProvisionalStatus<'a> {
-        let iteration = self.revisions.iteration(reading);
-        let verified_at = self.verified_at.load();
-
-        if self.revisions.verified_final(Ordering::Relaxed) {
-            ProvisionalStatus::Final {
-                iteration,
-                verified_at,
-            }
-        } else {
-            ProvisionalStatus::Provisional {
-                iteration,
-                verified_at,
-                cycle_heads: self.cycle_heads(reading),
-            }
-        }
-    }
-
     fn set_cycle_iteration_count(
         &self,
         database_key_index: crate::cycle::FunctionKey,
@@ -2062,10 +2044,6 @@ impl<Db: crate::Database> memo::MemoHeader<Db> {
     ) {
         self.revisions
             .set_iteration_count(database_key_index, iteration, reading);
-    }
-
-    fn finalize_cycle_head(&self, _agreed: &execute::Agreed) {
-        self.revisions.set_verified_final(true, Ordering::Release);
     }
 
     fn cycle_converged(&self, reading: crate::reading::Reading<'_, Db>) -> bool {

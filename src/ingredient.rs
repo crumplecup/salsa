@@ -238,6 +238,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &self,
         _zalsa: OwnZalsa<'_, Db>,
         _from: &mut crate::round::Cells<Db>,
+        _from_lap: crate::round::Lap,
         _into: &crate::round::Round<'_, Db>,
     ) {
     }
@@ -260,8 +261,8 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         zalsa: &'db Zalsa<Db>,
         _round: Option<&'db crate::round::Round<'db, Db>>,
         input: Id<Self::Key>,
-    ) -> Option<crate::function::ErasedMemo<'db, Db>> {
-        self.memo(zalsa, input)
+    ) -> Option<crate::function::Found<'db, Db>> {
+        self.memo(zalsa, input).map(crate::function::Found::Settled)
     }
 
     /// The value specified for `output_key` is valid in the current revision, as the query `executor` that specified it was found green.

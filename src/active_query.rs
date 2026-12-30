@@ -245,7 +245,6 @@ impl ActiveQuery {
 
         #[cfg(feature = "accumulator")]
         let accumulated_inputs = AtomicInputAccumulatedValues::new(accumulated_inputs);
-        let verified_final = cycle_heads.is_empty();
         let (active_tracked_structs, stale_tracked_structs) = tracked_struct_ids.drain();
 
         let extra = QueryRevisionsExtra::<Db>::new(
@@ -269,7 +268,6 @@ impl ActiveQuery {
             extra,
             #[cfg(feature = "accumulator")]
             accumulated_inputs,
-            verified_final,
             stale_tracked_structs,
         }
     }
@@ -579,7 +577,6 @@ pub(crate) struct QueryCompletion<Db: crate::Database> {
     extra: QueryRevisionsExtra<Db>,
     #[cfg(feature = "accumulator")]
     accumulated_inputs: AtomicInputAccumulatedValues,
-    verified_final: bool,
     stale_tracked_structs: Vec<(Identity, Id)>,
 }
 
@@ -617,7 +614,8 @@ impl<Db: Database> QueryCompletion<Db> {
                         origin_and_extra,
                         #[cfg(feature = "accumulator")]
                         accumulated_inputs: self.accumulated_inputs,
-                        flags: crate::sync::atomic::AtomicU8::new(u8::from(self.verified_final)),
+                        #[cfg(feature = "persistence")]
+                        flags: crate::sync::atomic::AtomicU8::new(0),
                     },
                     extra,
                 ),

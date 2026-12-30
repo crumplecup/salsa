@@ -288,12 +288,14 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     pub(crate) fn absorb(
         &self,
         _from: &mut crate::round::Cells<Db>,
+        _from_lap: crate::round::Lap,
         _into: &crate::round::Round<'_, Db>,
     ) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p, Db: Database> {
             _zalsa: &'o Zalsa<Db>,
             _from: &'o mut crate::round::Cells<Db>,
+            _from_lap: crate::round::Lap,
             _into: &'o crate::round::Round<'p, Db>,
             _o: Marker<'o, Db>,
         }
@@ -309,6 +311,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
                 ingredient.absorb(
                     crate::ingredient::OwnZalsa::new(self._zalsa),
                     self._from,
+                    self._from_lap,
                     self._into,
                 );
             }
@@ -326,6 +329,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
                 Op {
                     _zalsa: self.zalsa,
                     _from,
+                    _from_lap,
                     _into,
                     _o: ::std::marker::PhantomData,
                 },
@@ -382,7 +386,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         &self,
         _input: Id,
         _round: Option<&'a crate::round::Round<'a, Db>>,
-    ) -> Option<crate::function::ErasedMemo<'a, Db>>
+    ) -> Option<crate::function::Found<'a, Db>>
     where
         'z: 'a,
     {
@@ -395,7 +399,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
-                = Option<crate::function::ErasedMemo<'a, Db>>
+                = Option<crate::function::Found<'a, Db>>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -408,7 +412,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             where
                 Self: 'a,
             {
-                <Option<crate::function::ErasedMemo<'a, Db>> as Absent>::absent()
+                <Option<crate::function::Found<'a, Db>> as Absent>::absent()
             }
         }
         match self.slot {
@@ -422,23 +426,8 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<crate::function::ErasedMemo<'a, Db>> as Absent>::absent(),
+            None => <Option<crate::function::Found<'a, Db>> as Absent>::absent(),
         }
-    }
-
-    /// The current provisional status of `input` as what runs under `round` sees it: a provisional value, a poisoned provisional memo, or
-    /// finalized and in which iteration. `None` if `input` has no memo.
-    pub(crate) fn provisional_status<'a>(
-        &self,
-        input: Id,
-        round: Option<&'a crate::round::Round<'a, Db>>,
-    ) -> Option<crate::cycle::ProvisionalStatus<'a>>
-    where
-        'z: 'a,
-    {
-        let reading = self.zalsa.reading();
-        self.memo_in(input, round)
-            .map(|memo| memo.header().provisional_status(reading))
     }
 
     pub(crate) fn delete_stale(&self, _executor: DatabaseKeyIndex, _stale_key: Id) -> bool {

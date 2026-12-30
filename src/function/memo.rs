@@ -2,13 +2,13 @@
 use crate::Database;
 use std::fmt::{Debug, Formatter};
 
-use crate::cycle::{CycleHeads, empty_cycle_heads};
 use crate::function::claim::{Claim, MayPublish};
 #[cfg(feature = "persistence")]
 use crate::function::maybe_changed_after::ShallowUpdate;
 use crate::function::{Configuration, IngredientImpl};
 use crate::key::DatabaseKeyIndex;
 use crate::revision::AtomicRevision;
+#[cfg(feature = "persistence")]
 use crate::sync::atomic::Ordering;
 use crate::table::column::SlotGuardMut;
 use crate::table::memo::TypedSlot;
@@ -135,7 +135,7 @@ impl<C: super::Inputs> IngredientImpl<C> {
     ) -> Eviction {
         let mut outcome = Eviction::Refused;
         let map = |memo: &mut Memo<C>| {
-            if memo.header.can_evict_value(reading) && !memo.header.may_be_provisional() {
+            if memo.header.can_evict_value(reading) {
                 // Set the memo value to `None`.
                 let spilled = memo.take_spilled();
                 outcome = if memo.value.take().is_some() || spilled {
@@ -381,7 +381,7 @@ fn verify_header<Db: Database>(
         #[cfg(feature = "detailed-trace")]
         true,
     );
-    if update.yes() && !header.may_be_provisional() {
+    if update.yes() {
         if let ShallowUpdate::HigherDurability(unchanged) = update {
             unchanged.stamp(zalsa, key);
         }
@@ -434,6 +434,22 @@ impl<Db: crate::Database> MemoHeader<Db> {
     }
 }
 
+/// The memo of a key as what runs under a round finds it, with where: in a round, which is a cycle's iteration that has not settled, or
+/// in the slot, which is settled.
+pub enum Found<'db, Db: crate::Database> {
+    Settled(ErasedMemo<'db, Db>),
+    Unsettled(ErasedMemo<'db, Db>),
+}
+
+impl<'db, Db: crate::Database> Found<'db, Db> {
+    #[inline(always)]
+    pub(crate) fn memo(self) -> ErasedMemo<'db, Db> {
+        match self {
+            Self::Settled(memo) | Self::Unsettled(memo) => memo,
+        }
+    }
+}
+
 impl<Db: crate::Database> Clone for ErasedMemo<'_, Db> {
     fn clone(&self) -> Self {
         *self
@@ -467,9 +483,7 @@ impl<'memo, Db: crate::Database> ErasedMemo<'memo, Db> {
     /// A final value that can be read now without verifying dependencies.
     #[cfg(feature = "persistence")]
     pub(crate) fn has_current_value(self, revision: Revision) -> bool {
-        self.header().is_verified_at(revision)
-            && !self.header().may_be_provisional()
-            && self.has_value()
+        self.header().is_verified_at(revision) && self.has_value()
     }
 }
 
@@ -518,10 +532,6 @@ impl<Db: crate::Database> MemoHeader<Db> {
         revisions: crate::zalsa_local::Building<Db>,
         publishing: crate::reading::Publishing<'_, Db>,
     ) -> Self {
-        debug_assert!(
-            !revisions.verified_final(Ordering::Relaxed) || revisions.cycle_heads().is_empty(),
-            "Memo must be finalized if it has no cycle heads"
-        );
         Self {
             verified_at: VerifiedAt::new(revision_now),
             revisions: revisions.publish(publishing),
@@ -611,26 +621,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         // cycle that is still running: with no value it is read as a cycle head that panicked, and
         // the query that reads it unwinds (an LRU that evicts often, as under memory pressure, meets
         // this).
-        matches!(self.origin(reading), QueryOriginRef::Derived(_)) && !self.may_be_provisional()
-    }
-
-    /// True if this may be a provisional cycle-iteration result.
-    #[inline]
-    pub(super) fn may_be_provisional(&self) -> bool {
-        self.revisions.may_be_provisional()
-    }
-
-    /// Cycle heads that should be propagated to dependent queries.
-    #[inline(always)]
-    pub(super) fn cycle_heads<'a>(
-        &'a self,
-        reading: crate::reading::Reading<'a, Db>,
-    ) -> &'a CycleHeads {
-        if self.may_be_provisional() {
-            self.revisions.cycle_heads(reading)
-        } else {
-            empty_cycle_heads()
-        }
+        matches!(self.origin(reading), QueryOriginRef::Derived(_))
     }
 
     /// Returns `true` if this memo was part of a cycle in it's last iteration.
@@ -833,12 +824,11 @@ impl<C: Configuration> Memo<C> {
     pub(super) fn counts_as_current(&self, zalsa: &Zalsa<C::DbView>) -> bool {
         let verified_at = self.header.verified_at.load();
         verified_at == zalsa.current_revision()
-            || (!self.header.may_be_provisional()
-                && self
-                    .header
-                    .revisions
-                    .cycle_heads(zalsa.reading())
-                    .is_empty()
+            || (self
+                .header
+                .revisions
+                .cycle_heads(zalsa.reading())
+                .is_empty()
                 && !self
                     .header
                     .revisions
@@ -990,7 +980,7 @@ impl<C: Configuration> Memo<C> {
             self.detach_if_no_ram_payload(reading);
             return;
         }
-        if self.header.can_evict_value(reading) && !self.header.may_be_provisional() {
+        if self.header.can_evict_value(reading) {
             self.value = None;
         }
         self.detach_if_no_ram_payload(reading);
@@ -1020,7 +1010,7 @@ impl<C: Configuration> Memo<C> {
     pub(super) fn should_serialize(&self) -> bool {
         // TODO: Serialization is a good opportunity to prune old query results based on
         // the `verified_at` revision.
-        self.holds_value() && !self.header.may_be_provisional()
+        self.holds_value()
     }
 
     pub(super) fn tracing_debug(&self) -> impl std::fmt::Debug + use<'_, C> {
@@ -1038,8 +1028,7 @@ impl<C: Configuration> Memo<C> {
         >,
         reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Result<bool, crate::SpillWriteError> {
-        if !C::PERSIST || !self.header.can_evict_value(reading) || self.header.may_be_provisional()
-        {
+        if !C::PERSIST || !self.header.can_evict_value(reading) {
             return Ok(false);
         }
         if let Some(value) = self.value.as_ref() {

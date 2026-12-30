@@ -452,18 +452,28 @@ where
             && let old_memo = previous.memo()
             && (!NEEDS_VALUE || old_memo.holds_value())
         {
-            if old_memo.header.verify_memo(
-                db,
-                claim.guard(),
-                C::CYCLE_STRATEGY,
-                #[cfg(feature = "detailed-trace")]
-                old_memo.holds_value(),
-            ) {
-                return Ok(previous.fetched());
-            }
-            // Verifying may have waited, and an elder may have taken this claim meanwhile: the query is then its to compute.
-            if claim.unlost().is_none() {
-                return Err(Stopped::new());
+            match previous.fetched() {
+                // What an iteration of a cycle put in this lap read what the head holds now: it is the answer, without a walk of what it
+                // read. What an earlier lap put is made again.
+                Fetched::Unsettled(unsettled) if unsettled.is_current() => {
+                    return Ok(unsettled.into());
+                }
+                Fetched::Unsettled(_) => {}
+                Fetched::Settled(settled) => {
+                    if old_memo.header.verify_memo(
+                        db,
+                        claim.guard(),
+                        C::CYCLE_STRATEGY,
+                        #[cfg(feature = "detailed-trace")]
+                        old_memo.holds_value(),
+                    ) {
+                        return Ok(settled.into());
+                    }
+                    // Verifying may have waited, and an elder may have taken this claim meanwhile: the query is then its to compute.
+                    if claim.unlost().is_none() {
+                        return Err(Stopped::new());
+                    }
+                }
             }
         }
 
@@ -511,8 +521,7 @@ where
         let database_key_index = this.function_key(id);
         let cancellation_count = zalsa.runtime().cancellation_count();
         // check if there's a provisional value for this query
-        // Note we don't `validate_may_be_provisional` the memo here as we want to reuse an
-        // existing provisional memo if it exists
+        // An existing provisional memo is reused as it is, whatever lap it is of.
         // The head is iterating below this read: its round is where its provisional memo is, and the only place.
         let Some(round) = zalsa_local.round_of(database_key_index) else {
             return Err(crate::function::lesson::found(
@@ -525,8 +534,7 @@ where
             .chain()
             .find_map(|round| round.newest::<C>(id))
             .filter(|unsettled| {
-                let header = &unsettled.memo().header;
-                header.verified_at.load() == zalsa.current_revision() && header.may_be_provisional()
+                unsettled.memo().header.verified_at.load() == zalsa.current_revision()
             });
         let last_provisional_memo = last_unsettled.map(Unsettled::memo);
         if let Some(unsettled) = last_unsettled {

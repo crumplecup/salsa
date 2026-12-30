@@ -538,7 +538,7 @@ pub mod plumbing {
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;
     pub mod round {
-        pub use crate::round::{Cells, Made, Unsettled};
+        pub use crate::round::{Cells, Lap, Made, Unsettled};
     }
     pub use crate::scratch::{HasScratch, ScratchCell};
     pub use crate::session::{
