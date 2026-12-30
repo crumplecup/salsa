@@ -22,8 +22,8 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// Like [`Self::trigger_lru_eviction`], this cancels running queries and
     /// waits for outstanding snapshots to be dropped.
     #[cfg(feature = "salsa_unstable")]
-    fn trigger_eviction(&mut self) {
-        self.trigger_lru_eviction();
+    fn trigger_eviction(&mut self, outside: &mut crate::Outside<Self>) {
+        self.trigger_lru_eviction(outside);
     }
 
     /// Enforces current eviction limits, evicting entries if necessary.
@@ -32,8 +32,8 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// cancellation. If you invoke it while a snapshot exists, it
     /// will block until that snapshot is dropped -- if that snapshot
     /// is owned by the current thread, this could trigger deadlock.
-    fn trigger_lru_eviction(&mut self) {
-        let zalsa_mut = self.zalsa_mut();
+    fn trigger_lru_eviction(&mut self, outside: &mut crate::Outside<Self>) {
+        let zalsa_mut = self.zalsa_mut(outside);
         zalsa_mut.evict_lru();
     }
 
@@ -47,15 +47,16 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     #[cfg(feature = "persistence")]
     fn values_in_memory(
         &mut self,
+        outside: &mut crate::Outside<Self>,
         drop: bool,
         include_persisted: bool,
         only: &[&str],
         after: &mut dyn FnMut(&'static str, u64),
     ) {
         let zalsa_mut = if drop {
-            self.zalsa_mut()
+            self.zalsa_mut(outside)
         } else {
-            self.zalsa_mut_for_inspection()
+            self.zalsa_mut_for_inspection(outside)
         };
         zalsa_mut.values_in_memory(drop, include_persisted, only, |query, held| {
             after(query, held)
@@ -72,8 +73,13 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// inspection does not advance cancellation state or the database revision.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn tracked_output_keys(&mut self, inputs: &[crate::Id]) -> Vec<crate::Id> {
-        self.zalsa_mut_for_inspection().tracked_output_keys(inputs)
+    fn tracked_output_keys(
+        &mut self,
+        outside: &mut crate::Outside<Self>,
+        inputs: &[crate::Id],
+    ) -> Vec<crate::Id> {
+        self.zalsa_mut_for_inspection(outside)
+            .tracked_output_keys(inputs)
     }
 
     /// Forget every memo keyed directly by these ids: the memo is removed, with the tracked structs it made, and
@@ -84,8 +90,12 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// **WARNING:** Cancels other database handles if any exist, like a write.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn forget_memos_for_inputs(&mut self, inputs: &[crate::Id]) -> u64 {
-        self.zalsa_mut().forget_memos_for_inputs(inputs)
+    fn forget_memos_for_inputs(
+        &mut self,
+        outside: &mut crate::Outside<Self>,
+        inputs: &[crate::Id],
+    ) -> u64 {
+        self.zalsa_mut(outside).forget_memos_for_inputs(inputs)
     }
 
     /// Keep the memos that queries replace when they run again, from now until `end_memo_layer`.
@@ -93,8 +103,8 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// **WARNING:** Cancels other database handles if any exist, like a write.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn record_memo_layer(&mut self) {
-        self.zalsa_mut().record_memo_layer();
+    fn record_memo_layer(&mut self, outside: &mut crate::Outside<Self>) {
+        self.zalsa_mut(outside).record_memo_layer();
     }
 
     /// Put back the memos that were replaced since `record_memo_layer`, as they were, and give back the ones they replaced.
@@ -102,8 +112,11 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// **WARNING:** Cancels other database handles if any exist, like a write.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn end_memo_layer(&mut self) -> crate::zalsa::MemoLayer<Self> {
-        self.zalsa_mut().end_memo_layer()
+    fn end_memo_layer(
+        &mut self,
+        outside: &mut crate::Outside<Self>,
+    ) -> crate::zalsa::MemoLayer<Self> {
+        self.zalsa_mut(outside).end_memo_layer()
     }
 
     /// Say that what the ingredients hold is what a save wrote: the next save finds unchanged the ingredients nothing is done in after this, as one after a restore does, and a
@@ -112,8 +125,8 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// **WARNING:** Cancels other database handles if any exist, like a write.
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
-    fn mark_saved(&mut self) {
-        for ingredient in self.zalsa_mut().ingredients() {
+    fn mark_saved(&mut self, outside: &mut crate::Outside<Self>) {
+        for ingredient in self.zalsa_mut(outside).ingredients() {
             ingredient.mark_restored();
         }
     }
@@ -127,9 +140,10 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     #[track_caller]
     fn swap_memo_layer(
         &mut self,
+        outside: &mut crate::Outside<Self>,
         layer: crate::zalsa::MemoLayer<Self>,
     ) -> crate::zalsa::MemoLayer<Self> {
-        self.zalsa_mut().swap_memo_layer(layer)
+        self.zalsa_mut(outside).swap_memo_layer(layer)
     }
 
     /// Swap a layer owned by this storage, returning a foreign layer in a typed error.
@@ -140,9 +154,10 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     #[track_caller]
     fn try_swap_memo_layer(
         &mut self,
+        outside: &mut crate::Outside<Self>,
         layer: crate::MemoLayer<Self>,
     ) -> Result<crate::MemoLayer<Self>, crate::MemoLayerSwapError<Self>> {
-        self.zalsa_mut().try_swap_memo_layer(layer)
+        self.zalsa_mut(outside).try_swap_memo_layer(layer)
     }
 
     /// Forget every query result whose value changed after `revision`: what a cfg that was flipped and flipped
@@ -153,8 +168,12 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// **WARNING:** Cancels other database handles if any exist, like a write.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn forget_memos_changed_after(&mut self, revision: crate::Revision) -> u64 {
-        self.zalsa_mut().forget_memos_changed_after(revision)
+    fn forget_memos_changed_after(
+        &mut self,
+        outside: &mut crate::Outside<Self>,
+        revision: crate::Revision,
+    ) -> u64 {
+        self.zalsa_mut(outside).forget_memos_changed_after(revision)
     }
 
     /// Every key the named queries hold a memo for (see `Zalsa::memo_keys`). For finding what a persisted
@@ -163,8 +182,8 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// **WARNING:** Cancels other database handles if any exist, like a write.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn memo_keys(&mut self, only: &[&str]) -> Vec<crate::Id> {
-        self.zalsa_mut_for_inspection().memo_keys(only)
+    fn memo_keys(&mut self, outside: &mut crate::Outside<Self>, only: &[&str]) -> Vec<crate::Id> {
+        self.zalsa_mut_for_inspection(outside).memo_keys(only)
     }
 
     /// Show, without running a query, which memos cannot be out of date in the current revision, and mark them verified, as a shallow
@@ -176,8 +195,11 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// **WARNING:** Cancels other database handles if any exist, like a write.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn certify_unchanged_memos(&mut self) -> crate::CertifyReport {
-        crate::certify::certify(self.zalsa_mut_for_inspection())
+    fn certify_unchanged_memos(
+        &mut self,
+        outside: &mut crate::Outside<Self>,
+    ) -> crate::CertifyReport {
+        crate::certify::certify(self.zalsa_mut_for_inspection(outside))
     }
 
     /// How many slots each named struct (interned or tracked) holds, for saying what grows. Reads nothing.
@@ -211,8 +233,13 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// inspection does not advance cancellation state or the database revision.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn cached_query_keys(&mut self, inputs: &[crate::Id], only: &[&str]) -> Vec<crate::Id> {
-        self.zalsa_mut_for_inspection()
+    fn cached_query_keys(
+        &mut self,
+        outside: &mut crate::Outside<Self>,
+        inputs: &[crate::Id],
+        only: &[&str],
+    ) -> Vec<crate::Id> {
+        self.zalsa_mut_for_inspection(outside)
             .cached_query_keys(inputs, only)
     }
 
@@ -226,6 +253,7 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     #[cfg(feature = "persistence")]
     fn values_in_memory_for_inputs(
         &mut self,
+        outside: &mut crate::Outside<Self>,
         inputs: &[crate::Id],
         drop: bool,
         include_persisted: bool,
@@ -233,9 +261,9 @@ pub trait Database: Send + ZalsaDatabase + Identity {
         after: &mut dyn FnMut(&'static str, u64),
     ) {
         let zalsa_mut = if drop {
-            self.zalsa_mut()
+            self.zalsa_mut(outside)
         } else {
-            self.zalsa_mut_for_inspection()
+            self.zalsa_mut_for_inspection(outside)
         };
         zalsa_mut.values_in_memory_for_inputs(inputs, drop, include_persisted, only, after);
     }
@@ -245,9 +273,9 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     ///
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
     #[cfg(feature = "persistence")]
-    fn drop_regenerable_values(&mut self) -> u64 {
+    fn drop_regenerable_values(&mut self, outside: &mut crate::Outside<Self>) -> u64 {
         let mut dropped = 0;
-        self.values_in_memory(true, false, &[], &mut |_, held| dropped += held);
+        self.values_in_memory(outside, true, false, &[], &mut |_, held| dropped += held);
         dropped
     }
 
@@ -262,8 +290,8 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
     #[track_caller]
     #[cfg(feature = "persistence")]
-    fn spill_persisted(&mut self) -> crate::SpillReport {
-        let zalsa_mut = self.zalsa_mut();
+    fn spill_persisted(&mut self, outside: &mut crate::Outside<Self>) -> crate::SpillReport {
+        let zalsa_mut = self.zalsa_mut(outside);
         zalsa_mut.spill_persisted()
     }
 
@@ -275,8 +303,12 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
     #[track_caller]
     #[cfg(feature = "persistence")]
-    fn spill_persisted_for_inputs(&mut self, inputs: &[crate::Id]) -> crate::SpillReport {
-        self.zalsa_mut().spill_persisted_for_inputs(inputs)
+    fn spill_persisted_for_inputs(
+        &mut self,
+        outside: &mut crate::Outside<Self>,
+        inputs: &[crate::Id],
+    ) -> crate::SpillReport {
+        self.zalsa_mut(outside).spill_persisted_for_inputs(inputs)
     }
 
     /// Write and flush persisted payloads before releasing them from memory.
@@ -290,8 +322,11 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
     #[track_caller]
     #[cfg(feature = "persistence")]
-    fn try_spill_persisted(&mut self) -> Result<crate::SpillReport, crate::SpillWriteError> {
-        self.zalsa_mut().try_spill_persisted()
+    fn try_spill_persisted(
+        &mut self,
+        outside: &mut crate::Outside<Self>,
+    ) -> Result<crate::SpillReport, crate::SpillWriteError> {
+        self.zalsa_mut(outside).try_spill_persisted()
     }
 
     /// Like [`Self::try_spill_persisted`], restricted to memos keyed directly by
@@ -302,9 +337,11 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     #[cfg(feature = "persistence")]
     fn try_spill_persisted_for_inputs(
         &mut self,
+        outside: &mut crate::Outside<Self>,
         inputs: &[crate::Id],
     ) -> Result<crate::SpillReport, crate::SpillWriteError> {
-        self.zalsa_mut().try_spill_persisted_for_inputs(inputs)
+        self.zalsa_mut(outside)
+            .try_spill_persisted_for_inputs(inputs)
     }
 
     /// A "synthetic write" causes the system to act *as though* some
@@ -319,8 +356,8 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// # Panics
     ///
     /// Panics if `durability` is [`Durability::NEVER_CHANGE`].
-    fn synthetic_write(&mut self, durability: Durability) {
-        let zalsa_mut = self.zalsa_mut();
+    fn synthetic_write(&mut self, outside: &mut crate::Outside<Self>, durability: Durability) {
+        let zalsa_mut = self.zalsa_mut(outside);
         zalsa_mut.new_revision();
         zalsa_mut.runtime_mut().report_tracked_write(durability);
     }
@@ -329,8 +366,8 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// If you invoke it while a snapshot exists, it
     /// will block until that snapshot is dropped -- if that snapshot
     /// is owned by the current thread, this could trigger deadlock.
-    fn trigger_cancellation(&mut self) {
-        let _ = self.zalsa_mut();
+    fn trigger_cancellation(&mut self, outside: &mut crate::Outside<Self>) {
+        let _ = self.zalsa_mut(outside);
     }
 
     /// The proof that nothing else is using this database: no other handle, no running query, and no
@@ -345,8 +382,8 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     ///
     /// As [`Self::trigger_cancellation`] can deadlock, so can this, if a snapshot of this database is
     /// owned by the current thread.
-    fn exclusive(&mut self) -> Exclusive<'_, Self> {
-        self.zalsa_mut().end_scratch_epoch();
+    fn exclusive(&mut self, outside: &mut crate::Outside<Self>) -> Exclusive<'_, Self> {
+        self.zalsa_mut(outside).end_scratch_epoch();
         Exclusive {
             _borrow: std::marker::PhantomData,
         }
@@ -437,6 +474,7 @@ mod persistence {
         /// is not kept (see [`Self::keep_variants`](crate::Database#method.keep_variants)). It reads what it reads without being depended on.
         fn describe_keys(
             &mut self,
+            _outside: &mut crate::Outside<Self>,
             kind: u32,
             describe: for<'s, 'b> fn(
                 &crate::Session<'s, 'b, Self>,
@@ -507,8 +545,10 @@ mod persistence {
         /// in them is kept in the layer, and what they held before, with when each was last written, is put back. A struct whose fields a layer does not put back is
         /// written back by running again the query that made it, which dates a field with a value it may never have changed from. `F` is the fields of `S`: a type that is
         /// not is refused when the code is built.
-        fn keep_fields_over_layers<S, F: Clone + 'static>(&mut self)
-        where
+        fn keep_fields_over_layers<S, F: Clone + 'static>(
+            &mut self,
+            outside: &mut crate::Outside<Self>,
+        ) where
             S: crate::tracked_struct::TrackedStructInDb<Self>,
             Self: crate::zalsa::StoresJar<
                     crate::tracked_struct::JarImpl<
@@ -518,7 +558,7 @@ mod persistence {
             <S as crate::tracked_struct::TrackedStructInDb<Self>>::Configuration:
                 crate::tracked_struct::Configuration<Fields = F>,
         {
-            let zalsa = self.zalsa_mut();
+            let zalsa = self.zalsa_mut(outside);
             let jar = <Self as crate::zalsa::StoresJar<
                 crate::tracked_struct::JarImpl<
                     <S as crate::tracked_struct::TrackedStructInDb<Self>>::Configuration,
@@ -652,8 +692,11 @@ mod persistence {
         ///     serde_json::to_vec(&saved).unwrap();
         /// }
         /// ```
-        fn as_serialize(&mut self) -> impl serde::Serialize + '_ {
-            SerializeDatabase::new(self)
+        fn as_serialize<'a>(
+            &'a mut self,
+            outside: &'a mut crate::Outside<Self>,
+        ) -> impl serde::Serialize + 'a {
+            SerializeDatabase::new(self, outside)
         }
 
         /// Serialize a snapshot, retaining codec, spill-read and output errors with their sources.
@@ -665,14 +708,18 @@ mod persistence {
         /// Cancels other workers and waits for their database handles to be dropped.
         /// A failed save can leave partial output in the supplied serializer.
         #[track_caller]
-        fn try_serialize<S>(&mut self, serializer: S) -> Result<S::Ok, crate::SaveError>
+        fn try_serialize<S>(
+            &mut self,
+            outside: &mut crate::Outside<Self>,
+            serializer: S,
+        ) -> Result<S::Ok, crate::SaveError>
         where
             S: serde::Serializer,
             S::Error: Send + Sync + 'static,
         {
             let errors = SaveContext::new();
             let result = serde::Serialize::serialize(
-                &SerializeDatabase::with_errors(self, Some(&errors)),
+                &SerializeDatabase::with_errors(self, outside, Some(&errors)),
                 serializer,
             );
             errors.finish(result)
@@ -682,8 +729,12 @@ mod persistence {
         /// name of the ingredient and what `encoded_size` says of what is saved of it. This
         /// encodes the whole database once more, so it is for finding out where the size of a
         /// saved database is, not for every save.
-        fn ingredient_sizes(&mut self, measure: &impl Measure) -> Vec<(&'static str, usize)> {
-            let zalsa = self.zalsa_mut();
+        fn ingredient_sizes(
+            &mut self,
+            outside: &mut crate::Outside<Self>,
+            measure: &impl Measure,
+        ) -> Vec<(&'static str, usize)> {
+            let zalsa = self.zalsa_mut(outside);
             let inspection = zalsa.exclusive_memos().into_inspection();
             let zalsa = inspection.storage();
             zalsa.begin_save();
@@ -704,8 +755,12 @@ mod persistence {
         /// Say how the state this database was restored from cut each ingredient into chunks (by
         /// ingredient index), so that a save can leave to it the entries nothing has changed (see
         /// [`PlannedChunk`](crate::PlannedChunk)). It is used by the next [`Self::save_segments`](crate::Database#method.save_segments).
-        fn set_chunk_plan(&mut self, plan: Vec<(u32, Vec<crate::chunks::PlannedChunk>)>) {
-            self.zalsa_mut().set_chunk_plan(plan);
+        fn set_chunk_plan(
+            &mut self,
+            outside: &mut crate::Outside<Self>,
+            plan: Vec<(u32, Vec<crate::chunks::PlannedChunk>)>,
+        ) {
+            self.zalsa_mut(outside).set_chunk_plan(plan);
         }
 
         /// Save the database as a header and then one serialization per ingredient, in the order a
@@ -714,8 +769,12 @@ mod persistence {
         /// deserializes; `segment` is given each ingredient with what names it.
         ///
         /// Cancels other workers and waits for their database handles to be dropped.
-        fn save_segments<K: SegmentSink>(&mut self, sink: &mut K) -> Result<(), K::Error> {
-            self.save_segments_with_errors(None, sink)
+        fn save_segments<K: SegmentSink>(
+            &mut self,
+            outside: &mut crate::Outside<Self>,
+            sink: &mut K,
+        ) -> Result<(), K::Error> {
+            self.save_segments_with_errors(outside, None, sink)
         }
 
         /// Save segments while retaining inner codec and callback errors and this call site.
@@ -725,22 +784,24 @@ mod persistence {
         #[track_caller]
         fn try_save_segments<K: SegmentSink>(
             &mut self,
+            outside: &mut crate::Outside<Self>,
             sink: &mut K,
         ) -> Result<(), crate::SaveError>
         where
             K::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
         {
             let errors = SaveContext::new();
-            let result = self.save_segments_with_errors(Some(&errors), sink);
+            let result = self.save_segments_with_errors(outside, Some(&errors), sink);
             errors.finish(result)
         }
 
         fn save_segments_with_errors<K: SegmentSink>(
             &mut self,
+            outside: &mut crate::Outside<Self>,
             errors: Option<&SaveContext>,
             sink: &mut K,
         ) -> Result<(), K::Error> {
-            let zalsa = self.zalsa_mut();
+            let zalsa = self.zalsa_mut(outside);
             let inspection = zalsa.exclusive_memos().into_inspection();
             let zalsa = inspection.storage();
             zalsa.begin_save();
@@ -832,8 +893,11 @@ mod persistence {
         /// Every ingredient that is saved when it has something to save, or not, by index: its name and
         /// the file it is declared in. What a state restores into has to number its ingredients as the
         /// one that saved it did, and this is how that is checked.
-        fn ingredient_layout(&mut self) -> Vec<(u32, &'static str, &'static str)> {
-            let zalsa = self.zalsa_mut();
+        fn ingredient_layout(
+            &mut self,
+            outside: &mut crate::Outside<Self>,
+        ) -> Vec<(u32, &'static str, &'static str)> {
+            let zalsa = self.zalsa_mut(outside);
             zalsa
                 .ingredients()
                 .map(|ingredient| {
@@ -850,6 +914,7 @@ mod persistence {
         /// are restored in the order they were written, and [`Self::finish_segments`](crate::Database#method.finish_segments) follows the last.
         fn restore_segment<'db, D>(
             &mut self,
+            outside: &mut crate::Outside<Self>,
             header: &SegmentHeader,
             index: u32,
             deserializer: D,
@@ -858,7 +923,7 @@ mod persistence {
             D: serde::Deserializer<'db>,
         {
             let _blobs = crate::blob::Reading::enter(header._format.blobs());
-            let zalsa = self.zalsa_mut();
+            let zalsa = self.zalsa_mut(outside);
             let _restoring = crate::stamps::Restoring::enter(header.runtime.current_revision());
             // The pages the header lists are made before the first slot is written; once they are, this finds them there, so each segment
             // may be the first this database is given.
@@ -894,6 +959,7 @@ mod persistence {
         #[track_caller]
         fn try_restore_segment<'de, D>(
             &mut self,
+            outside: &mut crate::Outside<Self>,
             header: &SegmentHeader,
             index: u32,
             deserializer: D,
@@ -903,7 +969,7 @@ mod persistence {
             D::Error: Send + Sync + 'static,
         {
             let errors = crate::restore::RestoreContext::enter();
-            errors.finish(self.restore_segment(header, index, deserializer))
+            errors.finish(self.restore_segment(outside, header, index, deserializer))
         }
 
         /// Stage a segmented snapshot without changing this database until commit.
@@ -917,17 +983,18 @@ mod persistence {
         /// retaining host configuration. Staging holds old and incoming values in
         /// memory together without copying the old state. Cancels other workers.
         #[track_caller]
-        fn begin_restore(
-            &mut self,
+        fn begin_restore<'a>(
+            &'a mut self,
+            outside: &'a mut crate::Outside<Self>,
             header: SegmentHeader,
-        ) -> Result<RestoreTransaction<'_, Self>, crate::RestoreError> {
+        ) -> Result<RestoreTransaction<'a, Self>, crate::RestoreError> {
             use crate::RestoreStateError;
             let errors = crate::restore::RestoreContext::enter();
             let indices = header
                 .ingredients
                 .as_ref()
                 .ok_or_else(|| errors.state(RestoreStateError::MissingManifest))?;
-            let zalsa = self.zalsa_mut_for_inspection();
+            let zalsa = self.zalsa_mut_for_inspection(&mut *outside);
             let count = zalsa.ingredients().count();
             let mut seen = crate::hash::FxHashSet::default();
             let mut previous_kind = crate::zalsa::JarKind::Struct;
@@ -950,6 +1017,7 @@ mod persistence {
                 .map_err(|error| errors.state(error))?;
             Ok(RestoreTransaction {
                 db: self,
+                outside,
                 staged: Some(staged),
                 header,
                 next: 0,
@@ -957,8 +1025,12 @@ mod persistence {
         }
 
         /// Take the runtime's state from the header, once every segment is restored.
-        fn finish_segments(&mut self, mut header: SegmentHeader) {
-            let zalsa = self.zalsa_mut();
+        fn finish_segments(
+            &mut self,
+            outside: &mut crate::Outside<Self>,
+            mut header: SegmentHeader,
+        ) {
+            let zalsa = self.zalsa_mut(outside);
             zalsa.runtime_mut().deserialize_from(&mut header.runtime);
             // Every slot of every segment is restored: the values that hold pins take them.
             zalsa.restore_pins();
@@ -971,11 +1043,15 @@ mod persistence {
         /// Deserialize the database using a [`serde::Deserializer`].
         ///
         /// This method will modify the database in-place based on the serialized data.
-        fn deserialize<'db, D>(&mut self, deserializer: D) -> Result<(), D::Error>
+        fn deserialize<'db, D>(
+            &mut self,
+            outside: &mut crate::Outside<Self>,
+            deserializer: D,
+        ) -> Result<(), D::Error>
         where
             D: serde::Deserializer<'db>,
         {
-            DeserializeDatabase(self.zalsa_mut()).deserialize(deserializer)
+            DeserializeDatabase(self.zalsa_mut(outside)).deserialize(deserializer)
         }
 
         /// Atomically replace the database from a snapshot, retaining original
@@ -991,15 +1067,19 @@ mod persistence {
         /// are not rolled back. Old values are dropped after publication; if an
         /// application destructor panics, the replacement remains installed.
         #[track_caller]
-        fn try_deserialize<'de, D>(&mut self, deserializer: D) -> Result<(), crate::RestoreError>
+        fn try_deserialize<'de, D>(
+            &mut self,
+            outside: &mut crate::Outside<Self>,
+            deserializer: D,
+        ) -> Result<(), crate::RestoreError>
         where
             D: serde::Deserializer<'de>,
             D::Error: Send + Sync + 'static,
         {
             let errors = crate::restore::RestoreContext::enter();
-            let mut staged = self.zalsa_mut_for_inspection().stage_restore();
+            let mut staged = self.zalsa_mut_for_inspection(outside).stage_restore();
             errors.finish(DeserializeDatabase(&mut staged).deserialize(deserializer))?;
-            self.zalsa_commit_restore(staged);
+            self.zalsa_commit_restore(outside, staged);
             Ok(())
         }
     }
@@ -1155,6 +1235,7 @@ mod persistence {
     #[must_use = "restore segments and commit, or drop to abort"]
     pub struct RestoreTransaction<'db, Db: Database> {
         db: &'db mut Db,
+        outside: &'db mut crate::Outside<Db>,
         staged: Option<Zalsa<Db>>,
         header: SegmentHeader,
         next: usize,
@@ -1231,7 +1312,7 @@ mod persistence {
             staged
                 .runtime_mut()
                 .deserialize_from(&mut self.header.runtime);
-            self.db.zalsa_commit_restore(staged);
+            self.db.zalsa_commit_restore(self.outside, staged);
             Ok(())
         }
     }
@@ -1255,12 +1336,16 @@ mod persistence {
 
     impl<'db, Db: Database> SerializeDatabase<'db, Db> {
         /// Acquires exclusive storage access for the lifetime of the serializer.
-        fn new(db: &'db mut Db) -> Self {
-            Self::with_errors(db, None)
+        fn new(db: &'db mut Db, outside: &mut crate::Outside<Db>) -> Self {
+            Self::with_errors(db, outside, None)
         }
 
-        fn with_errors(db: &'db mut Db, errors: Option<&'db SaveContext>) -> Self {
-            let zalsa = db.zalsa_mut();
+        fn with_errors(
+            db: &'db mut Db,
+            outside: &mut crate::Outside<Db>,
+            errors: Option<&'db SaveContext>,
+        ) -> Self {
+            let zalsa = db.zalsa_mut(outside);
             zalsa.begin_save();
             let inspection = zalsa.exclusive_memos().into_inspection();
             let zalsa = inspection.storage();
@@ -1595,12 +1680,12 @@ mod memory_usage {
         /// **WARNING:** Just like an ordinary write, this method triggers
         /// cancellation. It blocks until all other database handles are dropped,
         /// which can deadlock if the current thread owns another handle.
-        fn memory_usage(&mut self) -> DatabaseInfo {
+        fn memory_usage(&mut self, outside: &mut crate::Outside<Self>) -> DatabaseInfo {
             // Measuring fields and memos requires exclusive access to their storage.
             // `Database::trigger_cancellation` can be overridden by safe downstream code,
             // so it cannot provide this guarantee. Call `zalsa_mut` directly, relying
             // on the unsafe `ZalsaDatabase` contract to cancel and drain other handles.
-            let exclusive = self.zalsa_mut().exclusive_memos();
+            let exclusive = self.zalsa_mut(outside).exclusive_memos();
             let inspection = exclusive.inspection();
             let zalsa = inspection.storage();
 
@@ -1900,20 +1985,20 @@ type Borrow<'db, Db> = std::marker::PhantomData<(&'db mut (), fn() -> Db)>;
 /// ```
 /// use salsa::Database;
 ///
-/// let (mut db, _outside) = salsa::DatabaseImpl::<salsa::storage_layout::Empty>::open();
-/// let proof = db.exclusive();
+/// let (mut db, mut outside) = salsa::DatabaseImpl::<salsa::storage_layout::Empty>::open();
+/// let proof = db.exclusive(&mut outside);
 /// drop(proof);
 /// // The database is usable again once the proof is gone.
-/// db.synthetic_write(salsa::Durability::LOW);
+/// db.synthetic_write(&mut outside, salsa::Durability::LOW);
 /// ```
 ///
 /// ```compile_fail
 /// use salsa::Database;
 ///
-/// let (mut db, _outside) = salsa::DatabaseImpl::<salsa::storage_layout::Empty>::open();
-/// let proof = db.exclusive();
+/// let (mut db, mut outside) = salsa::DatabaseImpl::<salsa::storage_layout::Empty>::open();
+/// let proof = db.exclusive(&mut outside);
 /// // The database is borrowed by the proof, so it cannot be used meanwhile.
-/// db.synthetic_write(salsa::Durability::LOW);
+/// db.synthetic_write(&mut outside, salsa::Durability::LOW);
 /// drop(proof);
 /// ```
 pub struct Exclusive<'db, Db: Database> {

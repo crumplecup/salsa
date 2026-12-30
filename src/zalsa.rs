@@ -69,23 +69,23 @@ pub trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
     /// Plumbing method: Access the internal salsa methods for mutating the database.
     ///
     /// **WARNING:** Triggers cancellation to other database handles.
-    /// This can lead to deadlock!
+    /// This can lead to deadlock, which the token rules out: it is held only outside every query.
     #[doc(hidden)]
-    fn zalsa_mut(&mut self) -> &mut Zalsa<Self>;
+    fn zalsa_mut(&mut self, outside: &mut crate::Outside<Self>) -> &mut Zalsa<Self>;
 
     /// Exclusive access for metadata inspection, without changing query state.
     /// Implementations may avoid cancellation when this is the only handle.
     /// Callers must not execute queries or mutate memo values through this access.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa<Self> {
-        self.zalsa_mut()
+    fn zalsa_mut_for_inspection(&mut self, outside: &mut crate::Outside<Self>) -> &mut Zalsa<Self> {
+        self.zalsa_mut(outside)
     }
 
     /// Publish a successfully restored replacement and discard local allocation caches.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn zalsa_commit_restore(&mut self, staged: Zalsa<Self>);
+    fn zalsa_commit_restore(&mut self, outside: &mut crate::Outside<Self>, staged: Zalsa<Self>);
 
     /// Access the thread-local state associated with this database
     #[doc(hidden)]

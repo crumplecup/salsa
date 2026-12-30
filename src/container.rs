@@ -447,6 +447,7 @@ impl SavedFile {
     /// Nothing is changed unless all of it restores.
     pub fn restore<Db: Database>(
         &self,
+        outside: &mut crate::Outside<Db>,
         db: &mut Db,
         wanted: &dyn Fn(&ChunkInfo<'_>) -> bool,
     ) -> Result<RestoreStats, ContainerError> {
@@ -458,7 +459,7 @@ impl SavedFile {
         self.read(self.index.header, &mut header_bytes)?;
         let header: SegmentHeader = rmp_serde::from_slice(&header_bytes)
             .map_err(|error| format_error(format!("the header is damaged: {error}")))?;
-        let mut transaction = db.begin_restore(header)?;
+        let mut transaction = db.begin_restore(outside, header)?;
         let mut stats = RestoreStats {
             start_micros: micros(started),
             ..RestoreStats::default()
@@ -784,6 +785,7 @@ impl Writer {
 ///
 /// The file is written beside `path` and moved to it when it is whole, so `path` may be `last`.
 pub fn save<Db: Database>(
+    outside: &mut crate::Outside<Db>,
     db: &mut Db,
     host: &[u8],
     last: Option<&SavedFile>,
@@ -820,9 +822,9 @@ pub fn save<Db: Database>(
         // in an earlier one, and is not the bytes the last file had, though nothing it reads has changed: the ones that can be
         // shown unchanged are marked so, as a verification would have, and are what they were.
         let certifying = std::time::Instant::now();
-        db.certify_unchanged_memos();
+        db.certify_unchanged_memos(outside);
         phases.certify = micros(certifying);
-        db.set_chunk_plan(last.plan());
+        db.set_chunk_plan(outside, last.plan());
     }
     let mut stats = SaveStats::default();
     let saving = std::time::Instant::now();
@@ -840,7 +842,7 @@ pub fn save<Db: Database>(
         last,
         saving,
     };
-    db.save_segments(&mut sink)?;
+    db.save_segments(outside, &mut sink)?;
     phases.after_last = micros(last_done.unwrap_or(saving));
     let finishing = std::time::Instant::now();
     let header = writer.write(&header)?;

@@ -343,14 +343,16 @@ macro_rules! setup_input_struct {
 
                 $(
                     #[must_use]
-                    $field_setter_vis fn $field_setter_id<'db, $Db>(
-                        key: impl $zalsa::input::SetterKey<Self, <$Db as ::salsa::Identity>::Is>,
+                    $field_setter_vis fn $field_setter_id<'db, $Db, Key>(
+                        outside: &mut ::salsa::Outside<$Db>,
+                        key: Key,
                         db: &'db mut $Db,
-                    ) -> impl salsa::Setter<FieldTy = $field_ty>
+                    ) -> impl salsa::Setter<FieldTy = $field_ty> + use<'db, $Db, Key>
                     where
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+                        Key: $zalsa::input::SetterKey<Self, <$Db as ::salsa::Identity>::Is>,
                     {
-                        let zalsa = db.zalsa_mut();
+                        let zalsa = db.zalsa_mut(outside);
                         let (ingredient, revision) = $Configuration::ingredient_mut(zalsa);
                         $zalsa::input::SetterImpl::new(
                             revision,

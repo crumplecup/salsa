@@ -255,7 +255,7 @@ mod tests {
             let (mut db, mut outside) = TestDb::open();
             let source = new_source(&mut outside, &db, "first");
             let old = made(&mut outside, &db, source).id();
-            Source::set_value(source, &mut db).to("second".into());
+            Source::set_value(&mut outside, source, &mut db).to("second".into());
             {
                 let claim = claim(&db, source);
                 let outputs = ClaimedOutputs::new(&claim).unwrap();

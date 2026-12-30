@@ -604,11 +604,11 @@ macro_rules! setup_tracked_fn {
                     $zalsa::Bound::of_jar::<$fn_name>(zalsa)
                 }
 
-                fn fn_ingredient_mut<$DB>(db: &mut $DB) -> &mut $zalsa::function::IngredientImpl<$FnConfiguration<$DB>>
+                fn fn_ingredient_mut<'a, $DB>(db: &'a mut $DB, outside: &'a mut ::salsa::Outside<$DB>) -> &'a mut $zalsa::function::IngredientImpl<$FnConfiguration<$DB>>
                 where
                     $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                 {
-                    let jar = db.zalsa_mut().jar_mut::<$fn_name>();
+                    let jar = db.zalsa_mut(outside).jar_mut::<$fn_name>();
                     $zalsa::macro_if! {
                         if $needs_interner { &mut jar.0 } else { jar }
                     }
@@ -750,11 +750,11 @@ macro_rules! setup_tracked_fn_setter {
             /// cancellation. If you invoke it while a snapshot exists, it
             /// will block until that snapshot is dropped -- if that snapshot
             /// is owned by the current thread, this could trigger deadlock.
-            fn $setter<$DB>(db: &mut $DB, value: usize)
+            fn $setter<$DB>(outside: &mut ::salsa::Outside<$DB>, db: &mut $DB, value: usize)
             where
                 $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
             {
-                $fn_name::fn_ingredient_mut(db).set_capacity(value);
+                $fn_name::fn_ingredient_mut(db, outside).set_capacity(value);
             }
         }
     };

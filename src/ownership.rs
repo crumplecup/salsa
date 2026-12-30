@@ -76,10 +76,11 @@ pub fn register_query_ownership<
     Query: TrackedFnJar<Db>,
     Db: Database + crate::zalsa::StoresJar<Query>,
 >(
+    outside: &mut crate::Outside<Db>,
     db: &mut Db,
     resolver: for<'s, 'b> fn(&crate::Session<'s, 'b, Db>, Id) -> QueryOwnership,
 ) -> Result<(), OwnershipRegistrationError> {
-    let zalsa = db.zalsa_mut();
+    let zalsa = db.zalsa_mut(outside);
     let ingredient = <Db as crate::zalsa::StoresJar<Query>>::FIRST;
     if zalsa.ownership_resolvers.contains_key(&ingredient) {
         return Err(OwnershipRegistrationError::AlreadyRegistered);
@@ -360,8 +361,12 @@ fn resolve_registered_ownership<Db: Database>(
 
 /// Register or reactivate roots before any of their queries execute.
 /// Does not change the semantic revision or run LRU eviction.
-pub fn activate_owner_roots(db: &mut impl Database, roots: &[Id]) {
-    db.zalsa_mut().store.owner_index.activate(roots);
+pub fn activate_owner_roots<Db: Database>(
+    outside: &mut crate::Outside<Db>,
+    db: &mut Db,
+    roots: &[Id],
+) {
+    db.zalsa_mut(outside).store.owner_index.activate(roots);
 }
 
 /// Whether an argument identity is a registered context root (live or completed).
@@ -370,8 +375,11 @@ pub fn is_owner_root<Db: Database>(db: &Db, root: Id) -> bool {
 }
 
 /// Read structural accounting without invoking queries or changing memo values.
-pub fn owner_index_stats(db: &mut impl Database) -> OwnerIndexStats {
-    let zalsa = db.zalsa_mut_for_inspection();
+pub fn owner_index_stats<Db: Database>(
+    outside: &mut crate::Outside<Db>,
+    db: &mut Db,
+) -> OwnerIndexStats {
+    let zalsa = db.zalsa_mut_for_inspection(outside);
     // The extra data of memos that were displaced is dropped here, with the ownership it holds: the borrow is exclusive.
     zalsa.store.pools.sweep();
     zalsa.store.owner_index.stats()
@@ -474,8 +482,13 @@ impl std::error::Error for OwnerRetirementError {
 /// Encoding failures retain their payloads for compatibility. Storage failures panic
 /// with an [`OwnerRetirementError`] payload; use [`try_retire_owned_values`] for typed errors.
 #[track_caller]
-pub fn retire_owned_values(db: &mut impl Database, roots: &[Id]) -> OwnerRetirementReport {
-    retire_owned_values_impl(db, roots, true).unwrap_or_else(|error| std::panic::panic_any(error))
+pub fn retire_owned_values<Db: Database>(
+    outside: &mut crate::Outside<Db>,
+    db: &mut Db,
+    roots: &[Id],
+) -> OwnerRetirementReport {
+    retire_owned_values_impl(outside, db, roots, true)
+        .unwrap_or_else(|error| std::panic::panic_any(error))
 }
 
 /// Complete roots and retire their values, returning encoding and storage failures.
@@ -486,22 +499,24 @@ pub fn retire_owned_values(db: &mut impl Database, roots: &[Id]) -> OwnerRetirem
 /// report for work performed and its source chain for the original storage or
 /// codec error. Unfinished owners still protect shared payloads.
 #[track_caller]
-pub fn try_retire_owned_values(
-    db: &mut impl Database,
+pub fn try_retire_owned_values<Db: Database>(
+    outside: &mut crate::Outside<Db>,
+    db: &mut Db,
     roots: &[Id],
 ) -> Result<OwnerRetirementReport, OwnerRetirementError> {
-    retire_owned_values_impl(db, roots, false)
+    retire_owned_values_impl(outside, db, roots, false)
 }
 
 #[track_caller]
-fn retire_owned_values_impl(
-    db: &mut impl Database,
+fn retire_owned_values_impl<Db: Database>(
+    outside: &mut crate::Outside<Db>,
+    db: &mut Db,
     roots: &[Id],
     ignore_encode_errors: bool,
 ) -> Result<OwnerRetirementReport, OwnerRetirementError> {
     // Capture before closures used below to construct errors.
     let location = std::panic::Location::caller();
-    let zalsa = db.zalsa_mut();
+    let zalsa = db.zalsa_mut(outside);
     let mut report = OwnerRetirementReport {
         deferred_released: zalsa.drain_deferred_memos(),
         ..OwnerRetirementReport::default()

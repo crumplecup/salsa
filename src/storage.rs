@@ -169,13 +169,7 @@ impl<Db: HasStorage> Storage<Db> {
     /// same database!
     ///
     /// Needs to be paired with a call to `reset_cancellation_flag`.
-    fn cancel_others(&mut self) -> &mut Zalsa<Db> {
-        debug_assert!(
-            self.zalsa_local
-                .try_with_query_stack(|stack| stack.is_empty())
-                == Some(true),
-            "attempted to cancel within query computation, this is a deadlock"
-        );
+    fn cancel_others(&mut self, _outside: &mut crate::Outside<Db>) -> &mut Zalsa<Db> {
         {
             let _cancellation_flag = CancellationFlagGuard::new(&self.handle.zalsa_impl);
 
@@ -209,26 +203,26 @@ impl<T: HasStorage> ZalsaDatabase for T {
         &self.storage().handle.zalsa_impl
     }
 
-    fn zalsa_mut(&mut self) -> &mut Zalsa<T> {
-        self.storage_mut().cancel_others()
+    fn zalsa_mut(&mut self, outside: &mut crate::Outside<T>) -> &mut Zalsa<T> {
+        self.storage_mut().cancel_others(outside)
     }
 
     #[cfg(feature = "persistence")]
-    fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa<T> {
+    fn zalsa_mut_for_inspection(&mut self, outside: &mut crate::Outside<T>) -> &mut Zalsa<T> {
         let storage = self.storage_mut();
         if Arc::strong_count(&storage.handle.zalsa_impl) == 1 {
             // Exclusive access to the sole handle prevents all query execution
             // and slot reuse, without invalidating any provisional results.
             Arc::get_mut(&mut storage.handle.zalsa_impl).unwrap()
         } else {
-            storage.cancel_others()
+            storage.cancel_others(outside)
         }
     }
 
     #[cfg(feature = "persistence")]
-    fn zalsa_commit_restore(&mut self, staged: Zalsa<T>) {
+    fn zalsa_commit_restore(&mut self, outside: &mut crate::Outside<T>, staged: Zalsa<T>) {
         let storage = self.storage_mut();
-        let previous = storage.cancel_others().commit_restore(staged);
+        let previous = storage.cancel_others(outside).commit_restore(staged);
         // Page numbers cached by the old runtime must never be used with its replacement.
         // Clear them before dropping old user values, whose destructors may panic.
         storage.zalsa_local = DbLocal::new();
