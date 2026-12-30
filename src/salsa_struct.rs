@@ -176,6 +176,13 @@ pub trait Detachable: SalsaStructInDb + crate::id::AsId {
     type At<'db>: crate::id::FromTagIn<Kind = Self::Shape>;
 }
 
+/// `Self` is one of the variants of the supertype `S`: said by the derive of `S`, and by nothing else, so a key that is exchanged for the
+/// key of `S` on this word's say-so has the variant it says.
+pub trait VariantOf<S: SalsaStructInDb<Shape = crate::table::column::Many>>:
+    SalsaStructInDb
+{
+}
+
 /// That a link to a struct of this kind, made by `B` and in a value that a read of `R` gave, is opened with nothing looked at
 /// (`Query::open`). A kind that is never made by a query (an input) or whose slot is retained by what interned it is opened from
 /// any; a tracked struct is deleted when the query that made it does not make it again, so what a read vouches for is the

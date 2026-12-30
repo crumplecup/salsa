@@ -275,6 +275,63 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
         }
     };
 
+    // What each variant is of: its own static form is a variant of the static form of the enum, which is what a detached key names.
+    // Only lifetimes are made static, so the impls are of the type and const parameters that the enum has.
+    let static_args: Vec<TokenStream> = enum_item
+        .generics
+        .params
+        .iter()
+        .map(|param| match param {
+            syn::GenericParam::Lifetime(_) => quote!('static),
+            syn::GenericParam::Type(ty) => {
+                let ident = &ty.ident;
+                quote!(#ident)
+            }
+            syn::GenericParam::Const(c) => {
+                let ident = &c.ident;
+                quote!(#ident)
+            }
+        })
+        .collect();
+    let mut kept_generics = enum_item.generics.clone();
+    kept_generics.params = kept_generics
+        .params
+        .into_iter()
+        .filter(|param| !matches!(param, syn::GenericParam::Lifetime(_)))
+        .collect();
+    kept_generics.where_clause = None;
+    let (kept_impl_generics, _, _) = kept_generics.split_for_impl();
+    let enum_static = quote!(#enum_name<#(#static_args),*>);
+    let variant_of = quote! {
+        #(
+            impl #kept_impl_generics zalsa::VariantOf<#enum_static> for #variant_types_static {}
+        )*
+    };
+
+    // A key of a supertype is kept and taken in again as one of any other struct is.
+    let at_args: Vec<TokenStream> = enum_item
+        .generics
+        .params
+        .iter()
+        .map(|param| match param {
+            syn::GenericParam::Lifetime(_) => quote!('__salsa_db),
+            syn::GenericParam::Type(ty) => {
+                let ident = &ty.ident;
+                quote!(#ident)
+            }
+            syn::GenericParam::Const(c) => {
+                let ident = &c.ident;
+                quote!(#ident)
+            }
+        })
+        .collect();
+    let detachable = quote! {
+        impl #impl_generics zalsa::Detachable for #enum_name #type_generics #where_clause {
+            type Static = #enum_static;
+            type At<'__salsa_db> = #enum_name<#(#at_args),*>;
+        }
+    };
+
     let all_impls = quote! {
         const _: () = {
             use salsa::plumbing as zalsa;
@@ -283,6 +340,8 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             #from_tag
             #salsa_struct_in_db
             #in_db
+            #variant_of
+            #detachable
         };
 
         #split

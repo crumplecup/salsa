@@ -32,25 +32,7 @@ struct Input {
     data: u32,
 }
 
-// ---- Test: direct overlap (same type in two variants) ----
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::Supertype)]
-enum DirectOverlap {
-    First(Name),
-    Second(Name), // same type as First
-}
-
-#[test]
-#[should_panic(expected = "overlapping variants")]
-fn direct_overlap_detected() {
-    let (db, mut outside) = TestDb::open();
-    outside
-        .session(&db, |session| {
-            Name::new_in(session, "hello".to_string());
-        })
-        .unwrap();
-    let _ = <DirectOverlap as salsa::plumbing::InDb<TestDb>>::indices();
-}
+// A type that is two variants of one supertype is refused where the enum is written: see `tests/compile-fail/supertype_repeats_a_variant.rs`.
 
 // ---- Test: transitive overlap (nested supertype contains same type) ----
 

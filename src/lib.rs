@@ -463,7 +463,7 @@ pub use self::runtime::Runtime;
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::scratch::{HasScratch, Scratch};
 pub use self::session::{
-    Anyone, AttachError, Branded, By, Detached, Made, Maker, Movement, NoQueryRunning, Query,
+    Anyone, AttachError, Branded, By, Detached, Is, Made, Maker, Movement, NoQueryRunning, Query,
     Seared, Session, Slotted, UnknownStruct, with_movement, with_query, with_session,
 };
 pub use self::storage::{Storage, StorageHandle};
@@ -532,7 +532,7 @@ pub mod plumbing {
     pub use crate::runtime::{Runtime, Stamp, stamp};
     pub use crate::salsa_struct::{
         CanBeGone, Detachable, Fate, FateOf, Immortal, InDb, Mortal, OpensFrom, ResolveIn,
-        SalsaStructInDb, SlotStruct, assert_supertype_no_overlap,
+        SalsaStructInDb, SlotStruct, VariantOf, assert_supertype_no_overlap,
     };
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;

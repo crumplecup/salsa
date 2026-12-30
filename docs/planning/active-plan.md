@@ -79,8 +79,10 @@ Then, in order:
 - Next: callers come off `to_db` (318 calls in 200 files at `05b88693`; 108 in 48 at `99ee73a2`, 12 of them compile-fail cases) and
   `adopt` becomes `attach` where the key is detached. `attach_slot` was missing and is added. A query generic over its database that
   attaches a stored key needs `salsa::Identity<Is = Db>` in its bound.
-- Blocked: a `Supertype` enum holds plain structs, and there is no way to widen a variant's `Detached` or `Branded` into the
-  supertype's (`split` only narrows). Needs the widening below, which is not yet agreed.
+- Was blocked, now built (`Detached`'s fourth parameter): a supertype key knows its variant by a zero-sized `Is<V>`. `widen`,
+  `narrow`, `any`, and `attach_case`, which opens the variant's slot and searches nothing. The derive says `VariantOf` and
+  `Detachable`. A key is one id in every state (a model in `prototypes/iterate/exchange.rs`). What the tests built from plain structs,
+  `Thing::Cell(plain)`, they now get from `cell.widen::<Thing>()`.
 - Then: delete `to_db` and `SetterKey for S`. The setter's proof holds from there.
 
 How a batch is made (tools in `prototypes/migrate/outside/`, untracked):
@@ -151,7 +153,9 @@ Outside, to the caller (**candidates from reading signatures; each to be confirm
 |---|---|---|
 | `Detached<S, Db>::to_db(&db)` | Which database the key is of: the result is a plain `S<'db>` | `adopt` looks it up again and can fail (being removed, step 1) |
 | Cycle callbacks' input arguments | Which database a plain input struct is of | `query.adopt` looks it up again |
-| Making a `Supertype` from a variant | Which database: only a plain variant goes into the enum | Proposed: the derive generates a widening, `Detached<Variant, Db>` to `Detached<Super, Db>` and `Branded` likewise, which cannot fail |
+| Making a `Supertype` from a variant | Which variant, and which database | Done: `widen`, with the variant in the type (`Is<V>`) |
+| A supertype key (`Many`) in the engine | Which variant it is, in every column, claim, edge and eviction list | **Next, below** |
+| `Supertype` enums that repeat a variant through a nested supertype | The overlap is found when the database registers | Runtime assertion at `indices()`; a direct repeat is now a compile error |
 | Cycle callbacks' `last_provisional_value: &V` | That it is unsettled | Nothing can tell (step 2 proposes the type) |
 | The rest of the public surface | **Not audited** | |
 
@@ -166,6 +170,15 @@ Inside (`fn .. -> bool` that establishes a fact):
 
 Order: verification first (a verified memo that only verification makes, which reads take), after step 2 has removed what step 2
 removes. Then an audit of the public surface. **From now, every step says what proof its caller ends up holding.**
+
+### Next: the engine keeps the case
+
+`Id<Many>` is the engine's key for **every** query, not only supertype ones (`tag.many()` in claims, eviction, `DatabaseKeyIndex`), and the
+columns of a supertype query search the variants (`guard`, `try_guard`, `tag_if_a`). The model: the case is in the type of what holds the
+key, so a store is `Stored<Super, Is<V>>` per variant (same bytes, a different type), an edge keeps the index of the query and a place in
+it, and rerunning picks the typed store by the index and reads a key that already says its case. No byte of a key or an edge grows.
+Not designed in detail: how the query's column per variant is declared by the macro, and what that costs in code size, which is measured
+before it is kept.
 
 ## After these
 

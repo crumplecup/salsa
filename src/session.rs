@@ -144,16 +144,35 @@ impl<S: Detachable> Branded<'_, '_, S> {
 /// storage is made): the storage it names is a fact of its type, and nothing is compared where it is read. A session of another
 /// database does not take it because it does not type-check; one that finds the slot gone does not take it either.
 ///
+/// The fourth says which variant a key of a supertype is, as far as the link knows: [`Unknown`], or [`Is<V>`] from [`Self::widen`].
+/// It is no data. Widening a variant's key puts it there, narrowing takes it out, and attaching a key that has it opens the variant's slot
+/// and does not search the variants for it.
+///
 /// The third parameter says who made the struct, as far as the link knows: `Anyone` (nobody in particular, which is what a link is unless it
 /// says more) or `By<F>`, a link that the tracked function `F` made and gave in its own result (see [`Maker`]). It is a fact of the type and
 /// no data: what a link of either is opened by is not the same (`Query::open`), and what the attach of one does is.
-pub struct Detached<D: SalsaStructInDb, Db, B = Anyone> {
+pub struct Detached<D: SalsaStructInDb, Db, B = Anyone, C = Unknown> {
     id: Id<D::Shape>,
-    _of: Names<D, Db, B>,
+    _of: Names<D, Db, B, C>,
 }
 
+/// What a [`Detached`] of a supertype knows of which variant it is: nothing, because it was read from somewhere that does not say. No
+/// data, only a type, so it is exchanged as the key moves and costs no byte of it.
+pub struct Unknown;
+
+/// A [`Detached`] of a supertype that is known to be a `V`: only [`Detached::widen`] says it.
+pub struct Is<V>(PhantomData<fn() -> V>);
+
+impl<V> Clone for Is<V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for Is<V> {}
+
 /// What a link names, as types only: the struct, the storage, and who made it.
-type Names<D, Db, B> = PhantomData<fn() -> (D, Db, B)>;
+type Names<D, Db, B, C> = PhantomData<fn() -> (D, Db, B, C)>;
 
 /// Who made the struct that a [`Detached`] names, as its type says: [`Anyone`] or [`By`].
 pub trait Maker: maker_sealed::Sealed {}
@@ -174,20 +193,20 @@ impl maker_sealed::Sealed for Anyone {}
 impl<F> Maker for By<F> {}
 impl<F> maker_sealed::Sealed for By<F> {}
 
-impl<D: SalsaStructInDb, Db, B> Clone for Detached<D, Db, B> {
+impl<D: SalsaStructInDb, Db, B, C> Clone for Detached<D, Db, B, C> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<D: SalsaStructInDb, Db, B> Copy for Detached<D, Db, B> {}
+impl<D: SalsaStructInDb, Db, B, C> Copy for Detached<D, Db, B, C> {}
 
 /// A kept handle is saved as its id: the storage it names is its type's, which a file does not hold.
 ///
 /// Only the handle of a struct that is saved itself is saved: `D: Serialize` is the struct's own proof that it
 /// is (`persist`), so a handle that a file holds names a struct the file holds too.
 #[cfg(feature = "persistence")]
-impl<D: serde::Serialize + SalsaStructInDb, Db, B> serde::Serialize for Detached<D, Db, B> {
+impl<D: serde::Serialize + SalsaStructInDb, Db, B, C> serde::Serialize for Detached<D, Db, B, C> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.id.erase().serialize(serializer)
     }
@@ -213,21 +232,21 @@ impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db, B> serde::Deserializ
     }
 }
 
-impl<D: SalsaStructInDb, Db, B> PartialEq for Detached<D, Db, B> {
+impl<D: SalsaStructInDb, Db, B, C> PartialEq for Detached<D, Db, B, C> {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
     }
 }
 
-impl<D: SalsaStructInDb, Db, B> Eq for Detached<D, Db, B> {}
+impl<D: SalsaStructInDb, Db, B, C> Eq for Detached<D, Db, B, C> {}
 
-impl<D: SalsaStructInDb, Db, B> std::hash::Hash for Detached<D, Db, B> {
+impl<D: SalsaStructInDb, Db, B, C> std::hash::Hash for Detached<D, Db, B, C> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.id.hash(state);
     }
 }
 
-impl<D: SalsaStructInDb, Db, B> std::fmt::Debug for Detached<D, Db, B> {
+impl<D: SalsaStructInDb, Db, B, C> std::fmt::Debug for Detached<D, Db, B, C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Detached").field(&self.id).finish()
     }
@@ -244,7 +263,7 @@ impl<D: SalsaStructInDb, Db> Detached<D, Db> {
     }
 }
 
-impl<D: SalsaStructInDb, Db, B> Detached<D, Db, B> {
+impl<D: SalsaStructInDb, Db, B, C> Detached<D, Db, B, C> {
     /// The id, for a key that is kept as a number.
     pub fn id(self) -> Id {
         self.id.erase()
@@ -253,6 +272,45 @@ impl<D: SalsaStructInDb, Db, B> Detached<D, Db, B> {
     #[inline]
     pub(crate) fn tag(self) -> Id<D::Shape> {
         self.id
+    }
+}
+
+impl<V: SalsaStructInDb, Db, B> Detached<V, Db, B> {
+    /// This key as a key of the supertype `S` that it is a variant of. What was known stays known, in the type: it is a `V`.
+    #[inline]
+    pub fn widen<S>(self) -> Detached<S, Db, B, Is<V>>
+    where
+        S: SalsaStructInDb<Shape = crate::table::column::Many>,
+        V: crate::salsa_struct::VariantOf<S>,
+    {
+        Detached {
+            id: self.id.many(),
+            _of: PhantomData,
+        }
+    }
+}
+
+impl<S: SalsaStructInDb, Db, B, V: SalsaStructInDb + crate::salsa_struct::VariantOf<S>>
+    Detached<S, Db, B, Is<V>>
+where
+    S: SalsaStructInDb<Shape = crate::table::column::Many>,
+{
+    /// The key as the variant's own, which the type says it is: nothing is looked at.
+    #[inline]
+    pub fn narrow(self) -> Detached<V, Db, B> {
+        Detached {
+            id: self.id.erase().of_kind::<V::Shape>(),
+            _of: PhantomData,
+        }
+    }
+
+    /// The key with what is known of its variant set aside, for where the case does not matter: a list of keys of several.
+    #[inline]
+    pub fn any(self) -> Detached<S, Db, B> {
+        Detached {
+            id: self.id,
+            _of: PhantomData,
+        }
     }
 }
 
@@ -905,6 +963,29 @@ fn adopt_id_to<'s, 'b, S: crate::salsa_struct::InDb<Db>, Db: Database>(
     })
 }
 
+/// [`attach_to`] for a key whose variant is known: the variant's slot is opened, and no variant is looked for.
+#[inline]
+fn attach_case_to<'s, 'b, S, V, Db: Database, B>(
+    zalsa: &'s Zalsa<Db>,
+    detached: Detached<S::Static, <Db as crate::Identity>::Is, B, Is<V::Static>>,
+) -> Result<Branded<'s, 'b, S>, AttachError>
+where
+    S: Detachable
+        + crate::salsa_struct::InDb<Db>
+        + SalsaStructInDb<Shape = crate::table::column::Many>,
+    V: Detachable + crate::salsa_struct::InDb<Db>,
+    V::Static: crate::salsa_struct::VariantOf<S::Static>,
+{
+    let variant: Detached<V::Static, <Db as crate::Identity>::Is, B> = detached.narrow();
+    let guard = V::open(zalsa, variant.id)?;
+    Ok(Branded {
+        id: variant.id.many(),
+        guard: <V::Shape as crate::table::column::Shape>::many(guard),
+        _brand: Brand(PhantomData),
+        _of: PhantomData,
+    })
+}
+
 #[inline]
 fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database, B>(
     zalsa: &'s Zalsa<Db>,
@@ -961,6 +1042,23 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
             key: self.adopt(key)?,
             resolved: <S as ResolveIn<Db>>::resolve_if_of(self.zalsa, id).ok_or(UnknownStruct)?,
         })
+    }
+
+    /// [`Self::attach`] for the key of a supertype that is known to be a `V`: the variant's slot is opened, and the variants are not
+    /// searched for the one it is.
+    #[inline]
+    pub fn attach_case<S, V>(
+        &self,
+        detached: Detached<S::Static, <Db as crate::Identity>::Is, impl Maker, Is<V::Static>>,
+    ) -> Result<Branded<'s, 'b, S>, AttachError>
+    where
+        S: Detachable
+            + crate::salsa_struct::InDb<Db>
+            + SalsaStructInDb<Shape = crate::table::column::Many>,
+        V: Detachable + crate::salsa_struct::InDb<Db>,
+        V::Static: crate::salsa_struct::VariantOf<S::Static>,
+    {
+        attach_case_to::<S, V, Db, _>(self.zalsa, detached)
     }
 
     /// [`Self::attach`] for a struct whose slot is kept too, which what is read of it is read from. The door that lets the key in
@@ -1327,6 +1425,23 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
             key: self.adopt(key)?,
             resolved: <S as ResolveIn<Db>>::resolve_if_of(self.zalsa, id).ok_or(UnknownStruct)?,
         })
+    }
+
+    /// [`Self::attach`] for the key of a supertype that is known to be a `V`: the variant's slot is opened, and the variants are not
+    /// searched for the one it is.
+    #[inline]
+    pub fn attach_case<S, V>(
+        &self,
+        detached: Detached<S::Static, <Db as crate::Identity>::Is, impl Maker, Is<V::Static>>,
+    ) -> Result<Branded<'s, 'b, S>, AttachError>
+    where
+        S: Detachable
+            + crate::salsa_struct::InDb<Db>
+            + SalsaStructInDb<Shape = crate::table::column::Many>,
+        V: Detachable + crate::salsa_struct::InDb<Db>,
+        V::Static: crate::salsa_struct::VariantOf<S::Static>,
+    {
+        attach_case_to::<S, V, Db, _>(self.zalsa, detached)
     }
 
     /// [`Self::attach`] for a struct whose slot is kept too, which what is read of it is read from. The door that lets the key in

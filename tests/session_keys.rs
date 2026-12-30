@@ -111,23 +111,39 @@ fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
             let node = make::in_session(session, cell.key()).unwrap();
             let name = Name::new_in(session, "hello".to_string());
 
-            // Handles that name the same things, which a supertype is made of.
-            let plain_cell = session.detach(cell.key()).to_db(&db);
-            let plain_node = node.to_db(&db);
-            let plain_name = session.detach(name.key()).to_db(&db);
+            // The same things as keys of the supertype, each knowing which variant it is.
+            let thing_cell = session.detach(cell.key()).widen::<Thing<'static>>();
+            let thing_node = node.widen::<Thing<'static>>();
+            let thing_name = session.detach(name.key()).widen::<Thing<'static>>();
 
             let answers = (
                 weight_of::in_session(session, session.attach::<Node<'static>>(node).unwrap())
                     .unwrap(),
                 length_of::in_session(session, name.key()).unwrap(),
-                describe::in_session(session, session.adopt(Thing::Cell(plain_cell)).unwrap())
-                    .unwrap(),
-                describe::in_session(session, session.adopt(Thing::Name(plain_name)).unwrap())
-                    .unwrap(),
-                describe::in_session(session, session.adopt(Thing::Node(plain_node)).unwrap())
-                    .unwrap(),
+                describe::in_session(
+                    session,
+                    session.attach_case::<Thing, Cell>(thing_cell).unwrap(),
+                )
+                .unwrap(),
+                describe::in_session(
+                    session,
+                    session.attach_case::<Thing, Name>(thing_name).unwrap(),
+                )
+                .unwrap(),
+                describe::in_session(
+                    session,
+                    session.attach_case::<Thing, Node>(thing_node).unwrap(),
+                )
+                .unwrap(),
             );
             assert_eq!(answers, (210, 5, 5, 5, 105));
+
+            // What was known comes back out with no look, and a key that set it aside is looked at once.
+            let back: salsa::Detached<Cell, TestDb> = thing_cell.narrow();
+            assert_eq!(back.id(), thing_cell.id());
+            let unknown = thing_cell.any();
+            assert_eq!(unknown.id(), thing_cell.id());
+            assert_eq!(size_of_val(&thing_cell), size_of_val(&unknown));
         })
         .unwrap();
 }
