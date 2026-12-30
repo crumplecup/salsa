@@ -12,6 +12,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -47,17 +54,19 @@ fn add<'db, 'b>(
 
 #[test]
 fn a_query_with_several_keys_is_given_them_branded_and_depends_on_what_it_reads() {
-    let mut db = TestDb::default();
-    let [a, b, c] = salsa::with_session(&db, |session| {
-        [1, 2, 3].map(|value| session.detach(N::new_in(session, value).key()))
-    })
-    .unwrap();
-    let run = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            let [a, b, c] = [a, b, c].map(|key| session.attach::<N>(key).unwrap());
-            add3::in_session(session, a, b, c, 10).unwrap()
+    let (mut db, mut outside) = TestDb::open();
+    let [a, b, c] = outside
+        .session(&db, |session| {
+            [1, 2, 3].map(|value| session.detach(N::new_in(session, value).key()))
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                let [a, b, c] = [a, b, c].map(|key| session.attach::<N>(key).unwrap());
+                add3::in_session(session, a, b, c, 10).unwrap()
+            })
+            .unwrap()
     };
     assert_eq!(run(&db), 60);
     assert_eq!(run(&db), 60);

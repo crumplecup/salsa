@@ -8,6 +8,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -32,17 +39,19 @@ fn cycle_result(query: &salsa::Query<'_, '_, impl Needs>, _id: salsa::Id, input:
 
 #[test]
 fn cycle_result_dependencies_are_recorded() {
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 123).key())
-    })
-    .unwrap()
-    .to_db(&db);
-    let run = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            has_cycle::in_session(session, session.adopt(input).unwrap()).unwrap()
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 123).key())
         })
         .unwrap()
+        .to_db(&db);
+    let mut run = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                has_cycle::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
     assert_eq!(run(&db), 123);
 

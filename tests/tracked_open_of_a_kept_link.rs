@@ -34,6 +34,13 @@ trait Needs:
 struct TestDb {
     storage: salsa::Storage<Self>,
 }
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
 impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
@@ -94,16 +101,18 @@ fn use_the_method<'db, 'b>(
 
 #[test]
 fn a_link_made_by_a_tracked_method_is_opened_from_a_read_of_the_method() {
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 3).key()).to_db(&db)
-    })
-    .unwrap();
-    let ask = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            use_the_method::in_session(session, session.adopt(input).unwrap()).unwrap()
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 3).key()).to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut ask = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                use_the_method::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
     assert_eq!(ask(&db), Some(3));
     input.set_value(&mut db).to(0);
@@ -114,16 +123,18 @@ fn a_link_made_by_a_tracked_method_is_opened_from_a_read_of_the_method() {
 
 #[test]
 fn a_link_opened_from_a_read_of_its_maker_follows_the_maker() {
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 5).key()).to_db(&db)
-    })
-    .unwrap();
-    let ask = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            use_it::in_session(session, session.adopt(input).unwrap()).unwrap()
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 5).key()).to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut ask = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                use_it::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
     assert_eq!(ask(&db), Some(5));
 

@@ -16,6 +16,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -73,17 +80,19 @@ struct MyTracked<'db> {
 
 #[test]
 fn cycle_memoized() {
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 2).key())
-    })
-    .unwrap()
-    .to_db(&db);
-    let run = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            memoized::in_session(session, session.adopt(input).unwrap()).unwrap()
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(MyInput::new_in(session, 2).key())
         })
         .unwrap()
+        .to_db(&db);
+    let mut run = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                memoized::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
     assert_eq!(run(&db), 10);
     input.set_field(&mut db).to(3);

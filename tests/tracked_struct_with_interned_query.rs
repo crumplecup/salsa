@@ -18,6 +18,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -60,19 +67,21 @@ fn join<'db, 'b>(
 
 #[test]
 fn execute() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let input = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
-    })
-    .unwrap();
-    let joined = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            let tracked =
-                query_tracked::in_session(session, session.adopt(input).unwrap()).unwrap();
-            join::in_session(session, tracked, "world".to_string()).unwrap()
+    let input = outside
+        .session(&db, |session| {
+            session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut joined = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                let tracked =
+                    query_tracked::in_session(session, session.adopt(input).unwrap()).unwrap();
+                join::in_session(session, tracked, "world".to_string()).unwrap()
+            })
+            .unwrap()
     };
 
     assert_eq!(joined(&db), "1world");

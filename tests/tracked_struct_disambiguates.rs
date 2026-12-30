@@ -24,6 +24,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -109,21 +116,23 @@ fn batch<'db, 'b>(
 
 #[test]
 fn execute() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let (inputs, inner) = salsa::with_session(&db, |session| {
-        let inner: Vec<MyInput> = (0..64)
-            .map(|i| session.detach(MyInput::new_in(session, i).key()).to_db(&db))
-            .collect();
-        let inputs = MyInputs::new_in(session, inner.clone()).key();
-        (session.detach(inputs).to_db(&db), inner)
-    })
-    .unwrap();
-    let run = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            batch::in_session(session, session.adopt(inputs).unwrap()).unwrap()
+    let (inputs, inner) = outside
+        .session(&db, |session| {
+            let inner: Vec<MyInput> = (0..64)
+                .map(|i| session.detach(MyInput::new_in(session, i).key()).to_db(&db))
+                .collect();
+            let inputs = MyInputs::new_in(session, inner.clone()).key();
+            (session.detach(inputs).to_db(&db), inner)
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                batch::in_session(session, session.adopt(inputs).unwrap()).unwrap()
+            })
+            .unwrap()
     };
 
     for (id, tracked) in run(&db).into_iter().enumerate() {

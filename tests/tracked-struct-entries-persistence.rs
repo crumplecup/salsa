@@ -18,6 +18,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -59,21 +66,23 @@ fn consume<'db, 'b>(
 
 #[test]
 fn deleted_tracked_structs_are_not_persisted() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let input = salsa::with_session(&db, |session| {
-        session
-            .detach(Input::new_in(session, true).key())
-            .to_db(&db)
-    })
-    .unwrap();
-    let is_some = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            maybe_entity::in_session(session, session.adopt(input).unwrap())
-                .unwrap()
-                .is_some()
+    let input = outside
+        .session(&db, |session| {
+            session
+                .detach(Input::new_in(session, true).key())
+                .to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut is_some = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                maybe_entity::in_session(session, session.adopt(input).unwrap())
+                    .unwrap()
+                    .is_some()
+            })
+            .unwrap()
     };
 
     assert!(is_some(&db));

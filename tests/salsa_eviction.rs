@@ -39,6 +39,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 // Counter assertions must not observe another fixture running concurrently.
@@ -92,38 +99,41 @@ fn plain<'db, 'b>(
 }
 
 /// A new source, as the database holds it.
-fn new_source(db: &Db, value: usize) {
-    salsa::with_session(db, |session| {
-        Source::new_in(session, value);
-    })
-    .unwrap();
+fn new_source(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) {
+    outside
+        .session(db, |session| {
+            Source::new_in(session, value);
+        })
+        .unwrap();
 }
 
 /// What `described` gives for the key of the number, which is interned if it is not.
-fn described_of(db: &Db, n: usize) {
-    salsa::with_session(db, |session| {
-        let _ = described::in_session(session, Key::new_in(session, n).key()).unwrap();
-    })
-    .unwrap();
+fn described_of(outside: &mut salsa::Outside<Db>, db: &Db, n: usize) {
+    outside
+        .session(db, |session| {
+            let _ = described::in_session(session, Key::new_in(session, n).key()).unwrap();
+        })
+        .unwrap();
 }
 
 /// What `plain` gives for the key of the number, which is interned if it is not.
-fn plain_of(db: &Db, n: usize) {
-    salsa::with_session(db, |session| {
-        let _ = plain::in_session(session, Key::new_in(session, n).key()).unwrap();
-    })
-    .unwrap();
+fn plain_of(outside: &mut salsa::Outside<Db>, db: &Db, n: usize) {
+    outside
+        .session(db, |session| {
+            let _ = plain::in_session(session, Key::new_in(session, n).key()).unwrap();
+        })
+        .unwrap();
 }
 
 const DESCRIBED_KEYS: usize = 10;
 const PLAIN_KEYS: usize = 7;
 
-fn read(db: &Db) {
+fn read(outside: &mut salsa::Outside<Db>, db: &Db) {
     for n in 0..DESCRIBED_KEYS {
-        described_of(db, n);
+        described_of(outside, db, n);
     }
     for n in 0..PLAIN_KEYS {
-        plain_of(db, 100 + n);
+        plain_of(outside, db, 100 + n);
     }
 }
 
@@ -149,9 +159,9 @@ fn what_is_held_is_counted_by_query() {
     let _fixture = FIXTURE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut db = Db::default();
-    new_source(&db, 1);
-    read(&db);
+    let (mut db, mut outside) = Db::open();
+    new_source(&mut outside, &db, 1);
+    read(&mut outside, &db);
     let found = held(&mut db, false, &[]);
     assert_eq!(count(&found, "described"), DESCRIBED_KEYS as u64);
     assert_eq!(count(&found, "plain"), PLAIN_KEYS as u64);
@@ -165,9 +175,9 @@ fn one_query_is_dropped_at_a_time_and_computed_again_when_read() {
     let _fixture = FIXTURE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut db = Db::default();
-    new_source(&db, 1);
-    read(&db);
+    let (mut db, mut outside) = Db::open();
+    new_source(&mut outside, &db, 1);
+    read(&mut outside, &db);
 
     let dropped = held(&mut db, true, &["described"]);
     assert_eq!(dropped, vec![("described", DESCRIBED_KEYS as u64)]);
@@ -183,7 +193,7 @@ fn one_query_is_dropped_at_a_time_and_computed_again_when_read() {
         DESCRIBED.load(Ordering::SeqCst),
         PLAIN.load(Ordering::SeqCst),
     );
-    read(&db);
+    read(&mut outside, &db);
     assert_eq!(
         DESCRIBED.load(Ordering::SeqCst) - described_before,
         DESCRIBED_KEYS,
@@ -207,15 +217,15 @@ fn a_restored_memo_decodes_again_after_a_drop_and_computes_nothing() {
             let _fixture = FIXTURE
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut db = Db::default();
-            new_source(&db, 1);
-            read(&db);
+            let (mut db, mut outside) = Db::open();
+            new_source(&mut outside, &db, 1);
+            read(&mut outside, &db);
 
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"))
         },
         |saved| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&saved),
@@ -231,7 +241,7 @@ fn a_restored_memo_decodes_again_after_a_drop_and_computes_nothing() {
                 DESCRIBED.load(Ordering::SeqCst),
                 DECODED.load(Ordering::SeqCst),
             );
-            read(&restored);
+            read(&mut outside, &restored);
             assert_eq!(
                 DECODED.load(Ordering::SeqCst) - decoded_before,
                 DESCRIBED_KEYS
@@ -243,7 +253,7 @@ fn a_restored_memo_decodes_again_after_a_drop_and_computes_nothing() {
 
             held(&mut restored, true, &["described"]);
             assert_eq!(count(&held(&mut restored, false, &[]), "described"), 0);
-            read(&restored);
+            read(&mut outside, &restored);
             assert_eq!(
                 DECODED.load(Ordering::SeqCst) - decoded_before,
                 2 * DESCRIBED_KEYS,
@@ -270,9 +280,9 @@ fn the_regenerable_values_are_dropped_and_the_persisted_ones_are_kept_for_the_sa
             let _fixture = FIXTURE
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut db = Db::default();
-            new_source(&db, 1);
-            read(&db);
+            let (mut db, mut outside) = Db::open();
+            new_source(&mut outside, &db, 1);
+            read(&mut outside, &db);
 
             assert_eq!(
                 db.drop_regenerable_values(),
@@ -293,7 +303,7 @@ fn the_regenerable_values_are_dropped_and_the_persisted_ones_are_kept_for_the_sa
                 .unwrap_or_else(|error| panic!("serializing: {error}"))
         },
         |saved| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&saved),
@@ -301,7 +311,7 @@ fn the_regenerable_values_are_dropped_and_the_persisted_ones_are_kept_for_the_sa
             .unwrap_or_else(|error| panic!("deserializing: {error}"));
             let before = DESCRIBED.load(Ordering::SeqCst);
             for n in 0..DESCRIBED_KEYS {
-                described_of(&restored, n);
+                described_of(&mut outside, &restored, n);
             }
             assert_eq!(
                 DESCRIBED.load(Ordering::SeqCst) - before,

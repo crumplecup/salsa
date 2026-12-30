@@ -48,18 +48,21 @@ fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<Value, sal
 }
 
 /// What `read` gives, asked of the database.
-fn read_of(db: &Db) -> Value {
-    salsa::with_session(db, |session| read::in_session(session).unwrap()).unwrap()
+fn read_of(outside: &mut salsa::Outside<Db>, db: &Db) -> Value {
+    outside
+        .session(db, |session| read::in_session(session).unwrap())
+        .unwrap()
 }
 
 /// The setting, as the database holds it.
-fn setting(db: &Db) -> Setting {
-    salsa::with_session(db, |session| {
-        session
-            .detach(Setting::get_in(session).unwrap().key())
-            .to_db(db)
-    })
-    .unwrap()
+fn setting(outside: &mut salsa::Outside<Db>, db: &Db) -> Setting {
+    outside
+        .session(db, |session| {
+            session
+                .detach(Setting::get_in(session).unwrap().key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 #[salsa::db(jars(Setting, read))]
@@ -68,16 +71,24 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
-fn new_db() -> Db {
-    let db = Db::default();
-    salsa::with_session(&db, |session| {
-        Setting::new_in(session, 1);
-    })
-    .unwrap();
-    read_of(&db);
-    db
+fn new_db() -> (Db, salsa::Outside<Db>) {
+    let (db, mut outside) = Db::open();
+    outside
+        .session(&db, |session| {
+            Setting::new_in(session, 1);
+        })
+        .unwrap();
+    read_of(&mut outside, &db);
+    (db, outside)
 }
 
 #[track_caller]
@@ -100,7 +111,7 @@ fn memo_codec_errors_preserve_the_source_and_requesting_caller() {
         (error, line)
     }
 
-    let mut db = new_db();
+    let (mut db, mut outside) = new_db();
     let expected = save(&mut db).unwrap();
     REJECT.set(Some(1));
     let direct_line = line!() + 1;
@@ -125,7 +136,7 @@ fn memo_codec_errors_preserve_the_source_and_requesting_caller() {
         assert!(rendered.contains(&format!("{}:{line}:", file!())));
     }
     assert_eq!(save(&mut db).unwrap(), expected);
-    assert_eq!(read_of(&db).0, 1);
+    assert_eq!(read_of(&mut outside, &db).0, 1);
 }
 
 #[test]
@@ -134,14 +145,14 @@ fn retained_variant_errors_keep_the_inner_memo_error() {
     process::across_restart(
         TEST,
         || {
-            let mut db = new_db();
+            let (mut db, mut outside) = new_db();
             salsa::Database::record_memo_layer(&mut db);
-            setting(&db).set_value(&mut db).to(2);
-            read_of(&db);
+            setting(&mut outside, &db).set_value(&mut db).to(2);
+            read_of(&mut outside, &db);
             salsa::PersistenceExt::keep_variants(&db);
-            setting(&db).set_value(&mut db).to(1);
+            setting(&mut outside, &db).set_value(&mut db).to(1);
             let _layer = salsa::Database::end_memo_layer(&mut db);
-            read_of(&db);
+            read_of(&mut outside, &db);
 
             REJECT.set(Some(2));
             let line = line!() + 1;
@@ -159,14 +170,16 @@ fn retained_variant_errors_keep_the_inner_memo_error() {
             save(&mut db).unwrap()
         },
         |saved| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_slice(&saved),
             )
             .unwrap();
-            setting(&restored).set_value(&mut restored).to(2);
-            assert_eq!(read_of(&restored).0, 2);
+            setting(&mut outside, &restored)
+                .set_value(&mut restored)
+                .to(2);
+            assert_eq!(read_of(&mut outside, &restored).0, 2);
         },
     );
 }
@@ -210,7 +223,7 @@ impl Write for BrokenWriter {
 
 #[test]
 fn output_errors_keep_the_original_io_source_through_the_codec() {
-    let mut db = new_db();
+    let (mut db, _outside) = new_db();
     let expected = save(&mut db).unwrap();
     // Fail both in the header and deep in an ingredient, beyond erased Serde.
     for remaining in [0, expected.len() - 5] {
@@ -264,7 +277,7 @@ fn segmented_callback_errors_preserve_foreign_sources_and_caller() {
         salsa::PersistenceExt::try_save_segments(db, &mut Failing { header_fails }).unwrap_err()
     }
 
-    let mut db = new_db();
+    let (mut db, _outside) = new_db();
     for (header_fails, code) in [(true, 13), (false, 28)] {
         let line = line!() + 1;
         let error = helper(&mut db, header_fails);
@@ -279,7 +292,7 @@ fn segmented_callback_errors_preserve_foreign_sources_and_caller() {
 
 #[test]
 fn segmented_callbacks_accept_boxed_errors_and_reports() {
-    let mut db = new_db();
+    let (mut db, _outside) = new_db();
     let source: Box<dyn Error + Send + Sync> = Box::new(io::Error::from_raw_os_error(13));
     let line = line!() + 1;
     let error = salsa::PersistenceExt::try_save_segments(&mut db, &mut HeaderFails(Some(source)))
@@ -307,7 +320,7 @@ fn segmented_callbacks_accept_boxed_errors_and_reports() {
 fn successful_typed_saves_match_legacy_encodings() {
     fn assert_send_sync<T: Send + Sync>(_: &T) {}
 
-    let mut db = new_db();
+    let (mut db, _outside) = new_db();
     assert_send_sync(&salsa::PersistenceExt::as_serialize(&mut db));
     let json = serde_json::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     assert_eq!(save(&mut db).unwrap(), json);

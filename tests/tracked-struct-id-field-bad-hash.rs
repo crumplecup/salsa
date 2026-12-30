@@ -27,6 +27,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -72,31 +79,33 @@ fn the_fn<'db, 'b>(
 
 #[test]
 fn execute() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let input = new_input(&db, 1);
+    let input = new_input(&mut outside, &db, 1);
 
-    run(&db, input);
+    run(&mut outside, &db, input);
 
     input.set_field(&mut db).to(0);
 
-    run(&db, input);
+    run(&mut outside, &db, input);
 }
 
-fn new_input(db: &TestDb, field: u64) -> MyInput {
-    salsa::with_session(db, |session| {
-        session
-            .detach(MyInput::new_in(session, field).key())
-            .to_db(db)
-    })
-    .unwrap()
+fn new_input(outside: &mut salsa::Outside<TestDb>, db: &TestDb, field: u64) -> MyInput {
+    outside
+        .session(db, |session| {
+            session
+                .detach(MyInput::new_in(session, field).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
-fn run(db: &TestDb, input: MyInput) {
-    salsa::with_session(db, |session| {
-        the_fn::in_session(session, session.adopt(input).unwrap()).unwrap();
-    })
-    .unwrap()
+fn run(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: MyInput) {
+    outside
+        .session(db, |session| {
+            the_fn::in_session(session, session.adopt(input).unwrap()).unwrap();
+        })
+        .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -122,19 +131,20 @@ fn with_tracked<'db, 'b>(
 
 #[test]
 fn dependent_query() {
-    let mut db = TestDb::default();
-    let input = new_input(&db, 1);
-    let with = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            let tracked =
-                create_tracked::in_session(session, session.adopt(input).unwrap()).unwrap();
-            with_tracked::in_session(
-                session,
-                session.attach::<MyTracked<'static>>(tracked).unwrap(),
-            )
+    let (mut db, mut outside) = TestDb::open();
+    let input = new_input(&mut outside, &db, 1);
+    let mut with = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                let tracked =
+                    create_tracked::in_session(session, session.adopt(input).unwrap()).unwrap();
+                with_tracked::in_session(
+                    session,
+                    session.attach::<MyTracked<'static>>(tracked).unwrap(),
+                )
+                .unwrap()
+            })
             .unwrap()
-        })
-        .unwrap()
     };
 
     assert_eq!(with(&db), 1);

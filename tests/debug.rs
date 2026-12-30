@@ -28,6 +28,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -52,8 +59,8 @@ struct ComplexStruct {
 
 #[test]
 fn input() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
+    let (db, mut outside) = TestDb::open();
+    outside.session(&db, |session| {
         let input = MyInput::new_in(session, 22);
         let not_salsa = NotSalsa {
             field: "it's salsa time".to_string(),
@@ -80,13 +87,14 @@ fn leak_debug_string<'db, 'b>(
     ))
 }
 
-fn new_input(db: &TestDb, field: u32) -> MyInput {
-    salsa::with_session(db, |session| {
-        session
-            .detach(MyInput::new_in(session, field).key())
-            .to_db(db)
-    })
-    .unwrap()
+fn new_input(outside: &mut salsa::Outside<TestDb>, db: &TestDb, field: u32) -> MyInput {
+    outside
+        .session(db, |session| {
+            session
+                .detach(MyInput::new_in(session, field).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 /// Test that field reads that occur as part of `Debug` are not tracked.
@@ -94,13 +102,14 @@ fn new_input(db: &TestDb, field: u32) -> MyInput {
 /// Don't try this at home, kids.
 #[test]
 fn untracked_dependencies() {
-    let mut db = TestDb::default();
-    let input = new_input(&db, 22);
-    let leak = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            leak_debug_string::in_session(session, session.adopt(input).unwrap()).unwrap()
-        })
-        .unwrap()
+    let (mut db, mut outside) = TestDb::open();
+    let input = new_input(&mut outside, &db, 22);
+    let mut leak = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                leak_debug_string::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
 
     let s = leak(&db);
@@ -155,21 +164,22 @@ fn debug_branch_query<'db, 'b>(
 #[test]
 #[cfg_attr(debug_assertions, should_panic(expected = "returned the same value"))]
 fn debug_branch_can_trip_backdate_assertion() {
-    let mut db = TestDb::default();
-    let selector = new_input(&db, 0);
-    let a = new_input(&db, 0);
-    let b = new_input(&db, 0);
-    let branch = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            debug_branch_query::in_session(
-                session,
-                session.adopt(selector).unwrap(),
-                session.adopt(a).unwrap(),
-                session.adopt(b).unwrap(),
-            )
+    let (mut db, mut outside) = TestDb::open();
+    let selector = new_input(&mut outside, &db, 0);
+    let a = new_input(&mut outside, &db, 0);
+    let b = new_input(&mut outside, &db, 0);
+    let mut branch = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                debug_branch_query::in_session(
+                    session,
+                    session.adopt(selector).unwrap(),
+                    session.adopt(a).unwrap(),
+                    session.adopt(b).unwrap(),
+                )
+                .unwrap()
+            })
             .unwrap()
-        })
-        .unwrap()
     };
 
     // R1: depends on `a`, returns 0

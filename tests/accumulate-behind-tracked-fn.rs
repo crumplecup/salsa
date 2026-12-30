@@ -25,6 +25,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -67,27 +74,29 @@ fn compute_single<'db, 'b>(
 
 #[test]
 fn accumulated_values_not_lost_after_partial_reuse() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let l1 = salsa::with_session(&db, |session| {
-        let l0 = session
-            .detach(List::new_in(session, 1, None).key())
-            .to_db(session.db());
-        let l1 = List::new_in(session, 10, Some(l0));
-        session.detach(l1.key()).to_db(session.db())
-    })
-    .unwrap();
-    let accumulated = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            let l1 = session.adopt(l1).unwrap();
-            compute::in_session(session, l1).unwrap();
-            compute::accumulated_in::<Integers, _>(session, l1)
-                .unwrap()
-                .into_iter()
-                .copied()
-                .collect::<Vec<_>>()
+    let l1 = outside
+        .session(&db, |session| {
+            let l0 = session
+                .detach(List::new_in(session, 1, None).key())
+                .to_db(session.db());
+            let l1 = List::new_in(session, 10, Some(l0));
+            session.detach(l1.key()).to_db(session.db())
         })
-        .unwrap()
+        .unwrap();
+    let mut accumulated = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                let l1 = session.adopt(l1).unwrap();
+                compute::in_session(session, l1).unwrap();
+                compute::accumulated_in::<Integers, _>(session, l1)
+                    .unwrap()
+                    .into_iter()
+                    .copied()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
     };
 
     expect![[r#"

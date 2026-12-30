@@ -26,6 +26,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -53,8 +60,10 @@ fn cycle<'db, 'b>(
 #[test]
 #[should_panic(expected = "cycle initializers cannot directly create tracked structs")]
 fn initializer_cannot_create_tracked_structs() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| cycle::in_session(session).unwrap()).unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| cycle::in_session(session).unwrap())
+        .unwrap();
 }
 
 #[salsa::tracked(returns(copy), cycle_result = initial)]
@@ -67,8 +76,10 @@ fn fallback<'db, 'b>(
 #[test]
 #[should_panic(expected = "cycle initializers cannot directly create tracked structs")]
 fn fallback_initializer_cannot_create_tracked_structs() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| fallback::in_session(session).unwrap()).unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| fallback::in_session(session).unwrap())
+        .unwrap();
 }
 
 #[salsa::input]
@@ -106,25 +117,27 @@ fn cycle_with_helper<'db, 'b>(
 
 #[test]
 fn initializer_can_return_tracked_structs_from_a_query() {
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 0).key()).to_db(&db)
-    })
-    .unwrap();
-    // The item and what is specified of it, as of the revision the query ran in.
-    let read = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            let first =
-                cycle_with_helper::in_session(session, session.adopt(input).unwrap()).unwrap();
-            let item = session.attach::<Item<'static>>(first).unwrap();
-            let value = Item::value_in(session.slotted(item), session);
-            (
-                first.id(),
-                value,
-                specified::in_session(session, item).unwrap(),
-            )
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 0).key()).to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    // The item and what is specified of it, as of the revision the query ran in.
+    let mut read = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                let first =
+                    cycle_with_helper::in_session(session, session.adopt(input).unwrap()).unwrap();
+                let item = session.attach::<Item<'static>>(first).unwrap();
+                let value = Item::value_in(session.slotted(item), session);
+                (
+                    first.id(),
+                    value,
+                    specified::in_session(session, item).unwrap(),
+                )
+            })
+            .unwrap()
     };
 
     let (first_id, value, specified) = read(&db);

@@ -17,6 +17,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -44,18 +51,20 @@ fn tracked_fn<'db, 'b>(
 
 #[test]
 fn execute() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let [input1, input2] = salsa::with_session(&db, |session| {
-        [22, 44].map(|field| session.detach(MyInput::new_in(session, field).key()))
-    })
-    .unwrap()
-    .map(|input| input.to_db(&db));
-    let run = |db: &TestDb, input: MyInput| {
-        salsa::with_session(db, |session| {
-            tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+    let [input1, input2] = outside
+        .session(&db, |session| {
+            [22, 44].map(|field| session.detach(MyInput::new_in(session, field).key()))
         })
         .unwrap()
+        .map(|input| input.to_db(&db));
+    let mut run = |db: &TestDb, input: MyInput| {
+        outside
+            .session(db, |session| {
+                tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
 
     let _tracked1 = run(&db, input1);
@@ -66,9 +75,10 @@ fn execute() {
     let tracked2 = run(&db, input2);
 
     // this should not panic
-    salsa::with_session(&db, |session| {
-        let tracked2 = session.attach::<MyTracked<'static>>(tracked2).unwrap();
-        MyTracked::field_in(session.slotted(tracked2), session);
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            let tracked2 = session.attach::<MyTracked<'static>>(tracked2).unwrap();
+            MyTracked::field_in(session.slotted(tracked2), session);
+        })
+        .unwrap();
 }

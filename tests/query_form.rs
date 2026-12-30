@@ -16,6 +16,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -50,16 +57,18 @@ fn many_doubles<'db, 'b>(
 
 #[test]
 fn a_function_written_for_a_query_is_called_as_any_is_and_is_run_with_the_proof() {
-    let mut db = TestDb::default();
-    let cell = salsa::with_session(&db, |session| {
-        session.detach(Cell::new_in(session, 4).key()).to_db(&db)
-    })
-    .unwrap();
-    let many_doubles_of = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            many_doubles::in_session(session, session.adopt(cell).unwrap()).unwrap()
+    let (mut db, mut outside) = TestDb::open();
+    let cell = outside
+        .session(&db, |session| {
+            session.detach(Cell::new_in(session, 4).key()).to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut many_doubles_of = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                many_doubles::in_session(session, session.adopt(cell).unwrap()).unwrap()
+            })
+            .unwrap()
     };
     assert_eq!(many_doubles_of(&db), 8 * 1000);
     assert_eq!(many_doubles_of(&db), 8 * 1000);
@@ -80,9 +89,11 @@ fn answer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Sto
 
 #[test]
 fn a_function_written_for_a_query_may_have_no_key() {
-    let db = TestDb::default();
+    let (db, mut outside) = TestDb::open();
     assert_eq!(
-        salsa::with_session(&db, |session| answer::in_session(session).unwrap()).unwrap(),
+        outside
+            .session(&db, |session| answer::in_session(session).unwrap())
+            .unwrap(),
         42
     );
 }

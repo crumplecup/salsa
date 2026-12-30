@@ -16,36 +16,46 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 #[test]
 fn reads_what_was_set() {
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        let input = Input::new_in(session, 1);
-        assert_eq!(*Input::x_in(input, session), 1);
-        session.detach(input.key()).to_db(&db)
-    })
-    .unwrap();
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            let input = Input::new_in(session, 1);
+            assert_eq!(*Input::x_in(input, session), 1);
+            session.detach(input.key()).to_db(&db)
+        })
+        .unwrap();
 
     input.set_x(&mut db).to(2);
-    salsa::with_session(&db, |session| {
-        let input = session.adopt_slot(input).unwrap();
-        assert_eq!(*Input::x_in(input, session), 2);
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            let input = session.adopt_slot(input).unwrap();
+            assert_eq!(*Input::x_in(input, session), 2);
+        })
+        .unwrap();
 }
 
 #[test]
 fn interns_equal_values_to_one() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let a = Name::new_in(session, "a".to_string());
-        let b = Name::new_in(session, "a".to_string());
-        assert_eq!(a.key().id(), b.key().id());
-        assert_eq!(Name::text_in(a, session), "a");
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let a = Name::new_in(session, "a".to_string());
+            let b = Name::new_in(session, "a".to_string());
+            assert_eq!(a.key().id(), b.key().id());
+            assert_eq!(Name::text_in(a, session), "a");
+        })
+        .unwrap();
 }
 
 trait Db:
@@ -84,23 +94,25 @@ fn answer<'db, 'b>(
 
 #[test]
 fn queries_recompute_after_writes() {
-    let mut db = TestDb::default();
-    let (a, b) = salsa::with_session(&db, |session| {
-        let a = Input::new_in(session, 1).key();
-        let b = Input::new_in(session, 2).key();
-        (session.detach(a).to_db(&db), session.detach(b).to_db(&db))
-    })
-    .unwrap();
-    let run = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            let (a, b) = (session.adopt(a).unwrap(), session.adopt(b).unwrap());
-            (
-                *double::in_session(session, a).unwrap(),
-                *sum::in_session(session, a, b).unwrap(),
-                *answer::in_session(session).unwrap(),
-            )
+    let (mut db, mut outside) = TestDb::open();
+    let (a, b) = outside
+        .session(&db, |session| {
+            let a = Input::new_in(session, 1).key();
+            let b = Input::new_in(session, 2).key();
+            (session.detach(a).to_db(&db), session.detach(b).to_db(&db))
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                let (a, b) = (session.adopt(a).unwrap(), session.adopt(b).unwrap());
+                (
+                    *double::in_session(session, a).unwrap(),
+                    *sum::in_session(session, a, b).unwrap(),
+                    *answer::in_session(session).unwrap(),
+                )
+            })
+            .unwrap()
     };
 
     assert_eq!(run(&db), (2, 3, 42));
@@ -125,18 +137,20 @@ fn make_out<'db, 'b>(
 
 #[test]
 fn tracked_structs_are_made_in_queries() {
-    let mut db = TestDb::default();
-    let a = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 5).key()).to_db(&db)
-    })
-    .unwrap();
-    let run = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            let out = *make_out::in_session(session, session.adopt(a).unwrap()).unwrap();
-            let out = session.slotted(session.attach::<Out<'static>>(out).unwrap());
-            *Out::v_in(out, session)
+    let (mut db, mut outside) = TestDb::open();
+    let a = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 5).key()).to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                let out = *make_out::in_session(session, session.adopt(a).unwrap()).unwrap();
+                let out = session.slotted(session.attach::<Out<'static>>(out).unwrap());
+                *Out::v_in(out, session)
+            })
+            .unwrap()
     };
 
     assert_eq!(run(&db), 11);

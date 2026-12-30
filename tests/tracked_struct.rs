@@ -20,6 +20,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -85,19 +92,21 @@ fn read_tracked_2<'db, 'b>(
 
 #[test]
 fn execute() {
-    let mut db = TestDb::default();
+    let (mut db, mut outside) = TestDb::open();
 
-    let input = salsa::with_session(&db, |session| {
-        session
-            .detach(MyInput::new_in(session, 1, 1).key())
-            .to_db(&db)
-    })
-    .unwrap();
-    let run = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            accumulate::in_session(session, session.adopt(input).unwrap()).unwrap()
+    let input = outside
+        .session(&db, |session| {
+            session
+                .detach(MyInput::new_in(session, 1, 1).key())
+                .to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &TestDb| {
+        outside
+            .session(db, |session| {
+                accumulate::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
 
     assert_eq!(run(&db), (1, 1));
