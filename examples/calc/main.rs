@@ -30,16 +30,17 @@ mod parser;
 mod type_check;
 
 pub fn main() {
-    let db: CalcDatabaseImpl = Default::default();
-    let diagnostics = salsa::with_session(&db, |session| {
-        let source_program = SourceProgram::new_in(session, String::new()).key();
-        compile::compile::in_session(session, source_program).unwrap();
-        compile::compile::accumulated_in::<Diagnostic, _>(session, source_program)
-            .unwrap()
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>()
-    })
-    .unwrap();
+    let (db, mut outside) = CalcDatabaseImpl::open();
+    let diagnostics = outside
+        .session(&db, |session| {
+            let source_program = SourceProgram::new_in(session, String::new()).key();
+            compile::compile::in_session(session, source_program).unwrap();
+            compile::compile::accumulated_in::<Diagnostic, _>(session, source_program)
+                .unwrap()
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
     eprintln!("{diagnostics:?}");
 }

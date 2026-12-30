@@ -29,7 +29,6 @@ type Events = salsa::NoEvents;
 
 #[salsa::db(jars(crate::ir::SourceProgram, crate::ir::VariableId<'static>, crate::ir::FunctionId<'static>, crate::ir::Program<'static>, crate::ir::Function<'static>, crate::ir::Span<'static>, crate::ir::Diagnostic, crate::compile::compile, crate::parser::parse_statements, crate::type_check::type_check_program, crate::type_check::type_check_function, crate::type_check::find_function), events(Events))]
 #[derive(Clone)]
-#[cfg_attr(not(test), derive(Default))]
 pub struct CalcDatabaseImpl {
     storage: salsa::Storage<Self>,
 
@@ -38,19 +37,24 @@ pub struct CalcDatabaseImpl {
     logs: Arc<Mutex<Option<Vec<String>>>>,
 }
 
-#[cfg(test)]
-impl Default for CalcDatabaseImpl {
-    fn default() -> Self {
-        let logs = <Arc<Mutex<Option<Vec<String>>>>>::default();
-        Self {
-            storage: salsa::Storage::new(Events(logs.clone())),
-            logs,
-        }
-    }
-}
 // ANCHOR_END: db_struct
 
 impl CalcDatabaseImpl {
+    /// A new database, and the token that opens sessions on it.
+    #[cfg(not(test))]
+    pub fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+
+    /// A new database, and the token that opens sessions on it.
+    #[cfg(test)]
+    pub fn open() -> (Self, salsa::Outside<Self>) {
+        let logs = <Arc<Mutex<Option<Vec<String>>>>>::default();
+        let (storage, outside) = salsa::Storage::open_with(Events(logs.clone()));
+        (Self { storage, logs }, outside)
+    }
+
     /// Enable logging of each salsa event.
     #[cfg(test)]
     pub fn enable_logging(&self) {

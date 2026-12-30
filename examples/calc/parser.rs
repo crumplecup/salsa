@@ -349,26 +349,28 @@ impl<Db: crate::Db> Parser<'_, '_, '_, '_, Db> {
 fn parse_string(source_text: &str) -> String {
     use crate::db::CalcDatabaseImpl;
 
-    let db = CalcDatabaseImpl::default();
-    salsa::with_session(&db, |session| {
-        // Create the source program
-        let source_program = SourceProgram::new_in(session, source_text.to_string()).key();
+    let (db, mut outside) = CalcDatabaseImpl::open();
+    outside
+        .session(&db, |session| {
+            // Create the source program
+            let source_program = SourceProgram::new_in(session, source_text.to_string()).key();
 
-        // Invoke the parser
-        let statements = parse_statements::in_session(session, source_program).unwrap();
+            // Invoke the parser
+            let statements = parse_statements::in_session(session, source_program).unwrap();
 
-        // Read out any diagnostics
-        let accumulated =
-            parse_statements::accumulated_in::<Diagnostic, _>(session, source_program).unwrap();
+            // Read out any diagnostics
+            let accumulated =
+                parse_statements::accumulated_in::<Diagnostic, _>(session, source_program).unwrap();
 
-        // Format the result as a string and return it
-        let statements = session.slotted(session.attach::<Program<'static>>(statements).unwrap());
-        format!(
-            "{:#?}",
-            (Program::debug_in(statements, session), accumulated)
-        )
-    })
-    .unwrap()
+            // Format the result as a string and return it
+            let statements =
+                session.slotted(session.attach::<Program<'static>>(statements).unwrap());
+            format!(
+                "{:#?}",
+                (Program::debug_in(statements, session), accumulated)
+            )
+        })
+        .unwrap()
 }
 // ANCHOR_END: parse_string
 

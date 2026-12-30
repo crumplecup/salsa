@@ -158,47 +158,51 @@ fn check_string(
     use crate::parser::parse_statements;
 
     // Create the database
-    let mut db = CalcDatabaseImpl::default();
+    let (mut db, mut outside) = CalcDatabaseImpl::open();
     db.enable_logging();
 
     // Create the source program
-    let source_program = salsa::with_session(&db, |session| {
-        session.detach(SourceProgram::new_in(session, source_text.to_string()).key())
-    })
-    .unwrap();
+    let source_program = outside
+        .session(&db, |session| {
+            session.detach(SourceProgram::new_in(session, source_text.to_string()).key())
+        })
+        .unwrap()
+        .to_db(&db);
 
     // Invoke the parser and read out any diagnostics
-    let rendered_diagnostics: String = salsa::with_session(&db, |session| {
-        let source = session.adopt(source_program).unwrap();
-        let program = session
-            .attach::<Program<'static>>(parse_statements::in_session(session, source).unwrap())
-            .unwrap();
-        type_check_program::accumulated_in::<Diagnostic, _>(session, program)
-            .unwrap()
-            .into_iter()
-            .map(|d| d.render(SourceProgram::text_in(session.slotted(source), session)))
-            .collect::<Vec<_>>()
-            .join("\n")
-    })
-    .unwrap();
-    expected_diagnostics.assert_eq(&rendered_diagnostics);
-
-    // Apply edits and check diagnostics/logs after each one
-    for (new_source_text, expected_diagnostics) in edits {
-        source_program
-            .set_text(&mut db)
-            .to(new_source_text.to_string());
-
-        salsa::with_session(&db, |session| {
+    let rendered_diagnostics: String = outside
+        .session(&db, |session| {
             let source = session.adopt(source_program).unwrap();
             let program = session
                 .attach::<Program<'static>>(parse_statements::in_session(session, source).unwrap())
                 .unwrap();
-            expected_diagnostics.assert_debug_eq(
-                &type_check_program::accumulated_in::<Diagnostic, _>(session, program).unwrap(),
-            );
+            type_check_program::accumulated_in::<Diagnostic, _>(session, program)
+                .unwrap()
+                .into_iter()
+                .map(|d| d.render(SourceProgram::text_in(session.slotted(source), session)))
+                .collect::<Vec<_>>()
+                .join("\n")
         })
         .unwrap();
+    expected_diagnostics.assert_eq(&rendered_diagnostics);
+
+    // Apply edits and check diagnostics/logs after each one
+    for (new_source_text, expected_diagnostics) in edits {
+        SourceProgram::set_text(source_program, &mut db).to(new_source_text.to_string());
+
+        outside
+            .session(&db, |session| {
+                let source = session.adopt(source_program).unwrap();
+                let program = session
+                    .attach::<Program<'static>>(
+                        parse_statements::in_session(session, source).unwrap(),
+                    )
+                    .unwrap();
+                expected_diagnostics.assert_debug_eq(
+                    &type_check_program::accumulated_in::<Diagnostic, _>(session, program).unwrap(),
+                );
+            })
+            .unwrap();
     }
 }
 

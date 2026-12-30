@@ -31,7 +31,7 @@ impl Needs for LazyInputDatabase {}
 fn main() -> Result<()> {
     // Create the channel to receive file change events.
     let (tx, rx) = unbounded();
-    let mut db = LazyInputDatabase::new(tx);
+    let (mut db, mut outside) = LazyInputDatabase::open(tx);
 
     let initial_file_path = std::env::args_os()
         .nth(1)
@@ -39,22 +39,25 @@ fn main() -> Result<()> {
 
     // Create the initial input using the input method so that changes to it
     // will be watched like the other files.
-    let initial =
-        salsa::with_session(&db, |session| db.input(session, initial_file_path.into())).unwrap()?;
+    let initial = outside
+        .session(&db, |session| db.input(session, initial_file_path.into()))
+        .unwrap()?;
     loop {
         // Compile the code starting at the provided input, this will read other
         // needed files using the on-demand mechanism.
-        let (sum, diagnostics) = salsa::with_session(&db, |session| {
-            let initial = session.attach::<File>(initial).unwrap();
-            let sum = compile::in_session(session, initial).unwrap();
-            let diagnostics: Vec<_> = compile::accumulated_in::<Diagnostic, _>(session, initial)
-                .unwrap()
-                .into_iter()
-                .cloned()
-                .collect();
-            (sum, diagnostics)
-        })
-        .unwrap();
+        let (sum, diagnostics) = outside
+            .session(&db, |session| {
+                let initial = session.attach::<File>(initial).unwrap();
+                let sum = compile::in_session(session, initial).unwrap();
+                let diagnostics: Vec<_> =
+                    compile::accumulated_in::<Diagnostic, _>(session, initial)
+                        .unwrap()
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                (sum, diagnostics)
+            })
+            .unwrap();
         if diagnostics.is_empty() {
             println!("Sum is: {sum}");
         } else {
@@ -76,7 +79,7 @@ fn main() -> Result<()> {
                         format!("Failed to canonicalize path {}", event.path.display())
                     })?;
                     if let Some(file) = db.files.get(&path).map(|entry| *entry.value()) {
-                        reload(&mut db, file)?;
+                        reload(&mut outside, &mut db, file)?;
                     }
                 }
             }
@@ -85,7 +88,7 @@ fn main() -> Result<()> {
                 // Release the borrow of `db.files` before updating the inputs.
                 let files: Vec<_> = db.files.iter().map(|entry| *entry.value()).collect();
                 for file in files {
-                    reload(&mut db, file)?;
+                    reload(&mut outside, &mut db, file)?;
                 }
             }
             _ => continue,
@@ -94,22 +97,25 @@ fn main() -> Result<()> {
 }
 
 fn reload(
+    outside: &mut salsa::Outside<LazyInputDatabase>,
     db: &mut LazyInputDatabase,
     file: salsa::Detached<File, LazyInputDatabase>,
 ) -> Result<()> {
-    let path = salsa::with_session(db, |session| {
-        let file = session.slotted(session.attach::<File>(file).unwrap());
-        File::path_in(file, session).to_path_buf()
-    })
-    .unwrap();
+    let path = outside
+        .session(db, |session| {
+            let file = session.slotted(session.attach::<File>(file).unwrap());
+            File::path_in(file, session).to_path_buf()
+        })
+        .unwrap();
     let contents = std::fs::read_to_string(&path)
         .wrap_err_with(|| format!("Failed to read file {}", path.display()))?;
     // Only create a new Salsa revision if the contents changed.
-    let changed = salsa::with_session(db, |session| {
-        let file = session.slotted(session.attach::<File>(file).unwrap());
-        File::contents_in(file, session) != contents
-    })
-    .unwrap();
+    let changed = outside
+        .session(db, |session| {
+            let file = session.slotted(session.attach::<File>(file).unwrap());
+            File::contents_in(file, session) != contents
+        })
+        .unwrap();
     if changed {
         File::set_contents(file, db).to(contents);
     }
@@ -162,10 +168,11 @@ struct LazyInputDatabase {
 }
 
 impl LazyInputDatabase {
-    fn new(tx: Sender<DebounceEventResult>) -> Self {
+    fn open(tx: Sender<DebounceEventResult>) -> (Self, salsa::Outside<Self>) {
         let logs: Arc<Mutex<Vec<String>>> = Default::default();
-        Self {
-            storage: Storage::new(LogExecutions(logs.clone())),
+        let (storage, outside) = Storage::open_with(LogExecutions(logs.clone()));
+        let db = Self {
+            storage,
             logs,
             files: DashMap::new(),
             file_watcher: Arc::new(Mutex::new(
@@ -174,7 +181,8 @@ impl LazyInputDatabase {
                 })
                 .unwrap(),
             )),
-        }
+        };
+        (db, outside)
     }
 }
 
