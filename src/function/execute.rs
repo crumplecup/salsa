@@ -3,7 +3,7 @@ use crate::zalsa_local::Local;
 use indexmap::map::Entry;
 
 use crate::active_query::CompletedQuery;
-use crate::cycle::{CycleHeads, IterationStamp};
+use crate::cycle::{CycleHeads, HeadKey, IterationStamp};
 #[cfg(feature = "persistence")]
 use crate::function::Settled;
 use crate::function::claim::{Alone, Claim, Ended, Ending, Placed, Unfinished, Unlost};
@@ -1008,8 +1008,9 @@ where
                 );
                 true
             } else {
+                let head_ids = cycle_heads.ids();
                 let cycle = Cycle {
-                    head_ids: cycle_heads.ids(),
+                    head_ids: &head_ids,
                     id: id.erase(),
                     iteration: cycle_iteration.iteration_as_u32(),
                 };
@@ -1400,11 +1401,11 @@ enum QueryExecutionOutcome<'db, Db: crate::Database> {
     Completed(CompletedQuery<'db, Db>),
     Participant {
         active_query: ActiveQueryGuard<'db, Db>,
-        cycle_heads: CycleHeads,
+        cycle_heads: CycleHeads<Db>,
     },
     CycleHead {
         active_query: ActiveQueryGuard<'db, Db>,
-        cycle_heads: CycleHeads,
+        cycle_heads: CycleHeads<Db>,
         outer_cycle: Option<crate::cycle::FunctionKey>,
         cycle_iteration: IterationStamp,
     },
@@ -1553,9 +1554,9 @@ impl Drop for DisableLocalCancellationGuard<'_> {
 /// Returns the key of any potential outer cycle head or `None` if there is no outer cycle.
 ///
 /// That is, any query that's currently blocked on the result computed by this query (claiming it results in a cycle).
-fn outer_cycle(
+fn outer_cycle<Db: Database>(
     zalsa_local: &ZalsaLocal,
-    cycle_heads: &CycleHeads,
+    cycle_heads: &CycleHeads<Db>,
     current_key: crate::cycle::FunctionKey,
 ) -> Option<crate::cycle::FunctionKey> {
     // First, look for the outer most cycle head on the same thread.
@@ -1577,8 +1578,8 @@ fn outer_cycle(
     let claims = zalsa_local.claims();
     cycle_heads
         .iter_not_eq(current_key)
-        .find(|head| claims.is_on_path(head.database_key_index))
-        .map(|head| head.database_key_index)
+        .find(|head| claims.is_on_path(head.key()))
+        .map(|head| head.key())
 }
 
 /// Ensure that we resolve the latest cycle heads from any provisional value this query depended on during execution.
@@ -1605,31 +1606,29 @@ fn outer_cycle(
 fn collect_all_cycle_heads<'r, Db: Database>(
     zalsa: &Zalsa<Db>,
     round: Option<&'r crate::round::Round<'r, Db>>,
-    cycle_heads: &mut CycleHeads,
+    cycle_heads: &mut CycleHeads<Db>,
     database_key_index: crate::cycle::FunctionKey,
     iteration: IterationStamp,
 ) -> (IterationStamp, bool) {
     fn collect_recursive<'r, Db: Database>(
         zalsa: &Zalsa<Db>,
         round: Option<&'r crate::round::Round<'r, Db>>,
-        current_head: crate::cycle::FunctionKey,
+        current_head: HeadKey<Db>,
         me: crate::cycle::FunctionKey,
-        query_heads: &CycleHeads,
-        missing_heads: &mut FxIndexMap<crate::cycle::FunctionKey, IterationStamp>,
+        query_heads: &CycleHeads<Db>,
+        missing_heads: &mut FxIndexMap<crate::cycle::FunctionKey, (HeadKey<Db>, IterationStamp)>,
     ) -> (IterationStamp, bool) {
-        if current_head == me {
+        if current_head.key() == me {
             return (IterationStamp::default(), true);
         }
 
         let mut max_iteration = IterationStamp::default();
         let mut depends_on_self = false;
 
-        let function = zalsa.ingredient_at_function(current_head.ingredient_index());
-
-        let head_memo = function
-            .memo_in(current_head.key_index(), round)
-            .expect("cycle head memo must have been created during the execution")
-            .memo();
+        let head_memo =
+            crate::at_slot::memo_in(zalsa, current_head.slot(), current_head.id().erase(), round)
+                .expect("cycle head memo must have been created during the execution")
+                .memo();
 
         for (head, known_head) in head_memo
             .header()
@@ -1644,23 +1643,23 @@ fn collect_all_cycle_heads<'r, Db: Database>(
                 continue;
             }
 
-            let key = head.database_key_index;
+            let key = head.key();
             match missing_heads.entry(key) {
                 Entry::Occupied(entry) => {
                     assert_eq!(
-                        *entry.get(),
+                        entry.get().1,
                         iteration,
                         "different iterations for cycle head {key:?}"
                     );
                     continue;
                 }
                 Entry::Vacant(entry) => {
-                    entry.insert(iteration);
+                    entry.insert((head.head(), iteration));
                 }
             }
 
             let (nested_max_iteration, nested_depends_on_self) =
-                collect_recursive(zalsa, round, key, me, query_heads, missing_heads);
+                collect_recursive(zalsa, round, head.head(), me, query_heads, missing_heads);
 
             max_iteration = max_iteration.max(nested_max_iteration);
             depends_on_self |= nested_depends_on_self;
@@ -1676,7 +1675,7 @@ fn collect_all_cycle_heads<'r, Db: Database>(
         let (recursive_max_iteration, recursive_depends_on_self) = collect_recursive(
             zalsa,
             round,
-            head.database_key_index,
+            head.head(),
             database_key_index,
             cycle_heads,
             &mut missing_heads,
@@ -1697,7 +1696,7 @@ fn complete_cycle_participant<'db, 'r, Db: Database>(
     round: &'r crate::round::Round<'r, Db>,
     active_query: ActiveQueryGuard<'db, Db>,
     claim_guard: &mut ClaimGuard<'db, Db>,
-    cycle_heads: CycleHeads,
+    cycle_heads: CycleHeads<Db>,
     iteration: IterationStamp,
 ) -> CompletedQuery<'db, Db> {
     let zalsa = claim_guard.zalsa();
@@ -1727,7 +1726,7 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
     round: &'r crate::round::Round<'r, Db>,
     active_query: ActiveQueryGuard<'db, Db>,
     claim_guard: &mut ClaimGuard<'db, Db>,
-    mut cycle_heads: CycleHeads,
+    mut cycle_heads: CycleHeads<Db>,
     last_provisional_revisions: &QueryRevisions<Db>,
     outer_cycle: Option<crate::cycle::FunctionKey>,
     iteration: IterationStamp,
@@ -1769,12 +1768,15 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
     // ..test if all inner cycles have converged as well.
     let converged = this_converged
         && cycle_heads.iter_not_eq(me).all(|head| {
-            let database_key_index = head.database_key_index;
-            let function = zalsa.ingredient_at_function(database_key_index.ingredient_index());
+            let database_key_index = head.key();
 
-            let converged = function
-                .memo_in(database_key_index.key_index(), Some(round))
-                .is_none_or(|found| found.memo().header().cycle_converged(zalsa.reading()));
+            let converged = crate::at_slot::memo_in(
+                zalsa,
+                head.head().slot(),
+                head.head().id().erase(),
+                Some(round),
+            )
+            .is_none_or(|found| found.memo().header().cycle_converged(zalsa.reading()));
 
             if !converged {
                 tracing::debug!(
@@ -1825,13 +1827,16 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
 
     // Update the iteration count of nested cycles.
     for head in cycle_heads.iter_not_eq(me) {
-        let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
-        if let Some(found) = function.memo_in(head.database_key_index.key_index(), Some(round)) {
-            found.memo().header().set_cycle_iteration_count(
-                head.database_key_index,
-                iteration,
-                zalsa.reading(),
-            );
+        if let Some(found) = crate::at_slot::memo_in(
+            zalsa,
+            head.head().slot(),
+            head.head().id().erase(),
+            Some(round),
+        ) {
+            found
+                .memo()
+                .header()
+                .set_cycle_iteration_count(head.key(), iteration, zalsa.reading());
         }
     }
 
@@ -1845,15 +1850,15 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
     (completed_query, Turn::Again(iteration))
 }
 
-fn assert_no_new_cycle_heads(
-    cycle_heads: &CycleHeads,
-    new_cycle_heads: CycleHeads,
+fn assert_no_new_cycle_heads<Db: Database>(
+    cycle_heads: &CycleHeads<Db>,
+    new_cycle_heads: CycleHeads<Db>,
     me: crate::cycle::FunctionKey,
 ) {
     if let Some(head) = new_cycle_heads.difference(cycle_heads).next() {
         panic!(
             "Cycle recovery function for {me:?} introduced a cycle, depending on {:?}. This is not allowed.",
-            head.database_key_index
+            head.key()
         );
     }
 }

@@ -54,7 +54,11 @@ where
         zalsa_local: crate::zalsa_local::Local<'db, C::DbView>,
         key: Id<C::StructShape>,
         value: C::Output,
-        (active_query_key, current_deps, cycle_heads): (DatabaseKeyIndex, Stamp, CycleHeads),
+        (active_query_key, current_deps, cycle_heads): (
+            DatabaseKeyIndex,
+            Stamp,
+            CycleHeads<C::DbView>,
+        ),
         #[cfg(feature = "persistence")] ownership: Option<Box<crate::ownership::MemoOwnership>>,
     ) {
         // `specify` only works if the key is a tracked struct created in the current query.

@@ -1099,8 +1099,12 @@ where
         !matches!(C::CYCLE_STRATEGY, CycleRecoveryStrategy::Panic)
     }
 
-    fn enter<'db>(&'db self, db: &'db C::DbView, key: Id<Self::Key>) -> Result<(), crate::Stopped> {
-        let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(db);
+    fn enter<'db>(
+        &'db self,
+        db: &'db C::DbView,
+        zalsa_local: crate::zalsa_local::Local<'db, C::DbView>,
+        key: Id<Self::Key>,
+    ) -> Result<(), crate::Stopped> {
         let depth = zalsa_local.claims().depth();
         Bound::of_own(db, self)
             .refresh_memo_cold::<true>(db, zalsa_local, key, depth)

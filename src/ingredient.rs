@@ -534,9 +534,15 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         false
     }
 
-    /// Computes the query at `key` if it has no current value, recording no read of it: it is to be entered before another.
+    /// Computes the query at `key` if it has no current value, recording no read of it: it is to be entered before another. It runs
+    /// under what the reader that enters it runs under (`zalsa_local`), which is the rounds of the cycles that are iterating below it.
     #[doc(hidden)]
-    fn enter<'db>(&'db self, _db: &'db Db, _key: Id<Self::Key>) -> Result<(), crate::Stopped> {
+    fn enter<'db>(
+        &'db self,
+        _db: &'db Db,
+        _zalsa_local: crate::zalsa_local::Local<'db, Db>,
+        _key: Id<Self::Key>,
+    ) -> Result<(), crate::Stopped> {
         Ok(())
     }
 

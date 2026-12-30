@@ -82,16 +82,67 @@ pub enum CycleRecoveryStrategy {
 /// The key of a query of a function: what a cycle head is of.
 pub(crate) type FunctionKey = DatabaseKeyIndex<crate::zalsa::Function>;
 
+/// The identity of a cycle head: where its query is in the database, and the struct that it is the query of. It is made from a query that
+/// says of itself where it is ([`HeadKey::of`]) and from another head, and by nothing else, so a head is always of a function query of
+/// this database, and that is a fact of its type and not of a number that was looked at.
+pub struct HeadKey<Db: crate::storage_layout::HasJars> {
+    slot: crate::storage_layout::SlotOf<Db>,
+    id: Id<crate::table::column::Many>,
+}
+
+impl<Db: crate::storage_layout::HasJars> Clone for HeadKey<Db> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> Copy for HeadKey<Db> {}
+
+impl<Db: crate::storage_layout::HasJars> HeadKey<Db> {
+    /// The head that is the query `C` of the struct `tag`.
+    #[inline(always)]
+    pub(crate) fn of<C>(tag: Id<C::StructShape>) -> Self
+    where
+        C: crate::function::Inputs<DbView = Db>,
+    {
+        Self {
+            slot: C::slot(),
+            id: tag.many(),
+        }
+    }
+
+    /// Where the query of the head is in the database.
+    #[inline(always)]
+    pub(crate) fn slot(self) -> crate::storage_layout::SlotOf<Db> {
+        self.slot
+    }
+
+    /// The struct that the head is the query of, as the key says it.
+    #[inline(always)]
+    pub(crate) fn id(self) -> Id<crate::table::column::Many> {
+        self.id
+    }
+
+    /// The key of the head, as the numbers say it: what it is compared to, and what is shown of it.
+    #[inline]
+    pub(crate) fn key(self) -> FunctionKey {
+        DatabaseKeyIndex::of_function(
+            crate::zalsa::IngredientIndex::of_function_slot(
+                <Db::Jars as crate::storage_layout::Jars<Db>>::index_of(self.slot),
+            ),
+            self.id,
+        )
+    }
+}
+
 /// A "cycle head" is the query at which we encounter a cycle; that is, if A -> B -> C -> A, then A
 /// would be the cycle head. It returns an "initial value" when the cycle is encountered (if
 /// fixpoint iteration is enabled for that query), and then is responsible for re-iterating the
 /// cycle until it converges.
-#[derive(Debug)]
-#[cfg_attr(feature = "persistence", derive(serde::Serialize))]
-pub struct CycleHead {
-    /// The key of the head: a head is always a function query, and its type says so.
-    pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
-    #[cfg_attr(feature = "persistence", serde(skip))]
+pub struct CycleHead<Db: crate::storage_layout::HasJars> {
+    /// The head: a head is always a function query of this database, and its type says so.
+    head: HeadKey<Db>,
     pub(crate) iteration: AtomicIterationStamp,
 
     /// Marks a cycle head as removed within its `CycleHeads` container.
@@ -101,27 +152,45 @@ pub struct CycleHead {
     /// head from the `CycleHeads` container, because the query might now depend on fewer cycles
     /// (in case of conditional dependencies). However, we can't actually remove the cycle head
     /// within `fetch_cold_cycle` because we only have a readonly memo. That's what `removed` is used for.
-    #[cfg_attr(feature = "persistence", serde(skip))]
     removed: AtomicBool,
 }
 
-impl CycleHead {
-    pub(crate) const fn new(
-        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
-        iteration: IterationStamp,
-    ) -> Self {
+impl<Db: crate::storage_layout::HasJars> CycleHead<Db> {
+    pub(crate) fn new(head: HeadKey<Db>, iteration: IterationStamp) -> Self {
         Self {
-            database_key_index,
+            head,
             iteration: AtomicIterationStamp(AtomicU16::new(iteration.0)),
             removed: AtomicBool::new(false),
         }
     }
+
+    /// The head, as what a walk dispatches on.
+    #[inline(always)]
+    pub(crate) fn head(&self) -> HeadKey<Db> {
+        self.head
+    }
+
+    /// The key of the head, as the numbers say it.
+    #[inline]
+    pub(crate) fn key(&self) -> FunctionKey {
+        self.head.key()
+    }
 }
 
-impl Clone for CycleHead {
+impl<Db: crate::storage_layout::HasJars> std::fmt::Debug for CycleHead<Db> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CycleHead")
+            .field("database_key_index", &self.key())
+            .field("iteration", &self.iteration)
+            .field("removed", &self.removed)
+            .finish()
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> Clone for CycleHead<Db> {
     fn clone(&self) -> Self {
         Self {
-            database_key_index: self.database_key_index,
+            head: self.head,
             iteration: self.iteration.load().into(),
             removed: self.removed.load(Ordering::Relaxed).into(),
         }
@@ -226,32 +295,54 @@ impl From<IterationStamp> for AtomicIterationStamp {
 /// Nested cycles can contribute more than one head.
 ///
 /// Cycle heads are sorted by [`DatabaseKeyIndex`].
-#[derive(Clone, Debug, Default)]
-pub struct CycleHeads(ThinVec<CycleHead>);
+pub struct CycleHeads<Db: crate::storage_layout::HasJars>(ThinVec<CycleHead<Db>>);
 
-impl CycleHeads {
+impl<Db: crate::storage_layout::HasJars> Clone for CycleHeads<Db> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> std::fmt::Debug for CycleHeads<Db> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CycleHeads").field(&self.0).finish()
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> Default for CycleHeads<Db> {
+    fn default() -> Self {
+        Self(ThinVec::new())
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars + 'static> CycleHeads<Db> {
+    /// No heads, to be borrowed.
+    pub(crate) const EMPTY: &'static Self = &Self(ThinVec::new());
+}
+
+impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    pub(crate) fn iter(&self) -> CycleHeadsIterator<'_> {
+    pub(crate) fn iter(&self) -> CycleHeadsIterator<'_, Db> {
         CycleHeadsIterator {
             inner: self.0.iter(),
         }
     }
 
-    pub(crate) fn ids(&self) -> CycleHeadIdsIterator<'_> {
-        CycleHeadIdsIterator { inner: self.iter() }
+    /// The ids of the live heads, which the recovery function of a query is given: it names no database.
+    pub(crate) fn ids(&self) -> Vec<Id> {
+        self.iter().map(|head| head.key().key_index()).collect()
     }
 
     /// Iterates over all cycle heads that aren't equal to `own`.
-    pub(crate) fn iter_not_eq(&self, own: FunctionKey) -> impl Iterator<Item = &CycleHead> {
-        self.iter()
-            .filter(move |head| head.database_key_index != own)
+    pub(crate) fn iter_not_eq(&self, own: FunctionKey) -> impl Iterator<Item = &CycleHead<Db>> {
+        self.iter().filter(move |head| head.key() != own)
     }
 
     pub(crate) fn contains(&self, key: &FunctionKey) -> bool {
-        self.slot(*key)
+        self.position(*key)
             .is_ok_and(|i| !self.0[i].removed.load(Ordering::Relaxed))
     }
 
@@ -259,12 +350,12 @@ impl CycleHeads {
     pub(crate) fn left_join<'a>(
         &'a self,
         other: &'a Self,
-    ) -> impl Iterator<Item = (&'a CycleHead, Option<&'a CycleHead>)> {
+    ) -> impl Iterator<Item = (&'a CycleHead<Db>, Option<&'a CycleHead<Db>>)> {
         let mut right = other.0.as_slice();
         self.iter().map(move |left| {
-            let key = Self::sort_key(left.database_key_index);
+            let key = Self::sort_key(left.key());
             while let Some((head, rest)) = right.split_first() {
-                match Self::sort_key(head.database_key_index).cmp(&key) {
+                match Self::sort_key(head.key()).cmp(&key) {
                     std::cmp::Ordering::Less => right = rest,
                     std::cmp::Ordering::Equal => {
                         right = rest;
@@ -281,7 +372,10 @@ impl CycleHeads {
     }
 
     /// Yields the live heads in `self` that are absent from `other`.
-    pub(crate) fn difference<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a CycleHead> {
+    pub(crate) fn difference<'a>(
+        &'a self,
+        other: &'a Self,
+    ) -> impl Iterator<Item = &'a CycleHead<Db>> {
         self.left_join(other)
             .filter_map(|(head, matched)| matched.is_none().then_some(head))
     }
@@ -292,7 +386,7 @@ impl CycleHeads {
     /// skipped when iterating. This is because we might not have a mutable reference.
     pub(crate) fn remove_all_except(&self, except: FunctionKey) {
         for head in self.0.iter() {
-            if head.database_key_index == except {
+            if head.key() == except {
                 continue;
             }
 
@@ -309,7 +403,7 @@ impl CycleHeads {
         cycle_head_index: FunctionKey,
         new_iteration: IterationStamp,
     ) {
-        if let Ok(i) = self.slot(cycle_head_index) {
+        if let Ok(i) = self.position(cycle_head_index) {
             let cycle_head = &mut self.0[i];
             cycle_head.iteration.set_iteration(new_iteration);
         }
@@ -323,7 +417,7 @@ impl CycleHeads {
         cycle_head_index: FunctionKey,
         new_iteration: IterationStamp,
     ) {
-        if let Ok(i) = self.slot(cycle_head_index) {
+        if let Ok(i) = self.position(cycle_head_index) {
             let cycle_head = &self.0[i];
             cycle_head.iteration.store_iteration(new_iteration);
         }
@@ -340,57 +434,55 @@ impl CycleHeads {
             self.0.reserve(other.0.len());
         }
 
-        self.extend_sorted(
-            other
-                .iter()
-                .map(|h| (h.database_key_index, h.iteration.load())),
-        );
+        self.extend_sorted(other.iter().map(|h| (h.head(), h.iteration.load())));
     }
 
-    pub(crate) fn extend_missing(&mut self, missing: FxIndexMap<FunctionKey, IterationStamp>) {
+    /// Adds heads that were found to be missing, each with the iteration it is at: they come from the heads of other memos, so each
+    /// is a head already.
+    pub(crate) fn extend_missing(
+        &mut self,
+        missing: FxIndexMap<FunctionKey, (HeadKey<Db>, IterationStamp)>,
+    ) {
         if missing.is_empty() {
             return;
         }
         self.extend_sorted(
-            missing.sorted_unstable_by(|a, _, b, _| Self::sort_key(*a).cmp(&Self::sort_key(*b))),
+            missing
+                .sorted_unstable_by(|a, _, b, _| Self::sort_key(*a).cmp(&Self::sort_key(*b)))
+                .map(|(_, found)| found),
         );
     }
 
     /// Extends the set with heads in strictly increasing key order.
     #[cold]
-    fn extend_sorted(&mut self, heads: impl Iterator<Item = (FunctionKey, IterationStamp)>) {
+    fn extend_sorted(&mut self, heads: impl Iterator<Item = (HeadKey<Db>, IterationStamp)>) {
         if self.is_empty() {
             self.0
-                .extend(heads.map(|(key, stamp)| CycleHead::new(key, stamp)));
+                .extend(heads.map(|(head, stamp)| CycleHead::new(head, stamp)));
             return;
         }
 
         let mut i = 0;
-        for (key, stamp) in heads {
-            let wanted = Self::sort_key(key);
-            while i < self.0.len() && Self::sort_key(self.0[i].database_key_index) < wanted {
+        for (head, stamp) in heads {
+            let wanted = Self::sort_key(head.key());
+            while i < self.0.len() && Self::sort_key(self.0[i].key()) < wanted {
                 i += 1;
             }
-            if i < self.0.len() && Self::sort_key(self.0[i].database_key_index) == wanted {
+            if i < self.0.len() && Self::sort_key(self.0[i].key()) == wanted {
                 Self::merge_stamp(&mut self.0[i], stamp);
             } else {
                 // If repeated shifts become costly, append new heads and sort the affected suffix once.
-                self.0.insert(i, CycleHead::new(key, stamp));
+                self.0.insert(i, CycleHead::new(head, stamp));
             }
             i += 1;
         }
     }
 
-    pub(crate) fn insert(
-        &mut self,
-        database_key_index: FunctionKey,
-        iteration: IterationStamp,
-    ) -> bool {
-        match self.slot(database_key_index) {
+    pub(crate) fn insert(&mut self, head: HeadKey<Db>, iteration: IterationStamp) -> bool {
+        match self.position(head.key()) {
             Ok(i) => Self::merge_stamp(&mut self.0[i], iteration),
             Err(i) => {
-                self.0
-                    .insert(i, CycleHead::new(database_key_index, iteration));
+                self.0.insert(i, CycleHead::new(head, iteration));
                 true
             }
         }
@@ -401,13 +493,12 @@ impl CycleHeads {
         (key.key_index().as_bits(), key.ingredient_index().as_u32())
     }
 
-    fn slot(&self, key: FunctionKey) -> Result<usize, usize> {
-        self.0.binary_search_by_key(&Self::sort_key(key), |h| {
-            Self::sort_key(h.database_key_index)
-        })
+    fn position(&self, key: FunctionKey) -> Result<usize, usize> {
+        self.0
+            .binary_search_by_key(&Self::sort_key(key), |h| Self::sort_key(h.key()))
     }
 
-    fn merge_stamp(existing: &mut CycleHead, iteration: IterationStamp) -> bool {
+    fn merge_stamp(existing: &mut CycleHead<Db>, iteration: IterationStamp) -> bool {
         if *existing.removed.get_mut() {
             *existing.removed.get_mut() = false;
             existing.iteration = iteration.into();
@@ -415,9 +506,10 @@ impl CycleHeads {
         } else {
             let existing_iteration = existing.iteration.load_mut();
             assert_eq!(
-                existing_iteration, iteration,
+                existing_iteration,
+                iteration,
                 "Can't merge cycle heads {:?} with different iterations ({existing_iteration:?}, {iteration:?})",
-                existing.database_key_index
+                existing.key()
             );
             false
         }
@@ -430,27 +522,30 @@ impl CycleHeads {
 }
 
 #[cfg(feature = "persistence")]
-impl serde::Serialize for CycleHeads {
+impl<Db: crate::storage_layout::HasJars> serde::Serialize for CycleHeads<Db> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
         use serde::ser::SerializeSeq;
 
+        #[derive(serde::Serialize)]
+        struct Saved {
+            database_key_index: FunctionKey,
+        }
+
         let mut seq = serializer.serialize_seq(None)?;
         for e in self {
-            if e.removed.load(Ordering::Relaxed) {
-                continue;
-            }
-
-            seq.serialize_element(e)?;
+            seq.serialize_element(&Saved {
+                database_key_index: e.key(),
+            })?;
         }
         seq.end()
     }
 }
 
 #[cfg(feature = "persistence")]
-impl<'de> serde::Deserialize<'de> for CycleHeads {
+impl<'de, Db: crate::storage_layout::HasJars> serde::Deserialize<'de> for CycleHeads<Db> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -475,8 +570,8 @@ impl<'de> serde::Deserialize<'de> for CycleHeads {
     }
 }
 
-impl IntoIterator for CycleHeads {
-    type Item = CycleHead;
+impl<Db: crate::storage_layout::HasJars> IntoIterator for CycleHeads<Db> {
+    type Item = CycleHead<Db>;
     type IntoIter = <ThinVec<Self::Item> as IntoIterator>::IntoIter;
 
     fn into_iter(self) -> Self::IntoIter {
@@ -484,13 +579,20 @@ impl IntoIterator for CycleHeads {
     }
 }
 
-#[derive(Clone)]
-pub struct CycleHeadsIterator<'a> {
-    inner: std::slice::Iter<'a, CycleHead>,
+pub struct CycleHeadsIterator<'a, Db: crate::storage_layout::HasJars> {
+    inner: std::slice::Iter<'a, CycleHead<Db>>,
 }
 
-impl<'a> Iterator for CycleHeadsIterator<'a> {
-    type Item = &'a CycleHead;
+impl<Db: crate::storage_layout::HasJars> Clone for CycleHeadsIterator<'_, Db> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<'a, Db: crate::storage_layout::HasJars> Iterator for CycleHeadsIterator<'a, Db> {
+    type Item = &'a CycleHead<Db>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -505,47 +607,39 @@ impl<'a> Iterator for CycleHeadsIterator<'a> {
     }
 }
 
-impl FusedIterator for CycleHeadsIterator<'_> {}
+impl<Db: crate::storage_layout::HasJars> FusedIterator for CycleHeadsIterator<'_, Db> {}
 
-impl<'a> std::iter::IntoIterator for &'a CycleHeads {
-    type Item = &'a CycleHead;
-    type IntoIter = CycleHeadsIterator<'a>;
+impl<'a, Db: crate::storage_layout::HasJars> std::iter::IntoIterator for &'a CycleHeads<Db> {
+    type Item = &'a CycleHead<Db>;
+    type IntoIter = CycleHeadsIterator<'a, Db>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
     }
 }
 
-impl From<CycleHead> for CycleHeads {
-    fn from(value: CycleHead) -> Self {
+impl<Db: crate::storage_layout::HasJars> From<CycleHead<Db>> for CycleHeads<Db> {
+    fn from(value: CycleHead<Db>) -> Self {
         Self(thin_vec![value])
     }
 }
 
-#[inline]
-pub(crate) fn empty_cycle_heads() -> &'static CycleHeads {
-    static EMPTY_CYCLE_HEADS: CycleHeads = CycleHeads(ThinVec::new());
-    &EMPTY_CYCLE_HEADS
-}
-
 #[derive(Clone)]
 pub struct CycleHeadIdsIterator<'a> {
-    inner: CycleHeadsIterator<'a>,
+    inner: std::slice::Iter<'a, Id>,
 }
 
 impl Iterator for CycleHeadIdsIterator<'_> {
     type Item = crate::Id;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner
-            .next()
-            .map(|head| head.database_key_index.key_index())
+        self.inner.next().copied()
     }
 }
 
 /// The context that the cycle recovery function receives when a query cycle occurs.
 pub struct Cycle<'a> {
-    pub(crate) head_ids: CycleHeadIdsIterator<'a>,
+    pub(crate) head_ids: &'a [Id],
     pub(crate) id: Id,
     pub(crate) iteration: u32,
 }
@@ -556,7 +650,9 @@ impl Cycle<'_> {
     /// if this query is nested in an outer cycle or if it has nested cycles.
     /// The order of these IDs is unspecified.
     pub fn head_ids(&self) -> CycleHeadIdsIterator<'_> {
-        self.head_ids.clone()
+        CycleHeadIdsIterator {
+            inner: self.head_ids.iter(),
+        }
     }
 
     /// The [`Id`] of the query that the current cycle recovery function is processing.
@@ -575,9 +671,11 @@ mod typed_head_tests {
     use super::*;
     use crate::zalsa::{Function, IngredientIndex};
 
+    type TestDb = crate::DatabaseImpl<crate::storage_layout::Empty>;
+
     #[test]
     fn a_saved_empty_set_of_heads_is_read() {
-        let heads: CycleHeads = serde_json::from_str("[]").unwrap();
+        let heads: CycleHeads<TestDb> = serde_json::from_str("[]").unwrap();
         assert!(heads.is_empty());
         assert_eq!(serde_json::to_string(&heads).unwrap(), "[]");
     }
@@ -585,7 +683,7 @@ mod typed_head_tests {
     #[test]
     fn a_saved_head_is_refused_because_a_final_memo_has_none() {
         let saved = r#"[{"database_key_index":[1,1]}]"#;
-        let error = serde_json::from_str::<CycleHeads>(saved).unwrap_err();
+        let error = serde_json::from_str::<CycleHeads<TestDb>>(saved).unwrap_err();
         assert!(
             error.to_string().contains("only a final memo is saved"),
             "{error}"

@@ -75,7 +75,7 @@ impl<C: Inputs> Fetched<'_, C> {
     #[inline(always)]
     pub(super) fn record_read(
         self,
-        zalsa_local: &crate::zalsa_local::ZalsaLocal,
+        zalsa_local: &crate::zalsa_local::DbLocal<C::DbView>,
         key: crate::DatabaseKeyIndex,
         reading: crate::reading::Reading<'_, C::DbView>,
     ) {

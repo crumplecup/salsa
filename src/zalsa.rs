@@ -235,6 +235,12 @@ impl IngredientIndex<Function> {
     pub(crate) const fn of_function_made_with(index: IngredientIndex) -> Self {
         Self(index.0, std::marker::PhantomData)
     }
+
+    /// The index of the function ingredient that is at a slot that a function query said of itself (`Inputs::slot`): the one caller is a
+    /// cycle head, which is made only from such a slot.
+    pub(crate) const fn of_function_slot(index: IngredientIndex) -> Self {
+        Self(index.0, std::marker::PhantomData)
+    }
 }
 
 impl IngredientIndex {

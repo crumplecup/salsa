@@ -284,55 +284,6 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
     }
 
-    /// [`Self::memo`], as what runs under `round` sees it.
-    pub(crate) fn memo_in<'a>(
-        &self,
-        _input: Id,
-        _round: Option<&'a crate::round::Round<'a, Db>>,
-    ) -> Option<crate::function::Found<'a, Db>>
-    where
-        'z: 'a,
-    {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _zalsa: &'o Zalsa<Db>,
-            _round: Option<&'o crate::round::Round<'o, Db>>,
-            _input: Id,
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
-            type Out<'a>
-                = Option<crate::function::Found<'a, Db>>
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.memo_in(self._zalsa, self._round, self._input.of_kind())
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <Option<crate::function::Found<'a, Db>> as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _zalsa: self.zalsa,
-                    _round,
-                    _input,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <Option<crate::function::Found<'a, Db>> as Absent>::absent(),
-        }
-    }
-
     pub(crate) fn delete_stale(&self, _executor: DatabaseKeyIndex, _stale_key: Id) -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
@@ -2299,10 +2250,16 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
-    pub(crate) fn enter(&self, db: &'z Db, _key: Id) -> Result<(), crate::Stopped> {
+    pub(crate) fn enter(
+        &self,
+        db: &'z Db,
+        _zalsa_local: crate::zalsa_local::Local<'z, Db>,
+        _key: Id,
+    ) -> Result<(), crate::Stopped> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db,
+            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
             _key: Id,
             _o: Marker<'o, Db>,
         }
@@ -2315,7 +2272,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.enter(self.db, self._key.of_kind())
+                ingredient.enter(self.db, self._zalsa_local, self._key.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -2330,6 +2287,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     db,
+                    _zalsa_local,
                     _key,
                     _o: ::std::marker::PhantomData,
                 },

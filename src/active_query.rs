@@ -15,7 +15,7 @@ use crate::tracked_struct::IdentityMap;
 use crate::zalsa_local::{OriginAndExtra, QueryEdge, QueryRevisions, QueryRevisionsExtra};
 use crate::{
     Id,
-    cycle::{CycleHeads, IterationStamp},
+    cycle::{CycleHeads, FunctionKey, IterationStamp},
 };
 use crate::{durability::Durability, tracked_struct::Identity};
 
@@ -53,8 +53,10 @@ pub(crate) struct ActiveQuery {
     #[cfg(feature = "accumulator")]
     accumulated_inputs: InputAccumulatedValues,
 
-    /// Provisional cycle results that this query depends on.
-    cycle_heads: CycleHeads,
+    /// The cycle heads that this query depends on, as a backtrace shows them: what the frame says, with no database to say it with. What
+    /// the query depends on is the typed heads that the database handle keeps for the frame (`DbLocal::deposit_heads`), which this is
+    /// written from and nothing reads for any other purpose.
+    shown_heads: Vec<(FunctionKey, IterationStamp)>,
 
     /// Why a read of this query gave no value, if one did: what it computes is then not published.
     pub(crate) stopped: bool,
@@ -83,12 +85,21 @@ impl ActiveQuery {
         self.tracked_struct_ids.mark_all_active(active_tracked_ids);
     }
 
-    pub(super) fn take_cycle_heads(&mut self) -> CycleHeads {
-        std::mem::take(&mut self.cycle_heads)
+    /// The query no longer depends on the heads that were shown: it handed them on.
+    pub(crate) fn clear_shown_heads(&mut self) {
+        self.shown_heads.clear();
     }
 
-    pub(crate) fn cycle_heads(&self) -> &CycleHeads {
-        &self.cycle_heads
+    /// Notes heads that the query depends on, for a backtrace to show.
+    pub(crate) fn show_heads<Db: Database>(&mut self, heads: &CycleHeads<Db>) {
+        for head in heads {
+            let key = head.key();
+            let stamp = head.iteration.load();
+            match self.shown_heads.iter_mut().find(|(shown, _)| *shown == key) {
+                Some(shown) => shown.1 = stamp,
+                None => self.shown_heads.push((key, stamp)),
+            }
+        }
     }
 
     pub(crate) fn detach_input_outputs(&mut self) -> DetachedInputOutputs {
@@ -99,7 +110,7 @@ impl ActiveQuery {
         &mut self,
         input: DatabaseKeyIndex,
         revisions: &QueryRevisions<Db>,
-        cycle_heads: &CycleHeads,
+        in_cycle: bool,
         reading: crate::reading::Reading<'_, Db>,
     ) {
         self.durability = self.durability.min(revisions.durability);
@@ -111,10 +122,12 @@ impl ActiveQuery {
         let _ = reading;
 
         #[cfg(feature = "persistence")]
-        let record_input = true;
+        let record_input = {
+            let _ = in_cycle;
+            true
+        };
         #[cfg(not(feature = "persistence"))]
-        let record_input =
-            revisions.durability != Durability::NEVER_CHANGE || !cycle_heads.is_empty();
+        let record_input = revisions.durability != Durability::NEVER_CHANGE || in_cycle;
         #[cfg(feature = "accumulator")]
         let record_input = record_input || accumulated_inputs.is_any();
 
@@ -123,7 +136,6 @@ impl ActiveQuery {
             crate::statistics::note_read_edge(input.ingredient_index(), new);
         }
 
-        self.cycle_heads.extend(cycle_heads);
         #[cfg(feature = "accumulator")]
         {
             self.accumulated_inputs |= accumulated_inputs;
@@ -203,6 +215,15 @@ impl ActiveQuery {
     }
 }
 
+/// What waited outside a frame while its query ran, and goes into its revisions when the query completes: what it has accumulated, and the
+/// cycle heads that it depends on. Neither is in the frame, which is the same for every database; the handle of the database keeps them
+/// by the depth of the frame (`DbLocal::take_waiting`).
+pub(crate) struct Waiting<Db: Database> {
+    #[cfg(feature = "accumulator")]
+    pub(crate) accumulated: AccumulatedMap<Db>,
+    pub(crate) cycle_heads: CycleHeads<Db>,
+}
+
 impl ActiveQuery {
     fn new(database_key_index: DatabaseKeyIndex<crate::zalsa::Function>) -> Self {
         ActiveQuery {
@@ -214,7 +235,7 @@ impl ActiveQuery {
             input_outputs: QueryEdgeSet::default(),
             untracked_read: false,
             tracked_struct_ids: Default::default(),
-            cycle_heads: Default::default(),
+            shown_heads: Vec::new(),
             stopped: false,
             #[cfg(feature = "accumulator")]
             accumulated_inputs: Default::default(),
@@ -225,8 +246,13 @@ impl ActiveQuery {
         &mut self,
         iteration: IterationStamp,
         force_extra: bool,
-        #[cfg(feature = "accumulator")] mut accumulated: AccumulatedMap<Db>,
+        waiting: Waiting<Db>,
     ) -> QueryCompletion<Db> {
+        let Waiting {
+            #[cfg(feature = "accumulator")]
+            mut accumulated,
+            mut cycle_heads,
+        } = waiting;
         let &mut Self {
             #[cfg(feature = "persistence")]
             ref mut ownership,
@@ -236,7 +262,7 @@ impl ActiveQuery {
             input_outputs: _,
             untracked_read,
             ref mut tracked_struct_ids,
-            ref mut cycle_heads,
+            ref mut shown_heads,
             // A frame that was stopped is dropped, not completed.
             stopped: _,
             #[cfg(feature = "accumulator")]
@@ -245,13 +271,14 @@ impl ActiveQuery {
 
         #[cfg(feature = "accumulator")]
         let accumulated_inputs = AtomicInputAccumulatedValues::new(accumulated_inputs);
+        shown_heads.clear();
         let (active_tracked_structs, stale_tracked_structs) = tracked_struct_ids.drain();
 
         let extra = QueryRevisionsExtra::<Db>::new(
             #[cfg(feature = "accumulator")]
             &mut accumulated,
             active_tracked_structs,
-            cycle_heads,
+            &mut cycle_heads,
             iteration,
             force_extra,
         );
@@ -282,7 +309,7 @@ impl ActiveQuery {
             input_outputs,
             untracked_read: _,
             tracked_struct_ids,
-            cycle_heads,
+            shown_heads,
             #[cfg(feature = "accumulator")]
                 accumulated_inputs: _,
             stopped,
@@ -293,7 +320,7 @@ impl ActiveQuery {
         }
         input_outputs.clear();
         tracked_struct_ids.clear();
-        *cycle_heads = Default::default();
+        shown_heads.clear();
         *stopped = false;
     }
 
@@ -307,7 +334,7 @@ impl ActiveQuery {
             input_outputs,
             untracked_read,
             tracked_struct_ids,
-            cycle_heads,
+            shown_heads,
             #[cfg(feature = "accumulator")]
             accumulated_inputs,
             stopped,
@@ -330,7 +357,7 @@ impl ActiveQuery {
             "`ActiveQuery::clear` or `ActiveQuery::into_revisions` should've been called"
         );
         debug_assert!(
-            cycle_heads.is_empty(),
+            shown_heads.is_empty(),
             "`ActiveQuery::clear` or `ActiveQuery::into_revisions` should've been called"
         );
         #[cfg(feature = "accumulator")]
@@ -513,19 +540,14 @@ impl QueryStack {
         iteration: IterationStamp,
         dealing: (&'p crate::reading::Pools<Db>, &mut crate::reading::Lanes),
         #[cfg(debug_assertions)] push_len: usize,
-        #[cfg(feature = "accumulator")] accumulated: AccumulatedMap<Db>,
+        waiting: Waiting<Db>,
     ) -> CompletedQuery<'p, Db> {
         let active_query = self.pop_active_query(
             key,
             #[cfg(debug_assertions)]
             push_len,
         );
-        let completion = active_query.prepare_completion::<Db>(
-            iteration,
-            false,
-            #[cfg(feature = "accumulator")]
-            accumulated,
-        );
+        let completion = active_query.prepare_completion::<Db>(iteration, false, waiting);
         completion.finish_edges(active_query.input_outputs.drain(), dealing)
     }
 
@@ -536,19 +558,14 @@ impl QueryStack {
         detached_input_outputs: DetachedInputOutputs,
         force_extra: bool,
         #[cfg(debug_assertions)] push_len: usize,
-        #[cfg(feature = "accumulator")] accumulated: AccumulatedMap<Db>,
+        waiting: Waiting<Db>,
     ) -> QueryCompletion<Db> {
         let active_query = self.pop_active_query(
             key,
             #[cfg(debug_assertions)]
             push_len,
         );
-        let completion = active_query.prepare_completion::<Db>(
-            iteration,
-            force_extra,
-            #[cfg(feature = "accumulator")]
-            accumulated,
-        );
+        let completion = active_query.prepare_completion::<Db>(iteration, force_extra, waiting);
         let DetachedInputOutputs(mut reusable_frame_input_outputs) = detached_input_outputs;
         reusable_frame_input_outputs.clear();
         active_query.input_outputs = reusable_frame_input_outputs;
@@ -844,16 +861,14 @@ impl Backtrace {
                             durability: query.durability,
                             changed_at: query.changed_at,
                             cycle_heads: query
-                                .cycle_heads
+                                .shown_heads
                                 .iter()
-                                .map(|head| CapturedHead {
-                                    database_key_index: head.database_key_index,
+                                .map(|(key, stamp)| CapturedHead {
+                                    database_key_index: *key,
                                     name: zalsa
-                                        .ingredient_at(
-                                            head.database_key_index.ingredient_index().erase(),
-                                        )
+                                        .ingredient_at(key.ingredient_index().erase())
                                         .debug_name(),
-                                    iteration: head.iteration.load().iteration(),
+                                    iteration: stamp.iteration(),
                                 })
                                 .collect(),
                         })

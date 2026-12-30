@@ -20,7 +20,7 @@ use crate::accumulator::{
 use crate::active_query::{
     ActiveQuery, CompletedQuery, DetachedInputOutputs, QueryCompletion, QueryStack,
 };
-use crate::cycle::{AtomicIterationStamp, CycleHeads, IterationStamp, empty_cycle_heads};
+use crate::cycle::{AtomicIterationStamp, CycleHeads, HeadKey, IterationStamp};
 use crate::durability::Durability;
 use crate::key::DatabaseKeyIndex;
 use crate::runtime::Stamp;
@@ -336,39 +336,6 @@ impl ZalsaLocal {
             .map(|query| (query.database_key_index.erase(), query.stamp()))
     }
 
-    /// What the running query has seen so far, for a `specify` that has the proof of it: the proof says a query is running, so
-    /// there is nothing to check but what it has read, which is the one thing that is not known before. `running` is that query,
-    /// as the proof has it.
-    ///
-    /// The proof is made only while a query runs and a query leaves the stack after its body, so an empty stack is a defect of salsa
-    /// and a `debug_assert`; what is then given is the stamp of a read that nothing can vouch for (the lowest durability, changed now),
-    /// which a query that reads it runs again for and never trusts.
-    #[inline]
-    pub(crate) fn running_context(
-        &self,
-        running: DatabaseKeyIndex,
-        revision: Revision,
-    ) -> (DatabaseKeyIndex, Stamp, CycleHeads) {
-        let stack = self.query_stack.borrow();
-        match stack.last() {
-            Some(query) => (running, query.stamp(), query.cycle_heads().clone()),
-            None => {
-                debug_assert!(
-                    false,
-                    "the proof of a running query is held, but {running:?} is not on the stack"
-                );
-                (
-                    running,
-                    Stamp {
-                        durability: Durability::MIN,
-                        changed_at: revision,
-                    },
-                    CycleHeads::default(),
-                )
-            }
-        }
-    }
-
     /// Add an output to the current query's list of dependencies, returning whether it was new.
     pub(crate) fn add_output(&self, entity: DatabaseKeyIndex) -> bool {
         self.with_active_query_mut(|query| query.add_output(entity))
@@ -496,41 +463,8 @@ impl ZalsaLocal {
         Some(f(query))
     }
 
-    /// Records that the running query read a query's result that is final: it is no cycle's, so reading it makes the reader none.
     #[inline(always)]
-    pub(crate) fn report_settled_read<Db: Database>(
-        &self,
-        input: DatabaseKeyIndex,
-        revisions: &QueryRevisions<Db>,
-        reading: crate::reading::Reading<'_, Db>,
-    ) {
-        self.note_tracked_read(input, revisions);
-        self.with_active_query_mut(|query| {
-            if cfg!(feature = "accumulator") {
-                query.add_read(input, revisions, empty_cycle_heads(), reading);
-            } else {
-                query.add_read_simple(input, revisions.durability, revisions.changed_at);
-            }
-        });
-    }
-
-    /// Records that the running query read a result that a cycle's iteration has not settled: the reader is the cycle's, and depends on
-    /// every head that the result does.
-    #[inline(always)]
-    pub(crate) fn report_unsettled_read<Db: Database>(
-        &self,
-        input: DatabaseKeyIndex,
-        revisions: &QueryRevisions<Db>,
-        reading: crate::reading::Reading<'_, Db>,
-    ) {
-        self.note_tracked_read(input, revisions);
-        self.with_active_query_mut(|query| {
-            query.add_read(input, revisions, revisions.cycle_heads(reading), reading);
-        });
-    }
-
-    #[inline(always)]
-    fn note_tracked_read<Db: Database>(
+    pub(crate) fn note_tracked_read<Db: Database>(
         &self,
         input: DatabaseKeyIndex,
         revisions: &QueryRevisions<Db>,
@@ -660,6 +594,10 @@ pub struct DbLocal<Db: Database> {
     staged: RefCell<Vec<(usize, AccumulatedMap<Db>)>>,
     /// The slots of the pools of extras that this thread has been dealt (the pools of extras are of the database, so the lanes are).
     extra_lanes: RefCell<crate::reading::ExtraLanes<Db>>,
+    /// The cycle heads that each running query depends on, which wait here, outside its frame, keyed by the frame's depth, as what it has
+    /// accumulated does: a head names where its query is in this database, which the stack, the same for every database, cannot say. A
+    /// frame that depends on no head has no entry.
+    heads: RefCell<Vec<(usize, CycleHeads<Db>)>>,
     _db: PhantomData<fn() -> Db>,
 }
 
@@ -762,6 +700,7 @@ impl<Db: Database> DbLocal<Db> {
             #[cfg(feature = "accumulator")]
             staged: RefCell::new(Vec::new()),
             extra_lanes: RefCell::new(crate::reading::ExtraLanes::default()),
+            heads: RefCell::new(Vec::new()),
             _db: PhantomData,
         }
     }
@@ -801,6 +740,131 @@ impl<Db: Database> DbLocal<Db> {
                 push_len: stack.len(),
             }
         })
+    }
+
+    /// The heads that the frame at `depth` depends on, taken: none if it depends on none.
+    #[inline]
+    pub(crate) fn take_heads(&self, depth: usize) -> CycleHeads<Db> {
+        let mut heads = self.heads.borrow_mut();
+        match heads.last() {
+            Some((at, _)) if *at == depth => {
+                heads.pop().map(|(_, found)| found).unwrap_or_default()
+            }
+            _ => CycleHeads::default(),
+        }
+    }
+
+    /// What waited outside the frame at `depth`, which the query of the frame completes with.
+    #[inline]
+    fn take_waiting(&self, depth: usize) -> crate::active_query::Waiting<Db> {
+        crate::active_query::Waiting {
+            #[cfg(feature = "accumulator")]
+            accumulated: self.take_staged(depth),
+            cycle_heads: self.take_heads(depth),
+        }
+    }
+
+    /// The heads that the frame at `depth` depends on, as they are now.
+    fn heads_of(&self, depth: usize) -> CycleHeads<Db> {
+        match self.heads.borrow().last() {
+            Some((at, found)) if *at == depth => found.clone(),
+            _ => CycleHeads::default(),
+        }
+    }
+
+    /// Whether the frame at `depth` depends on any head.
+    #[inline]
+    pub(crate) fn has_heads(&self, depth: usize) -> bool {
+        matches!(self.heads.borrow().last(), Some((at, found)) if *at == depth && !found.is_empty())
+    }
+
+    /// Records that the running query depends on `heads`: the heads of a result that a cycle's iteration has not settled, which it read.
+    fn deposit_heads(&self, heads: &CycleHeads<Db>) {
+        let depth = self.core.with_query_stack(|stack| stack.len());
+        if depth == 0 {
+            return;
+        }
+        let mut deposited = self.heads.borrow_mut();
+        if deposited.last().is_none_or(|(at, _)| *at != depth) {
+            deposited.push((depth, CycleHeads::default()));
+        }
+        if let Some((_, found)) = deposited.last_mut() {
+            found.extend(heads);
+        }
+    }
+
+    /// Records that the running query read a query's result that is final: it is no cycle's, so reading it makes the reader none.
+    #[inline(always)]
+    pub(crate) fn report_settled_read(
+        &self,
+        input: DatabaseKeyIndex,
+        revisions: &QueryRevisions<Db>,
+        reading: crate::reading::Reading<'_, Db>,
+    ) {
+        self.core.note_tracked_read(input, revisions);
+        self.core.with_active_query_mut(|query| {
+            if cfg!(feature = "accumulator") {
+                query.add_read(input, revisions, false, reading);
+            } else {
+                query.add_read_simple(input, revisions.durability, revisions.changed_at);
+            }
+        });
+    }
+
+    /// Records that the running query read a result that a cycle's iteration has not settled: the reader is the cycle's, and depends on
+    /// every head that the result does.
+    #[inline(always)]
+    pub(crate) fn report_unsettled_read(
+        &self,
+        input: DatabaseKeyIndex,
+        revisions: &QueryRevisions<Db>,
+        reading: crate::reading::Reading<'_, Db>,
+    ) {
+        self.core.note_tracked_read(input, revisions);
+        let heads = revisions.cycle_heads(reading);
+        let in_cycle = !heads.is_empty();
+        self.core.with_active_query_mut(|query| {
+            query.add_read(input, revisions, in_cycle, reading);
+            query.show_heads(heads);
+        });
+        if in_cycle {
+            self.deposit_heads(heads);
+        }
+    }
+
+    /// What the running query has seen so far, for a `specify` that has the proof of it: the proof says a query is running, so
+    /// there is nothing to check but what it has read, which is the one thing that is not known before. `running` is that query,
+    /// as the proof has it.
+    ///
+    /// The proof is made only while a query runs and a query leaves the stack after its body, so an empty stack is a defect of salsa
+    /// and a `debug_assert`; what is then given is the stamp of a read that nothing can vouch for (the lowest durability, changed now),
+    /// which a query that reads it runs again for and never trusts.
+    #[inline]
+    pub(crate) fn running_context(
+        &self,
+        running: DatabaseKeyIndex,
+        revision: Revision,
+    ) -> (DatabaseKeyIndex, Stamp, CycleHeads<Db>) {
+        let (stamp, depth) = self
+            .core
+            .with_query_stack(|stack| (stack.last().map(|query| query.stamp()), stack.len()));
+        match stamp {
+            Some(stamp) => (running, stamp, self.heads_of(depth)),
+            None => {
+                debug_assert!(
+                    false,
+                    "the proof of a running query is held, but {running:?} is not on the stack"
+                );
+                (
+                    running,
+                    Stamp {
+                        durability: Durability::MIN,
+                        changed_at: revision,
+                    },
+                    CycleHeads::default(),
+                )
+            }
+        }
     }
 
     /// What the frame at `depth` has accumulated, which is nothing if it accumulated nothing.
@@ -1135,7 +1199,7 @@ impl<Db: Database> QueryRevisionsExtra<Db> {
     pub fn new(
         #[cfg(feature = "accumulator")] accumulated: &mut AccumulatedMap<Db>,
         mut tracked_struct_ids: ThinVec<(Identity, Id)>,
-        cycle_heads: &mut CycleHeads,
+        cycle_heads: &mut CycleHeads<Db>,
         iteration: IterationStamp,
         force_extra: bool,
     ) -> Self {
@@ -1232,7 +1296,7 @@ pub(crate) struct QueryRevisionsExtraInner<Db: crate::storage_layout::HasJars> {
     /// which must provide the initial provisional value and decide,
     /// after each iteration, whether the cycle has converged or must
     /// iterate again.
-    cycle_heads: CycleHeads,
+    cycle_heads: CycleHeads<Db>,
 
     #[cfg_attr(feature = "persistence", serde(skip))]
     iteration: AtomicIterationStamp,
@@ -1274,7 +1338,7 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             contribution_snapshot: None,
             tracked_struct_ids: ThinVec::default(),
-            cycle_heads: empty_cycle_heads().clone(),
+            cycle_heads: CycleHeads::default(),
             iteration: IterationStamp::default().into(),
             cycle_converged: false,
         }
@@ -1387,10 +1451,10 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
             .filter(|map| !map.is_empty())
     }
 
-    fn cycle_heads_of(extra: Option<&Self>) -> &CycleHeads {
+    fn cycle_heads_of(extra: Option<&Self>) -> &CycleHeads<Db> {
         match extra {
             Some(extra) => &extra.cycle_heads,
-            None => empty_cycle_heads(),
+            None => CycleHeads::EMPTY,
         }
     }
 
@@ -1493,7 +1557,7 @@ impl<Db: Database> QueryRevisions<Db> {
     pub(crate) fn cycle_heads<'a>(
         &'a self,
         reading: crate::reading::Reading<'a, Db>,
-    ) -> &'a CycleHeads {
+    ) -> &'a CycleHeads<Db> {
         QueryRevisionsExtraInner::cycle_heads_of(self.extra(reading))
     }
 
@@ -1621,7 +1685,7 @@ impl<Db: Database> Building<Db> {
 
     /// The cycle heads of revisions that are being made.
     #[inline(always)]
-    pub(crate) fn cycle_heads(&self) -> &CycleHeads {
+    pub(crate) fn cycle_heads(&self) -> &CycleHeads<Db> {
         QueryRevisionsExtraInner::cycle_heads_of(self.extra_ref())
     }
 
@@ -1659,7 +1723,11 @@ impl<Db: Database> Building<Db> {
 
     /// Sets the `CycleHeads` for this query.
     #[inline(always)]
-    pub(crate) fn set_cycle_heads(&mut self, cycle_heads: CycleHeads, iteration: IterationStamp) {
+    pub(crate) fn set_cycle_heads(
+        &mut self,
+        cycle_heads: CycleHeads<Db>,
+        iteration: IterationStamp,
+    ) {
         let extra = self.extra_mut();
         extra.cycle_heads = cycle_heads;
         extra.iteration = iteration.into();
@@ -1669,7 +1737,7 @@ impl<Db: Database> Building<Db> {
     #[inline(always)]
     pub(crate) fn into_fixpoint_initial(
         mut self,
-        query: crate::cycle::FunctionKey,
+        query: HeadKey<Db>,
         iteration: IterationStamp,
     ) -> Self {
         let extra = self.extra_mut();
@@ -3513,8 +3581,8 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
         })
     }
 
-    /// How deep in the stack this guard's frame is: the key of what its query has accumulated, which waits outside the frame.
-    #[cfg(feature = "accumulator")]
+    /// How deep in the stack this guard's frame is: the key of what its query has accumulated and of the heads it depends on, which wait
+    /// outside the frame.
     #[inline(always)]
     fn depth(&self) -> usize {
         #[cfg(debug_assertions)]
@@ -3568,11 +3636,13 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
 
     #[inline]
     pub(crate) fn has_cycle_heads(&self) -> bool {
-        self.with_frame_mut(|frame| !frame.cycle_heads().is_empty())
+        self.local_state.has_heads(self.depth())
     }
 
-    pub(crate) fn take_cycle_heads(&mut self) -> CycleHeads {
-        self.with_frame_mut(ActiveQuery::take_cycle_heads)
+    /// The heads that the query depends on, which it no longer does: they are the cycle's to hand on.
+    pub(crate) fn take_cycle_heads(&mut self) -> CycleHeads<Db> {
+        self.with_frame_mut(ActiveQuery::clear_shown_heads);
+        self.local_state.take_heads(self.depth())
     }
 
     pub(crate) fn detach(self) -> DetachedQuery<'me, Db> {
@@ -3590,8 +3660,7 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
         pools: &'p crate::reading::Pools<Db>,
     ) -> CompletedQuery<'p, Db> {
         let query = self.local_state.with_query_stack_mut(|stack| {
-            #[cfg(feature = "accumulator")]
-            let accumulated = self.local_state.take_staged(stack.len());
+            let waiting = self.local_state.take_waiting(stack.len());
             let mut lanes = self.local_state.lanes.borrow_mut();
             stack.pop_into_revisions::<Db>(
                 self.database_key_index,
@@ -3599,8 +3668,7 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
                 (pools, &mut lanes),
                 #[cfg(debug_assertions)]
                 self.push_len,
-                #[cfg(feature = "accumulator")]
-                accumulated,
+                waiting,
             )
         });
         std::mem::forget(self);
@@ -3626,8 +3694,7 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
         force_extra: bool,
     ) -> QueryCompletion<Db> {
         let completion = self.local_state.with_query_stack_mut(move |stack| {
-            #[cfg(feature = "accumulator")]
-            let accumulated = self.local_state.take_staged(stack.len());
+            let waiting = self.local_state.take_waiting(stack.len());
             stack.pop_detached_completion::<Db>(
                 self.database_key_index,
                 iteration,
@@ -3635,8 +3702,7 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
                 force_extra,
                 #[cfg(debug_assertions)]
                 self.push_len,
-                #[cfg(feature = "accumulator")]
-                accumulated,
+                waiting,
             )
         });
         std::mem::forget(self);
@@ -3677,6 +3743,7 @@ impl<Db: Database> Drop for ActiveQueryGuard<'_, Db> {
         // Drop user values after releasing the stack borrow.
         #[cfg(feature = "accumulator")]
         let _discarded = self.local_state.take_staged(self.depth());
+        let _heads = self.local_state.take_heads(self.depth());
         self.local_state
             .query_stack
             .borrow_mut()
@@ -4118,7 +4185,7 @@ pub(crate) mod persistence {
         _db: std::marker::PhantomData<fn() -> Db>,
         ownership: &'a Option<Box<crate::ownership::MemoOwnership>>,
         tracked_struct_ids: &'a thin_vec::ThinVec<(super::Identity, crate::Id)>,
-        cycle_heads: &'a crate::cycle::CycleHeads,
+        cycle_heads: &'a crate::cycle::CycleHeads<Db>,
         #[cfg(feature = "accumulator")]
         #[serde(
             skip_serializing_if = "crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap::<Db>::is_empty"
@@ -4351,14 +4418,14 @@ mod tests {
                 durability: crate::Durability,
                 origin: PersistentQueryOrigin,
                 verified_final: bool,
-                extra: (Option<()>, Vec<()>, &'a super::CycleHeads),
+                extra: (Option<()>, Vec<()>, &'a crate::cycle::CycleHeads<TestDb>),
             }
             let old = OldRevisions {
                 changed_at: crate::Revision::start(),
                 durability: crate::Durability::LOW,
                 origin: PersistentQueryOrigin::derived_untracked([]),
                 verified_final: true,
-                extra: (None, vec![], super::empty_cycle_heads()),
+                extra: (None, vec![], crate::cycle::CycleHeads::EMPTY),
             };
             let bytes = rmp_serde::to_vec(&old).unwrap();
             let restored: super::DetachedRevisions<TestDb> = rmp_serde::from_slice(&bytes).unwrap();

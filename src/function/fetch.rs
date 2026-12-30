@@ -13,7 +13,6 @@ use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::Local;
 #[cfg(any(not(feature = "persistence"), feature = "accumulator"))]
-use crate::zalsa_local::ZalsaLocal;
 use crate::{Cancelled, Failed, Id, Stopped};
 
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
@@ -237,7 +236,7 @@ where
     pub(super) fn record_memo_read<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: &ZalsaLocal,
+        zalsa_local: &crate::zalsa_local::DbLocal<C::DbView>,
         id: Id<C::StructShape>,
         fetched: Fetched<'db, C>,
         reading: crate::reading::Reading<'_, C::DbView>,
@@ -597,7 +596,7 @@ where
 
         let revisions = complete_cycle_query(zalsa, Some(round), active_query, iteration)
             .into_revisions()
-            .into_fixpoint_initial(database_key_index, iteration);
+            .into_fixpoint_initial(crate::cycle::HeadKey::of::<C>(id), iteration);
         #[cfg(feature = "persistence")]
         let revisions = {
             let mut revisions = revisions;

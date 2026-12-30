@@ -99,7 +99,7 @@ pub trait HasJars: Sized {
 /// slot cannot miss.
 pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
     /// One variant for each ingredient of the set.
-    type Slot: Copy + 'static;
+    type Slot: Copy + Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe + 'static;
 
     /// How many ingredients the set has.
     const COUNT: u32;
@@ -354,7 +354,7 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
 /// The ingredients of one database, as the types they are.
 pub trait Jars<Db>: Send + Sync + Sized + 'static {
     /// One variant for each ingredient of the database.
-    type Slot: Copy + 'static;
+    type Slot: Copy + Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe + 'static;
 
     /// How many ingredients the database has.
     const COUNT: u32;

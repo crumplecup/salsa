@@ -19,6 +19,14 @@ pub(super) fn found<Db: Database>(
     zalsa_local: Local<'_, Db>,
     closing: FunctionKey,
 ) -> Stopped {
+    crate::tracing::info!(
+        "a cycle closed on {closing:?}, which has no round to put a provisional value in: refused. \
+        It runs under the rounds of {rounds:?}; the queries that run are {path:?}",
+        rounds = zalsa_local
+            .round()
+            .map(|round| round.chain().map(|round| round.owner()).collect::<Vec<_>>()),
+        path = zalsa_local.query_stack_keys(),
+    );
     let head = zalsa_local
         .path_from(closing)
         .into_iter()
@@ -52,9 +60,11 @@ pub(super) fn enter_first<'db, Db: Database>(
 ) -> Result<(), Stopped> {
     for head in zalsa_local.enter_before(key) {
         if !zalsa_local.claims().is_on_path(head) {
-            zalsa
-                .ingredient_at(head.ingredient_index().erase())
-                .enter(db, head.key_index())?;
+            zalsa.ingredient_at(head.ingredient_index().erase()).enter(
+                db,
+                zalsa_local,
+                head.key_index(),
+            )?;
         }
     }
     Ok(())
