@@ -85,12 +85,13 @@ fn reseat(
 
 /// What a query that is keyed on an input gives for it.
 macro_rules! ask {
-    ($db:expr, $query:ident, $input:expr) => {{
+    ($outside:expr, $db:expr, $query:ident, $input:expr) => {{
         let input = $input;
-        salsa::with_session($db, |session| {
-            $query::in_session(session, session.attach(input).unwrap()).unwrap()
-        })
-        .unwrap()
+        $outside
+            .session($db, |session| {
+                $query::in_session(session, session.attach(input).unwrap()).unwrap()
+            })
+            .unwrap()
     }};
 }
 
@@ -130,7 +131,7 @@ fn serialize_through_stale_nonpersistent_key() {
         || {
             let (mut db, mut outside) = TestDb::open();
             let input = new_input(&mut outside, &db, 1);
-            assert_eq!(ask!(&db, outer, input), 1);
+            assert_eq!(ask!(outside, &db, outer, input), 1);
             db.synthetic_write(salsa::Durability::LOW);
 
             // Flattening the dependency on `inner` reads a memo whose key wasn't enumerated:
@@ -148,9 +149,9 @@ fn serialize_through_stale_nonpersistent_key() {
             .unwrap();
 
             let input = reseat(&mut outside, &restored, input);
-            assert_eq!(ask!(&restored, outer, input), 1);
+            assert_eq!(ask!(outside, &restored, outer, input), 1);
             Input::set_value(input, &mut restored).to(2);
-            assert_eq!(ask!(&restored, outer, input), 2);
+            assert_eq!(ask!(outside, &restored, outer, input), 2);
         },
     );
 }
@@ -164,7 +165,7 @@ fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_m
         || {
             let (mut db, mut outside) = TestDb::open();
             let input = new_input(&mut outside, &db, 1);
-            assert_eq!(ask!(&db, flattened_value, input), 1);
+            assert_eq!(ask!(outside, &db, flattened_value, input), 1);
             let serialized =
                 serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
             (bits_of(&input), serialized)
@@ -181,9 +182,9 @@ fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_m
             db.synthetic_write(salsa::Durability::LOW);
             // The flattened set is unordered: its query is verified before its interned
             // key edge. A new revision has made the key's validation idle, not invalid.
-            assert_eq!(ask!(&db, flattened_value, input), 1);
+            assert_eq!(ask!(outside, &db, flattened_value, input), 1);
             Input::set_value(input, &mut db).to(2);
-            assert_eq!(ask!(&db, flattened_value, input), 2);
+            assert_eq!(ask!(outside, &db, flattened_value, input), 2);
         },
     );
 }

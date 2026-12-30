@@ -71,12 +71,13 @@ fn quad<'db, 'b>(
 
 /// What a query that is keyed on a cell gives for it, asked of the database.
 macro_rules! ask {
-    ($db:expr, $query:ident, $cell:expr) => {{
+    ($outside:expr, $db:expr, $query:ident, $cell:expr) => {{
         let cell = $cell;
-        salsa::with_session($db, |session| {
-            $query::in_session(session, session.attach(cell).unwrap()).unwrap()
-        })
-        .unwrap()
+        $outside
+            .session($db, |session| {
+                $query::in_session(session, session.attach(cell).unwrap()).unwrap()
+            })
+            .unwrap()
     }};
 }
 
@@ -93,7 +94,7 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
     let (mut db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 3);
 
-    assert_eq!(ask!(&db, double, cell), 6);
+    assert_eq!(ask!(outside, &db, double, cell), 6);
     assert_eq!(
         counts(),
         FetchCounts {
@@ -104,7 +105,7 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
     );
 
     for _ in 0..3 {
-        assert_eq!(ask!(&db, double, cell), 6);
+        assert_eq!(ask!(outside, &db, double, cell), 6);
     }
     assert_eq!(counts().hits, 3);
 
@@ -120,7 +121,7 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
 
     // A write makes the memo out of date, so the next fetch is cold and runs the query again.
     Cell::set_value(cell, &mut db).to(4);
-    assert_eq!(ask!(&db, double, cell), 8);
+    assert_eq!(ask!(outside, &db, double, cell), 8);
     assert_eq!(
         counts(),
         FetchCounts {
@@ -136,8 +137,8 @@ fn a_hit_is_counted_for_the_query_that_made_it() {
     let (db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 1);
 
-    assert_eq!(ask!(&db, quad, cell), 8);
-    assert_eq!(ask!(&db, double, cell), 2);
+    assert_eq!(ask!(outside, &db, quad, cell), 8);
+    assert_eq!(ask!(outside, &db, double, cell), 2);
 
     let hits = |reader: Option<&str>, read: &str| -> u64 {
         salsa::hits_by_reader()
@@ -160,7 +161,7 @@ fn a_read_is_new_the_first_time_a_query_makes_it_and_a_repeat_after() {
     let cell = cell(&mut outside, &db, 1);
 
     // `quad` reads `double` four times, which is one dependency and three repeats.
-    assert_eq!(ask!(&db, quad, cell), 8);
+    assert_eq!(ask!(outside, &db, quad, cell), 8);
 
     let (new, repeat) = salsa::reads_by_ingredient()
         .into_iter()

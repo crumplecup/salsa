@@ -125,12 +125,13 @@ fn read_node_if_even<'db, 'b>(
 
 /// What a query that is keyed on a cell gives for it.
 macro_rules! ask {
-    ($db:expr, $query:ident, $cell:expr) => {{
+    ($outside:expr, $db:expr, $query:ident, $cell:expr) => {{
         let cell = $cell;
-        salsa::with_session($db, |session| {
-            $query::in_session(session, session.attach(cell).unwrap()).unwrap()
-        })
-        .unwrap()
+        $outside
+            .session($db, |session| {
+                $query::in_session(session, session.attach(cell).unwrap()).unwrap()
+            })
+            .unwrap()
     }};
 }
 
@@ -139,11 +140,15 @@ macro_rules! ask {
 fn a_struct_that_its_maker_stopped_making_is_not_opened_by_what_read_it() {
     let (mut db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 2);
-    assert_eq!(ask!(&db, read_node_if_even, cell), Some(2));
+    assert_eq!(ask!(outside, &db, read_node_if_even, cell), Some(2));
     for value in [3, 4, 5, 6, 8, 9] {
         Cell::set_value(cell, &mut db).to(value);
         let expected = u32::is_multiple_of(value, 2).then_some(value);
-        assert_eq!(ask!(&db, read_node_if_even, cell), expected, "{value}");
+        assert_eq!(
+            ask!(outside, &db, read_node_if_even, cell),
+            expected,
+            "{value}"
+        );
     }
 }
 
@@ -151,16 +156,16 @@ fn a_struct_that_its_maker_stopped_making_is_not_opened_by_what_read_it() {
 fn a_handle_in_a_value_that_the_query_read_is_opened_with_no_check() {
     let (mut db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 5);
-    assert_eq!(ask!(&db, read_node_held, cell), 105);
+    assert_eq!(ask!(outside, &db, read_node_held, cell), 105);
     Cell::set_value(cell, &mut db).to(8);
-    assert_eq!(ask!(&db, read_node_held, cell), 108);
+    assert_eq!(ask!(outside, &db, read_node_held, cell), 108);
 }
 
 #[test]
 fn a_query_makes_a_struct_and_gives_back_a_handle_that_is_found_again() {
     let (db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 5);
-    let handle = ask!(&db, make_node, cell);
+    let handle = ask!(outside, &db, make_node, cell);
 
     // Found again in a session, where it is a key.
     let got = outside
@@ -177,12 +182,12 @@ fn a_query_that_reads_what_another_made_is_run_again_when_its_input_changes() {
     let (mut db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 5);
     MADE.store(0, Ordering::SeqCst);
-    assert_eq!(ask!(&db, read_node, cell), 105);
-    assert_eq!(ask!(&db, read_node, cell), 105);
+    assert_eq!(ask!(outside, &db, read_node, cell), 105);
+    assert_eq!(ask!(outside, &db, read_node, cell), 105);
     assert_eq!(MADE.load(Ordering::SeqCst), 1, "the second read is cached");
 
     Cell::set_value(cell, &mut db).to(7);
-    assert_eq!(ask!(&db, read_node, cell), 107);
+    assert_eq!(ask!(outside, &db, read_node, cell), 107);
     assert_eq!(MADE.load(Ordering::SeqCst), 2);
 }
 

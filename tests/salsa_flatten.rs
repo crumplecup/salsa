@@ -91,8 +91,8 @@ macro_rules! single {
 
 /// A new struct, whose handle is not wanted.
 macro_rules! make {
-    ($db:expr, $Struct:ident $(, $arg:expr)*) => {
-        salsa::with_session($db, |session| {
+    ($outside:expr, $db:expr, $Struct:ident $(, $arg:expr)*) => {
+        $outside.session($db, |session| {
             $Struct::new_in(session $(, $arg)*);
         })
         .unwrap()
@@ -101,15 +101,18 @@ macro_rules! make {
 
 /// What a query gives, asked of a database: the plain keys are admitted by the session.
 macro_rules! ask {
-    ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session).unwrap()).unwrap()
+    ($outside:expr, $db:expr, $query:ident) => {
+        $outside
+            .session($db, |session| $query::in_session(session).unwrap())
+            .unwrap()
     };
-    ($db:expr, $query:ident, $a:expr) => {{
+    ($outside:expr, $db:expr, $query:ident, $a:expr) => {{
         let a = $a;
-        salsa::with_session($db, |session| {
-            $query::in_session(session, session.adopt(a).unwrap()).unwrap()
-        })
-        .unwrap()
+        $outside
+            .session($db, |session| {
+                $query::in_session(session, session.adopt(a).unwrap()).unwrap()
+            })
+            .unwrap()
     }};
 }
 
@@ -357,9 +360,9 @@ fn a_shared_graph_is_saved() -> (String, Vec<usize>) {
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let (mut db, mut outside) = Db::open();
-    make!(&db, Source, 1);
+    make!(outside, &db, Source, 1);
     let expected: Vec<usize> = (0..PERSISTED)
-        .map(|k| ask!(&db, persisted, new_key(&mut outside, &db, k)))
+        .map(|k| ask!(outside, &db, persisted, new_key(&mut outside, &db, k)))
         .collect();
     assert_eq!(EXECUTED.load(Ordering::SeqCst), PERSISTED);
 
@@ -411,7 +414,14 @@ fn a_shared_graph_is_restored((saved, expected): (String, Vec<usize>)) {
     )
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
     let again: Vec<usize> = (0..PERSISTED)
-        .map(|k| ask!(&restored, persisted, new_key(&mut outside, &restored, k)))
+        .map(|k| {
+            ask!(
+                outside,
+                &restored,
+                persisted,
+                new_key(&mut outside, &restored, k)
+            )
+        })
         .collect();
     assert_eq!(again, expected);
     assert_eq!(
@@ -424,7 +434,14 @@ fn a_shared_graph_is_restored((saved, expected): (String, Vec<usize>)) {
     // cycle is computed again: the flattened edges cover what the queries between read.
     Source::set_value(singleton!(outside, &restored, Source), &mut restored).to(2);
     let changed: Vec<usize> = (0..PERSISTED)
-        .map(|k| ask!(&restored, persisted, new_key(&mut outside, &restored, k)))
+        .map(|k| {
+            ask!(
+                outside,
+                &restored,
+                persisted,
+                new_key(&mut outside, &restored, k)
+            )
+        })
         .collect();
     assert_ne!(changed, expected);
     assert_eq!(
@@ -471,11 +488,11 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
         "what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it",
         || {
             let (mut db, mut outside) = Db::open();
-            make!(&db, Source, 1);
+            make!(outside, &db, Source, 1);
             make_library(&mut outside, &db);
             let key = new_key(&mut outside, &db, 0);
-            assert_eq!(ask!(&db, reads_both, key), 11);
-            assert_eq!(ask!(&db, reads_workspace, key), 1);
+            assert_eq!(ask!(outside, &db, reads_both, key), 11);
+            assert_eq!(ask!(outside, &db, reads_workspace, key), 1);
 
             let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"));
@@ -501,23 +518,23 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
             );
 
             // Nothing changed: both are reused.
-            assert_eq!(ask!(&restored, reads_both, key), 11);
-            assert_eq!(ask!(&restored, reads_workspace, key), 1);
+            assert_eq!(ask!(outside, &restored, reads_both, key), 11);
+            assert_eq!(ask!(outside, &restored, reads_workspace, key), 1);
             assert_eq!(EXECUTED_BOTH.load(Ordering::SeqCst), both);
             assert_eq!(EXECUTED_WORKSPACE.load(Ordering::SeqCst), workspace);
 
             // The workspace's input changes: only what read it is computed again.
             Source::set_value(singleton!(outside, &restored, Source), &mut restored).to(2);
             let key = new_key(&mut outside, &restored, 0);
-            assert_eq!(ask!(&restored, reads_both, key), 12);
-            assert_eq!(ask!(&restored, reads_workspace, key), 2);
+            assert_eq!(ask!(outside, &restored, reads_both, key), 12);
+            assert_eq!(ask!(outside, &restored, reads_workspace, key), 2);
             assert_eq!(EXECUTED_BOTH.load(Ordering::SeqCst), both + 1);
             assert_eq!(EXECUTED_WORKSPACE.load(Ordering::SeqCst), workspace + 1);
 
             // The library's input changes: what read it is computed again, whichever of its inputs.
             Library::set_value(singleton!(outside, &restored, Library), &mut restored).to(20);
             let key = new_key(&mut outside, &restored, 0);
-            assert_eq!(ask!(&restored, reads_both, key), 22);
+            assert_eq!(ask!(outside, &restored, reads_both, key), 22);
             assert_eq!(EXECUTED_BOTH.load(Ordering::SeqCst), both + 2);
         },
     );
@@ -582,23 +599,32 @@ fn save_and_restore(test: &str, scenario: Scenario) {
         test,
         || save_with_a_stale_key(scenario),
         |saved: String| {
-            let (mut restored, _outside) = Db::open();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("deserializing {scenario:?}: {error}"));
-            assert_eq!(ask!(&restored, reads_keyed_by_plain), 8, "{scenario:?}");
+            assert_eq!(
+                ask!(outside, &restored, reads_keyed_by_plain),
+                8,
+                "{scenario:?}"
+            );
         },
     );
 }
 
 fn save_with_a_stale_key(scenario: Scenario) -> String {
     let (mut db, mut outside) = Db::open();
-    make!(&db, Source, 1);
-    make!(&db, Mode, matches!(scenario, Scenario::SomethingToCatch));
+    make!(outside, &db, Source, 1);
+    make!(
+        outside,
+        &db,
+        Mode,
+        matches!(scenario, Scenario::SomethingToCatch)
+    );
     let unrelated = make_handle!(outside, &db, Unrelated, 0);
-    assert_eq!(ask!(&db, reads_keyed_by_plain), 8);
+    assert_eq!(ask!(outside, &db, reads_keyed_by_plain), 8);
 
     for step in 1..=4 {
         Unrelated::set_value(unrelated, &mut db).to(step);
@@ -683,7 +709,7 @@ fn outer_runs_again(test: &str, before: BeforeSaving, again: bool, why: &'static
         test,
         || outer_is_saved(before),
         move |saved: String| {
-            let (mut restored, _outside) = Db::open();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&saved),
@@ -691,7 +717,7 @@ fn outer_runs_again(test: &str, before: BeforeSaving, again: bool, why: &'static
             .unwrap_or_else(|error| panic!("deserializing {before:?}: {error}"));
 
             let executed = EXECUTED_OUTER.load(Ordering::SeqCst);
-            assert_eq!(ask!(&restored, outer), 2, "{before:?}");
+            assert_eq!(ask!(outside, &restored, outer), 2, "{before:?}");
             assert_eq!(
                 EXECUTED_OUTER.load(Ordering::SeqCst) != executed,
                 again,
@@ -703,18 +729,18 @@ fn outer_runs_again(test: &str, before: BeforeSaving, again: bool, why: &'static
 
 fn outer_is_saved(before: BeforeSaving) -> String {
     let (mut db, mut outside) = Db::open();
-    make!(&db, Switch, 0);
-    make!(&db, SideA, 1);
-    make!(&db, SideB, 1);
-    assert_eq!(ask!(&db, outer), 2);
+    make!(outside, &db, Switch, 0);
+    make!(outside, &db, SideA, 1);
+    make!(outside, &db, SideB, 1);
+    assert_eq!(ask!(outside, &db, outer), 2);
 
     // The switch flips; `middle` is asked on its own and now depends on the other side. Its
     // answer is the same, so `outer` is as valid as it was, but nothing has verified it since.
     Switch::set_value(singleton!(outside, &db, Switch), &mut db).to(1);
-    assert_eq!(ask!(&db, middle), 1);
+    assert_eq!(ask!(outside, &db, middle), 1);
     match before {
         BeforeSaving::SomethingToCatch => {}
-        BeforeSaving::AskedOuter => assert_eq!(ask!(&db, outer), 2),
+        BeforeSaving::AskedOuter => assert_eq!(ask!(outside, &db, outer), 2),
         BeforeSaving::VerifiedPersisted => salsa::PersistenceExt::verify_persisted_memos(&db),
     }
 
@@ -793,10 +819,10 @@ fn verify_restored(test: &str, pages: usize, readers: usize) {
             let all = (0..pages)
                 .map(|n| make_handle!(outside, &db, Page, n))
                 .collect();
-            make!(&db, Pages, all);
-            make!(&db, Unrelated, 0);
+            make!(outside, &db, Pages, all);
+            make!(outside, &db, Unrelated, 0);
             for n in 0..readers {
-                ask!(&db, reader, new_key(&mut outside, &db, n));
+                ask!(outside, &db, reader, new_key(&mut outside, &db, n));
             }
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"))
@@ -812,7 +838,12 @@ fn verify_restored(test: &str, pages: usize, readers: usize) {
             let executed = EXECUTED_READERS.load(Ordering::SeqCst);
             let started = std::time::Instant::now();
             for n in 0..readers {
-                ask!(&restored, reader, new_key(&mut outside, &restored, n));
+                ask!(
+                    outside,
+                    &restored,
+                    reader,
+                    new_key(&mut outside, &restored, n)
+                );
             }
             let (elapsed, executed) = (
                 started.elapsed(),
@@ -1245,7 +1276,7 @@ fn after(
                             .to(700_000 + step);
                     }
                     Change::NothingToSee => {
-                        make!(&*restored, Cell, 7);
+                        make!(outside, &*restored, Cell, 7);
                     }
                     Change::InAnUnreadCell => {
                         Cell::set_value(fixture.unread, restored).to(8_000 + step);
@@ -1555,7 +1586,7 @@ fn verified_after(change: Change, parts: usize, how: How) -> ([u64; 5], usize) {
             Cell::set_value(cell, &mut db).to(31_337);
         }
         Change::NothingToSee => {
-            make!(&db, Cell, 7);
+            make!(outside, &db, Cell, 7);
         }
         Change::InAnUnreadCell => {
             Cell::set_value(fixture.unread, &mut db).to(31_338);
@@ -1769,9 +1800,9 @@ fn ask_sizes(outside: &mut salsa::Outside<Db>, db: &Db, fixture: &Fixture) {
 
 /// The fingerprints asked for, which a save needs to find before it can depend on them, and
 /// which a restored run asks for before the memos that depend on them (so each is set up).
-fn ask_fingerprints(db: &Db, fixture: &Fixture) {
+fn ask_fingerprints(outside: &mut salsa::Outside<Db>, db: &Db, fixture: &Fixture) {
     for group in fixture.groups {
-        ask!(db, shape_fingerprint, group);
+        ask!(outside, db, shape_fingerprint, group);
     }
 }
 
@@ -1794,12 +1825,12 @@ fn sized_after(test: &str, cutoff: Cutoff, format: Format, trips: Trips, edit: E
         trips,
         |outside, db, fixture| {
             ask_sizes(outside, db, fixture);
-            ask_fingerprints(db, fixture);
+            ask_fingerprints(outside, db, fixture);
             declare(cutoff, db);
         },
         |outside, db, fixture, before| {
             declare(cutoff, db);
-            ask_fingerprints(db, fixture);
+            ask_fingerprints(outside, db, fixture);
             if !before.last {
                 ask_sizes(outside, db, fixture);
             }
@@ -1879,16 +1910,16 @@ fn sized_after_an_edit_to_the_second_group(test: &str, asked: Asked, format: For
         |outside, db, fixture| {
             ask_sizes(outside, db, fixture);
             match asked {
-                Asked::BothGroups => ask_fingerprints(db, fixture),
+                Asked::BothGroups => ask_fingerprints(outside, db, fixture),
                 Asked::TheFirstGroupsOnly => {
-                    ask!(db, shape_fingerprint, fixture.groups[0]);
+                    ask!(outside, db, shape_fingerprint, fixture.groups[0]);
                 }
             }
             register(db);
         },
-        |_, db, fixture, _| {
+        |outside, db, fixture, _| {
             register(db);
-            ask_fingerprints(db, fixture);
+            ask_fingerprints(outside, db, fixture);
         },
         |outside, restored, fixture, _| {
             ask_sizes(outside, restored, fixture);
@@ -1988,7 +2019,7 @@ fn read_through_a_struct_after(test: &str, cutoff: Cutoff, format: Format, edit:
                 .unwrap();
         }
         for group in fixture.groups {
-            ask!(db, shaped_fingerprint, group);
+            ask!(outside, db, shaped_fingerprint, group);
         }
     };
     let declare = |db: &Db| {
@@ -2008,10 +2039,10 @@ fn read_through_a_struct_after(test: &str, cutoff: Cutoff, format: Format, edit:
             ask(outside, db, fixture);
             declare(db);
         },
-        |_, db, fixture, _| {
+        |outside, db, fixture, _| {
             declare(db);
             for group in fixture.groups {
-                ask!(db, shaped_fingerprint, group);
+                ask!(outside, db, shaped_fingerprint, group);
             }
         },
         |outside, restored, fixture, _| {
@@ -2073,7 +2104,7 @@ fn sized_after_a_restore(test: &str) -> Option<usize> {
         Trips::Once,
         |outside, db, fixture| {
             ask_sizes(outside, db, fixture);
-            ask_fingerprints(db, fixture);
+            ask_fingerprints(outside, db, fixture);
             register(db);
         },
         |_, db, _, _| register(db),

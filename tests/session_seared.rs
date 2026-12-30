@@ -84,12 +84,13 @@ fn many_doubles<'db, 'b>(
 
 /// What a query that is keyed on a cell gives for it.
 macro_rules! ask {
-    ($db:expr, $query:ident, $cell:expr) => {{
+    ($outside:expr, $db:expr, $query:ident, $cell:expr) => {{
         let cell = $cell;
-        salsa::with_session($db, |session| {
-            $query::in_session(session, session.attach(cell).unwrap()).unwrap()
-        })
-        .unwrap()
+        $outside
+            .session($db, |session| {
+                $query::in_session(session, session.attach(cell).unwrap()).unwrap()
+            })
+            .unwrap()
     }};
 }
 
@@ -97,7 +98,7 @@ macro_rules! ask {
 fn a_value_that_a_query_read_is_used_without_being_read_again() {
     let (db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 4);
-    assert_eq!(ask!(&db, many_doubles, cell), 8 * 1000);
+    assert_eq!(ask!(outside, &db, many_doubles, cell), 8 * 1000);
     assert_eq!(DOUBLED.load(Ordering::SeqCst), 1);
 }
 
@@ -105,12 +106,12 @@ fn a_value_that_a_query_read_is_used_without_being_read_again() {
 fn a_query_depends_on_a_value_that_it_read_and_held() {
     let (mut db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 4);
-    assert_eq!(ask!(&db, many_doubles, cell), 8_000);
+    assert_eq!(ask!(outside, &db, many_doubles, cell), 8_000);
 
     // The dependency was recorded, so a change runs it again: a value that it had held without reading
     // would leave this at what it was.
     Cell::set_value(cell, &mut db).to(5);
-    assert_eq!(ask!(&db, many_doubles, cell), 10_000);
+    assert_eq!(ask!(outside, &db, many_doubles, cell), 10_000);
 }
 
 // A tracked method is a query like any other, named by its type and the method.
@@ -163,7 +164,7 @@ fn many_triples<'db, 'b>(
 fn a_tracked_method_is_read_and_held() {
     let (db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 2);
-    assert_eq!(ask!(&db, many_triples, cell), 100 * (6 + 8));
+    assert_eq!(ask!(outside, &db, many_triples, cell), 100 * (6 + 8));
     assert_eq!(TRIPLED.load(Ordering::SeqCst), 1);
 }
 
@@ -171,10 +172,10 @@ fn a_tracked_method_is_read_and_held() {
 fn a_query_depends_on_a_method_it_read() {
     let (mut db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 2);
-    assert_eq!(ask!(&db, many_triples, cell), 1400);
+    assert_eq!(ask!(outside, &db, many_triples, cell), 1400);
 
     Cell::set_value(cell, &mut db).to(3);
-    assert_eq!(ask!(&db, many_triples, cell), 100 * (9 + 12));
+    assert_eq!(ask!(outside, &db, many_triples, cell), 100 * (9 + 12));
 }
 
 #[test]

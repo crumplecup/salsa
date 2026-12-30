@@ -140,31 +140,35 @@ fn keys<'db, 'b>(
 
 /// What a query that takes no key gives, asked of a database.
 macro_rules! ask {
-    ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session).unwrap()).unwrap()
+    ($outside:expr, $db:expr, $query:ident) => {
+        $outside
+            .session($db, |session| $query::in_session(session).unwrap())
+            .unwrap()
     };
 }
 
 /// A new singleton input, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident, $value:expr) => {
-        salsa::with_session($db, |session| {
-            $input::new_in(session, $value);
-        })
-        .unwrap()
+    ($outside:expr, $db:expr, $input:ident, $value:expr) => {
+        $outside
+            .session($db, |session| {
+                $input::new_in(session, $value);
+            })
+            .unwrap()
     };
 }
 
 /// What `from_left` (or `from_right`) gives for the key at the place `keys` has it.
 macro_rules! from_key {
-    ($db:expr, $query:ident, $at:expr) => {
-        salsa::with_session($db, |session| {
-            let key = session
-                .attach::<Key<'static>>(keys::in_session(session).unwrap()[$at])
-                .unwrap();
-            $query::in_session(session, key).unwrap().clone()
-        })
-        .unwrap()
+    ($outside:expr, $db:expr, $query:ident, $at:expr) => {
+        $outside
+            .session($db, |session| {
+                let key = session
+                    .attach::<Key<'static>>(keys::in_session(session).unwrap()[$at])
+                    .unwrap();
+                $query::in_session(session, key).unwrap().clone()
+            })
+            .unwrap()
     };
 }
 
@@ -278,8 +282,8 @@ fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
         TEST,
         || {
             let (mut db, mut outside) = Db::open();
-            make!(&db, Left, 1);
-            make!(&db, Right, 1);
+            make!(outside, &db, Left, 1);
+            make!(outside, &db, Right, 1);
             populate(&mut outside, &db);
             let (first_text, first) = saved(&mut db);
 
@@ -311,8 +315,8 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
     process::across_restarts::<String>(TEST, 3, |stage, carried| match stage {
         0 => {
             let (mut db, mut outside) = Db::open();
-            make!(&db, Left, 1);
-            make!(&db, Right, 1);
+            make!(outside, &db, Left, 1);
+            make!(outside, &db, Right, 1);
             populate(&mut outside, &db);
             saved(&mut db).0
         }
@@ -325,9 +329,9 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
         }
         _ => {
             let stale_text = carried.unwrap();
-            let (again, _outside) = restore_text(&stale_text);
+            let (again, mut outside) = restore_text(&stale_text);
             let executed = EXECUTED.load(Ordering::SeqCst);
-            let value = from_key!(&again, from_left, 3);
+            let value = from_key!(outside, &again, from_left, 3);
             assert_eq!(value, "3:2", "the memo is out of date, and runs again");
             assert!(
                 EXECUTED.load(Ordering::SeqCst) > executed,
@@ -348,10 +352,10 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
         TEST,
         || {
             let (mut db, mut outside) = Db::open();
-            make!(&db, Left, 1);
-            make!(&db, Right, 1);
+            make!(outside, &db, Left, 1);
+            make!(outside, &db, Right, 1);
             populate(&mut outside, &db);
-            let expected_before = ask!(&db, sized);
+            let expected_before = ask!(outside, &db, sized);
             let (text, _) = saved(&mut db);
 
             (expected_before, text)
@@ -361,7 +365,7 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
             Left::set_value(left_of(&mut outside, &restored), &mut restored).to(2);
             let executed = EXECUTED.load(Ordering::SeqCst);
             assert_eq!(
-                from_key!(&restored, from_left, 3),
+                from_key!(outside, &restored, from_left, 3),
                 "3:2",
                 "read through the input directly and an interned key"
             );
@@ -370,13 +374,13 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
                 "the memo was found out of date and ran again"
             );
             assert_eq!(
-                from_key!(&restored, from_right, 3),
+                from_key!(outside, &restored, from_right, 3),
                 "3:1",
                 "what did not read the left input is as it was"
             );
             // Through a tracked struct's field: the parts are made again from the new left input.
             assert_eq!(
-                ask!(&restored, sized),
+                ask!(outside, &restored, sized),
                 expected_before + 4,
                 "read through a field of a tracked struct that the query made again"
             );

@@ -60,18 +60,21 @@ fn of_the_untouched<'db, 'b>(
 
 /// What a query that takes no key gives, asked of a database.
 macro_rules! ask {
-    ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session).unwrap()).unwrap()
+    ($outside:expr, $db:expr, $query:ident) => {
+        $outside
+            .session($db, |session| $query::in_session(session).unwrap())
+            .unwrap()
     };
 }
 
 /// A new singleton input, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident, $value:expr) => {
-        salsa::with_session($db, |session| {
-            $input::new_in(session, $value);
-        })
-        .unwrap()
+    ($outside:expr, $db:expr, $input:ident, $value:expr) => {
+        $outside
+            .session($db, |session| {
+                $input::new_in(session, $value);
+            })
+            .unwrap()
     };
 }
 
@@ -156,11 +159,14 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
     // Four processes, each of which restores what the one before saved.
     process::across_restarts::<Saved>(TEST, 4, |stage, carried| match stage {
         0 => {
-            let (mut db, _outside) = Db::open();
-            make!(&db, Edited, 1);
-            make!(&db, Untouched, 1);
+            let (mut db, mut outside) = Db::open();
+            make!(outside, &db, Edited, 1);
+            make!(outside, &db, Untouched, 1);
             assert_eq!(
-                (ask!(&db, of_the_edited), ask!(&db, of_the_untouched)),
+                (
+                    ask!(outside, &db, of_the_edited),
+                    ask!(outside, &db, of_the_untouched)
+                ),
                 (10, 10)
             );
             save(&mut db)
@@ -192,16 +198,16 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
         }
         _ => {
             let passed_on = carried.unwrap();
-            let (fourth, _outside) = restore(&passed_on);
+            let (fourth, mut outside) = restore(&passed_on);
             let runs = RUNS.load(Ordering::Relaxed);
-            assert_eq!(ask!(&fourth, of_the_untouched), 10);
+            assert_eq!(ask!(outside, &fourth, of_the_untouched), 10);
             assert_eq!(
                 RUNS.load(Ordering::Relaxed),
                 runs,
                 "the memo of the input nothing wrote ran again"
             );
             assert_eq!(
-                ask!(&fourth, of_the_edited),
+                ask!(outside, &fourth, of_the_edited),
                 20,
                 "the memo of the written input was called current"
             );
@@ -271,13 +277,13 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
         TEST,
         || {
             let (mut db, mut outside) = Db::open();
-            make!(&db, Edited, 1);
-            make!(&db, Untouched, 1);
-            assert_eq!(ask!(&db, what_it_says), 1);
+            make!(outside, &db, Edited, 1);
+            make!(outside, &db, Untouched, 1);
+            assert_eq!(ask!(outside, &db, what_it_says), 1);
             salsa::Database::record_memo_layer(&mut db);
             Edited::set_value(edited(&mut outside, &db), &mut db).to(2);
             assert_eq!(
-                ask!(&db, what_it_says),
+                ask!(outside, &db, what_it_says),
                 2,
                 "not vacuous: the flip makes the struct again"
             );
@@ -291,9 +297,9 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
             save(&mut db)
         },
         |saved| {
-            let (restored, _outside) = restore(&saved);
+            let (restored, mut outside) = restore(&saved);
             assert_eq!(
-                ask!(&restored, what_it_says),
+                ask!(outside, &restored, what_it_says),
                 1,
                 "the process after reads the flip's field"
             );
@@ -313,13 +319,13 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
             salsa::PersistenceExt::keep_fields_over_layers::<Made<'static>, (usize, usize)>(
                 &mut db,
             );
-            make!(&db, Edited, 1);
-            make!(&db, Untouched, 1);
-            assert_eq!(ask!(&db, what_it_says), 1);
+            make!(outside, &db, Edited, 1);
+            make!(outside, &db, Untouched, 1);
+            assert_eq!(ask!(outside, &db, what_it_says), 1);
             salsa::Database::record_memo_layer(&mut db);
             Edited::set_value(edited(&mut outside, &db), &mut db).to(2);
             assert_eq!(
-                ask!(&db, what_it_says),
+                ask!(outside, &db, what_it_says),
                 2,
                 "not vacuous: the flip makes the struct again"
             );
@@ -330,7 +336,7 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
                 "the maker is put back with the fields: {layer:?}"
             );
             let reads = READS.load(Ordering::Relaxed);
-            assert_eq!(ask!(&db, what_it_says), 1);
+            assert_eq!(ask!(outside, &db, what_it_says), 1);
             assert_eq!(
                 READS.load(Ordering::Relaxed),
                 reads,
@@ -346,7 +352,11 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
             );
             Edited::set_value(edited(&mut outside, &db), &mut db).to(1);
             let _flip = salsa::Database::swap_memo_layer(&mut db, ordinary);
-            assert_eq!(ask!(&db, what_it_says), 1, "and the ordinary one back");
+            assert_eq!(
+                ask!(outside, &db, what_it_says),
+                1,
+                "and the ordinary one back"
+            );
             assert_eq!(
                 READS.load(Ordering::Relaxed),
                 reads,
@@ -356,8 +366,8 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
             save(&mut db)
         },
         |saved| {
-            let (restored, _outside) = restore(&saved);
-            assert_eq!(ask!(&restored, what_it_says), 1);
+            let (restored, mut outside) = restore(&saved);
+            assert_eq!(ask!(outside, &restored, what_it_says), 1);
             assert_eq!(
                 READS.load(Ordering::Relaxed),
                 0,

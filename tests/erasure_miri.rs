@@ -61,14 +61,15 @@ struct Node<'db> {
 
 /// What a query gives, asked of a database: an input of the database is admitted by the session.
 macro_rules! ask {
-    ($db:expr, $query:ident, $input:expr) => {{
+    ($outside:expr, $db:expr, $query:ident, $input:expr) => {{
         let input = $input;
-        salsa::with_session($db, |session| {
-            $query::in_session(session, session.attach(input).unwrap())
-                .unwrap()
-                .clone()
-        })
-        .unwrap()
+        $outside
+            .session($db, |session| {
+                $query::in_session(session, session.attach(input).unwrap())
+                    .unwrap()
+                    .clone()
+            })
+            .unwrap()
     }};
 }
 
@@ -140,15 +141,18 @@ fn erased_outputs_and_fields_survive_replacement_and_drop() {
     let (mut db, mut outside) = TestDb::open();
     let input = make_input!(outside, &db, 3, "a".to_owned());
 
-    assert_eq!(ask!(&db, names, input).len(), 3);
-    assert_eq!(ask!(&db, summary, input), "a0 item 0,item 1,item 2 a");
+    assert_eq!(ask!(outside, &db, names, input).len(), 3);
+    assert_eq!(
+        ask!(outside, &db, summary, input),
+        "a0 item 0,item 1,item 2 a"
+    );
 
     // The same tracked struct is made again with other fields (the slot's fields are replaced in place), the
     // interned names are made again, and the old memos are dropped.
     for round in 0..4 {
         Input::set_n(input, &mut db).to(round + 1);
         Input::set_text(input, &mut db).to(format!("b{round}"));
-        assert_eq!(ask!(&db, names, input).len(), round + 1);
+        assert_eq!(ask!(outside, &db, names, input).len(), round + 1);
         let expected = format!(
             "b{round}0 {} b{round}",
             (0..=round)
@@ -156,12 +160,12 @@ fn erased_outputs_and_fields_survive_replacement_and_drop() {
                 .collect::<Vec<_>>()
                 .join(",")
         );
-        assert_eq!(ask!(&db, summary, input), expected);
+        assert_eq!(ask!(outside, &db, summary, input), expected);
     }
 
     // A revision that changes nothing the output depends on: the memos are kept (backdated).
     Input::set_text(input, &mut db).to("b3".to_owned());
-    assert!(ask!(&db, summary, input).starts_with("b30 "));
+    assert!(ask!(outside, &db, summary, input).starts_with("b30 "));
 }
 
 #[salsa::tracked]
@@ -199,14 +203,15 @@ fn specified<'db, 'b>(
 
 /// What `specified` gives for the struct that `maker` made for an input.
 macro_rules! specified_of_made {
-    ($db:expr, $input:expr) => {{
+    ($outside:expr, $db:expr, $input:expr) => {{
         let input = $input;
-        salsa::with_session($db, |session| {
-            let made = maker::in_session(session, session.attach(input).unwrap()).unwrap();
-            let made = session.attach::<Made<'static>>(made).unwrap();
-            specified::in_session(session, made).unwrap().clone()
-        })
-        .unwrap()
+        $outside
+            .session($db, |session| {
+                let made = maker::in_session(session, session.attach(input).unwrap()).unwrap();
+                let made = session.attach::<Made<'static>>(made).unwrap();
+                specified::in_session(session, made).unwrap().clone()
+            })
+            .unwrap()
     }};
 }
 
@@ -215,17 +220,17 @@ fn an_assigned_origin_is_made_replaced_and_freed() {
     let (mut db, mut outside) = TestDb::open();
     let input = make_input!(outside, &db, 1, "x".to_owned());
 
-    assert_eq!(specified_of_made!(&db, input), "specified x");
+    assert_eq!(specified_of_made!(outside, &db, input), "specified x");
 
     // Specified again with other data: the assigned origin is replaced.
     Input::set_text(input, &mut db).to("y".to_owned());
-    assert_eq!(specified_of_made!(&db, input), "specified y");
+    assert_eq!(specified_of_made!(outside, &db, input), "specified y");
 
     // No longer specified: the memo is computed, and the origin of the earlier one is dropped.
     Input::set_n(input, &mut db).to(0);
-    assert_eq!(specified_of_made!(&db, input), "computed y");
+    assert_eq!(specified_of_made!(outside, &db, input), "computed y");
 
     // And specified once more, then the database is dropped with the origin live.
     Input::set_n(input, &mut db).to(2);
-    assert_eq!(specified_of_made!(&db, input), "specified y");
+    assert_eq!(specified_of_made!(outside, &db, input), "specified y");
 }

@@ -137,12 +137,13 @@ fn thing(
 
 /// What a query that is keyed on a thing gives for it.
 macro_rules! ask {
-    ($db:expr, $query:ident, $thing:expr) => {{
+    ($outside:expr, $db:expr, $query:ident, $thing:expr) => {{
         let thing = $thing;
-        salsa::with_session($db, |session| {
-            $query::in_session(session, session.attach(thing).unwrap()).unwrap()
-        })
-        .unwrap()
+        $outside
+            .session($db, |session| {
+                $query::in_session(session, session.attach(thing).unwrap()).unwrap()
+            })
+            .unwrap()
     }};
 }
 
@@ -150,7 +151,7 @@ macro_rules! ask {
 fn backtrace_works() {
     let (db, mut outside) = TestDb::open();
 
-    let backtrace = ask!(&db, query_a, thing(&mut outside, &db, false)).replace("\\", "/");
+    let backtrace = ask!(outside, &db, query_a, thing(&mut outside, &db, false)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(0))
@@ -161,7 +162,7 @@ fn backtrace_works() {
     "#]]
     .assert_eq(&backtrace);
 
-    let backtrace = ask!(&db, query_a, thing(&mut outside, &db, true)).replace("\\", "/");
+    let backtrace = ask!(outside, &db, query_a, thing(&mut outside, &db, true)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(1)) -> (R1, Durability::LOW)
@@ -172,7 +173,7 @@ fn backtrace_works() {
     "#]]
     .assert_eq(&backtrace);
 
-    let backtrace = ask!(&db, query_f, thing(&mut outside, &db, false)).replace("\\", "/");
+    let backtrace = ask!(outside, &db, query_f, thing(&mut outside, &db, false)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(2))
@@ -182,7 +183,7 @@ fn backtrace_works() {
     "#]]
     .assert_eq(&backtrace);
 
-    let backtrace = ask!(&db, query_f, thing(&mut outside, &db, true)).replace("\\", "/");
+    let backtrace = ask!(outside, &db, query_f, thing(&mut outside, &db, true)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
            0: query_e(Id(3)) -> (R1, Durability::LOW)

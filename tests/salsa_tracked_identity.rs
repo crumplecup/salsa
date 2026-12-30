@@ -113,8 +113,10 @@ fn mentions<'db, 'b>(
 
 /// What one of these queries gives, asked of the database.
 macro_rules! asked {
-    ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session).unwrap().clone()).unwrap()
+    ($outside:expr, $db:expr, $query:ident) => {
+        $outside
+            .session($db, |session| $query::in_session(session).unwrap().clone())
+            .unwrap()
     };
 }
 
@@ -170,12 +172,12 @@ fn after_a_restore(test: &str, naming: Naming) -> (bool, bool) {
             // The saved memo, as it was.
             let kept = mentions_of(&mut outside, &restored);
             if matches!(naming, Naming::TakenByAnother) {
-                asked!(&restored, the_same_modules);
+                asked!(outside, &restored, the_same_modules);
             }
             // A query that was not saved, run with no earlier memo.
             let again = match naming {
-                Naming::AsBefore | Naming::TakenByAnother => asked!(&restored, modules)[3],
-                Naming::Renamed => asked!(&restored, renamed_modules)[3],
+                Naming::AsBefore | Naming::TakenByAnother => asked!(outside, &restored, modules)[3],
+                Naming::Renamed => asked!(outside, &restored, renamed_modules)[3],
             };
             (
                 kept == again,

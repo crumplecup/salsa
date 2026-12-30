@@ -96,8 +96,10 @@ fn other<'db, 'b>(
 
 /// What one of these queries gives, asked of the database.
 macro_rules! modules {
-    ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session).unwrap().clone()).unwrap()
+    ($outside:expr, $db:expr, $query:ident) => {
+        $outside
+            .session($db, |session| $query::in_session(session).unwrap().clone())
+            .unwrap()
     };
 }
 
@@ -138,7 +140,7 @@ fn save() -> String {
             Source::new_in(session, 1);
         })
         .unwrap();
-    modules!(&db, owner);
+    modules!(outside, &db, owner);
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .expect("the database is saved")
 }
@@ -152,16 +154,16 @@ fn restored_after(slot: Slot, saved: &str) -> (Option<usize>, usize, bool) {
     .unwrap_or_else(|error| panic!("the saved database is restored: {error}"));
 
     // The module `1` is taken from the saved state by `thief`, then deleted when `thief` does not make it.
-    let listed = modules!(&restored, thief)[0].id();
+    let listed = modules!(outside, &restored, thief)[0].id();
     let source = outside
         .session(&restored, |session| {
             session.detach(Source::get_in(session).unwrap().key())
         })
         .unwrap();
     Source::set_value(source, &mut restored).to(2);
-    assert!(modules!(&restored, thief).is_empty());
+    assert!(modules!(outside, &restored, thief).is_empty());
     let others = matches!(slot, Slot::ReusedByAnother).then(|| {
-        let taken = modules!(&restored, other)[0].id();
+        let taken = modules!(outside, &restored, other)[0].id();
         assert_eq!(
             taken.index(),
             listed.index(),
@@ -171,9 +173,11 @@ fn restored_after(slot: Slot, saved: &str) -> (Option<usize>, usize, bool) {
         taken
     });
     // The owner's memo is of the revision before: it runs again and makes the module `1` again.
-    let mine = modules!(&restored, owner)[0];
-    let others_size =
-        others.map(|_| size_of(&mut outside, &restored, modules!(&restored, other)[0]));
+    let mine = modules!(outside, &restored, owner)[0];
+    let others_size = others.map(|_| {
+        let other = modules!(outside, &restored, other)[0];
+        size_of(&mut outside, &restored, other)
+    });
     (
         others_size,
         size_of(&mut outside, &restored, mine),
