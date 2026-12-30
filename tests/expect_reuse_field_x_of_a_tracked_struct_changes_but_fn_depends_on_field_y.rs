@@ -94,35 +94,40 @@ fn execute() {
     // final_result_depends_on_x = x * 2 = (input.field + 1) / 2 * 2
     // final_result_depends_on_y = y * 2 = input.field / 2 * 2
 
-    let mut db = LoggerDatabase::default();
+    let (mut db, mut outside) = LoggerDatabase::open();
 
     // intermediate results:
     // x = (22 + 1) / 2 = 11
     // y = 22 / 2 = 11
-    let input = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 22).key())
-    })
-    .unwrap();
-    let x = |db: &LoggerDatabase| {
-        salsa::with_session(db, |session| {
-            final_result_depends_on_x::in_session(session, session.attach(input).unwrap()).unwrap()
+    let input = outside
+        .session(&db, |session| {
+            session.detach(MyInput::new_in(session, 22).key())
         })
-        .unwrap()
+        .unwrap();
+    let x = |outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase| {
+        outside
+            .session(db, |session| {
+                final_result_depends_on_x::in_session(session, session.attach(input).unwrap())
+                    .unwrap()
+            })
+            .unwrap()
     };
-    let y = |db: &LoggerDatabase| {
-        salsa::with_session(db, |session| {
-            final_result_depends_on_y::in_session(session, session.attach(input).unwrap()).unwrap()
-        })
-        .unwrap()
+    let y = |outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase| {
+        outside
+            .session(db, |session| {
+                final_result_depends_on_y::in_session(session, session.attach(input).unwrap())
+                    .unwrap()
+            })
+            .unwrap()
     };
 
-    assert_eq!(x(&db), 22);
+    assert_eq!(x(&mut outside, &db), 22);
     db.assert_logs(expect![[r#"
         [
             "final_result_depends_on_x(Id(0))",
         ]"#]]);
 
-    assert_eq!(y(&db), 22);
+    assert_eq!(y(&mut outside, &db), 22);
     db.assert_logs(expect![[r#"
         [
             "final_result_depends_on_y(Id(0))",
@@ -133,7 +138,7 @@ fn execute() {
     // x = (23 + 1) / 2 = 12
     // Intermediate result x changes, so final result depends on x
     // needs to be recomputed;
-    assert_eq!(x(&db), 24);
+    assert_eq!(x(&mut outside, &db), 24);
     db.assert_logs(expect![[r#"
         [
             "final_result_depends_on_x(Id(0))",
@@ -142,6 +147,6 @@ fn execute() {
     // y = 23 / 2 = 11
     // Intermediate result y is the same, so final result depends on y
     // does not need to be recomputed;
-    assert_eq!(y(&db), 22);
+    assert_eq!(y(&mut outside, &db), 22);
     db.assert_logs(expect!["[]"]);
 }

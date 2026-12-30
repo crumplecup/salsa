@@ -86,55 +86,73 @@ fn push_b_logs<'db, 'b>(
 }
 
 /// A new input, found again by what the test changes it with.
-fn input(db: &LoggerDatabase, a: u32, b: u32) -> salsa::Detached<MyInput, LoggerDatabase> {
-    salsa::with_session(db, |session| {
-        session.detach(MyInput::new_in(session, a, b).key())
-    })
-    .unwrap()
+fn input(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+    a: u32,
+    b: u32,
+) -> salsa::Detached<MyInput, LoggerDatabase> {
+    outside
+        .session(db, |session| {
+            session.detach(MyInput::new_in(session, a, b).key())
+        })
+        .unwrap()
 }
 
 /// What `push_logs` accumulates, as the test prints it.
-fn logs_of(db: &LoggerDatabase, input: salsa::Detached<MyInput, LoggerDatabase>) -> String {
-    salsa::with_session(db, |session| {
-        let logs =
-            push_logs::accumulated_in::<Log, _>(session, session.attach(input).unwrap()).unwrap();
-        format!("{logs:#?}")
-    })
-    .unwrap()
+fn logs_of(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+    input: salsa::Detached<MyInput, LoggerDatabase>,
+) -> String {
+    outside
+        .session(db, |session| {
+            let logs = push_logs::accumulated_in::<Log, _>(session, session.attach(input).unwrap())
+                .unwrap();
+            format!("{logs:#?}")
+        })
+        .unwrap()
 }
 
 /// What `push_a_logs` accumulates.
-fn a_logs(db: &LoggerDatabase, input: salsa::Detached<MyInput, LoggerDatabase>) -> String {
-    salsa::with_session(db, |session| {
-        let logs =
-            push_a_logs::accumulated_in::<Log, _>(session, session.attach(input).unwrap()).unwrap();
-        format!("{logs:#?}")
-    })
-    .unwrap()
+fn a_logs(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+    input: salsa::Detached<MyInput, LoggerDatabase>,
+) -> String {
+    outside
+        .session(db, |session| {
+            let logs =
+                push_a_logs::accumulated_in::<Log, _>(session, session.attach(input).unwrap())
+                    .unwrap();
+            format!("{logs:#?}")
+        })
+        .unwrap()
 }
 
 #[test]
 fn fallible_reads_work_without_persistence_or_serde() {
-    let db = LoggerDatabase::default();
-    let input = input(&db, 2, 1);
-    salsa::with_session(&db, |session| {
-        let logs =
-            push_logs::accumulated_in::<Log, _>(session, session.attach(input).unwrap()).unwrap();
-        assert_eq!(
-            logs.iter().map(|log| log.0.as_str()).collect::<Vec<_>>(),
-            ["log_a(0 of 2)", "log_a(1 of 2)", "log_b(0 of 1)"]
-        );
-    })
-    .unwrap();
+    let (db, mut outside) = LoggerDatabase::open();
+    let input = input(&mut outside, &db, 2, 1);
+    outside
+        .session(&db, |session| {
+            let logs = push_logs::accumulated_in::<Log, _>(session, session.attach(input).unwrap())
+                .unwrap();
+            assert_eq!(
+                logs.iter().map(|log| log.0.as_str()).collect::<Vec<_>>(),
+                ["log_a(0 of 2)", "log_a(1 of 2)", "log_b(0 of 1)"]
+            );
+        })
+        .unwrap();
 }
 
 #[test]
 fn accumulate_once() {
-    let db = LoggerDatabase::default();
+    let (db, mut outside) = LoggerDatabase::open();
 
     // Just call accumulate on a base input to see what happens.
-    let input = input(&db, 2, 3);
-    let logs = logs_of(&db, input);
+    let input = input(&mut outside, &db, 2, 3);
+    let logs = logs_of(&mut outside, &db, input);
     db.assert_logs(expect![[r#"
         [
             "push_logs(a = 2, b = 3)",
@@ -166,11 +184,11 @@ fn accumulate_once() {
 
 #[test]
 fn change_a_from_2_to_0() {
-    let mut db = LoggerDatabase::default();
+    let (mut db, mut outside) = LoggerDatabase::open();
 
     // Accumulate logs for `a = 2` and `b = 3`
-    let input = input(&db, 2, 3);
-    let logs = logs_of(&db, input);
+    let input = input(&mut outside, &db, 2, 3);
+    let logs = logs_of(&mut outside, &db, input);
     expect![[r#"
         [
             Log(
@@ -199,7 +217,7 @@ fn change_a_from_2_to_0() {
 
     // Change to `a = 0`, which means `push_logs` does not call `push_a_logs` at all
     MyInput::set_field_a(input, &mut db).to(0);
-    let logs = logs_of(&db, input);
+    let logs = logs_of(&mut outside, &db, input);
     expect![[r#"
         [
             Log(
@@ -221,11 +239,11 @@ fn change_a_from_2_to_0() {
 
 #[test]
 fn change_a_from_2_to_1() {
-    let mut db = LoggerDatabase::default();
+    let (mut db, mut outside) = LoggerDatabase::open();
 
     // Accumulate logs for `a = 2` and `b = 3`
-    let input = input(&db, 2, 3);
-    let logs = logs_of(&db, input);
+    let input = input(&mut outside, &db, 2, 3);
+    let logs = logs_of(&mut outside, &db, input);
     expect![[r#"
         [
             Log(
@@ -254,7 +272,7 @@ fn change_a_from_2_to_1() {
 
     // Change to `a = 1`, which means `push_logs` does not call `push_a_logs` at all
     MyInput::set_field_a(input, &mut db).to(1);
-    let logs = logs_of(&db, input);
+    let logs = logs_of(&mut outside, &db, input);
     expect![[r#"
         [
             Log(
@@ -280,11 +298,11 @@ fn change_a_from_2_to_1() {
 
 #[test]
 fn get_a_logs_after_changing_b() {
-    let mut db = LoggerDatabase::default();
+    let (mut db, mut outside) = LoggerDatabase::open();
 
     // Invoke `push_a_logs` with `a = 2` and `b = 3` (but `b` doesn't matter)
-    let input = input(&db, 2, 3);
-    let logs = a_logs(&db, input);
+    let input = input(&mut outside, &db, 2, 3);
+    let logs = a_logs(&mut outside, &db, input);
     expect![[r#"
         [
             Log(
@@ -303,7 +321,7 @@ fn get_a_logs_after_changing_b() {
     // Changing `b` does not cause `push_a_logs` to re-execute
     // and we still get the same result
     MyInput::set_field_b(input, &mut db).to(5);
-    let logs = a_logs(&db, input);
+    let logs = a_logs(&mut outside, &db, input);
     expect![[r#"
         [
             Log(

@@ -69,55 +69,72 @@ fn read_link<'db, 'b>(
 struct GcDb {
     storage: salsa::Storage<Self>,
 }
+
+impl GcDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
 impl salsa::Database for GcDb {}
 impl Needs for GcDb {}
 
 #[test]
 fn a_result_made_from_an_attached_link_is_made_again_when_its_slot_is_reused() {
-    let mut db = GcDb::default();
-    let (made, other) = salsa::with_session(&db, |session| {
-        (
-            session.detach(Input::new_in(session, 7).key()),
-            session.detach(Input::new_in(session, 0).key()),
-        )
-    })
-    .unwrap();
-    let link = salsa::with_session(&db, |session| {
-        make_link::in_session(session, session.attach(made).unwrap()).unwrap()
-    })
-    .unwrap();
-    *LINK.lock().unwrap() = Some(link);
-    let read = |db: &GcDb| {
-        salsa::with_session(db, |session| {
-            read_link::in_session(session, session.attach(other).unwrap()).unwrap()
+    let (mut db, mut outside) = GcDb::open();
+    let (made, other) = outside
+        .session(&db, |session| {
+            (
+                session.detach(Input::new_in(session, 7).key()),
+                session.detach(Input::new_in(session, 0).key()),
+            )
         })
-        .unwrap()
+        .unwrap();
+    let link = outside
+        .session(&db, |session| {
+            make_link::in_session(session, session.attach(made).unwrap()).unwrap()
+        })
+        .unwrap();
+    *LINK.lock().unwrap() = Some(link);
+    let read = |outside: &mut salsa::Outside<GcDb>, db: &GcDb| {
+        outside
+            .session(db, |session| {
+                read_link::in_session(session, session.attach(other).unwrap()).unwrap()
+            })
+            .unwrap()
     };
-    assert_eq!(read(&db), Some(7));
+    assert_eq!(read(&mut outside, &db), Some(7));
     let runs = RUNS.load(Ordering::SeqCst);
 
     // A revision that does not touch what the query read, in which the query is read before another value is interned: verifying it
     // retains the slot of the link, so the slot is not reused, and the query does not run.
     Input::set_value(made, &mut db).to(8);
-    assert_eq!(read(&db), Some(7));
+    assert_eq!(read(&mut outside, &db), Some(7));
     assert_eq!(RUNS.load(Ordering::SeqCst), runs, "nothing it read changed");
-    salsa::with_session(&db, |session| {
-        make_link::in_session(session, session.attach(made).unwrap()).unwrap();
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            make_link::in_session(session, session.attach(made).unwrap()).unwrap();
+        })
+        .unwrap();
 
     // Revisions in which another value is interned and the query is not read: the slot of the link is reused, and what the query made
     // of it is not there.
     for value in 9..30 {
         Input::set_value(made, &mut db).to(value);
-        salsa::with_session(&db, |session| {
-            make_link::in_session(session, session.attach(made).unwrap()).unwrap();
-        })
-        .unwrap();
+        outside
+            .session(&db, |session| {
+                make_link::in_session(session, session.attach(made).unwrap()).unwrap();
+            })
+            .unwrap();
     }
-    let reused =
-        salsa::with_session(&db, |session| session.attach::<Value<'_>>(link).is_err()).unwrap();
+    let reused = outside
+        .session(&db, |session| session.attach::<Value<'_>>(link).is_err())
+        .unwrap();
     assert!(reused, "the slot of the link was reused");
-    assert_eq!(read(&db), None, "what was made from it is made again");
+    assert_eq!(
+        read(&mut outside, &db),
+        None,
+        "what was made from it is made again"
+    );
     assert!(RUNS.load(Ordering::SeqCst) > runs);
 }

@@ -38,31 +38,36 @@ fn member<'db, 'b>(
 
 #[test]
 fn a_member_that_nothing_read_again_is_verified_and_not_run() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 2).key())
-    })
-    .unwrap();
-
-    let ask_head = |db: &ExecuteValidateLoggerDatabase| {
-        salsa::with_session(db, |session| {
-            head::in_session(session, session.attach(input).unwrap()).unwrap()
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 2).key())
         })
-        .unwrap()
+        .unwrap();
+
+    let ask_head = |outside: &mut salsa::Outside<ExecuteValidateLoggerDatabase>,
+                    db: &ExecuteValidateLoggerDatabase| {
+        outside
+            .session(db, |session| {
+                head::in_session(session, session.attach(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
-    let ask_member = |db: &ExecuteValidateLoggerDatabase| {
-        salsa::with_session(db, |session| {
-            member::in_session(session, session.attach(input).unwrap()).unwrap()
-        })
-        .unwrap()
+    let ask_member = |outside: &mut salsa::Outside<ExecuteValidateLoggerDatabase>,
+                      db: &ExecuteValidateLoggerDatabase| {
+        outside
+            .session(db, |session| {
+                member::in_session(session, session.attach(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
 
-    assert_eq!(ask_head(&db), 2);
+    assert_eq!(ask_head(&mut outside, &db), 2);
     db.clear_logs();
 
     // Nothing that the cycle reads changes.
     db.synthetic_write(Durability::LOW);
-    assert_eq!(ask_member(&db), 2);
+    assert_eq!(ask_member(&mut outside, &db), 2);
 
     db.assert_logs(expect![[r#"
         [

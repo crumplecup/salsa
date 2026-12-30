@@ -50,6 +50,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// What the scope holds for a name: a reader of exactly that name.
@@ -75,30 +82,32 @@ fn scope_of(query: &salsa::Query<'_, '_, impl Needs>, text: &str) -> salsa::Id {
 }
 
 /// The scope of a name, as it is outside a query.
-fn scope_id(db: &Db, text: &str) -> salsa::Id {
-    salsa::with_session(db, |session| {
-        Name::new_in(
-            session,
-            if text.starts_with("b.") { "<b>" } else { "<a>" }.to_owned(),
-        )
-        .key()
-        .id()
-    })
-    .unwrap()
+fn scope_id(outside: &mut salsa::Outside<Db>, db: &Db, text: &str) -> salsa::Id {
+    outside
+        .session(db, |session| {
+            Name::new_in(
+                session,
+                if text.starts_with("b.") { "<b>" } else { "<a>" }.to_owned(),
+            )
+            .key()
+            .id()
+        })
+        .unwrap()
 }
 
 /// The id of a name that the database has, made if it has none.
-fn name_id(db: &Db, text: &str) -> salsa::Id {
-    salsa::with_session(db, |session| {
-        Name::new_in(session, text.to_owned()).key().id()
-    })
-    .unwrap()
+fn name_id(outside: &mut salsa::Outside<Db>, db: &Db, text: &str) -> salsa::Id {
+    outside
+        .session(db, |session| {
+            Name::new_in(session, text.to_owned()).key().id()
+        })
+        .unwrap()
 }
 
 impl Db {
     /// The scope changes: `then` is what it holds from the next revision on, and the names the maker says
     /// changed are touched in it.
-    fn change(&mut self, then: &[(&str, u32)], touched: &[&str]) {
+    fn change(&mut self, outside: &mut salsa::Outside<Db>, then: &[(&str, u32)], touched: &[&str]) {
         SCOPE.with(|scope| {
             *scope.borrow_mut() = then
                 .iter()
@@ -107,16 +116,17 @@ impl Db {
         });
         self.synthetic_write(Durability::LOW);
         for text in touched {
-            salsa::keyed::touch(&*self, name_id(self, text));
+            salsa::keyed::touch(&*self, name_id(outside, self, text));
         }
     }
 
-    fn read(&self, text: &str) -> Option<u32> {
-        salsa::with_session(self, |session| {
-            let name = Name::new_in(session, text.to_owned());
-            *lookup::in_session(session, name.key()).unwrap()
-        })
-        .unwrap()
+    fn read(&self, outside: &mut salsa::Outside<Db>, text: &str) -> Option<u32> {
+        outside
+            .session(self, |session| {
+                let name = Name::new_in(session, text.to_owned());
+                *lookup::in_session(session, name.key()).unwrap()
+            })
+            .unwrap()
     }
 
     fn ran(&self) -> Vec<String> {
@@ -133,14 +143,14 @@ enum Touches {
 }
 
 fn names_run_again_after_adding_tests(touches: Touches) -> Vec<String> {
-    let mut db = Db::default();
+    let (mut db, mut outside) = Db::open();
     SCOPE.with(|scope| {
         *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
     });
-    assert_eq!(db.read("twice"), Some(1));
-    assert_eq!(db.read("plain"), Some(2));
+    assert_eq!(db.read(&mut outside, "twice"), Some(1));
+    assert_eq!(db.read(&mut outside, "plain"), Some(2));
     assert_eq!(
-        db.read("tests"),
+        db.read(&mut outside, "tests"),
         None,
         "a name that is not there is read as not there"
     );
@@ -150,8 +160,16 @@ fn names_run_again_after_adding_tests(touches: Touches) -> Vec<String> {
         Touches::TheName => "tests",
         Touches::Another => "twice",
     };
-    db.change(&[("twice", 1), ("plain", 2), ("tests", 3)], &[touched]);
-    let _ = (db.read("twice"), db.read("plain"), db.read("tests"));
+    db.change(
+        &mut outside,
+        &[("twice", 1), ("plain", 2), ("tests", 3)],
+        &[touched],
+    );
+    let _ = (
+        db.read(&mut outside, "twice"),
+        db.read(&mut outside, "plain"),
+        db.read(&mut outside, "tests"),
+    );
     let mut ran = db.ran();
     ran.sort();
     ran
@@ -167,10 +185,10 @@ fn adding_a_name_runs_the_reader_of_that_name_and_of_no_other() {
 
 #[test]
 fn a_reader_of_a_name_that_was_not_there_finds_it_when_it_is_added() {
-    let mut db = Db::default();
-    assert_eq!(db.read("tests"), None);
-    db.change(&[("tests", 3)], &["tests"]);
-    assert_eq!(db.read("tests"), Some(3));
+    let (mut db, mut outside) = Db::open();
+    assert_eq!(db.read(&mut outside, "tests"), None);
+    db.change(&mut outside, &[("tests", 3)], &["tests"]);
+    assert_eq!(db.read(&mut outside, "tests"), Some(3));
 }
 
 #[test]
@@ -221,32 +239,44 @@ fn unrecorded_durability<'db, 'b>(
 }
 
 /// A new input of the names.
-fn new_held(db: &Db, names: Vec<String>) -> salsa::Detached<Held, Db> {
-    salsa::with_session(db, |session| {
-        session.detach(Held::new_in(session, names).key())
-    })
-    .unwrap()
+fn new_held(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    names: Vec<String>,
+) -> salsa::Detached<Held, Db> {
+    outside
+        .session(db, |session| {
+            session.detach(Held::new_in(session, names).key())
+        })
+        .unwrap()
 }
 
 /// What `contains` gives for the name.
-fn contains_of(db: &Db, held: salsa::Detached<Held, Db>, text: &str, whole: bool) -> bool {
-    salsa::with_session(db, |session| {
-        let name = session.detach(Name::new_in(session, text.to_owned()).key());
-        *contains::in_session(session, session.attach(held).unwrap(), name, whole).unwrap()
-    })
-    .unwrap()
+fn contains_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    held: salsa::Detached<Held, Db>,
+    text: &str,
+    whole: bool,
+) -> bool {
+    outside
+        .session(db, |session| {
+            let name = session.detach(Name::new_in(session, text.to_owned()).key());
+            *contains::in_session(session, session.attach(held).unwrap(), name, whole).unwrap()
+        })
+        .unwrap()
 }
 
 /// What runs again for a reader of `twice` when `tests` is added to the field and only `tests` is touched.
 fn reader_of_twice_after_adding_tests(whole: bool) -> Vec<String> {
-    let mut db = Db::default();
-    let held = new_held(&db, vec!["twice".to_owned()]);
-    assert!(contains_of(&db, held, "twice", whole));
+    let (mut db, mut outside) = Db::open();
+    let held = new_held(&mut outside, &db, vec!["twice".to_owned()]);
+    assert!(contains_of(&mut outside, &db, held, "twice", whole));
     let _ = RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()));
 
     Held::set_names(held, &mut db).to(vec!["twice".to_owned(), "tests".to_owned()]);
-    salsa::keyed::touch(&db, name_id(&db, "tests"));
-    assert!(contains_of(&db, held, "twice", whole));
+    salsa::keyed::touch(&db, name_id(&mut outside, &db, "tests"));
+    assert!(contains_of(&mut outside, &db, held, "twice", whole));
     RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()))
 }
 
@@ -265,14 +295,17 @@ fn the_same_field_read_as_a_whole_does_run_it() {
 
 #[test]
 fn when_what_changed_is_not_known_every_reader_runs_again() {
-    let mut db = Db::default();
+    let (mut db, mut outside) = Db::open();
     SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
-    assert_eq!(db.read("twice"), Some(1));
-    assert_eq!(db.read("plain"), None);
+    assert_eq!(db.read(&mut outside, "twice"), Some(1));
+    assert_eq!(db.read(&mut outside, "plain"), None);
     let _ = db.ran();
     db.synthetic_write(Durability::LOW);
-    salsa::keyed::touch_all(&db, scope_id(&db, "twice"));
-    let _ = (db.read("twice"), db.read("plain"));
+    salsa::keyed::touch_all(&db, scope_id(&mut outside, &db, "twice"));
+    let _ = (
+        db.read(&mut outside, "twice"),
+        db.read(&mut outside, "plain"),
+    );
     let mut ran = db.ran();
     ran.sort();
     assert_eq!(ran, ["plain", "twice"]);
@@ -280,17 +313,20 @@ fn when_what_changed_is_not_known_every_reader_runs_again() {
 
 #[test]
 fn when_what_changed_is_not_known_in_one_scope_only_the_readers_of_that_scope_run_again() {
-    let mut db = Db::default();
+    let (mut db, mut outside) = Db::open();
     SCOPE.with(|scope| {
         *scope.borrow_mut() = [("twice".to_owned(), 1), ("b.twice".to_owned(), 2)].into()
     });
-    assert_eq!(db.read("twice"), Some(1));
-    assert_eq!(db.read("b.twice"), Some(2));
+    assert_eq!(db.read(&mut outside, "twice"), Some(1));
+    assert_eq!(db.read(&mut outside, "b.twice"), Some(2));
     let _ = db.ran();
     // A scope is made for the first time, in a later revision.
     db.synthetic_write(Durability::LOW);
-    salsa::keyed::touch_all(&db, scope_id(&db, "b.twice"));
-    let _ = (db.read("twice"), db.read("b.twice"));
+    salsa::keyed::touch_all(&db, scope_id(&mut outside, &db, "b.twice"));
+    let _ = (
+        db.read(&mut outside, "twice"),
+        db.read(&mut outside, "b.twice"),
+    );
     assert_eq!(
         db.ran(),
         ["b.twice"],
@@ -300,21 +336,24 @@ fn when_what_changed_is_not_known_in_one_scope_only_the_readers_of_that_scope_ru
 
 #[test]
 fn what_is_read_without_a_dependency_says_the_durability_of_what_it_read() {
-    let mut db = Db::default();
-    let held = new_held(&db, vec![]);
+    let (mut db, mut outside) = Db::open();
+    let held = new_held(&mut outside, &db, vec![]);
     Held::set_names(held, &mut db)
         .with_durability(Durability::HIGH)
         .to(vec!["a".to_owned()]);
-    let durability_of = |db: &Db, held: salsa::Detached<Held, Db>| {
-        salsa::with_session(db, |session| {
-            unrecorded_durability::in_session(session, session.attach(held).unwrap()).unwrap()
-        })
-        .unwrap()
+    let durability_of = |outside: &mut salsa::Outside<Db>,
+                         db: &Db,
+                         held: salsa::Detached<Held, Db>| {
+        outside
+            .session(db, |session| {
+                unrecorded_durability::in_session(session, session.attach(held).unwrap()).unwrap()
+            })
+            .unwrap()
     };
-    assert_eq!(durability_of(&db, held), Durability::HIGH);
+    assert_eq!(durability_of(&mut outside, &db, held), Durability::HIGH);
 
-    let low = new_held(&db, vec![]);
-    assert_eq!(durability_of(&db, low), Durability::LOW);
+    let low = new_held(&mut outside, &db, vec![]);
+    assert_eq!(durability_of(&mut outside, &db, low), Durability::LOW);
 }
 
 /// A name, as a module's scope has them, in a database that is saved.
@@ -335,20 +374,22 @@ fn saved_lookup<'db, 'b>(
     Ok(SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied()))
 }
 
-fn read_saved(db: &Db, text: &str) -> Option<u32> {
-    salsa::with_session(db, |session| {
-        let name = SavedName::new_in(session, text.to_owned());
-        *saved_lookup::in_session(session, name.key()).unwrap()
-    })
-    .unwrap()
+fn read_saved(outside: &mut salsa::Outside<Db>, db: &Db, text: &str) -> Option<u32> {
+    outside
+        .session(db, |session| {
+            let name = SavedName::new_in(session, text.to_owned());
+            *saved_lookup::in_session(session, name.key()).unwrap()
+        })
+        .unwrap()
 }
 
 /// The id of a saved name that the database has, made if it has none.
-fn saved_name_id(db: &Db, text: &str) -> salsa::Id {
-    salsa::with_session(db, |session| {
-        SavedName::new_in(session, text.to_owned()).key().id()
-    })
-    .unwrap()
+fn saved_name_id(outside: &mut salsa::Outside<Db>, db: &Db, text: &str) -> salsa::Id {
+    outside
+        .session(db, |session| {
+            SavedName::new_in(session, text.to_owned()).key().id()
+        })
+        .unwrap()
 }
 
 fn save(mut db: Db) -> String {
@@ -356,11 +397,11 @@ fn save(mut db: Db) -> String {
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap()
 }
 
-fn restore(saved: &str) -> Db {
-    let mut db = Db::default();
+fn restore(saved: &str) -> (Db, salsa::Outside<Db>) {
+    let (mut db, outside) = Db::open();
     salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(saved))
         .unwrap();
-    db
+    (db, outside)
 }
 
 #[test]
@@ -373,19 +414,19 @@ fn a_reader_of_a_key_that_was_saved_is_not_run_again_when_nothing_touched_the_ke
     process::across_restart(
         "a_reader_of_a_key_that_was_saved_is_not_run_again_when_nothing_touched_the_key",
         || {
-            let db = Db::default();
+            let (db, mut outside) = Db::open();
             scope();
-            assert_eq!(read_saved(&db, "twice"), Some(1));
-            assert_eq!(read_saved(&db, "plain"), Some(2));
-            assert_eq!(read_saved(&db, "tests"), None);
+            assert_eq!(read_saved(&mut outside, &db, "twice"), Some(1));
+            assert_eq!(read_saved(&mut outside, &db, "plain"), Some(2));
+            assert_eq!(read_saved(&mut outside, &db, "tests"), None);
             save(db)
         },
         |saved: String| {
-            let restored = restore(&saved);
+            let (restored, mut outside) = restore(&saved);
             scope();
-            assert_eq!(read_saved(&restored, "twice"), Some(1));
-            assert_eq!(read_saved(&restored, "plain"), Some(2));
-            assert_eq!(read_saved(&restored, "tests"), None);
+            assert_eq!(read_saved(&mut outside, &restored, "twice"), Some(1));
+            assert_eq!(read_saved(&mut outside, &restored, "plain"), Some(2));
+            assert_eq!(read_saved(&mut outside, &restored, "tests"), None);
             assert_eq!(
                 restored.ran(),
                 Vec::<String>::new(),
@@ -400,17 +441,17 @@ fn a_key_touched_after_a_restore_runs_its_reader_and_no_other() {
     process::across_restart(
         "a_key_touched_after_a_restore_runs_its_reader_and_no_other",
         || {
-            let db = Db::default();
+            let (db, mut outside) = Db::open();
             SCOPE.with(|scope| {
                 *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
             });
             for name in ["twice", "plain", "tests"] {
-                let _ = read_saved(&db, name);
+                let _ = read_saved(&mut outside, &db, name);
             }
             save(db)
         },
         |saved: String| {
-            let mut restored = restore(&saved);
+            let (mut restored, mut outside) = restore(&saved);
             SCOPE.with(|scope| {
                 *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
             });
@@ -418,10 +459,10 @@ fn a_key_touched_after_a_restore_runs_its_reader_and_no_other() {
 
             SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
             restored.synthetic_write(Durability::LOW);
-            salsa::keyed::touch(&restored, saved_name_id(&restored, "tests"));
+            salsa::keyed::touch(&restored, saved_name_id(&mut outside, &restored, "tests"));
             let found: Vec<_> = ["twice", "plain", "tests"]
                 .iter()
-                .map(|name| read_saved(&restored, name))
+                .map(|name| read_saved(&mut outside, &restored, name))
                 .collect();
             assert_eq!(found, [Some(1), Some(2), Some(3)]);
             assert_eq!(
@@ -438,24 +479,24 @@ fn a_reader_that_was_stale_when_the_state_was_saved_is_not_taken_as_current_afte
     process::across_restart(
         "a_reader_that_was_stale_when_the_state_was_saved_is_not_taken_as_current_after_the_restore",
         || {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
-            assert_eq!(read_saved(&db, "twice"), Some(1));
-            assert_eq!(read_saved(&db, "tests"), None);
+            assert_eq!(read_saved(&mut outside, &db, "twice"), Some(1));
+            assert_eq!(read_saved(&mut outside, &db, "tests"), None);
 
             // `tests` is added and its key touched, and nothing reads it before the state is saved.
             SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
             db.synthetic_write(Durability::LOW);
-            salsa::keyed::touch(&db, saved_name_id(&db, "tests"));
+            salsa::keyed::touch(&db, saved_name_id(&mut outside, &db, "tests"));
             save(db)
         },
         |saved: String| {
-            let restored = restore(&saved);
+            let (restored, mut outside) = restore(&saved);
             SCOPE.with(|scope| {
                 *scope.borrow_mut() = [("twice".to_owned(), 1), ("tests".to_owned(), 3)].into()
             });
             assert_eq!(
-                read_saved(&restored, "tests"),
+                read_saved(&mut outside, &restored, "tests"),
                 Some(3),
                 "the reader of the key that changed does not answer from before"
             );
@@ -492,12 +533,13 @@ fn saved_far_lookup<'db, 'b>(
 }
 
 /// What `saved_far_lookup` gives for the name.
-fn far_lookup_of(db: &Db, text: &str) -> Option<u32> {
-    salsa::with_session(db, |session| {
-        let name = SavedName::new_in(session, text.to_owned());
-        *saved_far_lookup::in_session(session, name.key()).unwrap()
-    })
-    .unwrap()
+fn far_lookup_of(outside: &mut salsa::Outside<Db>, db: &Db, text: &str) -> Option<u32> {
+    outside
+        .session(db, |session| {
+            let name = SavedName::new_in(session, text.to_owned());
+            *saved_far_lookup::in_session(session, name.key()).unwrap()
+        })
+        .unwrap()
 }
 
 /// Verifying what was saved checks each edge it reaches, one of them a key that is not a slot of any struct: it is checked by
@@ -507,18 +549,18 @@ fn a_reader_of_a_key_that_is_no_slot_is_verified_after_a_restore_by_the_key_and_
     process::across_restart(
         "a_reader_of_a_key_that_is_no_slot_is_verified_after_a_restore_by_the_key_and_not_run_again",
         || {
-            let db = Db::default();
+            let (db, mut outside) = Db::open();
             SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
-            assert_eq!(far_lookup_of(&db, "twice"), Some(1));
+            assert_eq!(far_lookup_of(&mut outside, &db, "twice"), Some(1));
             save(db)
         },
         |saved: String| {
-            let mut restored = restore(&saved);
+            let (mut restored, mut outside) = restore(&saved);
             SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
             let _ = restored.ran();
 
             restored.synthetic_write(Durability::LOW);
-            assert_eq!(far_lookup_of(&restored, "twice"), Some(1));
+            assert_eq!(far_lookup_of(&mut outside, &restored, "twice"), Some(1));
             assert_eq!(restored.ran(), Vec::<String>::new());
         },
     );

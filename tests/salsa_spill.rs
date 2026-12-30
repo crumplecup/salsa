@@ -40,6 +40,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
@@ -60,13 +67,14 @@ fn described<'db, 'b>(
 }
 
 /// What `described` gives for the key of the number, which is interned if it is not.
-fn described_of(db: &Db, n: usize) -> String {
-    salsa::with_session(db, |session| {
-        described::in_session(session, Key::new_in(session, n).key())
-            .unwrap()
-            .clone()
-    })
-    .unwrap()
+fn described_of(outside: &mut salsa::Outside<Db>, db: &Db, n: usize) -> String {
+    outside
+        .session(db, |session| {
+            described::in_session(session, Key::new_in(session, n).key())
+                .unwrap()
+                .clone()
+        })
+        .unwrap()
 }
 
 /// A store in memory, which counts what is asked of it.
@@ -100,16 +108,29 @@ enum Between {
 
 /// A database with `KEYS` values read once, then `between` done, then read again; what was executed
 /// and asked of the store by the second read.
-fn read_twice(between: Between) -> (usize, usize, usize, Vec<String>, Db, Arc<Counting>) {
+fn read_twice(
+    between: Between,
+) -> (
+    usize,
+    usize,
+    usize,
+    Vec<String>,
+    Db,
+    Arc<Counting>,
+    salsa::Outside<Db>,
+) {
     let store = Arc::new(Counting::default());
     common::set_spill_store(Some(store.clone()));
-    let mut db = Db::default();
-    salsa::with_session(&db, |session| {
-        Source::new_in(session, 1);
-    })
-    .unwrap();
-    let read = |db: &Db| -> Vec<String> { (0..KEYS).map(|n| described_of(db, n)).collect() };
-    read(&db);
+    let (mut db, mut outside) = Db::open();
+    outside
+        .session(&db, |session| {
+            Source::new_in(session, 1);
+        })
+        .unwrap();
+    let read = |outside: &mut salsa::Outside<Db>, db: &Db| -> Vec<String> {
+        (0..KEYS).map(|n| described_of(outside, db, n)).collect()
+    };
+    read(&mut outside, &db);
     let (before, puts_before) = (
         EXECUTED.load(Ordering::SeqCst),
         store.puts.load(Ordering::SeqCst),
@@ -122,24 +143,25 @@ fn read_twice(between: Between) -> (usize, usize, usize, Vec<String>, Db, Arc<Co
         assert_eq!(report.by_query[0].values, KEYS as u64);
         assert_eq!(report.by_query[0].bytes, report.bytes);
     }
-    let values = read(&db);
+    let values = read(&mut outside, &db);
     let executed = EXECUTED.load(Ordering::SeqCst) - before;
     let gets = store.gets.load(Ordering::SeqCst);
-    (executed, puts_before, gets, values, db, store)
+    (executed, puts_before, gets, values, db, store, outside)
 }
 
 /// Spilled values come back from the store, and the queries that made them do not run again.
 /// The one `Source`, as the handle that a write takes.
-fn source_of(db: &Db) -> salsa::Detached<Source, Db> {
-    salsa::with_session(db, |session| {
-        session.detach(Source::get_in(session).unwrap().key())
-    })
-    .unwrap()
+fn source_of(outside: &mut salsa::Outside<Db>, db: &Db) -> salsa::Detached<Source, Db> {
+    outside
+        .session(db, |session| {
+            session.detach(Source::get_in(session).unwrap().key())
+        })
+        .unwrap()
 }
 
 #[test]
 fn a_spilled_value_is_read_back_and_its_query_does_not_run_again() {
-    let (executed, _, gets, values, _, _) = read_twice(Between::Spill);
+    let (executed, _, gets, values, _, _, _outside) = read_twice(Between::Spill);
     assert_eq!(executed, 0, "no query ran again");
     assert_eq!(gets, KEYS, "each value came from the store");
     assert_eq!(values[7], "7:1");
@@ -148,7 +170,7 @@ fn a_spilled_value_is_read_back_and_its_query_does_not_run_again() {
 /// Without the spill nothing is asked of the store: what shows the reads above are the spill's.
 #[test]
 fn without_a_spill_the_store_is_never_asked() {
-    let (executed, puts, gets, _, _, _) = read_twice(Between::Nothing);
+    let (executed, puts, gets, _, _, _, _outside) = read_twice(Between::Nothing);
     assert_eq!((executed, puts, gets), (0, 0, 0));
 }
 
@@ -156,7 +178,7 @@ fn without_a_spill_the_store_is_never_asked() {
 /// read makes its query run again and give the new value.
 #[test]
 fn a_value_read_back_is_not_written_again_and_an_edit_still_reaches_a_spilled_memo() {
-    let (_, _, _, _, mut db, store) = read_twice(Between::Spill);
+    let (_, _, _, _, mut db, store, mut outside) = read_twice(Between::Spill);
     let report = db.spill_persisted();
     assert_eq!(
         (report.written, report.dropped_again),
@@ -166,8 +188,8 @@ fn a_value_read_back_is_not_written_again_and_an_edit_still_reaches_a_spilled_me
     assert_eq!(store.puts.load(Ordering::SeqCst), KEYS, "written once each");
 
     let before = EXECUTED.load(Ordering::SeqCst);
-    Source::set_value(source_of(&db), &mut db).to(2);
-    let value = described_of(&db, 3);
+    Source::set_value(source_of(&mut outside, &db), &mut db).to(2);
+    let value = described_of(&mut outside, &db, 3);
     assert_eq!(value, "3:2", "the edit reached the spilled memo");
     assert_eq!(
         EXECUTED.load(Ordering::SeqCst) - before,

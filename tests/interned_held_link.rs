@@ -41,6 +41,13 @@ trait Needs:
 struct TestDb {
     storage: salsa::Storage<Self>,
 }
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
 impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
@@ -98,32 +105,35 @@ fn caller<'db, 'b>(
 
 #[test]
 fn held_links_are_retained_whatever_is_reused_around_them() {
-    let mut db = TestDb::default();
-    let (input, other) = salsa::with_session(&db, |session| {
-        (
-            session.detach(Input::new_in(session, 0).key()),
-            session.detach(Input::new_in(session, 0).key()),
-        )
-    })
-    .unwrap();
-    let ask = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            let input = session.attach(input).unwrap();
+    let (mut db, mut outside) = TestDb::open();
+    let (input, other) = outside
+        .session(&db, |session| {
             (
-                consumer::in_session(session, input).unwrap(),
-                caller::in_session(session, input).unwrap(),
+                session.detach(Input::new_in(session, 0).key()),
+                session.detach(Input::new_in(session, 0).key()),
             )
         })
-        .unwrap()
-    };
-    let churn = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            churn::in_session(session, session.attach(other).unwrap()).unwrap();
-        })
         .unwrap();
+    let ask = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
+        outside
+            .session(db, |session| {
+                let input = session.attach(input).unwrap();
+                (
+                    consumer::in_session(session, input).unwrap(),
+                    caller::in_session(session, input).unwrap(),
+                )
+            })
+            .unwrap()
+    };
+    let churn = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
+        outside
+            .session(db, |session| {
+                churn::in_session(session, session.attach(other).unwrap()).unwrap();
+            })
+            .unwrap();
     };
 
-    assert_eq!(ask(&db), (0, 3));
+    assert_eq!(ask(&mut outside, &db), (0, 3));
     for step in 1..60u32 {
         // The input changes every third revision; the others only churn the interner, with the queries cached or verified.
         if step % 3 == 0 {
@@ -132,18 +142,18 @@ fn held_links_are_retained_whatever_is_reused_around_them() {
         Input::set_value(other, &mut db).to(step);
         // Some revisions are not asked in at all: the slots of what the queries hold go unretained, and are reused.
         if (4..7).contains(&(step % 10)) {
-            churn(&db);
+            churn(&mut outside, &db);
             continue;
         }
         // Churn before the asks in some revisions, after in the others: the slots are reused with the queries not yet verified.
         if step % 2 == 0 {
-            churn(&db);
+            churn(&mut outside, &db);
             let want = step - step % 3;
-            assert_eq!(ask(&db), (want, want + 3), "step {step}");
+            assert_eq!(ask(&mut outside, &db), (want, want + 3), "step {step}");
         } else {
             let want = step - step % 3;
-            assert_eq!(ask(&db), (want, want + 3), "step {step}");
-            churn(&db);
+            assert_eq!(ask(&mut outside, &db), (want, want + 3), "step {step}");
+            churn(&mut outside, &db);
         }
     }
 }

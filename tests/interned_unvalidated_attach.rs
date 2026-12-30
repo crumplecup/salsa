@@ -38,34 +38,45 @@ fn intern_value<'db, 'b>(
 struct GcDb {
     storage: salsa::Storage<Self>,
 }
+
+impl GcDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
 impl salsa::Database for GcDb {}
 impl Needs for GcDb {}
 
 #[test]
 fn an_unretained_interned_handle_is_refused_until_what_made_it_is_read() {
-    let mut db = GcDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 0).key())
-    })
-    .unwrap();
-    let make = |db: &GcDb| {
-        salsa::with_session(db, |session| {
-            intern_value::in_session(session, session.attach(input).unwrap()).unwrap()
+    let (mut db, mut outside) = GcDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 0).key())
         })
-        .unwrap()
+        .unwrap();
+    let make = |outside: &mut salsa::Outside<GcDb>, db: &GcDb| {
+        outside
+            .session(db, |session| {
+                intern_value::in_session(session, session.attach(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
-    let first = make(&db);
+    let first = make(&mut outside, &db);
     // A new revision in which nothing interns again: the slot is as it was, and was not interned in this revision.
     Input::set_value(input, &mut db).to(0);
-    let refused =
-        salsa::with_session(&db, |session| session.attach::<Value<'_>>(first).err()).unwrap();
+    let refused = outside
+        .session(&db, |session| session.attach::<Value<'_>>(first).err())
+        .unwrap();
     assert_eq!(refused, Some(salsa::AttachError::Unretained));
 
     // Reading the query that made the link verifies it, which retains the slot: the link is let in.
-    assert_eq!(make(&db).id(), first.id());
-    salsa::with_session(&db, |session| {
-        let slot = session.slotted(session.attach::<Value<'_>>(first).unwrap());
-        assert_eq!(*Value::value_in(slot, session), 0);
-    })
-    .unwrap();
+    assert_eq!(make(&mut outside, &db).id(), first.id());
+    outside
+        .session(&db, |session| {
+            let slot = session.slotted(session.attach::<Value<'_>>(first).unwrap());
+            assert_eq!(*Value::value_in(slot, session), 0);
+        })
+        .unwrap();
 }

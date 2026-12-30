@@ -18,6 +18,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -66,49 +73,56 @@ fn producer<'db, 'b>(
 
 #[test]
 fn bad_equality_cannot_expose_unvalidated_interned_data() {
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 0).key())
-    })
-    .unwrap();
-    let consumed = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            consumer::in_session(session, session.attach(input).unwrap()).unwrap()
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 0).key())
         })
-        .unwrap()
+        .unwrap();
+    let consumed = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
+        outside
+            .session(db, |session| {
+                consumer::in_session(session, session.attach(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
-    let value_of = |db: &TestDb, value: salsa::Detached<Value<'static>, TestDb>| {
-        salsa::with_session(db, |session| {
-            let value = session.slotted(session.attach::<Value<'static>>(value).unwrap());
-            Value::value_in(value, session)
-        })
-        .unwrap()
+    let value_of = |outside: &mut salsa::Outside<TestDb>,
+                    db: &TestDb,
+                    value: salsa::Detached<Value<'static>, TestDb>| {
+        outside
+            .session(db, |session| {
+                let value = session.slotted(session.attach::<Value<'static>>(value).unwrap());
+                Value::value_in(value, session)
+            })
+            .unwrap()
     };
 
-    let a = consumed(&db);
-    assert_eq!(value_of(&db, a), 0);
+    let a = consumed(&mut outside, &db);
+    assert_eq!(value_of(&mut outside, &db, a), 0);
     let a_id = a.id();
 
     // The producer now interns B instead of A, but the wrappers compare equal.
     Input::set_value(input, &mut db).to(1);
-    let b = salsa::with_session(&db, |session| {
-        producer::in_session(session, session.attach(input).unwrap())
-            .unwrap()
-            .value
-    })
-    .unwrap();
-    assert_eq!(value_of(&db, b), 1);
+    let b = outside
+        .session(&db, |session| {
+            producer::in_session(session, session.attach(input).unwrap())
+                .unwrap()
+                .value
+        })
+        .unwrap();
+    assert_eq!(value_of(&mut outside, &db, b), 1);
     assert_ne!(b.id(), a_id);
 
     // Backdating preserves the consumer's cached A without validating A in this revision.
-    let cached_a = consumed(&db);
+    let cached_a = consumed(&mut outside, &db);
     assert_eq!(cached_a.id(), a_id);
     // The door refuses it: nothing retained A in this revision.
-    salsa::with_session(&db, |session| {
-        assert_eq!(
-            session.attach::<Value<'static>>(cached_a).err(),
-            Some(salsa::AttachError::Unretained)
-        );
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            assert_eq!(
+                session.attach::<Value<'static>>(cached_a).err(),
+                Some(salsa::AttachError::Unretained)
+            );
+        })
+        .unwrap();
 }

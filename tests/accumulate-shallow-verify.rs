@@ -54,30 +54,33 @@ fn compute<'db, 'b>(
 
 #[test]
 fn shallow_verification_preserves_accumulated_values() {
-    let mut db = LoggerDatabase::default();
-    let (tail, head) = salsa::with_session(&db, |session| {
-        let tail = session.detach(List::new_in(session, 1, None).key());
-        let head = List::new_in(session, 10, Some(tail));
-        (tail, session.detach(head.key()))
-    })
-    .unwrap();
-    let values = |db: &LoggerDatabase| {
-        salsa::with_session(db, |session| {
-            let head = session.attach(head).unwrap();
-            compute::accumulated_in::<Values, _>(session, head)
-                .unwrap()
-                .iter()
-                .map(|value| value.0)
-                .collect::<Vec<_>>()
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let (tail, head) = outside
+        .session(&db, |session| {
+            let tail = session.detach(List::new_in(session, 1, None).key());
+            let head = List::new_in(session, 10, Some(tail));
+            (tail, session.detach(head.key()))
         })
-        .unwrap()
+        .unwrap();
+    let values = |outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase| {
+        outside
+            .session(db, |session| {
+                let head = session.attach(head).unwrap();
+                compute::accumulated_in::<Values, _>(session, head)
+                    .unwrap()
+                    .iter()
+                    .map(|value| value.0)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
     };
-    assert_eq!(values(&db), [10, 1]);
+    assert_eq!(values(&mut outside, &db), [10, 1]);
 
     List::set_value(head, &mut db).to(11);
-    salsa::with_session(&db, |session| {
-        compute_single::in_session(session, session.attach(tail).unwrap()).unwrap();
-    })
-    .unwrap();
-    assert_eq!(values(&db), [11, 1]);
+    outside
+        .session(&db, |session| {
+            compute_single::in_session(session, session.attach(tail).unwrap()).unwrap();
+        })
+        .unwrap();
+    assert_eq!(values(&mut outside, &db), [11, 1]);
 }

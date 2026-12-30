@@ -26,6 +26,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
@@ -44,70 +51,80 @@ struct Value<'db> {
 
 #[test]
 fn displaced_memo_cannot_expose_unvalidated_interned_data() {
-    let (db, input) = displaced_memo();
-    let value = run_consumer(&db, input).unwrap();
-    salsa::with_session(&db, |session| {
-        assert_eq!(
-            session.attach::<Value<'static>>(value).err(),
-            Some(salsa::AttachError::Unretained)
-        );
-    })
-    .unwrap();
+    let (db, input, mut outside) = displaced_memo();
+    let value = run_consumer(&mut outside, &db, input).unwrap();
+    outside
+        .session(&db, |session| {
+            assert_eq!(
+                session.attach::<Value<'static>>(value).err(),
+                Some(salsa::AttachError::Unretained)
+            );
+        })
+        .unwrap();
 }
 
 #[test]
 fn displaced_memo_cannot_expose_unvalidated_interned_memos() {
-    let (db, input) = displaced_memo();
-    let value = run_consumer(&db, input).unwrap();
+    let (db, input, mut outside) = displaced_memo();
+    let value = run_consumer(&mut outside, &db, input).unwrap();
     // Borrowing a memo must have the key's slot retained, and a key that is not is refused where it is let in.
-    salsa::with_session(&db, |session| {
-        assert_eq!(
-            session.attach::<Value<'static>>(value).err(),
-            Some(salsa::AttachError::Unretained)
-        );
-    })
-    .unwrap();
-}
-
-fn run_consumer(db: &TestDb, input: Input) -> Option<salsa::Detached<Value<'static>, TestDb>> {
-    salsa::with_session(db, |session| {
-        consumer::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap()
-}
-
-fn displaced_memo() -> (TestDb, Input) {
-    let mut db = TestDb::default();
-    let input = salsa::with_session(&db, |session| {
-        session
-            .detach(Input::new_in(session, false).key())
-            .to_db(&db)
-    })
-    .unwrap();
-    let run = |db: &TestDb| {
-        salsa::with_session(db, |session| {
-            let input = session.adopt(input).unwrap();
-            outer::in_session(session, input).unwrap();
-            recursive_reader::in_session(session, input).unwrap();
-            consumer::in_session(session, input).unwrap();
+    outside
+        .session(&db, |session| {
+            assert_eq!(
+                session.attach::<Value<'static>>(value).err(),
+                Some(salsa::AttachError::Unretained)
+            );
         })
         .unwrap();
+}
+
+fn run_consumer(
+    outside: &mut salsa::Outside<TestDb>,
+    db: &TestDb,
+    input: Input,
+) -> Option<salsa::Detached<Value<'static>, TestDb>> {
+    outside
+        .session(db, |session| {
+            consumer::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap()
+}
+
+fn displaced_memo() -> (TestDb, Input, salsa::Outside<TestDb>) {
+    let (mut db, mut outside) = TestDb::open();
+    let input = outside
+        .session(&db, |session| {
+            session
+                .detach(Input::new_in(session, false).key())
+                .to_db(&db)
+        })
+        .unwrap();
+    let run = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
+        outside
+            .session(db, |session| {
+                let input = session.adopt(input).unwrap();
+                outer::in_session(session, input).unwrap();
+                recursive_reader::in_session(session, input).unwrap();
+                consumer::in_session(session, input).unwrap();
+            })
+            .unwrap();
     };
-    run(&db);
+    run(&mut outside, &db);
 
     // Verification forms a temporary cycle that displaces the producer's memo.
     Input::set_enabled(input, &mut db).to(true);
-    salsa::with_session(&db, |session| {
-        let input = session.adopt(input).unwrap();
-        consumer::in_session(session, input).unwrap();
-        producer::in_session(session, input).unwrap();
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            let input = session.adopt(input).unwrap();
+            consumer::in_session(session, input).unwrap();
+            producer::in_session(session, input).unwrap();
+        })
+        .unwrap();
 
     // The cached consumer retains a value that the producer no longer validates.
     db.synthetic_write(salsa::Durability::LOW);
 
-    (db, input)
+    (db, input, outside)
 }
 
 #[salsa::tracked(returns(ref))]

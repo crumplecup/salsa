@@ -56,31 +56,34 @@ fn execute() {
     // result_depends_on_x = x + 1
     // result_depends_on_y = y - 1
 
-    let mut db = LoggerDatabase::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 22, 33).key())
-    })
-    .unwrap();
-    let x = |db: &LoggerDatabase| {
-        salsa::with_session(db, |session| {
-            result_depends_on_x::in_session(session, session.attach(input).unwrap()).unwrap()
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(MyInput::new_in(session, 22, 33).key())
         })
-        .unwrap()
+        .unwrap();
+    let x = |outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase| {
+        outside
+            .session(db, |session| {
+                result_depends_on_x::in_session(session, session.attach(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
-    let y = |db: &LoggerDatabase| {
-        salsa::with_session(db, |session| {
-            result_depends_on_y::in_session(session, session.attach(input).unwrap()).unwrap()
-        })
-        .unwrap()
+    let y = |outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase| {
+        outside
+            .session(db, |session| {
+                result_depends_on_y::in_session(session, session.attach(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
 
-    assert_eq!(x(&db), 23);
+    assert_eq!(x(&mut outside, &db), 23);
     db.assert_logs(expect![[r#"
         [
             "result_depends_on_x(Id(0))",
         ]"#]]);
 
-    assert_eq!(y(&db), 32);
+    assert_eq!(y(&mut outside, &db), 32);
     db.assert_logs(expect![[r#"
         [
             "result_depends_on_y(Id(0))",
@@ -89,7 +92,7 @@ fn execute() {
     MyInput::set_x(input, &mut db).to(23);
 
     // input x changes, so result depends on x needs to be recomputed;
-    assert_eq!(x(&db), 24);
+    assert_eq!(x(&mut outside, &db), 24);
     db.assert_logs(expect![[r#"
         [
             "result_depends_on_x(Id(0))",
@@ -97,6 +100,6 @@ fn execute() {
 
     // input y is the same, so result depends on y
     // does not need to be recomputed;
-    assert_eq!(y(&db), 32);
+    assert_eq!(y(&mut outside, &db), 32);
     db.assert_logs(expect!["[]"]);
 }
