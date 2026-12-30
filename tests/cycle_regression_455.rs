@@ -50,7 +50,7 @@ fn memoized_a<'db, 'b>(
 fn cycle_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&u32>,
+    _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
     _input: MyTracked,
 ) -> u32 {
     0

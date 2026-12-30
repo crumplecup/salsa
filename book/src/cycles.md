@@ -19,7 +19,7 @@ fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, sals
 fn cycle_fn(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
-    _last_provisional_value: &u32,
+    _last_provisional_value: salsa::Provisional<'_, u32>,
     value: u32,
 ) -> u32 {
     value
@@ -28,13 +28,15 @@ fn cycle_fn(
 fn cycle_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    last_provisional_value: Option<&u32>,
+    last_provisional_value: Option<salsa::Provisional<'_, u32>>,
 ) -> u32 {
-    last_provisional_value.copied().unwrap_or(0)
+    last_provisional_value.map_or(0, |last| *last.value())
 }
 ```
 
 The `cycle_fn` is optional. The default implementation always returns the computed `value`.
+
+The last value of the iteration is given as a `salsa::Provisional`, not as a plain reference: it is the value of an iteration that has not converged, and no query's result. Only the round that holds it makes one, and it lasts as long as the iteration does. `value()` says that you take the reference, and what you build on it (a type of your own that carries the same fact, for one) is yours to keep apart from what has settled.
 
 If `query` becomes the head of a cycle (that is, `query` is executing and on the active query stack, it calls `query2`, `query2` calls `query3`, and `query3` calls `query` again -- there could be any number of queries involved in the cycle), the `cycle_initial` will be called to generate an "initial" value for `query` in the fixed-point computation. (Without a previous provisional value, the initial value should usually be the "bottom" value in the partial order.) All queries in the cycle will compute a provisional result based on this initial value for the cycle head. That is, `query3` will compute a provisional result using the initial value for `query`, `query2` will compute a provisional result using this provisional value for `query3`. When `cycle2` returns its provisional result back to `cycle`, `cycle` will observe that it has received a provisional result from its own cycle, and will call the `cycle_fn` (with a `salsa::Cycle` describing the current cycle, the last provisional value, and the newly computed value). The `cycle_fn` can return the `value` parameter to continue iterating with the computed value, or return a different value (a fallback value) to continue iteration with that value instead.
 

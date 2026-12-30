@@ -322,7 +322,7 @@ Outside, to the caller (**candidates from reading signatures; each to be confirm
 | Making a `Supertype` from a variant | Which variant, and which database | Done: `widen`, with the variant in the type (`Is<V>`) |
 | A supertype key (`Many`) in the engine | Which variant it is, in every column, claim, edge and eviction list | **Next, below** |
 | `Supertype` enums that repeat a variant through a nested supertype | The overlap is found when the database registers | Runtime assertion at `indices()`; a direct repeat is now a compile error |
-| Cycle callbacks' `last_provisional_value: &V` | That it is unsettled | Nothing can tell (step 2 proposes the type) |
+| Cycle callbacks' `last_provisional_value: &V` | That it is unsettled | **Done:** `salsa::Provisional<'_, V>`, made only from an `Unsettled`, with no `Deref`: `value()` says that the reference is taken (`tests/compile-fail/a_provisional_value_is_made_by_a_round.rs`) |
 | The rest of the public surface | **Not audited** | |
 
 Inside (`fn .. -> bool` that establishes a fact):

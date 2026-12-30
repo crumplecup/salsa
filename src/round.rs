@@ -82,11 +82,49 @@ impl<'a, C: crate::function::Inputs> Unsettled<'a, C> {
         self.memo
     }
 
+    /// The value it holds, which is provisional: the memo is unsettled.
+    #[inline(always)]
+    pub(crate) fn provisional(
+        self,
+        zalsa: &crate::zalsa::Zalsa<C::DbView>,
+    ) -> Option<Provisional<'a, C::Output>> {
+        self.memo.value(zalsa).map(Provisional)
+    }
+
     /// Whether it was made in the lap that its round is at, which is the only one a reader may reuse it from: it read what the head's
     /// memo holds now.
     #[inline(always)]
     pub(crate) fn is_current(self) -> bool {
         self.current
+    }
+}
+
+/// The value of an iteration of a cycle that has not converged, which is what the functions that recover from the cycle are given of the
+/// iteration before: a value that is not any query's result, and is not to be taken for one. Only an [`Unsettled`] makes one, so it
+/// is given by the round that holds the memo, for as long as the round is borrowed; and to have the value as a plain reference is to say
+/// so ([`value`](Self::value)). What a caller builds on these functions can tell by the type that what it was given is provisional.
+pub struct Provisional<'a, V>(&'a V);
+
+impl<V> Clone for Provisional<'_, V> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for Provisional<'_, V> {}
+
+impl<V: std::fmt::Debug> std::fmt::Debug for Provisional<'_, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Provisional").field(self.0).finish()
+    }
+}
+
+impl<'a, V> Provisional<'a, V> {
+    /// The value, as a reference: it is provisional still, and what is made of it is the caller's to say is not.
+    #[inline(always)]
+    pub fn value(self) -> &'a V {
+        self.0
     }
 }
 

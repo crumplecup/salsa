@@ -980,11 +980,10 @@ where
             // Get the last provisional value for this query so that we can compare it with the new value
             // to test if the cycle converged.
             // The last of what the cycle was at, or, the first time round, the memo that the body read of the head.
-            let last_provisional_memo =
-                last_provisional_memo_opt.unwrap_or_else(|| hit.unsettled());
-            let last_provisional_memo = last_provisional_memo.memo();
+            let last_unsettled = last_provisional_memo_opt.unwrap_or_else(|| hit.unsettled());
+            let last_provisional_memo = last_unsettled.memo();
 
-            let last_provisional_value = last_provisional_memo.value(zalsa);
+            let last_provisional_value = last_unsettled.provisional(zalsa);
 
             let last_provisional_value = last_provisional_value.expect(
                 "`fetch_cold_cycle` should have inserted a provisional memo with Cycle::initial",
@@ -1038,7 +1037,7 @@ where
                     },
                 );
 
-                C::values_equal(&new_value, last_provisional_value)
+                C::values_equal(&new_value, last_provisional_value.value())
             };
 
             // A read of the callback gave no value.

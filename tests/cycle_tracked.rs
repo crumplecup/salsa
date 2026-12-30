@@ -177,7 +177,7 @@ fn cost_to_start<'db, 'b>(
 fn max_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&usize>,
+    _last_provisional_value: Option<salsa::Provisional<'_, usize>>,
     _node: Node,
 ) -> usize {
     usize::MAX
@@ -333,7 +333,7 @@ type Nodes<D> = Vec<salsa::Detached<IterationNode<'static>, <D as salsa::Identit
 fn initial_with_structs<D: Needs>(
     _query: &salsa::Query<'_, '_, D>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Nodes<D>>,
+    _last_provisional_value: Option<salsa::Provisional<'_, Nodes<D>>>,
     _input: GraphInput,
 ) -> Nodes<D> {
     vec![]

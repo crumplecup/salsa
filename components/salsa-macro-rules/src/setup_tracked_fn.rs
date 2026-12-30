@@ -687,7 +687,7 @@ macro_rules! setup_cycle_recovery {
             fn initial<$db_lt>(
                 query: &$zalsa::Query<$db_lt, '_, $DB>,
                 id: ::salsa::Id,
-                last_provisional_value: Option<&<$config as $zalsa::function::Configuration>::Output>,
+                last_provisional_value: Option<::salsa::Provisional<'_, <$config as $zalsa::function::Configuration>::Output>>,
                 ($($input_id),*): ($($interned_input_ty),*)
             ) -> <$config as $zalsa::function::Configuration>::Output {
                 $crate::setup_cycle_initial_body! {
@@ -700,7 +700,7 @@ macro_rules! setup_cycle_recovery {
             fn recover<$db_lt>(
                 query: &$zalsa::Query<$db_lt, '_, $DB>,
                 cycle: &::salsa::Cycle,
-                last_provisional_value: &<$config as $zalsa::function::Configuration>::Output,
+                last_provisional_value: ::salsa::Provisional<'_, <$config as $zalsa::function::Configuration>::Output>,
                 value: <$config as $zalsa::function::Configuration>::Output,
                 ($($input_id),*): ($($interned_input_ty),*)
             ) -> <$config as $zalsa::function::Configuration>::Output {

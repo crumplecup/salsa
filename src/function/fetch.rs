@@ -585,7 +585,7 @@ where
                 R::initial(
                     query,
                     id.erase(),
-                    last_provisional_memo.and_then(|memo| memo.value(zalsa)),
+                    last_unsettled.and_then(|unsettled| unsettled.provisional(zalsa)),
                     C::id_to_input(zalsa, id),
                 )
             },

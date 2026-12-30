@@ -70,10 +70,13 @@ fn initial_of(query: &salsa::Query<'_, '_, impl Needs>, input: Input) -> u32 {
 fn initial_value(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    previous: Option<&u32>,
+    previous: Option<salsa::Provisional<'_, u32>>,
     _input: Input,
 ) -> u32 {
-    previous.cloned().unwrap_or(0)
+    previous
+        .map(salsa::Provisional::value)
+        .cloned()
+        .unwrap_or(0)
 }
 
 /// What `value` is, asked in a database that went through the revisions, and in one that never saw the first: which are the same.

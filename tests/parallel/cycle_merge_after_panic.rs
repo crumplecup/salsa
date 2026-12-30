@@ -56,7 +56,7 @@ const NUM_WORKERS: usize = 4;
 
 #[salsa::tracked(
     returns(copy),
-    cycle_fn = |_, _, previous: &u32, _, _, _, _| (previous + 1).min(FIXPOINT_LIMIT),
+    cycle_fn = |_, _, previous: salsa::Provisional<'_, u32>, _, _, _, _| (*previous.value() + 1).min(FIXPOINT_LIMIT),
     cycle_initial = |_, _, _, _, _, _| 0
 )]
 fn implicit_attribute_inner<'db, 'b>(

@@ -25,7 +25,7 @@ pub trait Recovery<C: Configuration>: 'static {
     fn initial<'db>(
         query: &crate::session::Query<'db, '_, C::DbView>,
         id: Id,
-        last_provisional_value: Option<&C::Output>,
+        last_provisional_value: Option<crate::round::Provisional<'_, C::Output>>,
         input: C::Input<'db>,
     ) -> C::Output;
 
@@ -63,7 +63,7 @@ pub trait Recovery<C: Configuration>: 'static {
     fn recover<'db>(
         query: &crate::session::Query<'db, '_, C::DbView>,
         cycle: &Cycle,
-        last_provisional_value: &C::Output,
+        last_provisional_value: crate::round::Provisional<'_, C::Output>,
         value: C::Output,
         input: C::Input<'db>,
     ) -> C::Output;

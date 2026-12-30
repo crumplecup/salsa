@@ -59,7 +59,7 @@ fn owner<'db, 'b>(
 fn initial_owner(
     query: &salsa::Query<'_, '_, impl Needs>,
     _: salsa::Id,
-    _last_provisional_value: Option<&Value>,
+    _last_provisional_value: Option<salsa::Provisional<'_, Value>>,
     input: Input,
 ) -> Value {
     let epoch = { Input::epoch_in(query.slotted(query.adopt(input).unwrap()), query) };

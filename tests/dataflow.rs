@@ -136,7 +136,7 @@ fn infer_definition<'db, 'b>(
 fn def_cycle_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Type>,
+    _last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _def: Definition,
 ) -> Type {
     Type::Bottom
@@ -145,11 +145,11 @@ fn def_cycle_initial(
 fn def_cycle_recover(
     _query: &salsa::Query<'_, '_, impl Needs>,
     cycle: &salsa::Cycle,
-    last_provisional_value: &Type,
+    last_provisional_value: salsa::Provisional<'_, Type>,
     value: Type,
     _def: Definition,
 ) -> Type {
-    if &value == last_provisional_value {
+    if &value == last_provisional_value.value() {
         value
     } else {
         cycle_recover(value, cycle.iteration())
@@ -159,7 +159,7 @@ fn def_cycle_recover(
 fn use_cycle_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Type>,
+    _last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _use: Use,
 ) -> Type {
     Type::Bottom
@@ -168,11 +168,11 @@ fn use_cycle_initial(
 fn use_cycle_recover(
     _query: &salsa::Query<'_, '_, impl Needs>,
     cycle: &salsa::Cycle,
-    last_provisional_value: &Type,
+    last_provisional_value: salsa::Provisional<'_, Type>,
     value: Type,
     _use: Use,
 ) -> Type {
-    if &value == last_provisional_value {
+    if &value == last_provisional_value.value() {
         value
     } else {
         cycle_recover(value, cycle.iteration())

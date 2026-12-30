@@ -167,16 +167,19 @@ fn type_of_definition(
 fn def_cycle_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    last_provisional_value: Option<&Type>,
+    last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _def: Definition,
 ) -> Type {
-    last_provisional_value.cloned().unwrap_or(Type::Bottom)
+    last_provisional_value
+        .map(salsa::Provisional::value)
+        .cloned()
+        .unwrap_or(Type::Bottom)
 }
 
 fn def_cycle_recover(
     _query: &salsa::Query<'_, '_, impl Needs>,
     cycle: &salsa::Cycle,
-    _last_provisional_value: &Type,
+    _last_provisional_value: salsa::Provisional<'_, Type>,
     value: Type,
     _def: Definition,
 ) -> Type {
@@ -186,16 +189,19 @@ fn def_cycle_recover(
 fn use_cycle_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    last_provisional_value: Option<&Type>,
+    last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _use: Use,
 ) -> Type {
-    last_provisional_value.cloned().unwrap_or(Type::Bottom)
+    last_provisional_value
+        .map(salsa::Provisional::value)
+        .cloned()
+        .unwrap_or(Type::Bottom)
 }
 
 fn use_cycle_recover(
     _query: &salsa::Query<'_, '_, impl Needs>,
     cycle: &salsa::Cycle,
-    _last_provisional_value: &Type,
+    _last_provisional_value: salsa::Provisional<'_, Type>,
     value: Type,
     _use: Use,
 ) -> Type {

@@ -97,7 +97,7 @@ fn query_h<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), sal
 fn initial(
     query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&CycleValue>,
+    _last_provisional_value: Option<salsa::Provisional<'_, CycleValue>>,
 ) -> CycleValue {
     query.db().signal(1);
     query.db().wait_for(6);

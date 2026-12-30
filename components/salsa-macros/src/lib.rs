@@ -455,14 +455,16 @@ pub fn input(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - `cycle_initial = EXPR` enables fixed-point cycle recovery and computes the initial value. The
 ///   expression is called as `(query, cycle_head_id, last_provisional_value, query_arguments...)`,
 ///   where `query` is the running query's `salsa::Query`: what the callback reads, it reads through it.
-///   `last_provisional_value: Option<&Output>` is `Some` when the query previously participated in a
+///   `last_provisional_value: Option<salsa::Provisional<'_, Output>>` is `Some` when the query previously participated in a
 ///   broader cycle and later becomes a cycle head during the same computation; otherwise it is `None`.
+///   A `Provisional` is the value of an iteration that has not converged, which only the round that holds it can make.
 ///   The callback can reuse this value or ignore it, for example to introduce a recursion marker.
 ///   It returns an owned `Output`.
 ///   It cannot create tracked structs directly, but may call another tracked query that creates them.
 /// - `cycle_fn = EXPR` combines successive fixed-point values. It must be accompanied by
 ///   `cycle_initial` and is called as
-///   `(query, cycle, previous_value, new_value, query_arguments...)`. See [fixed-point cycle recovery
+///   `(query, cycle, previous_value, new_value, query_arguments...)`, where `previous_value` is a
+///   `salsa::Provisional<'_, Output>`. See [fixed-point cycle recovery
 ///   in the Salsa book] for the convergence requirements and a complete example.
 /// - `cycle_result = EXPR` supplies an immediate fallback for cycles instead of fixed-point
 ///   iteration. It is called as `(query, cycle_head_id, query_arguments...)` and cannot be combined

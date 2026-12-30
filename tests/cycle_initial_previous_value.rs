@@ -26,19 +26,19 @@ impl Needs for TestDb {}
 // A participant becomes a head when a provisional result exposes a new dependency.
 // Resetting that participant to zero would make this graph oscillate indefinitely.
 // Regression test for https://github.com/salsa-rs/salsa/issues/1349.
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, previous: Option<&u8>| previous.cloned().unwrap_or(0))]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, previous: Option<salsa::Provisional<'_, u8>>| previous.map(salsa::Provisional::value).cloned().unwrap_or(0))]
 fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u8, salsa::Stopped> {
     Ok((*conditional::in_query(query)?)
         .min(1)
         .max(*successor::in_query(query)?))
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, previous: Option<&u8>| previous.cloned().unwrap_or(0))]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, previous: Option<salsa::Provisional<'_, u8>>| previous.map(salsa::Provisional::value).cloned().unwrap_or(0))]
 fn successor<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u8, salsa::Stopped> {
     Ok((*conditional::in_query(query)? + 1).min(2))
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |_, _, previous: Option<&u8>| previous.cloned().unwrap_or(0))]
+#[salsa::tracked(returns(copy), cycle_initial = |_, _, previous: Option<salsa::Provisional<'_, u8>>| previous.map(salsa::Provisional::value).cloned().unwrap_or(0))]
 fn conditional<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u8, salsa::Stopped> {
     let value = *outer::in_query(query)?;
     Ok(if value >= 2 {

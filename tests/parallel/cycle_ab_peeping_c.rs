@@ -44,7 +44,7 @@ fn query_a<'db, 'b>(
 fn cycle_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&CycleValue>,
+    _last_provisional_value: Option<salsa::Provisional<'_, CycleValue>>,
 ) -> CycleValue {
     MIN
 }

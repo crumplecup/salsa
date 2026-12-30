@@ -9,7 +9,7 @@ fn query(_db: &impl salsa::Database) -> Result<u32, salsa::Stopped> {
 fn recover(
     _db: &impl salsa::Database,
     _cycle: &salsa::Cycle,
-    _last: &u32,
+    _last: salsa::Provisional<'_, u32>,
     value: u32,
 ) -> u32 {
     value

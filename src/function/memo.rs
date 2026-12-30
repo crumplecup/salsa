@@ -877,7 +877,7 @@ impl<C: Configuration> Memo<C> {
 
     /// The value, read back from `spill` (the database's store) if it was spilled.
     #[inline(always)]
-    pub(super) fn value(&self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output> {
+    pub(crate) fn value(&self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output> {
         let value = match self.value.as_ref() {
             Some(value) => value,
             None => self.decoded(zalsa)?,

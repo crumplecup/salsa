@@ -74,7 +74,7 @@ fn cycle_initial<D: Needs>(
     query: &salsa::Query<'_, '_, D>,
     _id: Id,
     _last_provisional_value: Option<
-        &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
+        salsa::Provisional<'_, salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>>,
     >,
 ) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
     // A low-durability input keeps cycle-created values reusable without forcing

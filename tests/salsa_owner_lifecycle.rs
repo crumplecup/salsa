@@ -492,7 +492,7 @@ fn cycle<'db, 'b>(
 fn cycle_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: Id,
-    _last_provisional_value: Option<&u8>,
+    _last_provisional_value: Option<salsa::Provisional<'_, u8>>,
     _arguments: Arguments<'_>,
 ) -> u8 {
     0

@@ -242,11 +242,11 @@ const MAX_ITERATIONS: u32 = 3;
 fn cycle_recover(
     _query: &salsa::Query<'_, '_, impl Needs>,
     cycle: &salsa::Cycle,
-    last_provisional_value: &Value,
+    last_provisional_value: salsa::Provisional<'_, Value>,
     value: Value,
     _inputs: Inputs,
 ) -> Value {
-    if &value == last_provisional_value {
+    if &value == last_provisional_value.value() {
         value
     } else if value
         .to_value()
@@ -296,7 +296,7 @@ fn min_iterate<'db, 'b>(
 fn min_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Value>,
+    _last_provisional_value: Option<salsa::Provisional<'_, Value>>,
     _inputs: Inputs,
 ) -> Value {
     Value::N(255)
@@ -314,7 +314,7 @@ fn max_iterate<'db, 'b>(
 fn max_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Value>,
+    _last_provisional_value: Option<salsa::Provisional<'_, Value>>,
     _inputs: Inputs,
 ) -> Value {
     Value::N(0)
@@ -1076,7 +1076,7 @@ fn repeat_query_participating_in_cycle() {
     fn initial(
         _query: &salsa::Query<'_, '_, impl LocalNeeds>,
         _id: salsa::Id,
-        _last_provisional_value: Option<&u32>,
+        _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
         _input: Input,
     ) -> u32 {
         0
@@ -1242,7 +1242,7 @@ fn repeat_query_participating_in_cycle2() {
     fn initial(
         _query: &salsa::Query<'_, '_, impl LocalNeeds>,
         _id: salsa::Id,
-        _last_provisional_value: Option<&u32>,
+        _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
         _input: Input,
     ) -> u32 {
         0

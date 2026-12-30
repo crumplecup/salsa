@@ -34,7 +34,7 @@ fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), sal
 fn a_cycle_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&()>,
+    _last_provisional_value: Option<salsa::Provisional<'_, ()>>,
 ) {
 }
 
@@ -62,7 +62,7 @@ fn b_cycle_initial<D: Needs>(
     query: &salsa::Query<'_, '_, D>,
     _id: salsa::Id,
     _last_provisional_value: Option<
-        &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
+        salsa::Provisional<'_, salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>>,
     >,
 ) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
     interned(query, 0)

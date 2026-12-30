@@ -105,7 +105,7 @@ fn initial<D: Needs>(
     query: &salsa::Query<'_, '_, D>,
     _id: salsa::Id,
     _last_provisional_value: Option<
-        &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
+        salsa::Provisional<'_, salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>>,
     >,
     input: Input,
 ) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {

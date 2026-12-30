@@ -151,7 +151,7 @@ fn assert_refused(asked: Result<String, salsa::Failed>) {
 fn cycle_initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Vec<u32>>,
+    _last_provisional_value: Option<salsa::Provisional<'_, Vec<u32>>>,
     _file: File,
 ) -> Vec<u32> {
     vec![]
@@ -160,7 +160,7 @@ fn cycle_initial(
 fn cycle_fn(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
-    _last_provisional_value: &Vec<u32>,
+    _last_provisional_value: salsa::Provisional<'_, Vec<u32>>,
     value: Vec<u32>,
     _file: File,
 ) -> Vec<u32> {

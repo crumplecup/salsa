@@ -27,7 +27,7 @@ fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, sa
 fn cycle_fn(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
-    _last_provisional_value: &u32,
+    _last_provisional_value: salsa::Provisional<'_, u32>,
     _value: u32,
 ) -> u32 {
     panic!("cancel!")
@@ -36,7 +36,7 @@ fn cycle_fn(
 fn initial(
     _query: &salsa::Query<'_, '_, impl Needs>,
     _id: salsa::Id,
-    _last_provisional_value: Option<&u32>,
+    _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
 ) -> u32 {
     0
 }
