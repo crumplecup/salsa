@@ -268,7 +268,10 @@ attempt numbers, `settle_members`.
   6. **Done: `Outer`.** The outer head of a cycle is found in the rounds the run is under (`Placed::outer`: the outermost round whose
      query is one of the run's heads), and what comes of it is the proof (`Outer`, which holds the `Unfinished` the run hands up with).
      The search of the stack and of the claims is gone, and so is `Finish::of_cycle`, which made a participant with no round final.
-     **Left of it:** a run with heads that has no hit and no outer head still panics, and the walk `collect_recursive` expects the memo of
+     **Left of it, and why it waits for the handle's state (the `RefCell` rows below):** the proof is of a head's memo, and it is made
+     where a read finds the memo (an `Unsettled`, or a settled one). The frame keeps only the head's name, because the frame's
+     sidecar is a `RefCell` in `DbLocal` and cannot hold a reference that lives as long as a round. When a frame owns its heads and
+     is lent down, they can be `&'r` headers, and the two panics have no state left to be in. A run with heads that has no hit and no outer head still panics, and the walk `collect_recursive` expects the memo of
      a head on the chain or in a slot (`expect`). Both rest on one fact: the memo of each head a memo names is held by a round on the
      chain (a nested head's, after it was handed up) or by its slot. A head's round is not always on the chain (a nested head's is gone,
      its memos are in its parent's), so the proof is of the memo and not of the round: whichever token is made for it has to be made
@@ -283,6 +286,13 @@ attempt numbers, `settle_members`.
      panic. (The earlier idea of removing `accumulate` from cycle-capable queries could not state it: a descendant that is not in
      the cycle accumulates too.) **Left of it:** persistence ownership/layers of an unfinished member have no cells in the round.
   9. **Done: `ErasedMemo` is `MemoRef`**: the reference to a memo's header, which is what it is.
+  9a. **Done: the iteration limit is a returned reason** (`Unmet::NoConvergence`). A cycle that has gone round `MAX_ITERATIONS` times
+     was a `panic!` at three places; it is `next_iteration`, which refuses with the reason, and `tests/cycle_never_converges.rs` reads it.
+  9b. **Done: a round holds `Valued<C>`, not `Memo<C>`.** Every memo that a run makes holds its value, but `Memo<C>` has
+     `value: Option<_>` for the memos in slots, which may be spilled. `Valued` is made only from a value (`Valued::new`), is what
+     `Ending::publish`, `Round::put` and the cells take, and becomes a `Memo` where a slot is to hold it (`into_memo`). So an
+     `Unsettled` gives its value with no `Option` (`provisional()`), and the `expect` of the head's last provisional value is gone.
+     `Old` and `Fetched` give `header()`/`value()`/`holds_value()` and not a `&Memo`, since a memo in a round is not one.
   10. **Next: the tokens the invariant needs.** A head in a run's heads is live while the round its query owns is on the run's chain and
      holds its provisional memo. Tokens, each made by whoever is entitled to it:
      - `Held<'r, C>`: the memo of a head that a round holds (made by `Round::put`, `Round::absorb` or a slot), which a `HeadKey` is
