@@ -46,19 +46,30 @@ fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<String, s
 }
 
 /// What `memo` gives, asked of the database.
-fn memo_of(db: &Db) -> String {
-    salsa::with_session(db, |session| memo::in_session(session).unwrap().clone()).unwrap()
+fn memo_of(outside: &mut salsa::Outside<Db>, db: &Db) -> String {
+    outside
+        .session(db, |session| memo::in_session(session).unwrap().clone())
+        .unwrap()
 }
 
 /// What `outer` gives, asked of the database.
-fn outer_of(db: &Db) -> String {
-    salsa::with_session(db, |session| outer::in_session(session).unwrap().clone()).unwrap()
+fn outer_of(outside: &mut salsa::Outside<Db>, db: &Db) -> String {
+    outside
+        .session(db, |session| outer::in_session(session).unwrap().clone())
+        .unwrap()
 }
 
 #[salsa::db(jars(Setting, memo, outer), spill(common::GlobalSpill))]
 #[derive(Clone, Default)]
 struct Db {
     storage: salsa::Storage<Self>,
+}
+
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl Database for Db {}
@@ -131,6 +142,7 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 struct Fixture {
     db: Db,
+    outside: salsa::Outside<Db>,
     store: Arc<Store>,
     _guard: MutexGuard<'static, ()>,
 }
@@ -145,15 +157,17 @@ impl Fixture {
         });
         common::set_spill_store(Some(store.clone()));
         EXECUTED.store(0, Ordering::SeqCst);
-        let mut db = Db::default();
-        salsa::with_session(&db, |session| {
-            Setting::new_in(session, 42);
-        })
-        .unwrap();
-        assert_eq!(memo_of(&db), "answer 42");
+        let (mut db, mut outside) = Db::open();
+        outside
+            .session(&db, |session| {
+                Setting::new_in(session, 42);
+            })
+            .unwrap();
+        assert_eq!(memo_of(&mut outside, &db), "answer 42");
         assert_eq!(db.spill_persisted().written, 1);
         Self {
             db,
+            outside,
             store,
             _guard: guard,
         }
@@ -175,15 +189,15 @@ impl Drop for Fixture {
 }
 
 #[track_caller]
-fn read(db: &Db) -> Result<String, SpillError> {
-    SpillError::catch(AssertUnwindSafe(|| memo_of(db)))
+fn read(outside: &mut salsa::Outside<Db>, db: &Db) -> Result<String, SpillError> {
+    SpillError::catch(AssertUnwindSafe(|| memo_of(outside, db)))
 }
 
 #[test]
 fn unset_store_and_absent_value_are_distinct_and_retriable() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     common::set_spill_store(None);
-    let absent = read(&fixture.db).unwrap_err();
+    let absent = read(&mut fixture.outside, &fixture.db).unwrap_err();
     // The database's store is a place that can be unset, and a read of it then fails as a read of any store does.
     assert_eq!(absent.kind(), SpillErrorKind::Read);
     assert_eq!(absent.key(), Some(fixture.key()));
@@ -192,25 +206,31 @@ fn unset_store_and_absent_value_are_distinct_and_retriable() {
 
     common::set_spill_store(Some(fixture.store.clone()));
     fixture.mode(Mode::Missing);
-    let missing = read(&fixture.db).unwrap_err();
+    let missing = read(&mut fixture.outside, &fixture.db).unwrap_err();
     assert_eq!(missing.kind(), SpillErrorKind::MissingValue);
     assert_eq!(missing.key(), absent.key());
     assert!(missing.source().is_none());
 
     fixture.mode(Mode::Normal);
-    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+    assert_eq!(
+        read(&mut fixture.outside, &fixture.db).unwrap(),
+        "answer 42"
+    );
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
     // Successful restoration is cached; the store is no longer read.
     fixture.mode(Mode::Io);
-    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+    assert_eq!(
+        read(&mut fixture.outside, &fixture.db).unwrap(),
+        "answer 42"
+    );
 }
 
 #[test]
 fn foreign_errors_keep_their_types_and_full_source_chains() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     for mode in [Mode::Io, Mode::WrappedIo] {
         fixture.mode(mode);
-        let error = read(&fixture.db).unwrap_err();
+        let error = read(&mut fixture.outside, &fixture.db).unwrap_err();
         assert_eq!(error.kind(), SpillErrorKind::Read);
         assert_eq!(error.key(), Some(fixture.key()));
         if matches!(mode, Mode::Io) {
@@ -226,30 +246,36 @@ fn foreign_errors_keep_their_types_and_full_source_chains() {
         assert_eq!(io.raw_os_error(), Some(13));
     }
     fixture.mode(Mode::Normal);
-    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+    assert_eq!(
+        read(&mut fixture.outside, &fixture.db).unwrap(),
+        "answer 42"
+    );
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn tracked_helpers_forward_the_boundary_caller_before_boxing_and_mapping() {
     #[track_caller]
-    fn helper(db: &Db) -> Result<(), eyre::Report> {
-        read(db).map(|_| ()).map_err(eyre::Report::new)
+    fn helper(outside: &mut salsa::Outside<Db>, db: &Db) -> Result<(), eyre::Report> {
+        read(outside, db).map(|_| ()).map_err(eyre::Report::new)
     }
 
-    fn untracked(db: &Db) -> (eyre::Report, u32) {
+    fn untracked(outside: &mut salsa::Outside<Db>, db: &Db) -> (eyre::Report, u32) {
         let line = line!() + 1;
-        let error = helper(db).unwrap_err();
+        let error = helper(outside, db).unwrap_err();
         (error, line)
     }
 
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     fixture.mode(Mode::Io);
     let direct_line = line!() + 1;
-    let direct = SpillError::catch(AssertUnwindSafe(|| memo_of(&fixture.db))).unwrap_err();
+    let direct = SpillError::catch(AssertUnwindSafe(|| {
+        memo_of(&mut fixture.outside, &fixture.db)
+    }))
+    .unwrap_err();
     let helper_line = line!() + 1;
-    let forwarded = helper(&fixture.db).unwrap_err();
-    let (bounded, bounded_line) = untracked(&fixture.db);
+    let forwarded = helper(&mut fixture.outside, &fixture.db).unwrap_err();
+    let (bounded, bounded_line) = untracked(&mut fixture.outside, &fixture.db);
     for (report, line) in [
         (eyre::Report::new(direct), direct_line),
         (forwarded, helper_line),
@@ -265,36 +291,42 @@ fn tracked_helpers_forward_the_boundary_caller_before_boxing_and_mapping() {
 
 #[test]
 fn a_nested_query_can_be_retried_after_a_read_failure() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     fixture.mode(Mode::Io);
     let line = line!() + 1;
-    let error = SpillError::catch(AssertUnwindSafe(|| outer_of(&fixture.db))).unwrap_err();
+    let error = SpillError::catch(AssertUnwindSafe(|| {
+        outer_of(&mut fixture.outside, &fixture.db)
+    }))
+    .unwrap_err();
     assert_eq!(error.kind(), SpillErrorKind::Read);
     assert_eq!(error.location().line(), line);
     assert_eq!(error.query(), "memo");
     fixture.mode(Mode::Normal);
-    assert_eq!(outer_of(&fixture.db), "answer 42");
+    assert_eq!(outer_of(&mut fixture.outside, &fixture.db), "answer 42");
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn invalid_store_encoding_retains_the_codec_error_and_allows_repair() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     fixture.mode(Mode::Corrupt);
-    let error = read(&fixture.db).unwrap_err();
+    let error = read(&mut fixture.outside, &fixture.db).unwrap_err();
     assert_eq!(error.kind(), SpillErrorKind::Decode);
     assert_eq!(error.key(), Some(fixture.key()));
     assert!(error.source().unwrap().is::<rmp_serde::decode::Error>());
     fixture.mode(Mode::Normal);
-    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+    assert_eq!(
+        read(&mut fixture.outside, &fixture.db).unwrap(),
+        "answer 42"
+    );
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn foreign_errors_inside_the_decoder_keep_their_source_chain() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     fixture.mode(Mode::Truncated);
-    let error = read(&fixture.db).unwrap_err();
+    let error = read(&mut fixture.outside, &fixture.db).unwrap_err();
     assert_eq!(error.kind(), SpillErrorKind::Decode);
     assert!(error.source().unwrap().is::<rmp_serde::decode::Error>());
     let report = eyre::Report::new(error);
@@ -304,7 +336,10 @@ fn foreign_errors_inside_the_decoder_keep_their_source_chain() {
         .unwrap();
     assert_eq!(io.kind(), io::ErrorKind::UnexpectedEof);
     fixture.mode(Mode::Normal);
-    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+    assert_eq!(
+        read(&mut fixture.outside, &fixture.db).unwrap(),
+        "answer 42"
+    );
 }
 
 #[track_caller]
@@ -329,14 +364,14 @@ fn lazy_snapshot_decode_failures_are_typed_without_a_store() {
             text.replacen(&payload, "\"value\":[193]", 1)
         },
         |corrupt| {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             salsa::PersistenceExt::try_deserialize(
                 &mut db,
                 &mut serde_json::Deserializer::from_str(&corrupt),
             )
             .unwrap();
             common::set_spill_store(None);
-            let error = read(&db).unwrap_err();
+            let error = read(&mut outside, &db).unwrap_err();
             assert_eq!(error.kind(), SpillErrorKind::Decode);
             assert_eq!(error.query(), "memo");
             assert_eq!(error.key(), None);
@@ -347,13 +382,14 @@ fn lazy_snapshot_decode_failures_are_typed_without_a_store() {
 
 #[test]
 fn simultaneous_initializers_retry_after_one_foreign_failure() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     fixture.mode(Mode::IoOnce);
     let results = std::thread::scope(|scope| {
         let mut workers = Vec::new();
         for _ in 0..2 {
             let db = fixture.db.clone();
-            workers.push(scope.spawn(move || read(&db)));
+            let mut outside = fixture.outside.another();
+            workers.push(scope.spawn(move || read(&mut outside, &db)));
         }
         workers
             .into_iter()
@@ -369,7 +405,10 @@ fn simultaneous_initializers_retry_after_one_foreign_failure() {
         1
     );
     assert_eq!(fixture.store.reads.load(Ordering::SeqCst), 2);
-    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+    assert_eq!(
+        read(&mut fixture.outside, &fixture.db).unwrap(),
+        "answer 42"
+    );
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
 }
 

@@ -200,9 +200,9 @@ fn produced_payload<'db, 'b>(
 
 /// A new input, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+    ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
@@ -226,99 +226,133 @@ impl Seen {
 
 /// What a query that is keyed on an input gives for it.
 macro_rules! seen {
-    ($db:expr, $query:ident, $input:expr) => {{
+    ($outside:expr, $db:expr, $query:ident, $input:expr) => {{
         let db: &Db = &*$db;
         let input = $input;
-        salsa::with_session(db, |session| {
-            Seen::of($query::in_session(session, session.adopt(input).unwrap()).unwrap())
-        })
-        .unwrap()
+        $outside
+            .session(db, |session| {
+                Seen::of($query::in_session(session, session.adopt(input).unwrap()).unwrap())
+            })
+            .unwrap()
     }};
 }
 
-fn either_of_input(db: &Db, input: Input) -> Seen {
-    salsa::with_session(db, |session| {
-        Seen::of(
-            either_payload::in_session(session, session.adopt(Either::Input(input)).unwrap())
-                .unwrap(),
-        )
-    })
-    .unwrap()
-}
-
-fn either_of_alternate(db: &Db, id: Id) -> Seen {
-    salsa::with_session(db, |session| {
-        Seen::of(
-            either_payload::in_session(session, session.adopt_id::<Either>(id).unwrap()).unwrap(),
-        )
-    })
-    .unwrap()
-}
-
-fn alternate_key(db: &Db, value: u32) -> Id {
-    salsa::with_session(db, |session| Alternate::new_in(session, value).key().id()).unwrap()
-}
-
-fn paired_of(db: &Db, first: Input, second: Input) -> Seen {
-    salsa::with_session(db, |session| {
-        Seen::of(
-            paired_payload::in_session(
-                session,
-                session.adopt(first).unwrap(),
-                session.adopt(second).unwrap(),
+fn either_of_input(outside: &mut salsa::Outside<Db>, db: &Db, input: Input) -> Seen {
+    outside
+        .session(db, |session| {
+            Seen::of(
+                either_payload::in_session(session, session.adopt(Either::Input(input)).unwrap())
+                    .unwrap(),
             )
-            .unwrap(),
-        )
-    })
-    .unwrap()
+        })
+        .unwrap()
+}
+
+fn either_of_alternate(outside: &mut salsa::Outside<Db>, db: &Db, id: Id) -> Seen {
+    outside
+        .session(db, |session| {
+            Seen::of(
+                either_payload::in_session(session, session.adopt_id::<Either>(id).unwrap())
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+}
+
+fn alternate_key(outside: &mut salsa::Outside<Db>, db: &Db, value: u32) -> Id {
+    outside
+        .session(db, |session| Alternate::new_in(session, value).key().id())
+        .unwrap()
+}
+
+fn paired_of(outside: &mut salsa::Outside<Db>, db: &Db, first: Input, second: Input) -> Seen {
+    outside
+        .session(db, |session| {
+            Seen::of(
+                paired_payload::in_session(
+                    session,
+                    session.adopt(first).unwrap(),
+                    session.adopt(second).unwrap(),
+                )
+                .unwrap(),
+            )
+        })
+        .unwrap()
 }
 
 /// The key `reusable` gives for the input.
-fn reusable_of(db: &Db, input: Input) -> salsa::Detached<Reusable<'static>, Db> {
-    salsa::with_session(db, |session| {
-        reusable::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn reusable_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    input: Input,
+) -> salsa::Detached<Reusable<'static>, Db> {
+    outside
+        .session(db, |session| {
+            reusable::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
-fn reusable_seen(db: &Db, key: salsa::Detached<Reusable<'static>, Db>) -> Seen {
-    salsa::with_session(db, |session| {
-        Seen::of(
-            reusable_payload::in_session(
-                session,
-                session.attach::<Reusable<'static>>(key).unwrap(),
+fn reusable_seen(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    key: salsa::Detached<Reusable<'static>, Db>,
+) -> Seen {
+    outside
+        .session(db, |session| {
+            Seen::of(
+                reusable_payload::in_session(
+                    session,
+                    session.attach::<Reusable<'static>>(key).unwrap(),
+                )
+                .unwrap(),
             )
-            .unwrap(),
-        )
-    })
-    .unwrap()
+        })
+        .unwrap()
 }
 
 /// The key `produced` gives for the input.
-fn produced_of(db: &Db, input: Input) -> salsa::Detached<Produced<'static>, Db> {
-    salsa::with_session(db, |session| {
-        produced::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn produced_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    input: Input,
+) -> salsa::Detached<Produced<'static>, Db> {
+    outside
+        .session(db, |session| {
+            produced::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
-fn produced_seen(db: &Db, key: salsa::Detached<Produced<'static>, Db>) -> Seen {
-    salsa::with_session(db, |session| {
-        Seen::of(
-            produced_payload::in_session(
-                session,
-                session.attach::<Produced<'static>>(key).unwrap(),
+fn produced_seen(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    key: salsa::Detached<Produced<'static>, Db>,
+) -> Seen {
+    outside
+        .session(db, |session| {
+            Seen::of(
+                produced_payload::in_session(
+                    session,
+                    session.attach::<Produced<'static>>(key).unwrap(),
+                )
+                .unwrap(),
             )
-            .unwrap(),
-        )
-    })
-    .unwrap()
+        })
+        .unwrap()
 }
 
 #[salsa::db(jars(Input, Alternate<'static>, Reusable<'static>, Produced<'static>, memo, transient, either_payload, paired_payload, reusable, reusable_payload, produced, produced_payload), spill(common::GlobalSpill))]
 #[derive(Clone, Default)]
 struct Db {
     storage: salsa::Storage<Self>,
+}
+
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl Database for Db {}
@@ -420,6 +454,7 @@ impl SpillStore for Store {
 static SERIAL: Mutex<()> = Mutex::new(());
 struct Fixture {
     db: Db,
+    outside: salsa::Outside<Db>,
     store: Arc<Store>,
     root: Id,
     inputs: [Input; 2],
@@ -439,7 +474,7 @@ impl Fixture {
         REJECT_ENCODING.store(false, Ordering::SeqCst);
         let store = Store::new();
         common::set_spill_store(Some(store.clone()));
-        let mut db = Db::default();
+        let (mut db, mut outside) = Db::open();
         fn owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
             let owner = {
                 Input::owner_in(
@@ -451,15 +486,16 @@ impl Fixture {
         }
         salsa::register_query_ownership::<memo, Db>(&mut db, owners).unwrap();
         salsa::register_query_ownership::<transient, Db>(&mut db, owners).unwrap();
-        let root = make!(&db, Input, 0, None).as_id();
+        let root = make!(outside, &db, Input, 0, None).as_id();
         salsa::activate_owner_roots(&mut db, &[root]);
         let inputs = [
-            make!(&db, Input, 1, Some(root)),
-            make!(&db, Input, 2, Some(root)),
+            make!(outside, &db, Input, 1, Some(root)),
+            make!(outside, &db, Input, 2, Some(root)),
         ];
-        let alive = inputs.map(|input| seen!(&db, memo, input).alive);
+        let alive = inputs.map(|input| seen!(outside, &db, memo, input).alive);
         Self {
             db,
+            outside,
             store,
             root,
             inputs,
@@ -475,7 +511,7 @@ impl Fixture {
         assert!(self.alive.iter().all(|alive| alive.strong_count() == 1));
         assert_eq!(salsa::owner_index_stats(&mut self.db).memberships, 2);
         for (input, value) in self.inputs.into_iter().zip([1, 2]) {
-            assert_eq!(seen!(&self.db, memo, input).value, value);
+            assert_eq!(seen!(self.outside, &self.db, memo, input).value, value);
         }
         assert_eq!(self.store.reads.load(Ordering::SeqCst), 0);
         assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
@@ -488,7 +524,7 @@ impl Fixture {
         assert_eq!(salsa::owner_index_stats(&mut self.db).memberships, 0);
         assert!(self.alive.iter().all(|alive| alive.strong_count() == 0));
         for (input, value) in self.inputs.into_iter().zip([1, 2]) {
-            assert_eq!(seen!(&self.db, memo, input).value, value);
+            assert_eq!(seen!(self.outside, &self.db, memo, input).value, value);
         }
         assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
     }
@@ -638,11 +674,11 @@ fn input_selection_limits_writes_and_release_and_an_empty_selection_does_not_flu
 fn spill_traversal_covers_supertype_leaves_and_generated_argument_keys() {
     let mut fixture = Fixture::new();
     let [first, second] = fixture.inputs;
-    let alternate_id = alternate_key(&fixture.db, 17);
+    let alternate_id = alternate_key(&mut fixture.outside, &fixture.db, 17);
     let alive = [
-        either_of_input(&fixture.db, first).alive,
-        either_of_alternate(&fixture.db, alternate_id).alive,
-        paired_of(&fixture.db, first, second).alive,
+        either_of_input(&mut fixture.outside, &fixture.db, first).alive,
+        either_of_alternate(&mut fixture.outside, &fixture.db, alternate_id).alive,
+        paired_of(&mut fixture.outside, &fixture.db, first, second).alive,
     ];
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 5);
     assert_eq!(
@@ -661,12 +697,21 @@ fn spill_traversal_covers_supertype_leaves_and_generated_argument_keys() {
             .chain(&fixture.alive)
             .all(|alive| alive.strong_count() == 0)
     );
-    let again = alternate_key(&fixture.db, 17);
-    assert_eq!(either_of_input(&fixture.db, first).value, 1);
-    assert_eq!(either_of_alternate(&fixture.db, again).value, 17);
-    assert_eq!(paired_of(&fixture.db, first, second).value, 3);
+    let again = alternate_key(&mut fixture.outside, &fixture.db, 17);
+    assert_eq!(
+        either_of_input(&mut fixture.outside, &fixture.db, first).value,
+        1
+    );
+    assert_eq!(
+        either_of_alternate(&mut fixture.outside, &fixture.db, again).value,
+        17
+    );
+    assert_eq!(
+        paired_of(&mut fixture.outside, &fixture.db, first, second).value,
+        3
+    );
     for input in fixture.inputs {
-        seen!(&fixture.db, memo, input);
+        seen!(fixture.outside, &fixture.db, memo, input);
     }
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 5);
     assert_eq!(fixture.db.try_spill_persisted().unwrap().dropped_again, 5);
@@ -675,21 +720,21 @@ fn spill_traversal_covers_supertype_leaves_and_generated_argument_keys() {
 #[test]
 fn spill_inspection_does_not_revive_idle_keys_or_release_a_reused_generation() {
     let mut fixture = Fixture::new();
-    let first = reusable_of(&fixture.db, fixture.inputs[0]);
+    let first = reusable_of(&mut fixture.outside, &fixture.db, fixture.inputs[0]);
     let first_id = first.id();
-    reusable_seen(&fixture.db, first);
+    reusable_seen(&mut fixture.outside, &fixture.db, first);
     Input::set_value(fixture.inputs[0], &mut fixture.db).to(2);
     assert_eq!(fixture.db.try_spill_persisted().unwrap().written, 3);
     // Re-interning also checks that memo mutation preserved the hash map/LRU
     // pointers. Taking `&mut` to the whole slot here used to invalidate them.
-    let second = reusable_of(&fixture.db, fixture.inputs[0]);
+    let second = reusable_of(&mut fixture.outside, &fixture.db, fixture.inputs[0]);
     let second_id = second.id();
     assert_eq!(
         second_id,
         first_id.next_generation().unwrap(),
         "spilling must not retain the idle key"
     );
-    let alive = reusable_seen(&fixture.db, second).alive;
+    let alive = reusable_seen(&mut fixture.outside, &fixture.db, second).alive;
     assert_eq!(
         fixture
             .db
@@ -712,8 +757,11 @@ fn spill_inspection_does_not_revive_idle_keys_or_release_a_reused_generation() {
         1
     );
     assert_eq!(alive.strong_count(), 0);
-    let second = reusable_of(&fixture.db, fixture.inputs[0]);
-    assert_eq!(reusable_seen(&fixture.db, second).value, 2);
+    let second = reusable_of(&mut fixture.outside, &fixture.db, fixture.inputs[0]);
+    assert_eq!(
+        reusable_seen(&mut fixture.outside, &fixture.db, second).value,
+        2
+    );
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 4);
 }
 
@@ -721,9 +769,9 @@ fn spill_inspection_does_not_revive_idle_keys_or_release_a_reused_generation() {
 fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
     let mut fixture = Fixture::new();
     let input = fixture.inputs[0];
-    let key = produced_of(&fixture.db, input);
+    let key = produced_of(&mut fixture.outside, &fixture.db, input);
     let id = key.id();
-    let alive = produced_seen(&fixture.db, key).alive;
+    let alive = produced_seen(&mut fixture.outside, &fixture.db, key).alive;
     assert_eq!(
         fixture
             .db
@@ -733,8 +781,11 @@ fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
         1
     );
     assert_eq!(alive.strong_count(), 0);
-    let key = produced_of(&fixture.db, input);
-    assert_eq!(produced_seen(&fixture.db, key).value, 1);
+    let key = produced_of(&mut fixture.outside, &fixture.db, input);
+    assert_eq!(
+        produced_seen(&mut fixture.outside, &fixture.db, key).value,
+        1
+    );
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 3);
     Input::set_value(input, &mut fixture.db).to(20);
     // Spill the old memo before its creator has updated this tracked key.
@@ -746,9 +797,12 @@ fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
             .dropped_again,
         1
     );
-    let key = produced_of(&fixture.db, input);
+    let key = produced_of(&mut fixture.outside, &fixture.db, input);
     assert_eq!(key.id(), id);
-    assert_eq!(produced_seen(&fixture.db, key).value, 20);
+    assert_eq!(
+        produced_seen(&mut fixture.outside, &fixture.db, key).value,
+        20
+    );
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 4);
 }
 
@@ -768,7 +822,7 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
             let store = Store::new();
             common::set_spill_store(Some(store.clone()));
             let _reset = Reset;
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut rmp_serde::Deserializer::new(snapshot.as_slice()),
@@ -776,13 +830,14 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
             .unwrap();
             // A handle is not carried to another process, its number is.
             let inputs = bits.map(|bits| {
-                salsa::with_session(&restored, |session| {
-                    let key = session
-                        .adopt_id::<Input>(salsa::Id::from_bits(bits))
-                        .unwrap();
-                    session.detach(key).to_db(&restored)
-                })
-                .unwrap()
+                outside
+                    .session(&restored, |session| {
+                        let key = session
+                            .adopt_id::<Input>(salsa::Id::from_bits(bits))
+                            .unwrap();
+                        session.detach(key).to_db(&restored)
+                    })
+                    .unwrap()
             });
             *store.mode.lock().unwrap() = Mode::FlushIo;
             let error = restored.try_spill_persisted().unwrap_err();
@@ -790,7 +845,7 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
             assert_eq!(store.reads.load(Ordering::SeqCst), 0);
             assert_eq!(DECODED.load(Ordering::SeqCst), 0);
             // Decoding one held snapshot payload after the failure needs no store read.
-            assert_eq!(seen!(&restored, memo, inputs[0]).value, 1);
+            assert_eq!(seen!(outside, &restored, memo, inputs[0]).value, 1);
             assert_eq!(DECODED.load(Ordering::SeqCst), 1);
             *store.mode.lock().unwrap() = Mode::Normal;
             let report = restored.try_spill_persisted().unwrap();
@@ -800,7 +855,7 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
             );
             assert_eq!(DECODED.load(Ordering::SeqCst), 1);
             for (input, value) in inputs.into_iter().zip([1, 2]) {
-                assert_eq!(seen!(&restored, memo, input).value, value);
+                assert_eq!(seen!(outside, &restored, memo, input).value, value);
             }
             assert_eq!(
                 EXECUTED.load(Ordering::SeqCst),
@@ -817,7 +872,7 @@ fn decoded_spill_values_are_not_discarded_when_a_later_flush_fails() {
     assert_eq!(fixture.db.try_spill_persisted().unwrap().written, 2);
     fixture.alive = fixture
         .inputs
-        .map(|input| seen!(&fixture.db, memo, input).alive);
+        .map(|input| seen!(fixture.outside, &fixture.db, memo, input).alive);
     fixture.store.reads.store(0, Ordering::SeqCst);
     let puts = fixture.store.puts.load(Ordering::SeqCst);
     fixture.mode(Mode::FlushIo);
@@ -836,7 +891,10 @@ fn decoded_spill_values_are_not_discarded_when_a_later_flush_fails() {
     assert_eq!((report.written, report.dropped_again), (0, 2));
     assert!(fixture.alive.iter().all(|alive| alive.strong_count() == 0));
     assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 0);
-    assert_eq!(seen!(&fixture.db, memo, fixture.inputs[0]).value, 1);
+    assert_eq!(
+        seen!(fixture.outside, &fixture.db, memo, fixture.inputs[0]).value,
+        1
+    );
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
 }
 
@@ -859,7 +917,7 @@ fn retirement_preserves_failure_sources_counts_and_links_for_exact_retry() {
             let mut fixture = Fixture::new();
             fixture.mode(mode);
             REJECT_ENCODING.store(codec, Ordering::SeqCst);
-            let transient = seen!(&fixture.db, transient, fixture.inputs[0]).alive;
+            let transient = seen!(fixture.outside, &fixture.db, transient, fixture.inputs[0]).alive;
             let line = line!() + 1;
             let report = retire_helper(&mut fixture.db, fixture.root).unwrap_err();
             let error = report

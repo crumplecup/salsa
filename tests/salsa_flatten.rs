@@ -73,6 +73,13 @@ struct Db {
     storage: Storage<Self>,
 }
 
+impl Db {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl Database for Db {}
 
 /// The one value of a singleton input's field, read in a query or a session.
@@ -108,9 +115,9 @@ macro_rules! ask {
 
 /// A new input, as the database holds it.
 macro_rules! make_handle {
-    ($db:expr, $Struct:ident $(, $arg:expr)*) => {{
+    ($outside:ident, $db:expr, $Struct:ident $(, $arg:expr)*) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             session.detach($Struct::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()
@@ -119,15 +126,16 @@ macro_rules! make_handle {
 
 /// The handle of the struct that `bits` names, in the storage of this process.
 macro_rules! handle_of {
-    ($db:expr, $Struct:ident, $bits:expr) => {{
+    ($outside:ident, $db:expr, $Struct:ident, $bits:expr) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
-            let id = salsa::Id::from_bits($bits);
-            session
-                .detach(session.adopt_id::<$Struct>(id).unwrap())
-                .to_db(db)
-        })
-        .unwrap()
+        $outside
+            .session(db, |session| {
+                let id = salsa::Id::from_bits($bits);
+                session
+                    .detach(session.adopt_id::<$Struct>(id).unwrap())
+                    .to_db(db)
+            })
+            .unwrap()
     }};
 }
 
@@ -138,46 +146,57 @@ fn bits<S: salsa::plumbing::AsId>(handle: &S) -> u64 {
 
 /// The handle of a singleton input.
 macro_rules! singleton {
-    ($db:expr, $Struct:ident) => {{
+    ($outside:ident, $db:expr, $Struct:ident) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
-            session
-                .detach($Struct::get_in(session).unwrap().key())
-                .to_db(db)
-        })
-        .unwrap()
+        $outside
+            .session(db, |session| {
+                session
+                    .detach($Struct::get_in(session).unwrap().key())
+                    .to_db(db)
+            })
+            .unwrap()
     }};
 }
 
 /// The interned key of a number, as the database holds it.
-fn new_key(db: &Db, n: usize) -> Key<'_> {
-    make_handle!(db, Key, n)
+fn new_key<'db>(outside: &mut salsa::Outside<Db>, db: &'db Db, n: usize) -> Key<'db> {
+    make_handle!(outside, db, Key, n)
 }
 
 /// The key of a number as a query that is given it by value takes it.
-fn detached_key(db: &Db, n: usize) -> salsa::Detached<Key<'static>, Db> {
-    salsa::with_session(db, |session| session.detach(Key::new_in(session, n).key())).unwrap()
+fn detached_key(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    n: usize,
+) -> salsa::Detached<Key<'static>, Db> {
+    outside
+        .session(db, |session| session.detach(Key::new_in(session, n).key()))
+        .unwrap()
 }
 
 /// The library input, whose value rarely changes.
-fn make_library(db: &Db) {
-    salsa::with_session(db, |session| {
-        Library::builder(10)
-            .durability(salsa::Durability::HIGH)
-            .new_in(session);
-    })
-    .unwrap()
+fn make_library(outside: &mut salsa::Outside<Db>, db: &Db) {
+    outside
+        .session(db, |session| {
+            Library::builder(10)
+                .durability(salsa::Durability::HIGH)
+                .new_in(session);
+        })
+        .unwrap()
 }
 
-fn cell_value(db: &Db, cell: Cell) -> usize {
-    salsa::with_session(db, |session| {
-        Cell::value_in(session.adopt_slot(cell).unwrap(), session)
-    })
-    .unwrap()
+fn cell_value(outside: &mut salsa::Outside<Db>, db: &Db, cell: Cell) -> usize {
+    outside
+        .session(db, |session| {
+            Cell::value_in(session.adopt_slot(cell).unwrap(), session)
+        })
+        .unwrap()
 }
 
-fn library_value(db: &Db) -> usize {
-    salsa::with_session(db, |session| single!(session, Library, value_in)).unwrap()
+fn library_value(outside: &mut salsa::Outside<Db>, db: &Db) -> usize {
+    outside
+        .session(db, |session| single!(session, Library, value_in))
+        .unwrap()
 }
 
 /// A chain of queries that are not persisted, each reading the one below and the input.
@@ -337,10 +356,10 @@ fn a_shared_graph_is_saved() -> (String, Vec<usize>) {
     let subscriber = tracing_subscriber::registry().with(reports.clone());
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    let mut db = Db::default();
+    let (mut db, mut outside) = Db::open();
     make!(&db, Source, 1);
     let expected: Vec<usize> = (0..PERSISTED)
-        .map(|k| ask!(&db, persisted, new_key(&db, k)))
+        .map(|k| ask!(&db, persisted, new_key(&mut outside, &db, k)))
         .collect();
     assert_eq!(EXECUTED.load(Ordering::SeqCst), PERSISTED);
 
@@ -385,14 +404,14 @@ fn a_shared_graph_is_saved() -> (String, Vec<usize>) {
 fn a_shared_graph_is_restored((saved, expected): (String, Vec<usize>)) {
     // Restored: nothing is computed again, because nothing changed...
     let before = EXECUTED.load(Ordering::SeqCst);
-    let mut restored = Db::default();
+    let (mut restored, mut outside) = Db::open();
     salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&saved),
     )
     .unwrap_or_else(|error| panic!("deserializing: {error}"));
     let again: Vec<usize> = (0..PERSISTED)
-        .map(|k| ask!(&restored, persisted, new_key(&restored, k)))
+        .map(|k| ask!(&restored, persisted, new_key(&mut outside, &restored, k)))
         .collect();
     assert_eq!(again, expected);
     assert_eq!(
@@ -403,9 +422,9 @@ fn a_shared_graph_is_restored((saved, expected): (String, Vec<usize>)) {
 
     // ...and when the input changes, every one that reached it through the chain and the
     // cycle is computed again: the flattened edges cover what the queries between read.
-    Source::set_value(singleton!(&restored, Source), &mut restored).to(2);
+    Source::set_value(singleton!(outside, &restored, Source), &mut restored).to(2);
     let changed: Vec<usize> = (0..PERSISTED)
-        .map(|k| ask!(&restored, persisted, new_key(&restored, k)))
+        .map(|k| ask!(&restored, persisted, new_key(&mut outside, &restored, k)))
         .collect();
     assert_ne!(changed, expected);
     assert_eq!(
@@ -451,10 +470,10 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
     process::across_restart(
         "what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it",
         || {
-            let mut db = Db::default();
+            let (mut db, mut outside) = Db::open();
             make!(&db, Source, 1);
-            make_library(&db);
-            let key = new_key(&db, 0);
+            make_library(&mut outside, &db);
+            let key = new_key(&mut outside, &db, 0);
             assert_eq!(ask!(&db, reads_both, key), 11);
             assert_eq!(ask!(&db, reads_workspace, key), 1);
 
@@ -469,13 +488,13 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
             saved
         },
         |saved: String| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("deserializing: {error}"));
-            let key = new_key(&restored, 0);
+            let key = new_key(&mut outside, &restored, 0);
             let (both, workspace) = (
                 EXECUTED_BOTH.load(Ordering::SeqCst),
                 EXECUTED_WORKSPACE.load(Ordering::SeqCst),
@@ -488,16 +507,16 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
             assert_eq!(EXECUTED_WORKSPACE.load(Ordering::SeqCst), workspace);
 
             // The workspace's input changes: only what read it is computed again.
-            Source::set_value(singleton!(&restored, Source), &mut restored).to(2);
-            let key = new_key(&restored, 0);
+            Source::set_value(singleton!(outside, &restored, Source), &mut restored).to(2);
+            let key = new_key(&mut outside, &restored, 0);
             assert_eq!(ask!(&restored, reads_both, key), 12);
             assert_eq!(ask!(&restored, reads_workspace, key), 2);
             assert_eq!(EXECUTED_BOTH.load(Ordering::SeqCst), both + 1);
             assert_eq!(EXECUTED_WORKSPACE.load(Ordering::SeqCst), workspace + 1);
 
             // The library's input changes: what read it is computed again, whichever of its inputs.
-            Library::set_value(singleton!(&restored, Library), &mut restored).to(20);
-            let key = new_key(&restored, 0);
+            Library::set_value(singleton!(outside, &restored, Library), &mut restored).to(20);
+            let key = new_key(&mut outside, &restored, 0);
             assert_eq!(ask!(&restored, reads_both, key), 22);
             assert_eq!(EXECUTED_BOTH.load(Ordering::SeqCst), both + 2);
         },
@@ -563,7 +582,7 @@ fn save_and_restore(test: &str, scenario: Scenario) {
         test,
         || save_with_a_stale_key(scenario),
         |saved: String| {
-            let mut restored = Db::default();
+            let (mut restored, _outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&saved),
@@ -575,10 +594,10 @@ fn save_and_restore(test: &str, scenario: Scenario) {
 }
 
 fn save_with_a_stale_key(scenario: Scenario) -> String {
-    let mut db = Db::default();
+    let (mut db, mut outside) = Db::open();
     make!(&db, Source, 1);
     make!(&db, Mode, matches!(scenario, Scenario::SomethingToCatch));
-    let unrelated = make_handle!(&db, Unrelated, 0);
+    let unrelated = make_handle!(outside, &db, Unrelated, 0);
     assert_eq!(ask!(&db, reads_keyed_by_plain), 8);
 
     for step in 1..=4 {
@@ -664,7 +683,7 @@ fn outer_runs_again(test: &str, before: BeforeSaving, again: bool, why: &'static
         test,
         || outer_is_saved(before),
         move |saved: String| {
-            let mut restored = Db::default();
+            let (mut restored, _outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&saved),
@@ -683,7 +702,7 @@ fn outer_runs_again(test: &str, before: BeforeSaving, again: bool, why: &'static
 }
 
 fn outer_is_saved(before: BeforeSaving) -> String {
-    let mut db = Db::default();
+    let (mut db, mut outside) = Db::open();
     make!(&db, Switch, 0);
     make!(&db, SideA, 1);
     make!(&db, SideB, 1);
@@ -691,7 +710,7 @@ fn outer_is_saved(before: BeforeSaving) -> String {
 
     // The switch flips; `middle` is asked on its own and now depends on the other side. Its
     // answer is the same, so `outer` is as valid as it was, but nothing has verified it since.
-    Switch::set_value(singleton!(&db, Switch), &mut db).to(1);
+    Switch::set_value(singleton!(outside, &db, Switch), &mut db).to(1);
     assert_eq!(ask!(&db, middle), 1);
     match before {
         BeforeSaving::SomethingToCatch => {}
@@ -770,28 +789,30 @@ fn verify_restored(test: &str, pages: usize, readers: usize) {
     process::across_restart(
         test,
         || {
-            let mut db = Db::default();
-            let all = (0..pages).map(|n| make_handle!(&db, Page, n)).collect();
+            let (mut db, mut outside) = Db::open();
+            let all = (0..pages)
+                .map(|n| make_handle!(outside, &db, Page, n))
+                .collect();
             make!(&db, Pages, all);
             make!(&db, Unrelated, 0);
             for n in 0..readers {
-                ask!(&db, reader, new_key(&db, n));
+                ask!(&db, reader, new_key(&mut outside, &db, n));
             }
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"))
         },
         |saved: String| {
-            let mut restored = Db::default();
+            let (mut restored, mut outside) = Db::open();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_str(&saved),
             )
             .unwrap_or_else(|error| panic!("deserializing: {error}"));
-            Unrelated::set_value(singleton!(&restored, Unrelated), &mut restored).to(1);
+            Unrelated::set_value(singleton!(outside, &restored, Unrelated), &mut restored).to(1);
             let executed = EXECUTED_READERS.load(Ordering::SeqCst);
             let started = std::time::Instant::now();
             for n in 0..readers {
-                ask!(&restored, reader, new_key(&restored, n));
+                ask!(&restored, reader, new_key(&mut outside, &restored, n));
             }
             let (elapsed, executed) = (
                 started.elapsed(),
@@ -865,11 +886,17 @@ fn member<'db, 'b>(
 }
 
 /// What `member` gives for a group and the key of a number, asked of a database.
-fn member_of(db: &Db, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
-    salsa::with_session(db, |session| {
-        member::in_session(session, session.adopt(group).unwrap(), key).unwrap()
-    })
-    .unwrap()
+fn member_of(
+    outside: &mut salsa::Outside<Db>,
+    db: &Db,
+    group: Group,
+    key: salsa::Detached<Key<'static>, Db>,
+) -> usize {
+    outside
+        .session(db, |session| {
+            member::in_session(session, session.adopt(group).unwrap(), key).unwrap()
+        })
+        .unwrap()
 }
 
 /// Cells each group reads, queries in each group, and how many of the cells both groups read.
@@ -896,21 +923,23 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(db: &Db) -> Self {
-        make_library(db);
-        let common: Vec<Cell> = (0..COMMON).map(|n| make_handle!(db, Cell, n)).collect();
+    fn new(outside: &mut salsa::Outside<Db>, db: &Db) -> Self {
+        make_library(outside, db);
+        let common: Vec<Cell> = (0..COMMON)
+            .map(|n| make_handle!(outside, db, Cell, n))
+            .collect();
         let cells = [0, 1].map(|group| {
             common
                 .iter()
                 .copied()
-                .chain((COMMON..CELLS).map(|n| make_handle!(db, Cell, group * 1000 + n)))
+                .chain((COMMON..CELLS).map(|n| make_handle!(outside, db, Cell, group * 1000 + n)))
                 .collect::<Vec<_>>()
         });
-        let groups = [0, 1].map(|group| make_handle!(db, Group, cells[group].clone()));
+        let groups = [0, 1].map(|group| make_handle!(outside, db, Group, cells[group].clone()));
         Self {
             groups,
             cells,
-            unread: make_handle!(db, Cell, 5),
+            unread: make_handle!(outside, db, Cell, 5),
         }
     }
 
@@ -927,24 +956,27 @@ impl Fixture {
     }
 
     /// The fixture that `ids` names in the storage of this process, which restored what it was made in.
-    fn of(db: &Db, ids: &FixtureIds) -> Self {
+    fn of(outside: &mut salsa::Outside<Db>, db: &Db, ids: &FixtureIds) -> Self {
         Self {
-            groups: ids.groups.map(|group| handle_of!(db, Group, group)),
+            groups: ids
+                .groups
+                .map(|group| handle_of!(outside, db, Group, group)),
             cells: ids.cells.each_ref().map(|cells| {
                 cells
                     .iter()
-                    .map(|&cell| handle_of!(db, Cell, cell))
+                    .map(|&cell| handle_of!(outside, db, Cell, cell))
                     .collect()
             }),
-            unread: handle_of!(db, Cell, ids.unread),
+            unread: handle_of!(outside, db, Cell, ids.unread),
         }
     }
 
     /// Ask for every member of both groups, summing what each group answers.
-    fn ask_all(&self, db: &Db) -> [usize; 2] {
+    fn ask_all(&self, outside: &mut salsa::Outside<Db>, db: &Db) -> [usize; 2] {
         let mut answers = [0, 0];
         for n in 0..MEMBERS * 2 {
-            answers[n % 2] += member_of(db, self.groups[n % 2], detached_key(db, n));
+            let key = detached_key(outside, db, n);
+            answers[n % 2] += member_of(outside, db, self.groups[n % 2], key);
         }
         answers
     }
@@ -1020,8 +1052,8 @@ fn save_in(db: &mut Db, format: Format) -> Vec<u8> {
 }
 
 /// The database that `saved` restores into, in the storage of this process: the readers hand the bytes over a few at a time.
-fn restore_in(saved: &[u8], format: Format) -> Db {
-    let mut restored = Db::default();
+fn restore_in(saved: &[u8], format: Format) -> (Db, salsa::Outside<Db>) {
+    let (mut restored, outside) = Db::open();
     match format {
         Format::Json => salsa::PersistenceExt::deserialize(
             &mut restored,
@@ -1047,7 +1079,7 @@ fn restore_in(saved: &[u8], format: Format) -> Db {
         .map_err(|error| error.to_string()),
     }
     .unwrap_or_else(|error| panic!("deserializing in {format:?}: {error}"));
-    restored
+    (restored, outside)
 }
 
 /// What a stage tells the one after it: a handle names a slot of the storage it is made in, so what is carried is the ids.
@@ -1080,9 +1112,9 @@ fn restarted<E, R>(
     test: &str,
     format: Format,
     trips: Trips,
-    made: impl Fn(&Db, &Fixture) -> E,
-    restored: impl Fn(&Db, &Fixture, &Before<'_, E>),
-    finish: impl Fn(&mut Db, &Fixture, &Before<'_, E>) -> R,
+    made: impl Fn(&mut salsa::Outside<Db>, &Db, &Fixture) -> E,
+    restored: impl Fn(&mut salsa::Outside<Db>, &Db, &Fixture, &Before<'_, E>),
+    finish: impl Fn(&mut salsa::Outside<Db>, &mut Db, &Fixture, &Before<'_, E>) -> R,
 ) -> R
 where
     E: serde::Serialize + serde::de::DeserializeOwned,
@@ -1094,9 +1126,9 @@ where
     };
     let carry = process::across_restarts::<Carry<E, R>>(test, stages, |index, before| {
         let Some(carry) = before else {
-            let mut db = Db::default();
-            let fixture = Fixture::new(&db);
-            let made = made(&db, &fixture);
+            let (mut db, mut outside) = Db::open();
+            let fixture = Fixture::new(&mut outside, &db);
+            let made = made(&mut outside, &db, &fixture);
             let saved = save_in(&mut db, format);
             return Carry {
                 sizes: vec![saved.len()],
@@ -1114,8 +1146,8 @@ where
                 .expect("the first stage made it"),
             carry.fixture.expect("the first stage made it"),
         );
-        let mut db = restore_in(&carry.saved, format);
-        let fixture = Fixture::of(&db, &ids);
+        let (mut db, mut outside) = restore_in(&carry.saved, format);
+        let fixture = Fixture::of(&mut outside, &db, &ids);
         let last = index + 1 == stages;
         let seen = Before {
             made: &made,
@@ -1123,9 +1155,9 @@ where
             saved: &carry.saved,
             last,
         };
-        restored(&db, &fixture, &seen);
+        restored(&mut outside, &db, &fixture, &seen);
         if last {
-            let result = finish(&mut db, &fixture, &seen);
+            let result = finish(&mut outside, &mut db, &fixture, &seen);
             return Carry {
                 saved: Vec::new(),
                 fixture: None,
@@ -1179,10 +1211,10 @@ fn after(
         test,
         format,
         trips,
-        |db, fixture| fixture.ask_all(db),
-        |db, fixture, before| {
+        |outside, db, fixture| fixture.ask_all(outside, db),
+        |outside, db, fixture, before| {
             // Asking for every query makes each one verified, so each is saved again.
-            assert_eq!(fixture.ask_all(db), *before.made);
+            assert_eq!(fixture.ask_all(outside, db), *before.made);
             if let [first, second] = before.sizes {
                 // What a restored memo is saved as is what it was restored as: the sets stay sets.
                 assert!(
@@ -1191,7 +1223,7 @@ fn after(
                 );
             }
         },
-        |restored, fixture, _| {
+        |outside, restored, fixture, _| {
             let (mut computed, mut answers) = (Vec::new(), Vec::new());
             for (step, change) in changes.iter().enumerate() {
                 let before = executions();
@@ -1209,7 +1241,7 @@ fn after(
                         Cell::set_value(cell, restored).to(600_000 + step);
                     }
                     Change::InTheLibrary => {
-                        Library::set_value(singleton!(&*restored, Library), restored)
+                        Library::set_value(singleton!(outside, &*restored, Library), restored)
                             .to(700_000 + step);
                     }
                     Change::NothingToSee => {
@@ -1219,13 +1251,13 @@ fn after(
                         Cell::set_value(fixture.unread, restored).to(8_000 + step);
                     }
                 }
-                let actual = fixture.ask_all(restored);
+                let actual = fixture.ask_all(outside, restored);
                 let expected = [0, 1].map(|group| {
                     let total = fixture.cells[group]
                         .iter()
-                        .map(|&cell| cell_value(restored, cell))
+                        .map(|&cell| cell_value(outside, restored, cell))
                         .sum::<usize>()
-                        + library_value(restored);
+                        + library_value(outside, restored);
                     (0..MEMBERS * 2)
                         .filter(|n| n % 2 == group)
                         .map(|n| total + n)
@@ -1320,11 +1352,11 @@ fn memos_that_read_the_same_cells_do_not_each_take_a_copy_of_them() {
         "memos_that_read_the_same_cells_do_not_each_take_a_copy_of_them",
         Format::Json,
         Trips::Once,
-        |db, fixture| {
-            fixture.ask_all(db);
+        |outside, db, fixture| {
+            fixture.ask_all(outside, db);
         },
-        |_, _, _| {},
-        |_, _, _| salsa::edges_expanded(),
+        |_, _, _, _| {},
+        |_, _, _, _| salsa::edges_expanded(),
     );
     // A memo is given a reference to its group's set, and what it reads itself: not a copy of
     // the set's CELLS edges. Copies would be CELLS for each of the 2 x MEMBERS queries.
@@ -1349,15 +1381,15 @@ fn a_set_is_checked_once_for_all_the_memos_that_share_it_in_a_revision() {
         "a_set_is_checked_once_for_all_the_memos_that_share_it_in_a_revision",
         Format::Json,
         Trips::Once,
-        |db, fixture| {
-            fixture.ask_all(db);
+        |outside, db, fixture| {
+            fixture.ask_all(outside, db);
         },
-        |_, _, _| {},
-        |restored, fixture, _| {
+        |_, _, _, _| {},
+        |outside, restored, fixture, _| {
             // Nothing changed since the save, so no memo is verified by looking at its dependencies at
             // all: the sets are not checked.
             let before = salsa::set_verifications();
-            fixture.ask_all(restored);
+            fixture.ask_all(outside, restored);
             let unchecked = set_work_since(before);
 
             // After a change, every memo has to be verified: each refers to its group's set, and the two
@@ -1365,7 +1397,7 @@ fn a_set_is_checked_once_for_all_the_memos_that_share_it_in_a_revision() {
             let cell = fixture.cells[0][CELLS / 2];
             Cell::set_value(cell, restored).to(424_242);
             let before = salsa::set_verifications();
-            fixture.ask_all(restored);
+            fixture.ask_all(outside, restored);
             let (references, checks) = set_work_since(before);
             (references, checks, unchecked)
         },
@@ -1426,11 +1458,11 @@ fn what_the_memos_share_is_saved_as_runs_of_positions_not_as_edges() {
         "what_the_memos_share_is_saved_as_runs_of_positions_not_as_edges",
         Format::Json,
         Trips::Once,
-        |db, fixture| {
-            fixture.ask_all(db);
+        |outside, db, fixture| {
+            fixture.ask_all(outside, db);
         },
-        |_, _, _| {},
-        |_, _, before| saved_sets(std::str::from_utf8(before.saved).expect("json is text")),
+        |_, _, _, _| {},
+        |_, _, _, before| saved_sets(std::str::from_utf8(before.saved).expect("json is text")),
     );
     // The two groups' sets: the cells each reads (hundreds of them, in a few runs of consecutive positions)
     // and the few other edges they share between them, which fall where the edges' keys put them (the
@@ -1514,9 +1546,9 @@ fn verified_after(change: Change, parts: usize, how: How) -> ([u64; 5], usize) {
     let subscriber = tracing_subscriber::registry().with(verified.clone());
     let dispatch = tracing::Dispatch::new(subscriber);
     let _guard = tracing::dispatcher::set_default(&dispatch);
-    let mut db = Db::default();
-    let fixture = Fixture::new(&db);
-    fixture.ask_all(&db);
+    let (mut db, mut outside) = Db::open();
+    let fixture = Fixture::new(&mut outside, &db);
+    fixture.ask_all(&mut outside, &db);
     match change {
         Change::InTheFirstGroup => {
             let cell = fixture.cells[0][CELLS / 2];
@@ -1545,7 +1577,7 @@ fn verified_after(change: Change, parts: usize, how: How) -> ([u64; 5], usize) {
             });
         }
     });
-    fixture.ask_all(&db);
+    fixture.ask_all(&mut outside, &db);
     let now = executions();
     let computed = (now[0] - before[0]) + (now[1] - before[1]);
     let total = verified
@@ -1723,14 +1755,15 @@ enum Edit {
 }
 
 /// The queries asked for, for each of the groups.
-fn ask_sizes(db: &Db, fixture: &Fixture) {
+fn ask_sizes(outside: &mut salsa::Outside<Db>, db: &Db, fixture: &Fixture) {
     for n in 0..MEMBERS * 2 {
-        let key = detached_key(db, n);
+        let key = detached_key(outside, db, n);
         let group = fixture.groups[n % 2];
-        salsa::with_session(db, |session| {
-            sized::in_session(session, session.adopt(group).unwrap(), key).unwrap()
-        })
-        .unwrap();
+        outside
+            .session(db, |session| {
+                sized::in_session(session, session.adopt(group).unwrap(), key).unwrap()
+            })
+            .unwrap();
     }
 }
 
@@ -1759,28 +1792,28 @@ fn sized_after(test: &str, cutoff: Cutoff, format: Format, trips: Trips, edit: E
         test,
         format,
         trips,
-        |db, fixture| {
-            ask_sizes(db, fixture);
+        |outside, db, fixture| {
+            ask_sizes(outside, db, fixture);
             ask_fingerprints(db, fixture);
             declare(cutoff, db);
         },
-        |db, fixture, before| {
+        |outside, db, fixture, before| {
             declare(cutoff, db);
             ask_fingerprints(db, fixture);
             if !before.last {
-                ask_sizes(db, fixture);
+                ask_sizes(outside, db, fixture);
             }
         },
-        |restored, fixture, _| {
+        |outside, restored, fixture, _| {
             // Asking before the edit settles what is verified, which the edit must not be hidden behind.
-            ask_sizes(restored, fixture);
+            ask_sizes(outside, restored, fixture);
             let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
             let cell = fixture.cells[0][CELLS / 2];
             Cell::set_value(cell, restored).to(match edit {
                 Edit::LeavesTheShape => 7,
                 Edit::ChangesTheShape => LARGE + 1,
             });
-            ask_sizes(restored, fixture);
+            ask_sizes(outside, restored, fixture);
             SIZED_EXECUTIONS.load(Ordering::SeqCst) - before
         },
     )
@@ -1843,8 +1876,8 @@ fn sized_after_an_edit_to_the_second_group(test: &str, asked: Asked, format: For
         test,
         format,
         Trips::Once,
-        |db, fixture| {
-            ask_sizes(db, fixture);
+        |outside, db, fixture| {
+            ask_sizes(outside, db, fixture);
             match asked {
                 Asked::BothGroups => ask_fingerprints(db, fixture),
                 Asked::TheFirstGroupsOnly => {
@@ -1853,16 +1886,16 @@ fn sized_after_an_edit_to_the_second_group(test: &str, asked: Asked, format: For
             }
             register(db);
         },
-        |db, fixture, _| {
+        |_, db, fixture, _| {
             register(db);
             ask_fingerprints(db, fixture);
         },
-        |restored, fixture, _| {
-            ask_sizes(restored, fixture);
+        |outside, restored, fixture, _| {
+            ask_sizes(outside, restored, fixture);
             let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
             let cell = fixture.cells[1][CELLS / 2];
             Cell::set_value(cell, restored).to(7);
-            ask_sizes(restored, fixture);
+            ask_sizes(outside, restored, fixture);
             SIZED_EXECUTIONS.load(Ordering::SeqCst) - before
         },
     )
@@ -1943,15 +1976,16 @@ fn sized_through_a_struct<'db, 'b>(
 /// How many queries that read a tracked struct's field ran again after `edit`, with `shaped`
 /// declared as `cutoff` says, in a database saved and restored in `format`.
 fn read_through_a_struct_after(test: &str, cutoff: Cutoff, format: Format, edit: Edit) -> usize {
-    let ask = |db: &Db, fixture: &Fixture| {
+    let ask = |outside: &mut salsa::Outside<Db>, db: &Db, fixture: &Fixture| {
         for n in 0..MEMBERS * 2 {
-            let key = detached_key(db, n);
+            let key = detached_key(outside, db, n);
             let group = fixture.groups[n % 2];
-            salsa::with_session(db, |session| {
-                sized_through_a_struct::in_session(session, session.adopt(group).unwrap(), key)
-                    .unwrap()
-            })
-            .unwrap();
+            outside
+                .session(db, |session| {
+                    sized_through_a_struct::in_session(session, session.adopt(group).unwrap(), key)
+                        .unwrap()
+                })
+                .unwrap();
         }
         for group in fixture.groups {
             ask!(db, shaped_fingerprint, group);
@@ -1970,25 +2004,25 @@ fn read_through_a_struct_after(test: &str, cutoff: Cutoff, format: Format, edit:
         test,
         format,
         Trips::Once,
-        |db, fixture| {
-            ask(db, fixture);
+        |outside, db, fixture| {
+            ask(outside, db, fixture);
             declare(db);
         },
-        |db, fixture, _| {
+        |_, db, fixture, _| {
             declare(db);
             for group in fixture.groups {
                 ask!(db, shaped_fingerprint, group);
             }
         },
-        |restored, fixture, _| {
-            ask(restored, fixture);
+        |outside, restored, fixture, _| {
+            ask(outside, restored, fixture);
             let before = READ_THROUGH_A_STRUCT.load(Ordering::SeqCst);
             let cell = fixture.cells[0][CELLS / 2];
             Cell::set_value(cell, restored).to(match edit {
                 Edit::LeavesTheShape => 7,
                 Edit::ChangesTheShape => LARGE + 1,
             });
-            ask(restored, fixture);
+            ask(outside, restored, fixture);
             READ_THROUGH_A_STRUCT.load(Ordering::SeqCst) - before
         },
     )
@@ -2037,18 +2071,18 @@ fn sized_after_a_restore(test: &str) -> Option<usize> {
         test,
         Format::MessagePack,
         Trips::Once,
-        |db, fixture| {
-            ask_sizes(db, fixture);
+        |outside, db, fixture| {
+            ask_sizes(outside, db, fixture);
             ask_fingerprints(db, fixture);
             register(db);
         },
-        |db, _, _| register(db),
-        |restored, fixture, _| {
+        |_, db, _, _| register(db),
+        |outside, restored, fixture, _| {
             let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
             let cell = fixture.cells[0][CELLS / 2];
             Cell::set_value(cell, restored).to(7);
             let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                ask_sizes(restored, fixture);
+                ask_sizes(outside, restored, fixture);
             }));
             verified
                 .ok()
