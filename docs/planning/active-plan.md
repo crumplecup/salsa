@@ -193,12 +193,22 @@ rest smaller. The hit path has no symbol of its own: it is inlined into the call
   the database: one copy of each, not one for each query. One query 19,078 to 17,850 bytes; the rule is the same; instructions of a hit
   and a miss are unchanged (94,305 and 466,737). The rule: **code that does not use the query's types is not a method of its
   ingredient.**
-- **Candidates of the same class, not yet read:** per query, of the 3 in the bench, `maybe_changed_after` 1.8 KB, `refresh_memo_cold`
-  1.5 KB, `mark_validated_output` 0.5 KB, `read_missed` 0.6 KB, `claim_word` 0.3 KB, `provisional_status` 0.4 KB. Each is to be read for
-  what in it names the value type, and the rest moved out.
+- More of the same class is a follow-up, below.
 
 Not designed in detail: `TypedSlot` is (column, guard) and would be (directory, position). That is the core of the engine's reads, so it
 is its own step, with instruction counts for the hit path before and after.
+
+## Follow-ups (not the active step: return to them, do not start them from inside another)
+
+- **Per-query code that does not use the query's types.** The rule, found with `lesson.rs`: code that does not use a query's types is not
+  a method of its ingredient. Measured at `9aa8eae1` (eviction bench, release, `nm -S`; three queries in it): `execute` 9.8 KB in
+  all (it uses the value type, so mostly stays), memo drop glue 7.9 KB, `maybe_changed_after` 1.8 KB per query, `refresh_memo_cold`
+  1.5 KB, `read_missed` 0.6 KB, `mark_validated_output` 0.5 KB, `provisional_status` 0.4 KB, `claim_word` 0.3 KB. Each is to be read for
+  what in it names the value type, and the rest written for the database (or for the memo header, which is already erased). Done
+  well it also makes the typed-directory step smaller. Measure with the same command, one commit for each function, instructions of a
+  hit and a miss unchanged.
+- **The cycle rule's registration check for nested supertypes** (`assert_supertype_no_overlap`) is the one runtime assertion left that
+  could be a type: see the table in step 3.
 
 ## After these
 
