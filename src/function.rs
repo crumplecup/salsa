@@ -41,7 +41,7 @@ mod backdate;
 mod claim;
 pub(crate) mod custody;
 pub(crate) use claim::{MayPublish, MayPut, Published};
-pub(crate) use fetched::{Fetched, Settled};
+pub(crate) use fetched::{Current, Fetched, Old, Settled};
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
 mod cycle_strategy;
@@ -757,7 +757,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
-    ) -> Settled<'db, C> {
+    ) -> Current<'db, C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
         let (new, replaced) = memo::publish_typed::<C>(
@@ -785,7 +785,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
-    ) -> Settled<'db, C> {
+    ) -> Current<'db, C> {
         let this = self.ingredient();
         let (memo, replaced) =
             self.insert_memo_into_table_for(id.erase(), Box::new(memo), slot, right);

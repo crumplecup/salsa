@@ -5,12 +5,12 @@ use indexmap::map::Entry;
 use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, HeadKey, IterationStamp};
 #[cfg(feature = "persistence")]
-use crate::function::Settled;
+use crate::function::Current;
 use crate::function::claim::{Alone, Claim, Ended, Ending, Outer, Placed, Unfinished, Unlost};
 #[cfg(feature = "persistence")]
 use crate::function::claim::{Keyed, Tried};
 use crate::function::memo::{Memo, MemoHeader, Previous};
-use crate::function::{ClaimGuard, Fetched, IngredientImpl, Inputs, Run};
+use crate::function::{ClaimGuard, Fetched, IngredientImpl, Inputs, Old, Run};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
 use crate::ingredient_cache::Bound;
 use crate::plumbing::ZalsaLocal;
@@ -529,7 +529,7 @@ where
         db: &'db C::DbView,
         claim: &Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
-    ) -> Option<Settled<'db, C>> {
+    ) -> Option<Current<'db, C>> {
         if !bound
             .layers
             .has_variants
@@ -551,7 +551,7 @@ where
         claim: &Claim<'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
         needs_value: bool,
-    ) -> Option<Settled<'db, C>> {
+    ) -> Option<Current<'db, C>> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         let id = claim.guard().database_key_index().slot();
         // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
@@ -799,7 +799,7 @@ where
             zalsa_local,
             claim.slot(),
             active_query,
-            opt_old_memo.map(Previous::fetched),
+            opt_old_memo.map(Previous::old),
         );
 
         // A read gave no value: what was computed without it is nobody's, and the frame is dropped unpublished. The mark is for a
@@ -869,7 +869,7 @@ where
                 Some(previous_iteration) => {
                     // Only what an iteration of a cycle left is reused as the last of one.
                     if previous_iteration.reuse_as_provisional
-                        && let Fetched::Unsettled(unsettled) = previous.fetched()
+                        && let Old::Unsettled(unsettled) = previous.old()
                     {
                         last_provisional_memo_opt = Some(unsettled);
                     }
@@ -898,8 +898,8 @@ where
                 claim.slot(),
                 active_query,
                 last_provisional_memo_opt
-                    .map(Fetched::Unsettled)
-                    .or(opt_old_memo.map(Previous::fetched)),
+                    .map(Old::Unsettled)
+                    .or(opt_old_memo.map(Previous::old)),
             );
 
             // A read of the body gave no value.
@@ -1138,7 +1138,7 @@ where
         zalsa_local: Local<'r, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
-        opt_old: Option<Fetched<'_, C>>,
+        opt_old: Option<Old<'_, C>>,
     ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'db, C::DbView>) {
         if let Some(old) = opt_old {
             let old_header = &old.memo().header;
@@ -1149,7 +1149,7 @@ where
             // Carry over outputs and revision metadata from a previous iteration so that
             // tracked structs owned by the query remain alive even if this iteration no
             // longer creates them. Inputs are recorded when the previous result is read.
-            if matches!(old, Fetched::Unsettled(_))
+            if matches!(old, Old::Unsettled(_))
                 && old_header.verified_at.load() == zalsa.current_revision()
             {
                 active_query.seed_iteration(&old_header.revisions, zalsa.reading());

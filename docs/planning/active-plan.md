@@ -329,7 +329,7 @@ Inside (`fn .. -> bool` that establishes a fact):
 
 | Function | The fact dropped |
 |---|---|
-| `verify_memo`, `memo::verified` | This memo is verified in this revision |
+| `verify_memo`, `memo::verified` | **Done:** `Settled::verified_by(check)` gives `Current`, which is what a read returns (`Fetched::Current`); what a claimed query had before it is `Old` (`Previous`), never a read's result. The header checks stay non-generic (one copy for all queries) and are given this memo's own header |
 | `validate_provisional`, `validate_same_iteration` | This value may be used here (both go with step 2) |
 | `ClaimGuard::holds`, `Claims::holds` | This claim is still held |
 | `Claims::lost_above` | Claims were lost, and none below this depth |

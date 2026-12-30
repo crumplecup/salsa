@@ -1,12 +1,14 @@
 //! What a read is given: a memo, with the proof of where it was found. A memo is never handed to a reader bare, because what a reader
-//! does with it depends on which it is: one that a slot holds is settled, and reading it makes the reader no cycle's; one that a
-//! round holds is a cycle's iteration that has not settled, and the reader that reads it is the cycle's too, until it settles.
+//! does with it depends on which it is: one that a slot holds and that is verified in this revision is current, and reading it makes
+//! the reader no cycle's; one that a round holds is a cycle's iteration that has not settled, and the reader that reads it is the
+//! cycle's too, until it settles. A memo that a slot holds and has not been verified is neither: it is what was there before
+//! ([`Old`]), and verifying it is what makes it current.
 
 use super::{Configuration, Inputs, Memo};
 use crate::round::Unsettled;
 
-/// A memo that a slot holds: a final result, which a reader can build on as it stands. Only a slot makes one, by holding the memo or by
-/// being given it to hold.
+/// A memo that a slot holds: a final result of some revision, which is not known to be of this one. Only a slot makes one, by holding the
+/// memo. What a reader can build on is [`Current`], which verifying it makes.
 pub struct Settled<'db, C: Configuration>(&'db Memo<C>);
 
 impl<C: Configuration> Clone for Settled<'_, C> {
@@ -29,11 +31,73 @@ impl<'db, C: Configuration> Settled<'db, C> {
     pub(crate) fn memo(self) -> &'db Memo<C> {
         self.0
     }
+
+    /// The memo as current if `check`, which is given its header, says that it is verified in this revision: the header is the one of this
+    /// memo, so what is verified is what is made current. The checks do not depend on the type of the query, and are one copy for all.
+    #[inline(always)]
+    pub(super) fn verified_by(
+        self,
+        check: impl FnOnce(&super::memo::MemoHeader<C::DbView>) -> bool,
+    ) -> Option<Current<'db, C>> {
+        check(&self.0.header).then_some(Current(self.0))
+    }
+}
+
+/// A memo that a slot holds and that is verified in this revision: a final result, which a reader can build on as it stands. Made by
+/// verifying a [`Settled`], or by the slot being given the memo of a query that ran in this revision.
+pub struct Current<'db, C: Configuration>(&'db Memo<C>);
+
+impl<C: Configuration> Clone for Current<'_, C> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Configuration> Copy for Current<'_, C> {}
+
+impl<'db, C: Configuration> Current<'db, C> {
+    /// The memo that a slot was given to hold, which was made in this revision.
+    #[inline(always)]
+    pub(super) fn published(memo: &'db Memo<C>) -> Self {
+        Self(memo)
+    }
+
+    #[inline(always)]
+    pub(crate) fn memo(self) -> &'db Memo<C> {
+        self.0
+    }
+}
+
+/// A memo that a claimed query had before it ran, and where it was found: not verified, if a slot held it, and for the query to
+/// compare with and to reuse.
+pub enum Old<'db, C: Inputs> {
+    Settled(Settled<'db, C>),
+    Unsettled(Unsettled<'db, C>),
+}
+
+impl<C: Inputs> Clone for Old<'_, C> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Inputs> Copy for Old<'_, C> {}
+
+impl<'db, C: Inputs> Old<'db, C> {
+    #[inline(always)]
+    pub(crate) fn memo(self) -> &'db Memo<C> {
+        match self {
+            Self::Settled(settled) => settled.memo(),
+            Self::Unsettled(unsettled) => unsettled.memo(),
+        }
+    }
 }
 
 /// A memo that a read is given, and where it was found.
 pub enum Fetched<'db, C: Inputs> {
-    Settled(Settled<'db, C>),
+    Current(Current<'db, C>),
     Unsettled(Unsettled<'db, C>),
 }
 
@@ -50,16 +114,16 @@ impl<'db, C: Inputs> Fetched<'db, C> {
     #[inline(always)]
     pub(crate) fn memo(self) -> &'db Memo<C> {
         match self {
-            Self::Settled(settled) => settled.memo(),
+            Self::Current(current) => current.memo(),
             Self::Unsettled(unsettled) => unsettled.memo(),
         }
     }
 }
 
-impl<'db, C: Inputs> From<Settled<'db, C>> for Fetched<'db, C> {
+impl<'db, C: Inputs> From<Current<'db, C>> for Fetched<'db, C> {
     #[inline(always)]
-    fn from(settled: Settled<'db, C>) -> Self {
-        Self::Settled(settled)
+    fn from(current: Current<'db, C>) -> Self {
+        Self::Current(current)
     }
 }
 
@@ -80,8 +144,8 @@ impl<C: Inputs> Fetched<'_, C> {
         reading: crate::reading::Reading<'_, C::DbView>,
     ) {
         match self {
-            Self::Settled(settled) => {
-                settled
+            Self::Current(current) => {
+                current
                     .memo()
                     .header
                     .record_settled_read(zalsa_local, key, reading)

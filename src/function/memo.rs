@@ -31,15 +31,15 @@ impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
     ) -> (
-        super::Settled<'db, C>,
+        super::Current<'db, C>,
         Option<super::delete::RetireOnDrop<'db, Memo<C>>>,
     ) {
         let zalsa = self.zalsa();
         let this = self.ingredient();
         this.touched.touch();
         let (new, old) = slot.publish(memo, right);
-        // The slot holds it now: it is the slot's, and settled.
-        let settled = super::Settled::held(new);
+        // The slot holds it now: it is the slot's, and it was made in this revision.
+        let settled = super::Current::published(new);
         // The guard immediately queues the displaced allocation, including on unwinding.
         let old = old.map(|old| {
             let old = super::delete::SharedBox::displaced(old, zalsa);
@@ -167,7 +167,7 @@ pub(super) enum Eviction {
 ///
 /// Only [`Previous::under`] makes one, and it takes a claim: the memo is of the claimed key and was read while the claim was held,
 /// not before it was taken, when another thread could still have replaced it.
-pub struct Previous<'db, C: super::Inputs>(super::Fetched<'db, C>);
+pub struct Previous<'db, C: super::Inputs>(super::Old<'db, C>);
 
 impl<C: super::Inputs> Clone for Previous<'_, C> {
     #[inline(always)]
@@ -192,12 +192,12 @@ impl<'db, C: super::Inputs> Previous<'db, C> {
                     .chain()
                     .find_map(|round| round.newest::<C>(claim.tag()))
             })
-            .map(super::Fetched::Unsettled)
+            .map(super::Old::Unsettled)
             .or_else(|| {
                 claim
                     .slot()
                     .get()
-                    .map(|memo| super::Fetched::Settled(super::Settled::held(memo)))
+                    .map(|memo| super::Old::Settled(super::Settled::held(memo)))
             })
             .map(Self)
     }
@@ -211,7 +211,7 @@ impl<'db, C: super::Inputs> Previous<'db, C> {
 
     /// Where it was found, which says what reading it makes of a reader.
     #[inline(always)]
-    pub(super) fn fetched(self) -> super::Fetched<'db, C> {
+    pub(super) fn old(self) -> super::Old<'db, C> {
         self.0
     }
 
@@ -331,7 +331,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     key: DatabaseKeyIndex,
     ingredient: Retention<'db, C::DbView, Memo<C>>,
     right: MayPublish,
-) -> (super::Settled<'db, C>, Replaced<Memo<C>>) {
+) -> (super::Current<'db, C>, Replaced<Memo<C>>) {
     // Before the table holds it: what it owns is a member of the owners of its payload from the moment it can be read, and
     // the memo it displaces is each its own. Said here, where the memo is of its type, and not through the owner that has
     // forgotten it.
@@ -363,7 +363,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     } else {
         Replaced::ToLayers(old.map(|old| old.into_inner()))
     };
-    (super::Settled::held(new), replaced)
+    (super::Current::published(new), replaced)
 }
 
 /// Whether `header` is the header of a current answer, which is then as recent as can be said.

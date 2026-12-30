@@ -11,7 +11,7 @@ use crate::function::execute::Converged;
 use crate::function::maybe_changed_after::settle_members;
 use crate::function::memo::Memo;
 use crate::function::sync::{ClaimGuard, ClaimResult, Reentrancy};
-use crate::function::{Configuration, Fetched, IngredientImpl, Inputs, Settled};
+use crate::function::{Configuration, Current, Fetched, IngredientImpl, Inputs};
 use crate::ingredient_cache::Bound;
 use crate::round::Unsettled;
 use crate::table::memo::TypedSlot;
@@ -427,7 +427,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> Settled<'db, C> {
+    ) -> Current<'db, C> {
         let published = self.insert(unlost.right(), ingredient, memo);
         self.guard.done();
         published
@@ -441,7 +441,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
         converged: Converged<'db, C::DbView>,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> Settled<'db, C>
+    ) -> Current<'db, C>
     where
         C: Inputs,
     {
@@ -493,7 +493,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> Settled<'db, C> {
+    ) -> Current<'db, C> {
         self.insert(unlost.right(), ingredient, memo)
     }
 
@@ -503,7 +503,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
         right: MayPublish,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> Settled<'db, C> {
+    ) -> Current<'db, C> {
         let key = self.guard.database_key_index();
         #[cfg(feature = "persistence")]
         return ingredient.insert_memo_at(key, memo, &self.at.slot, right);

@@ -5,7 +5,9 @@ use crate::function::custody::Stop;
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
 use crate::function::memo::{Memo, Previous};
-use crate::function::{ColumnPages, Fetched, IngredientImpl, Reentrancy, Settled, start_again};
+use crate::function::{
+    ColumnPages, Current, Fetched, IngredientImpl, Old, Reentrancy, Settled, start_again,
+};
 use crate::ingredient_cache::Bound;
 use crate::round::Unsettled;
 use crate::session::run_callback;
@@ -87,12 +89,11 @@ where
         {
             let key = this.database_key_index(id);
             let page = slot.page_if_made();
-            let hit = page
-                .and_then(|page| page.get())
-                .filter(|memo| {
-                    super::memo::verified_and_read(zalsa, &zalsa_local, &memo.header, key)
+            let hit = page.and_then(|page| page.get()).and_then(|memo| {
+                Settled::held(memo).verified_by(|header| {
+                    super::memo::verified_and_read(zalsa, &zalsa_local, header, key)
                 })
-                .map(Settled::held);
+            });
             match hit.and_then(|settled| Some((settled, settled.memo().value(zalsa)?))) {
                 // The read is recorded.
                 Some((memo, memo_value)) => {
@@ -290,15 +291,14 @@ where
         zalsa: &'db Zalsa<C::DbView>,
         id: Id<C::StructShape>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> Option<Settled<'db, C>> {
-        let memo = slot.get()?;
-        if !super::memo::verified(zalsa, &memo.header, self.database_key_index(id)) {
+    ) -> Option<Current<'db, C>> {
+        let key = self.database_key_index(id);
+        let current = Settled::held(slot.get()?)
+            .verified_by(|header| super::memo::verified(zalsa, header, key))?;
+        if NEEDS_VALUE && !current.memo().holds_value() {
             return None;
         }
-        if NEEDS_VALUE && !memo.holds_value() {
-            return None;
-        }
-        Some(Settled::held(memo))
+        Some(current)
     }
 
     #[cfg(feature = "accumulator")]
@@ -309,7 +309,7 @@ where
         zalsa: &'db Zalsa<C::DbView>,
         id: Id<C::StructShape>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> Option<Settled<'db, C>> {
+    ) -> Option<Current<'db, C>> {
         self.verify_hit::<NEEDS_VALUE>(zalsa, id, slot.get())
     }
 
@@ -321,17 +321,20 @@ where
         zalsa: &'db Zalsa<C::DbView>,
         id: Id<C::StructShape>,
         memo: Option<&'db Memo<C>>,
-    ) -> Option<(Settled<'db, C>, &'db C::Output)> {
+    ) -> Option<(Current<'db, C>, &'db C::Output)> {
         let memo = memo?;
         let value = memo.value_in_ram()?;
-        self.shallow_verify_final_memo(
-            zalsa,
-            id.erase(),
-            &memo.header,
-            #[cfg(feature = "detailed-trace")]
-            true,
-        )
-        .then(|| (Settled::held(memo), value))
+        Settled::held(memo)
+            .verified_by(|header| {
+                self.shallow_verify_final_memo(
+                    zalsa,
+                    id.erase(),
+                    header,
+                    #[cfg(feature = "detailed-trace")]
+                    true,
+                )
+            })
+            .map(|current| (current, value))
     }
 
     #[cfg(feature = "accumulator")]
@@ -343,21 +346,22 @@ where
         zalsa: &'db Zalsa<C::DbView>,
         id: Id<C::StructShape>,
         memo: Option<&'db Memo<C>>,
-    ) -> Option<Settled<'db, C>> {
+    ) -> Option<Current<'db, C>> {
         let memo = memo?;
 
         if NEEDS_VALUE && !memo.holds_value() {
             return None;
         }
 
-        self.shallow_verify_final_memo(
-            zalsa,
-            id.erase(),
-            &memo.header,
-            #[cfg(feature = "detailed-trace")]
-            memo.holds_value(),
-        )
-        .then(|| Settled::held(memo))
+        Settled::held(memo).verified_by(|header| {
+            self.shallow_verify_final_memo(
+                zalsa,
+                id.erase(),
+                header,
+                #[cfg(feature = "detailed-trace")]
+                memo.holds_value(),
+            )
+        })
     }
 }
 
@@ -451,22 +455,24 @@ where
             && let old_memo = previous.memo()
             && (!NEEDS_VALUE || old_memo.holds_value())
         {
-            match previous.fetched() {
+            match previous.old() {
                 // What an iteration of a cycle put in this lap read what the head holds now: it is the answer, without a walk of what it
                 // read. What an earlier lap put is made again.
-                Fetched::Unsettled(unsettled) if unsettled.is_current() => {
+                Old::Unsettled(unsettled) if unsettled.is_current() => {
                     return Ok(unsettled.into());
                 }
-                Fetched::Unsettled(_) => {}
-                Fetched::Settled(settled) => {
-                    if old_memo.header.verify_memo(
-                        db,
-                        claim.guard(),
-                        C::CYCLE_STRATEGY,
-                        #[cfg(feature = "detailed-trace")]
-                        old_memo.holds_value(),
-                    ) {
-                        return Ok(settled.into());
+                Old::Unsettled(_) => {}
+                Old::Settled(settled) => {
+                    if let Some(current) = settled.verified_by(|header| {
+                        header.verify_memo(
+                            db,
+                            claim.guard(),
+                            C::CYCLE_STRATEGY,
+                            #[cfg(feature = "detailed-trace")]
+                            old_memo.holds_value(),
+                        )
+                    }) {
+                        return Ok(current.into());
                     }
                     // Verifying may have waited, and an elder may have taken this claim meanwhile: the query is then its to compute.
                     if claim.unlost().is_none() {

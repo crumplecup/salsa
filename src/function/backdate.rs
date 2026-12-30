@@ -23,7 +23,7 @@ where
         // old memo does not hold in memory cannot be compared, and a query that cannot be backdated never is.
         let old_memo = previous.memo();
         // What an iteration of a cycle left is not backdated to: it is not a result.
-        let verdict = if matches!(previous.fetched(), crate::function::Fetched::Unsettled(_))
+        let verdict = if matches!(previous.old(), crate::function::Old::Unsettled(_))
             || !old_memo.header.can_backdate(revisions)
         {
             "not backdated: in a cycle, provisional, or less durable than before"
