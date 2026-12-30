@@ -119,13 +119,44 @@ impl<'db, Db: crate::Database> Placed<'db, Db> {
         }
     }
 
-    /// What a run that may head a cycle made, when it is a member of another's, or a head that another drives.
-    #[inline(always)]
-    pub(super) fn member(self) -> Option<Unfinished<'db, Db>> {
-        match self {
-            Self::Under(round) => Some(Unfinished { round }),
-            Self::Outside => None,
-        }
+    /// The head that drives the cycle a run is in, if one is iterating below the run: the outermost round the run is under whose query
+    /// is one of `heads`, other than the query of the run itself. A run that is under none, or under only the rounds of queries that it
+    /// does not depend on, has no outer head, and what it makes is its cycle's to settle.
+    pub(super) fn outer(
+        self,
+        heads: &crate::cycle::CycleHeads<Db>,
+        me: crate::cycle::FunctionKey,
+    ) -> Option<Outer<'db, Db>> {
+        let Self::Under(round) = self else {
+            return None;
+        };
+        round
+            .chain()
+            .filter(|above| above.owner() != me && heads.contains(&above.owner()))
+            .last()
+            .map(|head| Outer {
+                head: head.owner(),
+                member: Unfinished { round },
+            })
+    }
+}
+
+/// The proof that the cycle a run is in is driven by a head that is iterating below it: what the run made is not final, and goes in
+/// the round it runs under, which the head's round is in. Only the rounds the run is under make one.
+pub struct Outer<'db, Db: crate::Database> {
+    head: crate::cycle::FunctionKey,
+    member: Unfinished<'db, Db>,
+}
+
+impl<'db, Db: crate::Database> Outer<'db, Db> {
+    /// The query that drives the cycle.
+    pub(super) fn head(&self) -> crate::cycle::FunctionKey {
+        self.head
+    }
+
+    /// What the run made is the cycle's still.
+    pub(super) fn into_unfinished(self) -> Unfinished<'db, Db> {
+        self.member
     }
 }
 

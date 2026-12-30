@@ -267,10 +267,12 @@ attempt numbers, `settle_members`.
      by looking in its round (`unreachable!`). The head's body returns only its value; what is made below it comes back through the
      round, whose cells are typed by query, so the proof needs a typed deposit that the head takes (the evidence the read left), not a
      lookup by key.
-  6. **Left: `Outer`.** A head that is nested or a participant hands its result to the round outside its own (`outer_cycle` finds the
-     key by the stack and the claims; `try_complete_query` panics if a participant has none). A head claimed by a verification walk
-     and not running has no round: `collect_recursive` expects its memo in a round (`expect`), and a run that depends on it has the
-     `Final` fallback. The walk has to hand its runs a round, and `outer_cycle` has to return the proof (key and round together).
+  6. **Done: `Outer`.** The outer head of a cycle is found in the rounds the run is under (`Placed::outer`: the outermost round whose
+     query is one of the run's heads), and what comes of it is the proof (`Outer`, which holds the `Unfinished` the run hands up with).
+     The search of the stack and of the claims is gone, and so is `Finish::of_cycle`, which made a participant with no round final.
+     **Left of it:** a run with heads that does not depend on itself and has no outer head still panics; it needs the heads a run
+     collects to come with the round each is in (the cell an `Unsettled` was read from), so that every head has a round on the chain by
+     construction. The walk `collect_recursive` expects the memo of a head in the chain (`expect`) for the same reason.
   7. **Left: `Found` and `ErasedMemo`.** They are the memo's header, which is the part that does not depend on the query; with the head
      typed by slot the arm can return the typed `Unsettled<C>` or `Settled<C>` where the walk needs the value, and the header where
      it needs only the heads. Whatever stays should be named for what it is (a header view), not for what it forgets.

@@ -6,7 +6,7 @@ use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, HeadKey, IterationStamp};
 #[cfg(feature = "persistence")]
 use crate::function::Settled;
-use crate::function::claim::{Alone, Claim, Ended, Ending, Placed, Unfinished, Unlost};
+use crate::function::claim::{Alone, Claim, Ended, Ending, Outer, Placed, Unfinished, Unlost};
 #[cfg(feature = "persistence")]
 use crate::function::claim::{Keyed, Tried};
 use crate::function::memo::{Memo, MemoHeader, Previous};
@@ -922,15 +922,15 @@ where
                 ));
             }
 
-            let (mut active_query, cycle_heads, outer_cycle, cycle_iteration) =
-                match try_complete_query(zalsa, &round, active_query, claim.guard_mut(), iteration)
-                {
+            let (mut active_query, cycle_heads, outer, cycle_iteration) =
+                match try_complete_query(zalsa, &round, placed, active_query, iteration) {
                     QueryExecutionOutcome::Completed(completed_query) => {
                         break Ok((new_value, completed_query, unlost, Finish::Final));
                     }
                     QueryExecutionOutcome::Participant {
                         active_query,
                         cycle_heads,
+                        outer,
                     } => {
                         // For FallbackImmediate, use the fallback value instead of the computed value
                         // for all cycle participants. This ensures that the results don't depend on the query call order, see
@@ -958,14 +958,19 @@ where
                             iteration,
                         );
 
-                        break Ok((new_value, completed_query, unlost, Finish::of_cycle(placed)));
+                        break Ok((
+                            new_value,
+                            completed_query,
+                            unlost,
+                            Finish::Unfinished(outer.into_unfinished()),
+                        ));
                     }
                     QueryExecutionOutcome::CycleHead {
                         active_query,
                         cycle_heads,
-                        outer_cycle,
+                        outer,
                         cycle_iteration,
-                    } => (active_query, cycle_heads, outer_cycle, cycle_iteration),
+                    } => (active_query, cycle_heads, outer, cycle_iteration),
                 };
 
             // Get the last provisional value for this query so that we can compare it with the new value
@@ -1054,7 +1059,7 @@ where
                 claim.guard_mut(),
                 cycle_heads,
                 &last_provisional_memo.header.revisions,
-                outer_cycle,
+                outer,
                 iteration,
                 cycle_iteration,
                 value_converged,
@@ -1065,8 +1070,13 @@ where
                 Turn::Converged(agreed) => {
                     break Ok((new_value, completed_query, unlost, Finish::Agreed(agreed)));
                 }
-                Turn::Nested => {
-                    break Ok((new_value, completed_query, unlost, Finish::of_cycle(placed)));
+                Turn::Nested(unfinished) => {
+                    break Ok((
+                        new_value,
+                        completed_query,
+                        unlost,
+                        Finish::Unfinished(unfinished),
+                    ));
                 }
             }
 
@@ -1364,21 +1374,14 @@ enum Finish<'db, Db: Database> {
     Agreed(Agreed),
 }
 
-impl<'db, Db: Database> Finish<'db, Db> {
-    /// A member of an outer cycle's, or a head that an outer one drives: what it made goes in the round of the query it runs under.
-    fn of_cycle(placed: Placed<'db, Db>) -> Self {
-        placed.member().map_or(Self::Final, Self::Unfinished)
-    }
-}
-
 /// What a turn of a cycle head's iteration comes to.
-enum Turn {
+enum Turn<'db, Db: Database> {
     /// It goes round again, from this stamp.
     Again(IterationStamp),
     /// It is done, and the cycle with it.
     Converged(Agreed),
-    /// It is done for now: an outer head drives its cycle.
-    Nested,
+    /// It is done for now: an outer head drives its cycle, and what it made is that cycle's.
+    Nested(Unfinished<'db, Db>),
 }
 
 /// What a run of a query comes to: its value and what it read, with the proof that publishing takes; or nothing to publish.
@@ -1402,11 +1405,12 @@ enum QueryExecutionOutcome<'db, Db: crate::Database> {
     Participant {
         active_query: ActiveQueryGuard<'db, Db>,
         cycle_heads: CycleHeads<Db>,
+        outer: Outer<'db, Db>,
     },
     CycleHead {
         active_query: ActiveQueryGuard<'db, Db>,
         cycle_heads: CycleHeads<Db>,
-        outer_cycle: Option<crate::cycle::FunctionKey>,
+        outer: Option<Outer<'db, Db>>,
         cycle_iteration: IterationStamp,
     },
 }
@@ -1451,8 +1455,8 @@ impl<Db: crate::Database> MemoHeader<Db> {
 fn try_complete_query<'db, 'r, Db: Database>(
     zalsa: &'db Zalsa<Db>,
     round: &'r crate::round::Round<'r, Db>,
+    placed: Placed<'db, Db>,
     mut active_query: ActiveQueryGuard<'db, Db>,
-    claim_guard: &mut ClaimGuard<'db, Db>,
     iteration: IterationStamp,
 ) -> QueryExecutionOutcome<'db, Db> {
     let database_key_index = active_query.database_key_index;
@@ -1488,12 +1492,12 @@ fn try_complete_query<'db, 'r, Db: Database>(
         iteration,
     );
 
-    let outer_cycle = outer_cycle(&claim_guard.zalsa_local(), &cycle_heads, database_key_index);
+    let outer = placed.outer(&cycle_heads, database_key_index);
 
     // Did the new result we got depend on our own provisional value, in a cycle?
     // If not, return because this query is not a cycle head.
     if !depends_on_self {
-        let Some(_) = outer_cycle else {
+        let Some(outer) = outer else {
             panic!(
                 "cycle participant with non-empty cycle heads and that doesn't depend on itself must have an outer cycle responsible to finalize the query later (query: {database_key_index:?}, cycle heads: {cycle_heads:?})."
             );
@@ -1502,6 +1506,7 @@ fn try_complete_query<'db, 'r, Db: Database>(
         return QueryExecutionOutcome::Participant {
             active_query,
             cycle_heads,
+            outer,
         };
     }
 
@@ -1510,7 +1515,7 @@ fn try_complete_query<'db, 'r, Db: Database>(
     // become the outermost cycle). We want to ensure that the iteration count keeps increasing
     // for all queries or they won't be re-executed because `validate_same_iteration` would
     // pass when we go from 1 -> 0 and then increment by 1 to 1).
-    let cycle_iteration = if outer_cycle.is_none() {
+    let cycle_iteration = if outer.is_none() {
         max_iteration
     } else {
         // Otherwise keep the iteration count because outer cycles
@@ -1522,7 +1527,7 @@ fn try_complete_query<'db, 'r, Db: Database>(
     QueryExecutionOutcome::CycleHead {
         active_query,
         cycle_heads,
-        outer_cycle,
+        outer,
         cycle_iteration,
     }
 }
@@ -1549,37 +1554,6 @@ impl Drop for DisableLocalCancellationGuard<'_> {
         self.zalsa_local
             .set_cancellation_disabled(self.was_disabled);
     }
-}
-
-/// Returns the key of any potential outer cycle head or `None` if there is no outer cycle.
-///
-/// That is, any query that's currently blocked on the result computed by this query (claiming it results in a cycle).
-fn outer_cycle<Db: Database>(
-    zalsa_local: &ZalsaLocal,
-    cycle_heads: &CycleHeads<Db>,
-    current_key: crate::cycle::FunctionKey,
-) -> Option<crate::cycle::FunctionKey> {
-    // First, look for the outer most cycle head on the same thread.
-    // Using the outer most over the inner most should reduce the need
-    // for transitive transfers.
-    if let Some(same_thread) = zalsa_local.with_query_stack(|stack| {
-        stack
-            .iter()
-            .find(|active_query| {
-                active_query.database_key_index != current_key
-                    && cycle_heads.contains(&active_query.database_key_index)
-            })
-            .map(|active_query| active_query.database_key_index)
-    }) {
-        return Some(same_thread);
-    }
-
-    // A head that is not on the stack of queries is one that a walk verifying memos is at.
-    let claims = zalsa_local.claims();
-    cycle_heads
-        .iter_not_eq(current_key)
-        .find(|head| claims.is_on_path(head.key()))
-        .map(|head| head.key())
 }
 
 /// Ensure that we resolve the latest cycle heads from any provisional value this query depended on during execution.
@@ -1728,11 +1702,11 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
     claim_guard: &mut ClaimGuard<'db, Db>,
     mut cycle_heads: CycleHeads<Db>,
     last_provisional_revisions: &QueryRevisions<Db>,
-    outer_cycle: Option<crate::cycle::FunctionKey>,
+    outer: Option<Outer<'db, Db>>,
     iteration: IterationStamp,
     max_iteration: IterationStamp,
     value_converged: bool,
-) -> (CompletedQuery<'db, Db>, Turn) {
+) -> (CompletedQuery<'db, Db>, Turn<'db, Db>) {
     let me = active_query.database_key_index;
     let zalsa = claim_guard.zalsa();
 
@@ -1748,9 +1722,10 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
 
     let this_converged = value_converged && metadata_converged;
 
-    if let Some(outer_cycle) = outer_cycle {
+    if let Some(outer) = outer {
         tracing::info!(
-            "Detected nested cycle {me:?}, iterate it as part of the outer cycle {outer_cycle:?}"
+            "Detected nested cycle {me:?}, iterate it as part of the outer cycle {outer_cycle:?}",
+            outer_cycle = outer.head()
         );
 
         completed_query
@@ -1761,7 +1736,7 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
             .revisions
             .set_cycle_converged(this_converged);
 
-        return (completed_query, Turn::Nested);
+        return (completed_query, Turn::Nested(outer.into_unfinished()));
     }
 
     // This is the outermost cycle, drive the cycle forward:
