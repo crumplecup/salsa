@@ -250,11 +250,11 @@ where
             // Claims taken for this walk were lost: it is made again if none below it was, and otherwise what asked is told it
             // changed, and finds its own claim gone when it comes to run.
             Err(Stop::Lost) => {
-                if !zalsa_local.claims().lost_above(depth) {
+                let Some(lost) = zalsa_local.claims().lost_above(depth) else {
                     return Some(VerifyResult::changed());
-                }
+                };
                 if depth == 0 {
-                    start_again(zalsa, zalsa_local);
+                    start_again(zalsa, zalsa_local, lost);
                 }
                 return None;
             }

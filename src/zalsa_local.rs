@@ -134,6 +134,7 @@ impl CancellationToken {
 }
 
 /// That a read has learnt something new about a cycle: what going back to the start takes, so that it cannot be done for ever.
+#[derive(Clone, Copy)]
 pub(crate) struct Learnt(());
 
 impl ZalsaLocal {

@@ -229,6 +229,10 @@ impl<K> Default for Custody<K> {
     }
 }
 
+/// That claims were lost, and none below the reader that is told: a reason to go back to the start. Only [`Claims::lost_above`] makes one.
+#[derive(Clone, Copy)]
+pub(crate) struct Lost(());
+
 impl<K: Copy + PartialEq> Claims<K> {
     /// How many claims the handle holds: what a read that has lost claims is measured against.
     #[inline]
@@ -236,15 +240,15 @@ impl<K: Copy + PartialEq> Claims<K> {
         self.held.len()
     }
 
-    /// Whether claims were lost and none from below `depth`, which the reader that had that many may then ask for again. It is
-    /// said once, and stands until it is: the frames that unwind to the reader give up what they still hold on the way.
-    pub(crate) fn lost_above(&mut self, depth: usize) -> bool {
+    /// The proof that claims were lost and none from below `depth`, which the reader that had that many may then ask for again, if
+    /// they were. It is given once, and stands until it is: the frames that unwind to the reader give up what they still hold on the way.
+    pub(crate) fn lost_above(&mut self, depth: usize) -> Option<Lost> {
         match self.lost_from {
             Some(from) if from >= depth => {
                 self.lost_from = None;
-                true
+                Some(Lost(()))
             }
-            _ => false,
+            _ => None,
         }
     }
 
@@ -797,8 +801,8 @@ mod tests {
             assert_eq!(lost, Some(Stop::Lost));
             assert!(!younger.holds(&of_a) && !younger.holds(&of_b));
             // It lost from the bottom: a reader that had those two claims has lost them, and one that had none may ask again.
-            assert!(!younger.claims.lost_above(depth));
-            assert!(younger.claims.lost_above(0));
+            assert!(younger.claims.lost_above(depth).is_none());
+            assert!(younger.claims.lost_above(0).is_some());
             assert!(!younger.release(0, of_a));
             // What came with the key asked for is given up with it.
             assert!(elder.release(0, taken));
@@ -848,7 +852,7 @@ mod tests {
             assert_eq!(lost, Some(Stop::Lost));
             assert!(younger.release(0, below));
             assert_eq!(younger.claims.depth(), 0);
-            assert!(younger.claims.lost_above(0));
+            assert!(younger.claims.lost_above(0).is_some());
             assert!(elder.release(1, taken));
         });
     }

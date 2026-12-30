@@ -409,24 +409,29 @@ where
             }
             match self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, at) {
                 Ok(memo) => return Ok(memo),
-                // Claims taken for this read were lost, and none below it: it is asked again, of whoever has them now.
-                Err(_) if zalsa_local.claims().lost_above(depth) => {
-                    if depth == 0 {
-                        start_again(zalsa, zalsa_local);
-                        zalsa_local.begin_attempt();
+                Err(stopped) => {
+                    // Claims taken for this read were lost, and none below it: it is asked again, of whoever has them now.
+                    let lost = zalsa_local.claims().lost_above(depth);
+                    if let Some(lost) = lost {
+                        if depth == 0 {
+                            start_again(zalsa, zalsa_local, lost);
+                            zalsa_local.begin_attempt();
+                        }
+                        continue;
                     }
-                    continue;
+                    // Only the read from outside every query goes back to the start, for something learnt on the way.
+                    if depth != 0 {
+                        return Err(stopped);
+                    }
+                    match zalsa_local.take_learnt() {
+                        // What was made on the way is not final, so it is this attempt's, which is over.
+                        Some(learnt) => {
+                            start_again(zalsa, zalsa_local, learnt);
+                            zalsa_local.begin_again(learnt);
+                        }
+                        None => return Err(stopped),
+                    }
                 }
-                // Only the read from outside every query goes back to the start, for something learnt on the way.
-                Err(stopped) if depth == 0 => match zalsa_local.take_learnt() {
-                    // What was made on the way is not final, so it is this attempt's, which is over.
-                    Some(learnt) => {
-                        start_again(zalsa, zalsa_local);
-                        zalsa_local.begin_again(learnt);
-                    }
-                    None => return Err(stopped),
-                },
-                Err(stopped) => return Err(stopped),
             }
         }
     }

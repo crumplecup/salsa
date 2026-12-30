@@ -240,10 +240,27 @@ impl std::fmt::Debug for SyncTable {
     }
 }
 
-/// Gives up what a handle that has gone back to the start still holds. Only a loss leaves anything behind: claims given with
+/// A reason to go back to the start: claims were lost ([`Lost`](super::custody::Lost)), or a cycle was learnt of ([`Learnt`](crate::zalsa_local::Learnt)).
+/// Nothing else is one, so a read does not go back for none.
+pub(crate) trait Reason: Copy + sealed::Sealed {}
+
+mod sealed {
+    pub(crate) trait Sealed {}
+    impl Sealed for super::super::custody::Lost {}
+    impl Sealed for crate::zalsa_local::Learnt {}
+}
+
+impl Reason for super::custody::Lost {}
+impl Reason for crate::zalsa_local::Learnt {}
+
+/// Gives up what a handle that has gone back to the start still holds, for a reason. Only a loss leaves anything behind: claims given with
 /// others after the ones below them were taken, which nothing below is left to give up.
 #[cold]
-pub(crate) fn start_again<Db: Database>(zalsa: &Zalsa<Db>, zalsa_local: Local<'_, Db>) {
+pub(crate) fn start_again<Db: Database>(
+    zalsa: &Zalsa<Db>,
+    zalsa_local: Local<'_, Db>,
+    _because: impl Reason,
+) {
     zalsa
         .runtime()
         .custody()

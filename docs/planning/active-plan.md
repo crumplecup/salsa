@@ -366,6 +366,16 @@ is its own step, with instruction counts for the hit path before and after.
 
 ## Follow-ups (not the active step: return to them, do not start them from inside another)
 
+- **The handle's state is behind `RefCell`s: a runtime borrow check where a type should say who may touch it.** `ZalsaLocal` and `DbLocal`
+  hold `query_stack`, `claims`, `lessons`, `most_recent_pages`, `lanes`, `staged`, `extra_lanes` and `heads` in `RefCell`s, and `why`,
+  `taught`, `learnt` and three counters in `Cell`s: anything that holds the shared `Local` can take any of them, and two borrows at once
+  are found by a panic. It was found that way on 2026-12-30: `if let Some(lost) = zalsa_local.claims().lost_above(depth) { start_again(..) }`
+  keeps the `RefMut` of the scrutinee alive in the block, and `start_again` borrows the claims again (`RefCell already borrowed`, ten
+  `parallel` tests). The typed form: state of a frame is owned by the frame and lent down as `&mut` (heads, accumulated values: the
+  `Waiting` of a depth), and the claims go down the read path as a lent `&mut`, exchanged on the way, as the round does; what a read
+  needs of the handle is then in its signature. This is the shape of `Local`, which is `Copy` and shared today on purpose; changing it
+  reaches every read, so it is designed as its own step, from this list.
+
 - **Per-query code that does not use the query's types.** The rule, found with `lesson.rs`: code that does not use a query's types is not
   a method of its ingredient. Measured at `9aa8eae1` (eviction bench, release, `nm -S`; three queries in it): `execute` 9.8 KB in
   all (it uses the value type, so mostly stays), memo drop glue 7.9 KB, `maybe_changed_after` 1.8 KB per query, `refresh_memo_cold`
