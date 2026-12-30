@@ -48,22 +48,24 @@ fn value<'db, 'b>(
 
 #[test]
 fn fallback_discards_previous_result_dependencies() {
-    let mut db = LoggerDatabase::default();
-    let input = salsa::with_session(&db, |session| {
-        session
-            .detach(Input::new_in(session, 0, 666).key())
-            .to_db(&db)
-    })
-    .unwrap();
-    let run = |db: &LoggerDatabase| {
-        salsa::with_session(db, |session| {
-            let input = session.adopt(input).unwrap();
-            (
-                choose::in_session(session, input).unwrap(),
-                value::in_session(session, input).unwrap(),
-            )
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let input = outside
+        .session(&db, |session| {
+            session
+                .detach(Input::new_in(session, 0, 666).key())
+                .to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &LoggerDatabase| {
+        outside
+            .session(db, |session| {
+                let input = session.adopt(input).unwrap();
+                (
+                    choose::in_session(session, input).unwrap(),
+                    value::in_session(session, input).unwrap(),
+                )
+            })
+            .unwrap()
     };
 
     assert_eq!(run(&db), (1, 0));

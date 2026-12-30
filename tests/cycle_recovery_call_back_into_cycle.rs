@@ -46,17 +46,21 @@ fn cycle_fn(
 
 #[test]
 fn converges() {
-    let db = DatabaseWithValue::new(10);
+    let (db, mut outside) = DatabaseWithValue::open(10);
 
     assert_eq!(
-        salsa::with_session(&db, |session| query::in_session(session).unwrap()).unwrap(),
+        outside
+            .session(&db, |session| query::in_session(session).unwrap())
+            .unwrap(),
         10
     );
 }
 
 #[test]
 fn diverges() {
-    let db = DatabaseWithValue::new(3);
+    let (db, mut outside) = DatabaseWithValue::open(3);
 
-    salsa::with_session(&db, |session| query::in_session(session).unwrap()).unwrap();
+    outside
+        .session(&db, |session| query::in_session(session).unwrap())
+        .unwrap();
 }

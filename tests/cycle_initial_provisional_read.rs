@@ -58,16 +58,18 @@ fn inner<'db, 'b>(
 
 #[test]
 fn initializer_can_read_an_existing_provisional_value() {
-    let mut db = LoggerDatabase::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 42).key())
-    })
-    .unwrap();
-    let run = |db: &LoggerDatabase| {
-        salsa::with_session(db, |session| {
-            outer::in_session(session, session.attach::<Input>(input).unwrap()).unwrap()
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 42).key())
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &LoggerDatabase| {
+        outside
+            .session(db, |session| {
+                outer::in_session(session, session.attach::<Input>(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
     assert_eq!(run(&db), 42);
     db.clear_logs();

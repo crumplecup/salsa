@@ -56,31 +56,33 @@ fn eval<'db, 'b>(
 }
 
 /// What `eval` gives for the node that `make` gives for the input.
-fn run(db: &LoggerDatabase, input: MyInput) -> u32 {
-    salsa::with_session(db, |session| {
-        let node = make::in_session(session, session.adopt(input).unwrap()).unwrap();
-        eval::in_session(session, session.attach::<Node<'static>>(node).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase, input: MyInput) -> u32 {
+    outside
+        .session(db, |session| {
+            let node = make::in_session(session, session.adopt(input).unwrap()).unwrap();
+            eval::in_session(session, session.attach::<Node<'static>>(node).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 fn lru_does_not_evict_live_value_through_stale_generation() {
-    let mut db = LoggerDatabase::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
-    })
-    .unwrap();
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
+        })
+        .unwrap();
 
     // Each change replaces the node; the third reuses the first node's slot.
     for value in 1..=3 {
         input.set_field(&mut db).to(value);
-        assert_eq!(run(&db, input), value);
+        assert_eq!(run(&mut outside, &db, input), value);
     }
     db.clear_logs();
 
     // Only one node is live and the capacity is two, so nothing may be evicted.
     db.trigger_eviction();
-    assert_eq!(run(&db, input), 3);
+    assert_eq!(run(&mut outside, &db, input), 3);
     db.assert_logs_len(0);
 }

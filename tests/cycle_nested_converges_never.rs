@@ -79,8 +79,10 @@ fn initial(
 
 #[test]
 fn the_test() {
-    let db = ExecuteValidateLoggerDatabase::default();
-    let result = salsa::with_session(&db, |session| query_a::in_session(session).unwrap()).unwrap();
+    let (db, mut outside) = ExecuteValidateLoggerDatabase::open();
+    let result = outside
+        .session(&db, |session| query_a::in_session(session).unwrap())
+        .unwrap();
 
     assert_eq!(result, CycleValue(1));
 

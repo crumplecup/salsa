@@ -39,28 +39,30 @@ fn derived<'db, 'b>(
     Ok(x as u32)
 }
 
-fn run(db: &LoggerDatabase, input: Input) -> u32 {
-    salsa::with_session(db, |session| {
-        derived::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase, input: Input) -> u32 {
+    outside
+        .session(db, |session| {
+            derived::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 fn invoke() {
-    let mut db = LoggerDatabase::default();
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 5).key())
-    })
-    .unwrap()
-    .to_db(&db);
-    let x = run(&db, input);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 5).key())
+        })
+        .unwrap()
+        .to_db(&db);
+    let x = run(&mut outside, &db, input);
     assert_eq!(x, 5);
 
     input.set_number(&mut db).to(-5);
 
     // Derived should re-execute even the result of `abs_float` is the same.
-    let x = run(&db, input);
+    let x = run(&mut outside, &db, input);
     assert_eq!(x, 5);
 
     db.assert_logs(expect![[r#"

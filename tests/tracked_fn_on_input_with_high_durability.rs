@@ -27,30 +27,36 @@ fn tracked_fn<'db, 'b>(
     Ok(MyInput::field_in(query.slotted(input), query) * 2)
 }
 
-fn run(db: &EventLoggerDatabase, input: MyInput) -> u32 {
-    salsa::with_session(db, |session| {
-        tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run(
+    outside: &mut salsa::Outside<EventLoggerDatabase>,
+    db: &EventLoggerDatabase,
+    input: MyInput,
+) -> u32 {
+    outside
+        .session(db, |session| {
+            tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 fn execute() {
-    let mut db = EventLoggerDatabase::default();
-    let [input_low, input_high] = salsa::with_session(&db, |session| {
-        [
-            MyInput::new_in(session, 22),
-            MyInput::builder(2200)
-                .durability(Durability::HIGH)
-                .new_in(session),
-        ]
-        .map(|input| session.detach(input.key()))
-    })
-    .unwrap()
-    .map(|detached| detached.to_db(&db));
+    let (mut db, mut outside) = EventLoggerDatabase::open();
+    let [input_low, input_high] = outside
+        .session(&db, |session| {
+            [
+                MyInput::new_in(session, 22),
+                MyInput::builder(2200)
+                    .durability(Durability::HIGH)
+                    .new_in(session),
+            ]
+            .map(|input| session.detach(input.key()))
+        })
+        .unwrap()
+        .map(|detached| detached.to_db(&db));
 
-    assert_eq!(run(&db, input_low), 44);
-    assert_eq!(run(&db, input_high), 4400);
+    assert_eq!(run(&mut outside, &db, input_low), 44);
+    assert_eq!(run(&mut outside, &db, input_high), 4400);
 
     db.assert_logs(expect![[r#"
         [
@@ -62,8 +68,8 @@ fn execute() {
 
     db.synthetic_write(Durability::LOW);
 
-    assert_eq!(run(&db, input_low), 44);
-    assert_eq!(run(&db, input_high), 4400);
+    assert_eq!(run(&mut outside, &db, input_low), 44);
+    assert_eq!(run(&mut outside, &db, input_high), 4400);
 
     // FIXME: There's currently no good way to verify whether an input was validated using shallow or deep comparison.
     // All we can do for now is verify that the values were validated.

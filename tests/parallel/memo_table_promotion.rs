@@ -36,7 +36,7 @@ fn line_count<'db, 'b>(
 #[test_log::test]
 fn promotion_preserves_a_concurrent_replacement() {
     let race = || {
-        let mut db = Knobs::default();
+        let (mut db, mut outside) = Knobs::open();
         let file = make!(&db, File, "a".to_owned());
         assert_eq!(ask!(&db, byte_len, file), 1);
         file.set_text(&mut db).to("a\nb".to_owned());
@@ -44,16 +44,17 @@ fn promotion_preserves_a_concurrent_replacement() {
         // Insert the first line count while replacing the cached byte length.
         let other = db.clone();
         let lines = thread::spawn(move || ask!(&other, line_count, file));
-        let (len, again) = salsa::with_session(&db, |session| {
-            let key = session.adopt(file).unwrap();
-            let len = byte_len::in_session(session, key).unwrap();
-            // Recomputing a lost memo would give the same value at a different address.
-            (
-                *len,
-                std::ptr::eq(len, byte_len::in_session(session, key).unwrap()),
-            )
-        })
-        .unwrap();
+        let (len, again) = outside
+            .session(&db, |session| {
+                let key = session.adopt(file).unwrap();
+                let len = byte_len::in_session(session, key).unwrap();
+                // Recomputing a lost memo would give the same value at a different address.
+                (
+                    *len,
+                    std::ptr::eq(len, byte_len::in_session(session, key).unwrap()),
+                )
+            })
+            .unwrap();
 
         assert_eq!(lines.join().unwrap(), 2);
         assert_eq!(len, 3);

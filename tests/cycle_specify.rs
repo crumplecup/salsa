@@ -63,10 +63,11 @@ fn initial(
 
 #[test]
 fn specified_value_inherits_cycle_heads() {
-    let db = ExecuteValidateLoggerDatabase::default();
+    let (db, mut outside) = ExecuteValidateLoggerDatabase::open();
 
     assert!(
-        salsa::with_session(&db, |session| cycle::in_session(session).unwrap())
+        outside
+            .session(&db, |session| cycle::in_session(session).unwrap())
             .unwrap()
             .is_some()
     );

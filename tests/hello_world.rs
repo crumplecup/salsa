@@ -59,28 +59,34 @@ fn intermediate_result<'db, 'b>(
     Ok(query.detach(MyTracked::new_in(query, field / 2).slotted().key()))
 }
 
-fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
-    salsa::with_session(db, |session| {
-        session
-            .detach(MyInput::new_in(session, field).key())
-            .to_db(db)
-    })
-    .unwrap()
+fn new_input(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+    field: u32,
+) -> MyInput {
+    outside
+        .session(db, |session| {
+            session
+                .detach(MyInput::new_in(session, field).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
-fn run(db: &LoggerDatabase, input: MyInput) -> u32 {
-    salsa::with_session(db, |session| {
-        final_result::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase, input: MyInput) -> u32 {
+    outside
+        .session(db, |session| {
+            final_result::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 fn execute() {
-    let mut db = LoggerDatabase::default();
-    let input = new_input(&db, 22);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let input = new_input(&mut outside, &db, 22);
 
-    assert_eq!(run(&db, input), 22);
+    assert_eq!(run(&mut outside, &db, input), 22);
     db.assert_logs(expect![[r#"
         [
             "final_result(Id(0))",
@@ -90,14 +96,14 @@ fn execute() {
     // Intermediate result is the same, so final result does
     // not need to be recomputed:
     input.set_field(&mut db).to(23);
-    assert_eq!(run(&db, input), 22);
+    assert_eq!(run(&mut outside, &db, input), 22);
     db.assert_logs(expect![[r#"
         [
             "intermediate_result(Id(0))",
         ]"#]]);
 
     input.set_field(&mut db).to(24);
-    assert_eq!(run(&db, input), 24);
+    assert_eq!(run(&mut outside, &db, input), 24);
     db.assert_logs(expect![[r#"
         [
             "intermediate_result(Id(0))",
@@ -108,10 +114,10 @@ fn execute() {
 /// Create and mutate a distinct input. No re-execution required.
 #[test]
 fn red_herring() {
-    let mut db = LoggerDatabase::default();
-    let input = new_input(&db, 22);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let input = new_input(&mut outside, &db, 22);
 
-    assert_eq!(run(&db, input), 22);
+    assert_eq!(run(&mut outside, &db, input), 22);
     db.assert_logs(expect![[r#"
         [
             "final_result(Id(0))",
@@ -121,11 +127,11 @@ fn red_herring() {
     // Create a distinct input and mutate it.
     // This will trigger a new revision in the database
     // but shouldn't actually invalidate our existing ones.
-    let input2 = new_input(&db, 44);
+    let input2 = new_input(&mut outside, &db, 44);
     input2.set_field(&mut db).to(66);
 
     // Re-run the query on the original input. Nothing re-executes!
-    assert_eq!(run(&db, input), 22);
+    assert_eq!(run(&mut outside, &db, input), 22);
     db.assert_logs(expect![[r#"
         []"#]]);
 }

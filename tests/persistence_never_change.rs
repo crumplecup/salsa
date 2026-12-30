@@ -27,14 +27,15 @@ fn query(db: &impl Needs) -> Result<usize, salsa::Stopped> {
 #[test]
 #[should_panic(expected = "must be persistable")]
 fn never_change_dependency_must_be_persistable() {
-    let mut db = LoggerDatabase::default();
-    salsa::with_session(&db, |session| {
-        NonPersistedInput::builder(0)
-            .durability(Durability::NEVER_CHANGE)
-            .new_in(session);
-        query::in_session(session).unwrap();
-    })
-    .unwrap();
+    let (mut db, mut outside) = LoggerDatabase::open();
+    outside
+        .session(&db, |session| {
+            NonPersistedInput::builder(0)
+                .durability(Durability::NEVER_CHANGE)
+                .new_in(session);
+            query::in_session(session).unwrap();
+        })
+        .unwrap();
 
     let _serialized =
         serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();

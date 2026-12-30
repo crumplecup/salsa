@@ -99,18 +99,20 @@ fn copy_field<'db, 'b>(
 
 #[test]
 fn basic() {
-    let mut db = DiscardLoggerDatabase::default();
+    let (mut db, mut outside) = DiscardLoggerDatabase::open();
 
     // Creates 3 tracked structs
-    let input = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 3).key()).to_db(&db)
-    })
-    .unwrap();
-    let run = |db: &DiscardLoggerDatabase| {
-        salsa::with_session(db, |session| {
-            final_result::in_session(session, session.adopt(input).unwrap()).unwrap()
+    let input = outside
+        .session(&db, |session| {
+            session.detach(MyInput::new_in(session, 3).key()).to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &DiscardLoggerDatabase| {
+        outside
+            .session(db, |session| {
+                final_result::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
     assert_eq!(run(&db), 2 * 2 + 2);
     db.assert_logs(expect![[r#"

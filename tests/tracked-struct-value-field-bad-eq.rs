@@ -84,19 +84,21 @@ fn read_tracked_struct<'db, 'b>(
 
 #[test]
 fn execute() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
 
-    let input = salsa::with_session(&db, |session| {
-        session
-            .detach(MyInput::new_in(session, true).key())
-            .to_db(&db)
-    })
-    .unwrap();
-    let run = |db: &ExecuteValidateLoggerDatabase| {
-        salsa::with_session(db, |session| {
-            the_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+    let input = outside
+        .session(&db, |session| {
+            session
+                .detach(MyInput::new_in(session, true).key())
+                .to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &ExecuteValidateLoggerDatabase| {
+        outside
+            .session(db, |session| {
+                the_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
 
     let result = run(&db);

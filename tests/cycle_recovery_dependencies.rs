@@ -61,17 +61,19 @@ fn cycle_fn(
 
 #[test_log::test]
 fn the_test() {
-    let mut db = EventLoggerDatabase::default();
+    let (mut db, mut outside) = EventLoggerDatabase::open();
 
-    let input = salsa::with_session(&db, |session| {
-        session.detach(Input::new_in(session, 1).key()).to_db(&db)
-    })
-    .unwrap();
-    let run = |db: &EventLoggerDatabase| {
-        salsa::with_session(db, |session| {
-            entry::in_session(session, session.adopt(input).unwrap()).unwrap()
+    let input = outside
+        .session(&db, |session| {
+            session.detach(Input::new_in(session, 1).key()).to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &EventLoggerDatabase| {
+        outside
+            .session(db, |session| {
+                entry::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
     assert_eq!(run(&db), 5);
     db.assert_logs_len(16);

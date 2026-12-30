@@ -78,19 +78,21 @@ fn counter_field<'db, 'b>(
 
 #[test]
 fn test_leaked_inputs_ignored() {
-    let mut db = EventLoggerDatabase::default();
+    let (mut db, mut outside) = EventLoggerDatabase::open();
 
-    let input = salsa::with_session(&db, |session| {
-        session
-            .detach(MyInput::new_in(session, 10, 20).key())
-            .to_db(&db)
-    })
-    .unwrap();
-    let run = |db: &EventLoggerDatabase| {
-        salsa::with_session(db, |session| {
-            function::in_session(session, session.adopt(input).unwrap()).unwrap()
+    let input = outside
+        .session(&db, |session| {
+            session
+                .detach(MyInput::new_in(session, 10, 20).key())
+                .to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &EventLoggerDatabase| {
+        outside
+            .session(db, |session| {
+                function::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
 
     let result_in_rev_1 = run(&db);

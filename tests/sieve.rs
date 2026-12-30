@@ -30,60 +30,66 @@ fn read<'db, 'b>(
     Ok(field)
 }
 
-fn new_inputs(db: &LoggerDatabase) -> [MyInput; 3] {
-    salsa::with_session(db, |session| {
-        [0, 1, 2].map(|field| {
-            session
-                .detach(MyInput::new_in(session, field).key())
-                .to_db(db)
+fn new_inputs(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase) -> [MyInput; 3] {
+    outside
+        .session(db, |session| {
+            [0, 1, 2].map(|field| {
+                session
+                    .detach(MyInput::new_in(session, field).key())
+                    .to_db(db)
+            })
         })
-    })
-    .unwrap()
+        .unwrap()
 }
 
-fn read_of(db: &LoggerDatabase, input: MyInput) -> u32 {
-    salsa::with_session(db, |session| {
-        read::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn read_of(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+    input: MyInput,
+) -> u32 {
+    outside
+        .session(db, |session| {
+            read::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 fn sieve_wraps_to_the_oldest_visited_entry() {
-    let mut db = LoggerDatabase::default();
-    let [a, b, c] = new_inputs(&db);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let [a, b, c] = new_inputs(&mut outside, &db);
 
-    read_of(&db, a);
-    read_of(&db, b);
-    read_of(&db, b);
-    read_of(&db, a);
-    read_of(&db, c);
+    read_of(&mut outside, &db, a);
+    read_of(&mut outside, &db, b);
+    read_of(&mut outside, &db, b);
+    read_of(&mut outside, &db, a);
+    read_of(&mut outside, &db, c);
     db.assert_logs_len(3);
 
     // Both entries get a second chance. The hand wraps to A before C joins the queue.
     db.trigger_eviction();
-    read_of(&db, b);
+    read_of(&mut outside, &db, b);
     db.assert_logs_len(0);
-    read_of(&db, a);
+    read_of(&mut outside, &db, a);
     db.assert_logs_len(1);
 }
 
 #[test]
 fn sieve_skips_stale_pending_evictions() {
-    let mut db = LoggerDatabase::default();
-    let [a, b, c] = new_inputs(&db);
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let [a, b, c] = new_inputs(&mut outside, &db);
 
-    read_of(&db, a);
-    read_of(&db, b);
-    read_of(&db, c);
+    read_of(&mut outside, &db, a);
+    read_of(&mut outside, &db, b);
+    read_of(&mut outside, &db, c);
 
     // C displaced A. Reading A before the sweep re-admits it and displaces B.
-    read_of(&db, a);
+    read_of(&mut outside, &db, a);
     db.assert_logs_len(3);
 
     db.synthetic_write(salsa::Durability::HIGH);
-    read_of(&db, a);
+    read_of(&mut outside, &db, a);
     db.assert_logs_len(0);
-    read_of(&db, b);
+    read_of(&mut outside, &db, b);
     db.assert_logs_len(1);
 }

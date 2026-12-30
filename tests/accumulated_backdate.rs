@@ -57,30 +57,32 @@ fn parse<'db, 'b>(
 }
 
 /// A file, and what is accumulated by compiling it.
-fn logs(db: &LoggerDatabase, input: File) -> String {
-    salsa::with_session(db, |session| {
-        let logs =
-            compile::accumulated_in::<Log, _>(session, session.adopt(input).unwrap()).unwrap();
-        format!("{logs:#?}")
-    })
-    .unwrap()
+fn logs(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase, input: File) -> String {
+    outside
+        .session(db, |session| {
+            let logs =
+                compile::accumulated_in::<Log, _>(session, session.adopt(input).unwrap()).unwrap();
+            format!("{logs:#?}")
+        })
+        .unwrap()
 }
 
-fn file(db: &LoggerDatabase, content: &str) -> File {
-    salsa::with_session(db, |session| {
-        session
-            .detach(File::new_in(session, content.to_string()).key())
-            .to_db(db)
-    })
-    .unwrap()
+fn file(outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase, content: &str) -> File {
+    outside
+        .session(db, |session| {
+            session
+                .detach(File::new_in(session, content.to_string()).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 #[test]
 fn backdate() {
-    let mut db = LoggerDatabase::default();
+    let (mut db, mut outside) = LoggerDatabase::open();
 
-    let input = file(&db, "0");
-    expect![[r#"[]"#]].assert_eq(&logs(&db, input));
+    let input = file(&mut outside, &db, "0");
+    expect![[r#"[]"#]].assert_eq(&logs(&mut outside, &db, input));
 
     input.set_content(&mut db).to("a".to_string());
     expect![[r#"
@@ -89,22 +91,22 @@ fn backdate() {
                 "invalid digit found in string",
             ),
         ]"#]]
-    .assert_eq(&logs(&db, input));
+    .assert_eq(&logs(&mut outside, &db, input));
 }
 
 #[test]
 fn backdate_no_diagnostics() {
-    let mut db = LoggerDatabase::default();
+    let (mut db, mut outside) = LoggerDatabase::open();
 
-    let input = file(&db, "a");
+    let input = file(&mut outside, &db, "a");
     expect![[r#"
         [
             Log(
                 "invalid digit found in string",
             ),
         ]"#]]
-    .assert_eq(&logs(&db, input));
+    .assert_eq(&logs(&mut outside, &db, input));
 
     input.set_content(&mut db).to("0".to_string());
-    expect![[r#"[]"#]].assert_eq(&logs(&db, input));
+    expect![[r#"[]"#]].assert_eq(&logs(&mut outside, &db, input));
 }

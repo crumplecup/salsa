@@ -73,21 +73,23 @@ fn accumulated<'db, 'b>(
 
 #[test]
 fn test1() {
-    let mut db = LoggerDatabase::default();
+    let (mut db, mut outside) = LoggerDatabase::open();
 
-    let [l1, l2] = salsa::with_session(&db, |session| {
-        let l1 = session
-            .detach(List::new_in(session, 1, None).key())
-            .to_db(session.db());
-        let l2 = List::new_in(session, 2, Some(l1));
-        [l1, session.detach(l2.key()).to_db(session.db())]
-    })
-    .unwrap();
-    let run = |db: &LoggerDatabase| {
-        salsa::with_session(db, |session| {
-            compute::in_session(session, session.adopt(l2).unwrap()).unwrap()
+    let [l1, l2] = outside
+        .session(&db, |session| {
+            let l1 = session
+                .detach(List::new_in(session, 1, None).key())
+                .to_db(session.db());
+            let l2 = List::new_in(session, 2, Some(l1));
+            [l1, session.detach(l2.key()).to_db(session.db())]
         })
-        .unwrap()
+        .unwrap();
+    let mut run = |db: &LoggerDatabase| {
+        outside
+            .session(db, |session| {
+                compute::in_session(session, session.adopt(l2).unwrap()).unwrap()
+            })
+            .unwrap()
     };
 
     assert_eq!(run(&db), 2);

@@ -120,22 +120,24 @@ fn value_of(
 
 #[test]
 fn specify_preserves_current_derived_memo() {
-    let mut db = DiscardLoggerDatabase::default();
-    let input = salsa::with_session(&db, |session| {
-        session
-            .detach(Input::new_in(session, false).key())
-            .to_db(&db)
-    })
-    .unwrap();
-    // The values of what the query returned and what it stored.
-    let run = |db: &DiscardLoggerDatabase| {
-        salsa::with_session(db, |session| {
-            let (returned, stored) =
-                specify_over_derived_memo::in_session(session, session.adopt(input).unwrap())
-                    .unwrap();
-            (value_of(session, returned), value_of(session, stored))
+    let (mut db, mut outside) = DiscardLoggerDatabase::open();
+    let input = outside
+        .session(&db, |session| {
+            session
+                .detach(Input::new_in(session, false).key())
+                .to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    // The values of what the query returned and what it stored.
+    let mut run = |db: &DiscardLoggerDatabase| {
+        outside
+            .session(db, |session| {
+                let (returned, stored) =
+                    specify_over_derived_memo::in_session(session, session.adopt(input).unwrap())
+                        .unwrap();
+                (value_of(session, returned), value_of(session, stored))
+            })
+            .unwrap()
     };
 
     assert_eq!(run(&db), (11, 11));
@@ -154,23 +156,25 @@ fn specify_preserves_current_derived_memo() {
 
 #[test]
 fn unconditional_specify_retains_output_ownership() {
-    let mut db = DiscardLoggerDatabase::default();
-    let input = salsa::with_session(&db, |session| {
-        session
-            .detach(AssignInput::new_in(session, 0).key())
-            .to_db(&db)
-    })
-    .unwrap();
-    // Whether what `overridable` reads for the owner is the child that was specified.
-    let specified = |db: &DiscardLoggerDatabase| {
-        salsa::with_session(db, |session| {
-            let (owner, child) =
-                assign_before_later_input::in_session(session, session.adopt(input).unwrap())
-                    .unwrap();
-            let owner = session.attach::<Owner<'static>>(owner).unwrap();
-            overridable::in_session(session, owner).unwrap() == child
+    let (mut db, mut outside) = DiscardLoggerDatabase::open();
+    let input = outside
+        .session(&db, |session| {
+            session
+                .detach(AssignInput::new_in(session, 0).key())
+                .to_db(&db)
         })
-        .unwrap()
+        .unwrap();
+    // Whether what `overridable` reads for the owner is the child that was specified.
+    let mut specified = |db: &DiscardLoggerDatabase| {
+        outside
+            .session(db, |session| {
+                let (owner, child) =
+                    assign_before_later_input::in_session(session, session.adopt(input).unwrap())
+                        .unwrap();
+                let owner = session.attach::<Owner<'static>>(owner).unwrap();
+                overridable::in_session(session, owner).unwrap() == child
+            })
+            .unwrap()
     };
 
     assert!(specified(&db));

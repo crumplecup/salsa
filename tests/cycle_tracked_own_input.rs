@@ -147,28 +147,30 @@ fn infer_class_initial(
 
 #[test]
 fn main() {
-    let mut db = EventLoggerDatabase::default();
+    let (mut db, mut outside) = EventLoggerDatabase::open();
 
     // Class with a type parameter that's constrained to itself.
     // class Test[T: Test]: ...
-    let (class_node, type_param_node) = salsa::with_session(&db, |session| {
-        let class_node = session
-            .detach(ClassNode::new_in(session, "Test".to_string(), None).key())
-            .to_db(&db);
-        let type_param_node = session
-            .detach(TypeParamNode::new_in(session, "T".to_string(), Some(class_node)).key())
-            .to_db(&db);
-        (class_node, type_param_node)
-    })
-    .unwrap();
+    let (class_node, type_param_node) = outside
+        .session(&db, |session| {
+            let class_node = session
+                .detach(ClassNode::new_in(session, "Test".to_string(), None).key())
+                .to_db(&db);
+            let type_param_node = session
+                .detach(TypeParamNode::new_in(session, "T".to_string(), Some(class_node)).key())
+                .to_db(&db);
+            (class_node, type_param_node)
+        })
+        .unwrap();
     class_node
         .set_type_params(&mut db)
         .to(Some(type_param_node));
 
-    let ty = salsa::with_session(&db, |session| {
-        infer_class::in_session(session, session.adopt(class_node).unwrap()).unwrap()
-    })
-    .unwrap();
+    let ty = outside
+        .session(&db, |session| {
+            infer_class::in_session(session, session.adopt(class_node).unwrap()).unwrap()
+        })
+        .unwrap();
     db.assert_logs(expect![[r#"
         [
             "DidSetCancellationFlag",
@@ -188,11 +190,13 @@ fn main() {
     let class = ty.class().unwrap();
     // Now read the name from the type param struct that was created in the first iteration of
     // `infer_type_param`. This should not panic!
-    salsa::with_session(&db, |session| {
-        let class = session.slotted(session.attach::<Class<'static>>(class).unwrap());
-        let type_param = Class::type_params_in(class, session).unwrap();
-        let type_param = session.slotted(session.attach::<TypeParam<'static>>(type_param).unwrap());
-        assert_eq!(TypeParam::name_in(type_param, session), "T");
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            let class = session.slotted(session.attach::<Class<'static>>(class).unwrap());
+            let type_param = Class::type_params_in(class, session).unwrap();
+            let type_param =
+                session.slotted(session.attach::<TypeParam<'static>>(type_param).unwrap());
+            assert_eq!(TypeParam::name_in(type_param, session), "T");
+        })
+        .unwrap();
 }

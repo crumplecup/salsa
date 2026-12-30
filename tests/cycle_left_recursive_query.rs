@@ -97,33 +97,38 @@ struct StableInput {
     value: (),
 }
 
-fn run(db: &ExecuteValidateLoggerDatabase) -> u32 {
-    salsa::with_session(db, |session| {
-        let result = query_a::in_session(session).unwrap();
-        Interned::value_in(
-            session.slotted(session.attach::<Interned<'static>>(result).unwrap()),
-            session,
-        )
-    })
-    .unwrap()
+fn run(
+    outside: &mut salsa::Outside<ExecuteValidateLoggerDatabase>,
+    db: &ExecuteValidateLoggerDatabase,
+) -> u32 {
+    outside
+        .session(db, |session| {
+            let result = query_a::in_session(session).unwrap();
+            Interned::value_in(
+                session.slotted(session.attach::<Interned<'static>>(result).unwrap()),
+                session,
+            )
+        })
+        .unwrap()
 }
 
 #[test_log::test]
 fn the_test() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
-    salsa::with_session(&db, |session| {
-        StableInput::builder(())
-            .durability(Durability::LOW)
-            .new_in(session);
-    })
-    .unwrap();
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
+    outside
+        .session(&db, |session| {
+            StableInput::builder(())
+                .durability(Durability::LOW)
+                .new_in(session);
+        })
+        .unwrap();
 
-    assert_eq!(run(&db), 10);
+    assert_eq!(run(&mut outside, &db), 10);
 
     db.clear_logs();
     db.synthetic_write(Durability::HIGH);
 
-    assert_eq!(run(&db), 10);
+    assert_eq!(run(&mut outside, &db), 10);
 
     // What this test captures is that the interned values **must** be validated before validating their corresponding `query_x` call.
     db.assert_logs(expect![[r#"

@@ -66,24 +66,30 @@ fn tracked_fn_extra<'db, 'b>(
     Ok(0)
 }
 
-fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
-    salsa::with_session(db, |session| {
-        session
-            .detach(MyInput::new_in(session, field).key())
-            .to_db(db)
-    })
-    .unwrap()
+fn new_input(
+    outside: &mut salsa::Outside<LoggerDatabase>,
+    db: &LoggerDatabase,
+    field: u32,
+) -> MyInput {
+    outside
+        .session(db, |session| {
+            session
+                .detach(MyInput::new_in(session, field).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 #[test]
 fn execute() {
-    let mut db = LoggerDatabase::default();
-    let input = new_input(&db, 22);
-    let run = |db: &LoggerDatabase| {
-        salsa::with_session(db, |session| {
-            tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
-        })
-        .unwrap()
+    let (mut db, mut outside) = LoggerDatabase::open();
+    let input = new_input(&mut outside, &db, 22);
+    let mut run = |db: &LoggerDatabase| {
+        outside
+            .session(db, |session| {
+                tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+            })
+            .unwrap()
     };
 
     assert_eq!(run(&db), 2222);
@@ -104,10 +110,11 @@ fn execute() {
 #[test]
 #[should_panic(expected = "cannot call `specify` twice for the same key in one query execution")]
 fn specify_twice_panics() {
-    let db = LoggerDatabase::default();
-    let input = new_input(&db, 22);
-    salsa::with_session(&db, |session| {
-        tracked_fn_specify_twice::in_session(session, session.adopt(input).unwrap()).unwrap();
-    })
-    .unwrap();
+    let (db, mut outside) = LoggerDatabase::open();
+    let input = new_input(&mut outside, &db, 22);
+    outside
+        .session(&db, |session| {
+            tracked_fn_specify_twice::in_session(session, session.adopt(input).unwrap()).unwrap();
+        })
+        .unwrap();
 }

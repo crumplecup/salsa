@@ -19,7 +19,9 @@ fn tracked_fn<'db, 'b>(_query: &Query<'db, 'b, impl Needs>) -> Result<u32, salsa
 
 #[test]
 fn execute() {
-    let db = LoggerDatabase::default();
-    let out = salsa::with_session(&db, |session| tracked_fn::in_session(session).unwrap()).unwrap();
+    let (db, mut outside) = LoggerDatabase::open();
+    let out = outside
+        .session(&db, |session| tracked_fn::in_session(session).unwrap())
+        .unwrap();
     assert_eq!(out, 44);
 }

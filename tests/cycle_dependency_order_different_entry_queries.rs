@@ -95,22 +95,27 @@ fn query_d<'db, 'b>(
 
 #[test_log::test]
 fn the_test() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
-    salsa::with_session(&db, |session| {
-        StableInput::builder(())
-            .durability(Durability::HIGH)
-            .new_in(session);
-    })
-    .unwrap();
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
+    outside
+        .session(&db, |session| {
+            StableInput::builder(())
+                .durability(Durability::HIGH)
+                .new_in(session);
+        })
+        .unwrap();
 
     // We compute the result starting from query a...
-    salsa::with_session(&db, |session| query_a::in_session(session).unwrap()).unwrap();
+    outside
+        .session(&db, |session| query_a::in_session(session).unwrap())
+        .unwrap();
 
     db.clear_logs();
     db.synthetic_write(Durability::HIGH);
 
     // ...but we now verify query_b
-    salsa::with_session(&db, |session| query_b::in_session(session).unwrap()).unwrap();
+    outside
+        .session(&db, |session| query_b::in_session(session).unwrap())
+        .unwrap();
 
     // What this test captures is that `Interned(Id(c00))` must be verified **before** `query_d(Id(c00))`
     // as we would when starting from `query_a`
