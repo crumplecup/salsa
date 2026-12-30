@@ -232,15 +232,39 @@ attempt numbers, `settle_members`.
   (`validate_provisional`) into its slot through `Published::right`, and drops the rest with the round. `claims().members()` is no
   longer read. Cycle tests: 83/83 with three tests restated (accepted change in `cycle_initial_previous_dependencies`; the two
   `cycle_displaced_memo` tests, whose premise, a provisional memo displacing a slot's memo, can no longer happen).
-  **Left of step 2 (D):** delete `verified_final`, `ProvisionalStatus`, `validate_provisional` and `validate_same_iteration`, attempt
-  numbers, `keep_for_head`/`give_up_when_done`/`Kept::Member` (a member's claim is still handed to its head by the flag), and
-  `Unfinished::of_cycle()`'s free mint (an `Unfinished` should carry the round it was made under, so `hand_up` has no `None`
-  branch that publishes to a slot).
+  **D, built (2026-12-31), committed:** the old machinery is gone, each piece replaced by a token, not a check.
+  - *Attempt numbers* (`Attempt`, `counts_for`, `stamp_attempt`): a round dies with the read that owns it, so nothing unfinished outlives an attempt.
+  - *The claim-keeping flag* (`keep_for_head`/`give_up_when_done`): only `ClaimGuard::leave_for_head`, which consumes the guard and which
+    `Claim::hand_up` calls, leaves a claim for its head; every other end gives it up. (`Kept::Member` in custody is state of the claims a
+    task holds off its path, and stays.)
+  - *`Unfinished` carries the round* it goes in (`Unfinished<'db, Db>`), made by `Unfinished::of(local)`; `hand_up` puts there.
+  - *Reads are given a proof of where the memo was found, never a bare reference*: `Fetched` is `Settled` (only a slot makes one: it holds
+    the memo, or is given it to hold) or `Unsettled` (only a round makes one: it puts a memo in, or finds one). Fetch, refresh, execute,
+    recover and `Previous` return it; `report_tracked_read`, which asked a flag, is `report_settled_read` and `report_unsettled_read`; a
+    lookup under a round says `Found::{Settled, Unsettled}` (flatten uses it).
+  - *Laps replace `verified_final`, `ProvisionalStatus`, `validate_provisional`, `validate_same_iteration`, `validate_may_be_provisional`
+    and `finalize_cycle_head`.* A round counts its head's iterations; what it holds was put in a lap. A member put in the current lap is
+    reusable (`Unsettled::is_current`) and settled when the cycle converges; one put in an earlier lap is made again; one the final lap
+    did not put is dropped with the round (also when a nested round is handed up: only its last lap's entries go). The flags bit and, without
+    persistence, the field are gone; saved memos keep the field they always had, written as final.
+  - A `specify` memo that read what is unsettled is published through the same `Alone` exchange as any run's result.
+
+  **Dropped exchanges that remain on this path (each is a missing token, to be built, and not a note):**
+  1. `Unfinished::of(local)` is an `Option`: a read holds an `Unsettled` and drops it once the heads are recorded; the frame
+     (`ActiveQuery`, lifetime-free, on a stack in `ZalsaLocal`) never receives the proof, so the end of the run asks the local for the
+     round again and falls back to `Final`. A probe (a panic in both fallbacks, cycle and parallel files) never fired, so the state is not
+     reachable in the tests, but it is representable. Closing it needs the frame to carry the proof of the read (a lifetime on the
+     stack of frames, or a key that only a round hands out and `round_of` takes back).
+  2. `unreachable!("... but no provisional memo found")` in the head's loop: `put_initial` returns an `Unsettled` to the reader, in user
+     code, so the head finds its own initial memo by looking in its round. The outcome of the cycle's detection should carry it.
+  3. Tracked structs, accumulated values and the persistence ownership/layers of an unfinished member have no cells in the round
+     (`complete_cycle_query` still asserts there are no accumulated values).
+  4. A `specify` run's "read something unsettled" is `!cycle_heads.is_empty()`, a `bool`; it should be the frame's proof (see 1).
 - The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
   is green only when none of those logs changed, except the one accepted above.
 
-**Not designed:** the tracked structs, `specify` values and accumulated values that an unfinished round makes are also in storage. A
-`specify` claim is released at once. The recording of persistence layers has not been looked at.
+**Missing tokens (see "Dropped exchanges that remain" above):** the tracked structs and accumulated values that an unfinished round makes
+are also in storage and have no cells in it; the recording of persistence layers has not been looked at.
 
 ## Step 3: proofs are handed on
 
