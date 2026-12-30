@@ -535,8 +535,8 @@ fn bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations()
         assert_eq!(db.execution_count(), executions);
         assert_eq!(
             {
-                let __arg = ask!(outside, &db, reusable_key);
-                key_number_of(&mut outside, &db, __arg)
+                let arg = ask!(outside, &db, reusable_key);
+                key_number_of(&mut outside, &db, arg)
             },
             1
         );
@@ -610,8 +610,8 @@ fn bulk_payload_access_covers_supertype_leaves_and_generated_argument_keys() {
     assert_eq!(dropped, [("paired_value", 1)]);
     assert_eq!(
         {
-            let __arg = make!(outside, &db, Key, 7);
-            paired_of(&mut outside, &db, setting, __arg)
+            let arg = make!(outside, &db, Key, 7);
+            paired_of(&mut outside, &db, setting, arg)
         },
         17
     );
@@ -686,8 +686,8 @@ fn bulk_payload_drop_retains_values_that_cannot_be_recomputed() {
     assert_eq!(ask!(outside, &db, untracked_value), 3);
     assert_eq!(
         {
-            let __arg = ask!(outside, &db, assigned_cell);
-            assigned_of(&mut outside, &db, __arg)
+            let arg = ask!(outside, &db, assigned_cell);
+            assigned_of(&mut outside, &db, arg)
         },
         17
     );
@@ -704,8 +704,8 @@ fn bulk_payload_drop_retains_values_that_cannot_be_recomputed() {
     assert_eq!(ask!(outside, &db, untracked_value), 3);
     assert_eq!(
         {
-            let __arg = ask!(outside, &db, assigned_cell);
-            assigned_of(&mut outside, &db, __arg)
+            let arg = ask!(outside, &db, assigned_cell);
+            assigned_of(&mut outside, &db, arg)
         },
         17
     );
@@ -841,8 +841,8 @@ fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reus
     let setting = make!(outside, &db, Setting, 1);
     assert_eq!(
         {
-            let __arg = ask!(outside, &db, maker);
-            persisted_tracked_of(&mut outside, &db, __arg)
+            let arg = ask!(outside, &db, maker);
+            persisted_tracked_of(&mut outside, &db, arg)
         },
         0
     );
@@ -856,8 +856,8 @@ fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reus
     );
     assert_eq!(
         {
-            let __arg = ask!(outside, &db, maker);
-            persisted_tracked_of(&mut outside, &db, __arg)
+            let arg = ask!(outside, &db, maker);
+            persisted_tracked_of(&mut outside, &db, arg)
         },
         0
     );
@@ -870,8 +870,8 @@ fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reus
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
     assert_eq!(
         {
-            let __arg = ask!(outside, &db, maker);
-            persisted_tracked_of(&mut outside, &db, __arg)
+            let arg = ask!(outside, &db, maker);
+            persisted_tracked_of(&mut outside, &db, arg)
         },
         2
     );
