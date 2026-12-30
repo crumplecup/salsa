@@ -108,6 +108,13 @@ impl<C: Configuration> Ending<C> for Option<Converged> {
 pub struct Unlost(());
 
 impl Unlost {
+    /// What this is the proof of, as the right to publish: the run handed in a value, no read of it was refused, and the claim is held. The
+    /// proof is spent in making it, so one run's proof is one publication's right.
+    #[inline(always)]
+    fn right(self) -> MayPublish {
+        MayPublish(())
+    }
+
     /// Of a run of a query: what it handed in, if it did and no read of it was refused, which a body may have gone on from.
     #[inline(always)]
     pub(super) fn after_run<T, Db: crate::Database>(
@@ -304,11 +311,11 @@ impl<'db, C: Inputs> Claim<'db, C> {
     #[inline(always)]
     pub(super) fn publish(
         self,
-        _unlost: Unlost,
+        unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
     ) -> &'db Memo<C> {
-        let published = self.insert(ingredient, memo);
+        let published = self.insert(unlost.right(), ingredient, memo);
         self.guard.done();
         published
     }
@@ -317,12 +324,12 @@ impl<'db, C: Inputs> Claim<'db, C> {
     /// head's task still holds of it, and not by whoever next reads it, which may be nobody.
     fn publish_cycle(
         self,
-        _unlost: Unlost,
+        unlost: Unlost,
         converged: Converged,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
     ) -> &'db Memo<C> {
-        let head = self.insert(ingredient, memo);
+        let head = self.insert(unlost.right(), ingredient, memo);
         settle_members(Published {
             claim: &self.guard,
             _converged: converged,
@@ -336,16 +343,17 @@ impl<'db, C: Inputs> Claim<'db, C> {
     #[inline(always)]
     pub(super) fn publish_and_keep(
         &self,
-        _unlost: &Unlost,
+        unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
     ) -> &'db Memo<C> {
-        self.insert(ingredient, memo)
+        self.insert(unlost.right(), ingredient, memo)
     }
 
     #[inline(always)]
     fn insert(
         &self,
+        right: MayPublish,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
     ) -> &'db Memo<C> {
@@ -355,8 +363,8 @@ impl<'db, C: Inputs> Claim<'db, C> {
             ingredient.zalsa().reading(),
         );
         #[cfg(feature = "persistence")]
-        return ingredient.insert_memo_at(key, memo, &self.at.slot, MayPublish(()));
+        return ingredient.insert_memo_at(key, memo, &self.at.slot, right);
         #[cfg(not(feature = "persistence"))]
-        ingredient.insert_memo(key.slot(), memo, &self.at.slot, MayPublish(()))
+        ingredient.insert_memo(key.slot(), memo, &self.at.slot, right)
     }
 }

@@ -648,7 +648,7 @@ where
         }
         crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
         let unlost = claim.unlost()?;
-        Some(claim.publish_and_keep(&unlost, bound, memo))
+        Some(claim.publish_and_keep(unlost, bound, memo))
     }
 }
 
@@ -1042,7 +1042,7 @@ where
 
             last_stale_tracked_ids = std::mem::take(&mut completed_query.stale_tracked_structs);
             let new_memo = claim.publish_and_keep(
-                &unlost,
+                unlost,
                 self,
                 Memo::new(
                     Some(new_value),
