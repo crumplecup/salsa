@@ -76,7 +76,11 @@ Then, in order:
 
 - Done: setters are associated functions, `MyInput::set_field(key, &mut db)`, and take a `Detached`; singletons' `try_get` returns one.
   A setter still accepts a plain struct (`SetterKey for S`) for the callers that hold one.
-- Next: callers come off `to_db` (318 calls in 200 files at `05b88693`) and `adopt` becomes `attach` where the key is detached.
+- Next: callers come off `to_db` (318 calls in 200 files at `05b88693`; 108 in 48 at `99ee73a2`, 12 of them compile-fail cases) and
+  `adopt` becomes `attach` where the key is detached. `attach_slot` was missing and is added. A query generic over its database that
+  attaches a stored key needs `salsa::Identity<Is = Db>` in its bound.
+- Blocked: a `Supertype` enum holds plain structs, and there is no way to widen a variant's `Detached` or `Branded` into the
+  supertype's (`split` only narrows). Needs the widening below, which is not yet agreed.
 - Then: delete `to_db` and `SetterKey for S`. The setter's proof holds from there.
 
 How a batch is made (tools in `prototypes/migrate/outside/`, untracked):
@@ -147,6 +151,7 @@ Outside, to the caller (**candidates from reading signatures; each to be confirm
 |---|---|---|
 | `Detached<S, Db>::to_db(&db)` | Which database the key is of: the result is a plain `S<'db>` | `adopt` looks it up again and can fail (being removed, step 1) |
 | Cycle callbacks' input arguments | Which database a plain input struct is of | `query.adopt` looks it up again |
+| Making a `Supertype` from a variant | Which database: only a plain variant goes into the enum | Proposed: the derive generates a widening, `Detached<Variant, Db>` to `Detached<Super, Db>` and `Branded` likewise, which cannot fail |
 | Cycle callbacks' `last_provisional_value: &V` | That it is unsettled | Nothing can tell (step 2 proposes the type) |
 | The rest of the public surface | **Not audited** | |
 
