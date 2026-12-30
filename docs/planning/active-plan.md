@@ -160,6 +160,30 @@ assertion of `tests/cycle_initial_previous_dependencies.rs` changes.
 Then delete: `verified_final` and its check on the hit path, `ProvisionalStatus`, `validate_provisional`, `validate_same_iteration`, the
 attempt numbers, `settle_members`.
 
+**Read of the engine, 2026-12-30 (what the design meets, so the order of work is not guessed again):**
+
+- The hit path already refuses a provisional memo (`verify_header`: `!may_be_provisional()`), so a memo that is not in a slot costs the hot
+  path nothing. Everything that reads one goes through the claim: `Tried::Cycle` -> `recover_in_cycle` (the head's value, from its slot),
+  `verify_memo` (members, by `validate_provisional` / `validate_same_iteration`), `counts_for` and `previous_iteration` (attempts), and
+  `provisional_status` (a dyn call on an ingredient with a key and only the `Zalsa`).
+- The head's iteration memos (`publish_and_keep`) and its first value (`InCycle::publish_initial`) are read by the head itself and by
+  members on the same thread, under the head's claim. No other thread can read them: it waits on the claim. So the head's memos can be
+  the round's first, and members' after.
+- A body reaches the engine only through its `Session`/`Query`, which hold `&DbLocal` (59 uses of `DbLocal<`, 15 files, none generic
+  over it). The round has to be lent down that path, and `'db` of the reads shortens to the round's borrow (the reads already borrow
+  from the reader since `b00359ab`; the engine's own `&'db Memo` do not yet). **Decision, from the reading: the round rides with the
+  `DbLocal` borrow, as a `Local<'r, Db>` (the `DbLocal` and the round, `Copy`, `Deref` to the `DbLocal`), not in `Bound`**, because every
+  path that needs the round already takes the `DbLocal` (claim, fetch, execute, sync, lesson, keep, specify); `Bound` is made from
+  the `Zalsa` alone and has none. `provisional_status` takes a `&Round` as a parameter.
+- Order, each stage green: (A) `Local<'r, Db>` and the empty root round in every session, the cells of the database's jars (the saved
+  patch); (B) the head's own memos in its round, `recover_in_cycle` and the head's loop read them there, `provisional_status` asks the
+  round; (C) members: published into the round, a lookup under the round (round, then parents, then the slot), settled into slots when
+  the outermost head converges; (D) delete `verified_final`, `ProvisionalStatus`, `validate_provisional`, `validate_same_iteration`,
+  attempts, `settle_members`, and the cycle heads' stamps that only they read. B and C cannot be tested apart from each other
+  (members' verification reads the head's provisional status), so B and C land together; A is the only stage that lands alone.
+- The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
+  is green only when none of those logs changed, except the one accepted above.
+
 **Not designed:** the tracked structs, `specify` values and accumulated values that an unfinished round makes are also in storage. A
 `specify` claim is released at once. The recording of persistence layers has not been looked at.
 
