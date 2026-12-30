@@ -229,6 +229,7 @@ macro_rules! database_and_subject {
 
     struct $Subject {
         db: $Db,
+        outside: salsa::Outside<$Db>,
         ran: Ran,
         /// How many interned slots were given to a new value.
         reused: Arc<std::sync::atomic::AtomicU64>,
@@ -237,20 +238,22 @@ macro_rules! database_and_subject {
 
     impl $Subject {
         /// An empty database that says what it runs and which interned slots it reuses.
-        fn empty(ran: &Ran, reused: &Arc<std::sync::atomic::AtomicU64>) -> $Db {
-            $Db {
-                storage: Storage::new(Watch {
-                    ran: ran.clone(),
-                    reused: Arc::clone(reused),
-                }),
-            }
+        fn empty(
+            ran: &Ran,
+            reused: &Arc<std::sync::atomic::AtomicU64>,
+        ) -> ($Db, salsa::Outside<$Db>) {
+            let (storage, outside) = Storage::open_with(Watch {
+                ran: ran.clone(),
+                reused: Arc::clone(reused),
+            });
+            ($Db { storage }, outside)
         }
 
         fn new() -> Self {
             let ran = Ran::default();
             let reused = Arc::new(std::sync::atomic::AtomicU64::new(0));
-            let db = Self::empty(&ran, &reused);
-            let cells: Vec<Cell> = salsa::with_session(&db, |session| {
+            let (db, mut outside) = Self::empty(&ran, &reused);
+            let cells: Vec<Cell> = outside.session(&db, |session| {
                 let cells: Vec<Cell> = (0..CELLS)
                     .map(|n| {
                         session
@@ -267,6 +270,7 @@ macro_rules! database_and_subject {
             .unwrap();
             Self {
                 db,
+                outside,
                 ran,
                 reused,
                 cells,
@@ -274,7 +278,7 @@ macro_rules! database_and_subject {
         }
 
         fn write_library(&mut self, value: usize) {
-            let library = salsa::with_session(&self.db, |session| {
+            let library = self.outside.session(&self.db, |session| {
                 session
                     .detach(Library::get_in(session).unwrap().key())
                     .to_db(&self.db)
@@ -300,19 +304,20 @@ macro_rules! database_and_subject {
         fn restored(saved: &str, reused: u64) -> Self {
             let ran = Ran::default();
             let reused = Arc::new(std::sync::atomic::AtomicU64::new(reused));
-            let mut db = Self::empty(&ran, &reused);
+            let (mut db, mut outside) = Self::empty(&ran, &reused);
             salsa::PersistenceExt::deserialize(
                 &mut db,
                 &mut serde_json::Deserializer::from_str(saved),
             )
             .expect("deserializing");
             // The cells are the ones that the restored world holds.
-            let cells = salsa::with_session(&db, |session| {
+            let cells = outside.session(&db, |session| {
                 World::cells_in(World::get_in(session).unwrap(), session).clone()
             })
             .unwrap();
             Self {
                 db,
+                outside,
                 ran,
                 reused,
                 cells,
@@ -325,7 +330,7 @@ macro_rules! database_and_subject {
 
         fn touch(&mut self, key: usize) {
             self.db.synthetic_write(Durability::LOW);
-            let key = salsa::with_session(&self.db, |session| {
+            let key = self.outside.session(&self.db, |session| {
                 Slot::new_in(session, usize::MAX - 1 - key % KEYS).key().id()
             })
             .unwrap();
@@ -337,7 +342,7 @@ macro_rules! database_and_subject {
             self.ran.0.lock().expect("a lock").clear();
             #[cfg(feature = "statistics")]
             let before = salsa::deep_verifications().0;
-            let answer = salsa::with_session(&self.db, |session| {
+            let answer = self.outside.session(&self.db, |session| {
                 let slot = Slot::new_in(session, node).key();
                 if persisted {
                     $queries::kept::in_session(session, slot).unwrap()

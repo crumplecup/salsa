@@ -178,8 +178,8 @@ macro_rules! make {
 
 /// What a query gives, asked of a database. The keys are structs of the database, which the session admits.
 macro_rules! ask {
-    ($db:expr, $query:ident $(, $key:expr)*) => {
-        salsa::with_session($db, |session| {
+    ($outside:expr, $db:expr, $query:ident $(, $key:expr)*) => {
+        $outside.session($db, |session| {
             $query::in_session(session $(, same_id(session, $key))*).unwrap()
         })
         .unwrap()
@@ -188,13 +188,14 @@ macro_rules! ask {
 
 /// The text of an interned struct that a query gave the id of.
 macro_rules! interned_field {
-    ($db:expr, $id:expr) => {{
+    ($outside:expr, $db:expr, $id:expr) => {{
         let id = $id;
-        salsa::with_session($db, |session| {
-            let slot = session.slotted(session.adopt_id::<MyInterned>(id).unwrap());
-            MyInterned::field_in(slot, session).clone()
-        })
-        .unwrap()
+        $outside
+            .session($db, |session| {
+                let slot = session.slotted(session.adopt_id::<MyInterned>(id).unwrap());
+                MyInterned::field_in(slot, session).clone()
+            })
+            .unwrap()
     }};
 }
 
@@ -260,9 +261,9 @@ fn everything() {
             let input2 = make!(outside, &db, MyInput, 2);
             let _singleton = make!(outside, &db, MySingleton, 1);
 
-            let _out = ask!(&db, unit_to_interned);
-            let _out = ask!(&db, input_to_tracked, input1);
-            let _out = ask!(&db, input_pair_to_string, input1, input2);
+            let _out = ask!(outside, &db, unit_to_interned);
+            let _out = ask!(outside, &db, input_to_tracked, input1);
+            let _out = ask!(outside, &db, input_pair_to_string, input1, input2);
 
             let serialized =
                 serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
@@ -525,9 +526,9 @@ fn everything() {
                 reseat(&mut outside, &db, input1),
                 reseat(&mut outside, &db, input2),
             );
-            let _out = ask!(&db, unit_to_interned);
-            let _out = ask!(&db, input_to_tracked, input1);
-            let _out = ask!(&db, input_pair_to_string, input1, input2);
+            let _out = ask!(outside, &db, unit_to_interned);
+            let _out = ask!(outside, &db, input_to_tracked, input1);
+            let _out = ask!(outside, &db, input_pair_to_string, input1, input2);
 
             // The structs are not recreated, and the queries are not re-executed.
             db.assert_logs(expect![[r#"
@@ -587,7 +588,7 @@ fn partial_query() {
 
             let input = make!(outside, &db, MyInput, 0);
 
-            let result = ask!(&db, query, input);
+            let result = ask!(outside, &db, query, input);
             assert_eq!(result, 1);
 
             let serialized =
@@ -665,7 +666,7 @@ fn partial_query() {
             serialized
         },
         |serialized| {
-            let (mut db, _outside) = EventLoggerDatabase::open();
+            let (mut db, mut outside) = EventLoggerDatabase::open();
             salsa::PersistenceExt::deserialize(
                 &mut db,
                 &mut serde_json::Deserializer::from_str(&serialized),
@@ -678,7 +679,7 @@ fn partial_query() {
                 .unwrap()
                 .as_struct();
 
-            let result = ask!(&db, query, input);
+            let result = ask!(outside, &db, query, input);
             assert_eq!(result, 1);
 
             // The query was not re-executed.
@@ -690,7 +691,7 @@ fn partial_query() {
 
             MyInput::set_field(input, &mut db).to(1);
 
-            let result = ask!(&db, query, input);
+            let result = ask!(outside, &db, query, input);
             assert_eq!(result, 2);
 
             // The query was re-executed afer the input was updated.
@@ -751,12 +752,13 @@ fn partial_query_interned() {
     }
 
     macro_rules! ask_intern {
-        ($db:expr, $input:expr, $value:expr) => {{
+        ($outside:expr, $db:expr, $input:expr, $value:expr) => {{
             let input = $input;
-            salsa::with_session($db, |session| {
-                intern::in_session(session, same_id(session, input), $value).unwrap()
-            })
-            .unwrap()
+            $outside
+                .session($db, |session| {
+                    intern::in_session(session, same_id(session, input), $value).unwrap()
+                })
+                .unwrap()
         }};
     }
 
@@ -780,8 +782,8 @@ fn partial_query_interned() {
                 .unwrap();
 
             // Intern `i0`.
-            let i0 = ask_intern!(&db, input, 0);
-            assert_eq!(interned_field!(&db, i0), "0");
+            let i0 = ask_intern!(outside, &db, input, 0);
+            assert_eq!(interned_field!(outside, &db, i0), "0");
 
             let serialized =
                 serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db))
@@ -917,9 +919,9 @@ fn partial_query_interned() {
             );
 
             // Re-intern `i0`.
-            let i0 = ask_intern!(&db, input, 0);
+            let i0 = ask_intern!(outside, &db, input, 0);
             let i0_id = i0;
-            assert_eq!(interned_field!(&db, i0), "0");
+            assert_eq!(interned_field!(outside, &db, i0), "0");
 
             // The query was not re-executed.
             db.assert_logs(expect![[r#"
@@ -932,7 +934,7 @@ fn partial_query_interned() {
             for x in 1.. {
                 db.synthetic_write(Durability::LOW);
 
-                let ix = ask_intern!(&db, input, x);
+                let ix = ask_intern!(outside, &db, input, x);
                 let ix_id = ix;
 
                 // We reused the slot of `i0`.
@@ -942,11 +944,11 @@ fn partial_query_interned() {
             }
 
             // Re-intern `i0` after is has been garbage collected.
-            let i0 = ask_intern!(&db, input, 0);
+            let i0 = ask_intern!(outside, &db, input, 0);
 
             // The query was re-executed due to garbage collection, even though no inputs have changed
             // and the inner query was not persisted.
-            assert_eq!(interned_field!(&db, i0), "0");
+            assert_eq!(interned_field!(outside, &db, i0), "0");
             assert_ne!(i0_id.index(), i0.index());
         },
     );
@@ -990,9 +992,9 @@ fn invalid_specified_dependency() {
         Ok(0)
     }
 
-    let (mut db, _outside) = LoggerDatabase::open();
+    let (mut db, mut outside) = LoggerDatabase::open();
 
-    ask!(&db, specify);
+    ask!(outside, &db, specify);
 
     let _serialized =
         serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();

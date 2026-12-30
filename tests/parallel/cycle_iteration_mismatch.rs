@@ -102,33 +102,36 @@ fn initial(
 fn test_iteration_mismatch() {
     crate::sync::check(|| {
         tracing::debug!("Starting new run");
-        let db_t1 = Knobs::default();
+        let (db_t1, mut db_t1_outside) = Knobs::open();
         let db_t2 = db_t1.clone();
+        let mut db_t2_outside = db_t1_outside.another();
         let db_t3 = db_t1.clone();
+        let mut db_t3_outside = db_t1_outside.another();
         let db_t4 = db_t1.clone();
+        let mut db_t4_outside = db_t1_outside.another();
 
         // Thread 1: Starts with query_a - main cycle head
         let t1 = thread::spawn(move || {
             let _span = tracing::debug_span!("t1", thread_id = ?thread::current().id()).entered();
-            ask!(&db_t1, query_a)
+            ask!(db_t1_outside, &db_t1, query_a)
         });
 
         // Thread 2: Starts with query_d - separate cycle that will have different iteration
         let t2 = thread::spawn(move || {
             let _span = tracing::debug_span!("t2", thread_id = ?thread::current().id()).entered();
-            ask!(&db_t2, query_d)
+            ask!(db_t2_outside, &db_t2, query_d)
         });
 
         // Thread 3: Starts with query_f after others have started
         let t3 = thread::spawn(move || {
             let _span = tracing::debug_span!("t3", thread_id = ?thread::current().id()).entered();
-            ask!(&db_t3, query_f)
+            ask!(db_t3_outside, &db_t3, query_f)
         });
 
         // Thread 4: Queries b which depends on multiple cycles
         let t4 = thread::spawn(move || {
             let _span = tracing::debug_span!("t4", thread_id = ?thread::current().id()).entered();
-            ask!(&db_t4, query_b)
+            ask!(db_t4_outside, &db_t4, query_b)
         });
 
         let r_t1 = t1.join().unwrap();

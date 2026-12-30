@@ -85,31 +85,34 @@ fn initial(
 fn the_test() {
     crate::sync::check(|| {
         tracing::debug!("Starting new run");
-        let db_t1 = Knobs::default();
+        let (db_t1, mut db_t1_outside) = Knobs::open();
         let db_t2 = db_t1.clone();
+        let mut db_t2_outside = db_t1_outside.another();
         let db_t3 = db_t1.clone();
+        let mut db_t3_outside = db_t1_outside.another();
         let db_t4 = db_t1.clone();
+        let mut db_t4_outside = db_t1_outside.another();
 
         let t1 = thread::spawn(move || {
             let _span = tracing::debug_span!("t1", thread_id = ?thread::current().id()).entered();
-            let result = ask!(&db_t1, query_a);
+            let result = ask!(db_t1_outside, &db_t1, query_a);
             db_t1.signal(1);
             result
         });
         let t2 = thread::spawn(move || {
             let _span = tracing::debug_span!("t4", thread_id = ?thread::current().id()).entered();
             db_t4.wait_for(1);
-            ask!(&db_t4, query_b)
+            ask!(db_t4_outside, &db_t4, query_b)
         });
         let t3 = thread::spawn(move || {
             let _span = tracing::debug_span!("t2", thread_id = ?thread::current().id()).entered();
             db_t2.wait_for(1);
-            ask!(&db_t2, query_d)
+            ask!(db_t2_outside, &db_t2, query_d)
         });
         let t4 = thread::spawn(move || {
             let _span = tracing::debug_span!("t3", thread_id = ?thread::current().id()).entered();
             db_t3.wait_for(1);
-            ask!(&db_t3, query_e)
+            ask!(db_t3_outside, &db_t3, query_e)
         });
 
         let r_t1 = t1.join().unwrap();

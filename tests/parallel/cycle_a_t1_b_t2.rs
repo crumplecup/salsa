@@ -67,16 +67,17 @@ fn initial(
 fn the_test() {
     crate::sync::check(|| {
         tracing::debug!("Starting new run");
-        let db_t1 = Knobs::default();
+        let (db_t1, mut db_t1_outside) = Knobs::open();
         let db_t2 = db_t1.clone();
+        let mut db_t2_outside = db_t1_outside.another();
 
         let t1 = thread::spawn(move || {
             let _span = tracing::debug_span!("t1", thread_id = ?thread::current().id()).entered();
-            ask!(&db_t1, query_a)
+            ask!(db_t1_outside, &db_t1, query_a)
         });
         let t2 = thread::spawn(move || {
             let _span = tracing::debug_span!("t2", thread_id = ?thread::current().id()).entered();
-            ask!(&db_t2, query_b)
+            ask!(db_t2_outside, &db_t2, query_b)
         });
 
         let (r_t1, r_t2) = (t1.join().unwrap(), t2.join().unwrap());

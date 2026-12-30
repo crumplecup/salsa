@@ -111,12 +111,17 @@ fn initial(
 /// the cycle to verify that cancellation is properly deferred.
 #[test]
 fn multi_threaded_cycle_completes_despite_cancellation() {
-    let db = Knobs::default();
+    let (db, mut db_outside) = Knobs::open();
     let db_t1 = db.clone();
+    let mut db_t1_outside = db_outside.another();
     let db_t2 = db.clone();
+    let mut db_t2_outside = db_outside.another();
     let db_t3 = db.clone();
+    let mut db_t3_outside = db_outside.another();
     let db_t4 = db.clone();
+    let mut db_t4_outside = db_outside.another();
     let db_t5 = db.clone();
+    let mut db_t5_outside = db_outside.another();
     let db_signaler = db;
 
     let token_t1 = db_t1.cancellation_token();
@@ -125,29 +130,29 @@ fn multi_threaded_cycle_completes_despite_cancellation() {
     let token_t5 = db_t5.cancellation_token();
 
     // Thread 1: Runs the main cycle, will have cancellation requested during it
-    let t1 = thread::spawn(move || ask_cancellable!(&db_t1, query_a));
+    let t1 = thread::spawn(move || ask_cancellable!(db_t1_outside, &db_t1, query_a));
 
     // Wait for t1 to start the cycle
     db_signaler.wait_for(1);
 
     // Spawn t2 and wait for it to block on the cycle
     db_signaler.signal_on_will_block(2);
-    let t2 = thread::spawn(move || ask_cancellable!(&db_t2, query_b));
+    let t2 = thread::spawn(move || ask_cancellable!(db_t2_outside, &db_t2, query_b));
     db_signaler.wait_for(2);
 
     // Spawn t3 and wait for it to block on the cycle
     db_signaler.signal_on_will_block(3);
-    let t3 = thread::spawn(move || ask_cancellable!(&db_t3, query_d));
+    let t3 = thread::spawn(move || ask_cancellable!(db_t3_outside, &db_t3, query_d));
     db_signaler.wait_for(3);
 
     // Spawn t4 - doesn't get cancelled
     db_signaler.signal_on_will_block(4);
-    let t4 = thread::spawn(move || ask_cancellable!(&db_t4, query_e));
+    let t4 = thread::spawn(move || ask_cancellable!(db_t4_outside, &db_t4, query_e));
     db_signaler.wait_for(4);
 
     // Spawn t5 - doesn't get cancelled
     db_signaler.signal_on_will_block(5);
-    let t5 = thread::spawn(move || ask_cancellable!(&db_t5, query_f));
+    let t5 = thread::spawn(move || ask_cancellable!(db_t5_outside, &db_t5, query_f));
     db_signaler.wait_for(5);
 
     // Request cancellation while t2 and t3 are blocked on the cycle

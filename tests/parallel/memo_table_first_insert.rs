@@ -39,12 +39,13 @@ fn query_b<'db, 'b>(
 #[test_log::test]
 fn concurrent_first_insert() {
     crate::sync::check(|| {
-        let db_a = Knobs::default();
-        let input = make!(&db_a, Input, 42);
+        let (db_a, mut db_a_outside) = Knobs::open();
+        let input = make!(db_a_outside, &db_a, Input, 42);
         let db_b = db_a.clone();
+        let mut db_b_outside = db_a_outside.another();
 
-        let a = thread::spawn(move || ask!(&db_a, query_a, input));
-        let b = thread::spawn(move || ask!(&db_b, query_b, input));
+        let a = thread::spawn(move || ask!(db_a_outside, &db_a, query_a, input));
+        let b = thread::spawn(move || ask!(db_b_outside, &db_b, query_b, input));
 
         assert_eq!(a.join().unwrap(), 42);
         assert_eq!(b.join().unwrap(), 42);

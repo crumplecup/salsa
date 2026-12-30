@@ -18,6 +18,13 @@ mod deleted {
         storage: salsa::Storage<Self>,
     }
 
+    impl TestDb {
+        fn open() -> (Self, salsa::Outside<Self>) {
+            let (storage, outside) = salsa::Storage::open();
+            (Self { storage }, outside)
+        }
+    }
+
     impl salsa::Database for TestDb {}
 
     impl Needs for TestDb {}
@@ -45,21 +52,23 @@ mod deleted {
 
     #[test]
     fn deleted_tracked_structs_are_not_enumerated() {
-        let mut db = TestDb::default();
-        let input = salsa::with_session(&db, |session| {
-            session.detach(Input::new_in(session, true).key())
-        })
-        .unwrap();
-        let maybe_entity_of = |db: &TestDb| {
-            salsa::with_session(db, |session| {
-                maybe_entity::in_session(session, session.attach(input).unwrap()).unwrap()
+        let (mut db, mut outside) = TestDb::open();
+        let input = outside
+            .session(&db, |session| {
+                session.detach(Input::new_in(session, true).key())
             })
-            .unwrap()
+            .unwrap();
+        let maybe_entity_of = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
+            outside
+                .session(db, |session| {
+                    maybe_entity::in_session(session, session.attach(input).unwrap()).unwrap()
+                })
+                .unwrap()
         };
-        assert!(maybe_entity_of(&db).is_some());
+        assert!(maybe_entity_of(&mut outside, &db).is_some());
 
         Input::set_enabled(input, &mut db).to(false);
-        assert!(maybe_entity_of(&db).is_none());
+        assert!(maybe_entity_of(&mut outside, &db).is_none());
 
         assert_eq!(
             salsa::plumbing::tracked_struct::IngredientImpl::entries(Entity::ingredient_bound(
@@ -89,6 +98,13 @@ mod stale {
         storage: salsa::Storage<Self>,
     }
 
+    impl TestDb {
+        fn open() -> (Self, salsa::Outside<Self>) {
+            let (storage, outside) = salsa::Storage::open();
+            (Self { storage }, outside)
+        }
+    }
+
     impl salsa::Database for TestDb {}
 
     impl Needs for TestDb {}
@@ -116,21 +132,24 @@ mod stale {
 
     #[test]
     fn stale_tracked_structs_remain_enumerated() {
-        let mut db = TestDb::default();
-        let input = salsa::with_session(&db, |session| {
-            session.detach(Input::new_in(session, 1).key())
-        })
-        .unwrap();
-        let made = |db: &TestDb| {
-            salsa::with_session(db, |session| {
-                let entity =
-                    make_entity::in_session(session, session.attach(input).unwrap()).unwrap();
-                let entity = session.slotted(session.attach::<Entity<'static>>(entity).unwrap());
-                Entity::value_in(entity, session)
+        let (mut db, mut outside) = TestDb::open();
+        let input = outside
+            .session(&db, |session| {
+                session.detach(Input::new_in(session, 1).key())
             })
-            .unwrap()
+            .unwrap();
+        let made = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
+            outside
+                .session(db, |session| {
+                    let entity =
+                        make_entity::in_session(session, session.attach(input).unwrap()).unwrap();
+                    let entity =
+                        session.slotted(session.attach::<Entity<'static>>(entity).unwrap());
+                    Entity::value_in(entity, session)
+                })
+                .unwrap()
         };
-        assert_eq!(made(&db), 1);
+        assert_eq!(made(&mut outside, &db), 1);
 
         Input::set_value(input, &mut db).to(2);
 
@@ -141,6 +160,6 @@ mod stale {
             .count(),
             1
         );
-        assert_eq!(made(&db), 2);
+        assert_eq!(made(&mut outside, &db), 2);
     }
 }

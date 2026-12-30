@@ -34,15 +34,17 @@ fn query_c<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, s
 
 #[test]
 fn execute() {
-    let db = Knobs::default();
+    let (db, mut db_outside) = Knobs::open();
     let db2 = db.clone();
+    let mut db2_outside = db_outside.another();
     let db_signaler = db.clone();
+    let _db_signaler_outside = db_outside.another();
     let token = db.cancellation_token();
 
-    let t1 = std::thread::spawn(move || ask_cancellable!(&db, query_a));
+    let t1 = std::thread::spawn(move || ask_cancellable!(db_outside, &db, query_a));
     db_signaler.wait_for(1);
     db2.signal_on_will_block(2);
-    let t2 = std::thread::spawn(move || ask_cancellable!(&db2, query_a));
+    let t2 = std::thread::spawn(move || ask_cancellable!(db2_outside, &db2, query_a));
     db_signaler.wait_for(2);
     token.cancel();
     db_signaler.signal(3);

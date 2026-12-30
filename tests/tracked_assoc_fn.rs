@@ -25,6 +25,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 common::execute_validate_logger_database!(
@@ -111,52 +118,58 @@ impl<'db> TrackedTrait<'db> for UntrackedHelper {
     }
 }
 
-fn new_input<Db>(db: &Db, field: u32) -> MyInput
+fn new_input<Db>(outside: &mut salsa::Outside<Db>, db: &Db, field: u32) -> MyInput
 where
     Db: salsa::Database + salsa::Identity<Is = Db> + salsa::Has<MyInput>,
 {
-    salsa::with_session(db, |session| {
-        session
-            .detach(MyInput::new_in(session, field).key())
-            .to_db(db)
-    })
-    .unwrap()
+    outside
+        .session(db, |session| {
+            session
+                .detach(MyInput::new_in(session, field).key())
+                .to_db(db)
+        })
+        .unwrap()
 }
 
 #[test]
 fn execute() {
-    let db = TestDb::default();
-    let input = new_input(&db, 22);
+    let (db, mut outside) = TestDb::open();
+    let input = new_input(&mut outside, &db, 22);
 
-    salsa::with_session(&db, |session| {
-        let input = session.adopt(input).unwrap();
-        assert_eq!(MyInput_tracked_fn::in_session(session, input).unwrap(), 44);
-        assert_eq!(
-            *MyInput_tracked_fn_ref::in_session(session, input).unwrap(),
-            66
-        );
-        assert_eq!(
-            MyOutput_TrackedTrait_tracked_trait_fn::in_session(session, input).unwrap(),
-            88
-        );
-        assert_eq!(
-            UntrackedHelper_TrackedTrait_tracked_trait_fn::in_session(session, input).unwrap(),
-            88
-        );
-    })
-    .unwrap();
+    outside
+        .session(&db, |session| {
+            let input = session.adopt(input).unwrap();
+            assert_eq!(MyInput_tracked_fn::in_session(session, input).unwrap(), 44);
+            assert_eq!(
+                *MyInput_tracked_fn_ref::in_session(session, input).unwrap(),
+                66
+            );
+            assert_eq!(
+                MyOutput_TrackedTrait_tracked_trait_fn::in_session(session, input).unwrap(),
+                88
+            );
+            assert_eq!(
+                UntrackedHelper_TrackedTrait_tracked_trait_fn::in_session(session, input).unwrap(),
+                88
+            );
+        })
+        .unwrap();
 }
 
 #[test]
 fn debug_name() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
-    let input = new_input(&db, 22);
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
+    let input = new_input(&mut outside, &db, 22);
 
-    let output = salsa::with_session(&db, |session| {
-        MyOutput_TrackedTrait_tracked_trait_fn::in_session(session, session.adopt(input).unwrap())
+    let output = outside
+        .session(&db, |session| {
+            MyOutput_TrackedTrait_tracked_trait_fn::in_session(
+                session,
+                session.adopt(input).unwrap(),
+            )
             .unwrap()
-    })
-    .unwrap();
+        })
+        .unwrap();
     assert_eq!(output, 88);
     db.assert_logs(expect![[r#"
         [

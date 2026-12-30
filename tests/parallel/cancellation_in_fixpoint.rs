@@ -87,16 +87,19 @@ fn cycle_fn(
 
 #[test]
 fn same_revision_cancellation_leaves_fixpoint_cycle_reusable() {
-    let db = Knobs::default();
+    let (db, mut db_outside) = Knobs::open();
     let db_writer = db.clone();
+    let _db_writer_outside = db_outside.another();
     let db_t1 = db.clone();
+    let mut db_t1_outside = db_outside.another();
     let db_waiter = db.clone();
-    let input = make!(&db, Input, 3);
+    let _db_waiter_outside = db_outside.another();
+    let input = make!(db_outside, &db, Input, 3);
 
     db.signal_on_did_cancel(2);
     drop(db);
 
-    let t1 = thread::spawn(move || ask_cancellable!(&db_t1, cycle_a, input));
+    let t1 = thread::spawn(move || ask_cancellable!(db_t1_outside, &db_t1, cycle_a, input));
 
     db_waiter.wait_for(1);
     drop(db_waiter);
@@ -113,5 +116,5 @@ fn same_revision_cancellation_leaves_fixpoint_cycle_reusable() {
 
     let db_after = t2.join().unwrap();
 
-    assert_eq!(ask!(&db_after, cycle_a, input), 3);
+    assert_eq!(ask!(db_outside, &db_after, cycle_a, input), 3);
 }

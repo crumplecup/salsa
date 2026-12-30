@@ -81,21 +81,23 @@ fn initial(
 #[test_log::test]
 fn the_test() {
     crate::sync::check(|| {
-        let db_t1 = Knobs::default();
+        let (db_t1, mut db_t1_outside) = Knobs::open();
         let db_t2 = db_t1.clone();
+        let mut db_t2_outside = db_t1_outside.another();
         let db_t3 = db_t1.clone();
+        let mut db_t3_outside = db_t1_outside.another();
 
         let t1 = thread::spawn(move || {
             let _span = tracing::info_span!("t1", thread_id = ?thread::current().id()).entered();
-            ask!(&db_t1, query_a)
+            ask!(db_t1_outside, &db_t1, query_a)
         });
         let t2 = thread::spawn(move || {
             let _span = tracing::info_span!("t2", thread_id = ?thread::current().id()).entered();
-            ask!(&db_t2, query_b)
+            ask!(db_t2_outside, &db_t2, query_b)
         });
         let t3 = thread::spawn(move || {
             let _span = tracing::info_span!("t3", thread_id = ?thread::current().id()).entered();
-            ask!(&db_t3, query_c)
+            ask!(db_t3_outside, &db_t3, query_c)
         });
 
         let r_t1 = t1.join().unwrap();

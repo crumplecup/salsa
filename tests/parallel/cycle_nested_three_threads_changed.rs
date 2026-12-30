@@ -31,9 +31,16 @@ trait Needs:
 }
 
 #[salsa::db(jars(Input, query_a, query_b, query_c))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
+}
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for TestDb {}
@@ -96,46 +103,50 @@ fn initial(
 fn the_test() {
     crate::sync::check(move || {
         // This is a bit silly but it works around https://github.com/awslabs/shuttle/issues/192
-        static INITIALIZE: sync::Mutex<Option<(TestDb, Input)>> = sync::Mutex::new(None);
+        static INITIALIZE: sync::Mutex<Option<(TestDb, Input, salsa::Outside<TestDb>)>> =
+            sync::Mutex::new(None);
 
-        fn get_db(f: impl FnOnce(&TestDb, Input)) -> (TestDb, Input) {
+        fn get_db(
+            f: impl FnOnce(&mut salsa::Outside<TestDb>, &TestDb, Input),
+        ) -> (TestDb, salsa::Outside<TestDb>, Input) {
             let mut shared = INITIALIZE.lock().unwrap();
 
-            if let Some((db, input)) = shared.as_ref() {
-                return (db.clone(), *input);
+            if let Some((db, input, outside)) = shared.as_mut() {
+                return (db.clone(), outside.another(), *input);
             }
 
-            let mut db = TestDb::default();
+            let (mut db, mut outside) = TestDb::open();
 
-            let input = make!(&db, Input, 1);
+            let input = make!(outside, &db, Input, 1);
 
-            f(&db, input);
+            f(&mut outside, &db, input);
 
             Input::set_value(input, &mut db).to(2);
 
-            *shared = Some((db.clone(), input));
+            let another = outside.another();
+            *shared = Some((db.clone(), input, outside));
 
-            (db, input)
+            (db, another, input)
         }
 
         let t1 = thread::spawn(|| {
-            let (db, input) = get_db(|db, input| {
-                ask!(db, query_a, input);
+            let (db, mut outside, input) = get_db(|outside, db, input| {
+                ask!(outside, db, query_a, input);
             });
 
-            ask!(&db, query_a, input)
+            ask!(outside, &db, query_a, input)
         });
         let t2 = thread::spawn(|| {
-            let (db, input) = get_db(|db, input| {
-                ask!(db, query_b, input);
+            let (db, mut outside, input) = get_db(|outside, db, input| {
+                ask!(outside, db, query_b, input);
             });
-            ask!(&db, query_b, input)
+            ask!(outside, &db, query_b, input)
         });
         let t3 = thread::spawn(|| {
-            let (db, input) = get_db(|db, input| {
-                ask!(db, query_c, input);
+            let (db, mut outside, input) = get_db(|outside, db, input| {
+                ask!(outside, db, query_c, input);
             });
-            ask!(&db, query_c, input)
+            ask!(outside, &db, query_c, input)
         });
 
         let r_t1 = t1.join().unwrap();

@@ -37,13 +37,14 @@ fn line_count<'db, 'b>(
 fn promotion_preserves_a_concurrent_replacement() {
     let race = || {
         let (mut db, mut outside) = Knobs::open();
-        let file = make!(&db, File, "a".to_owned());
-        assert_eq!(ask!(&db, byte_len, file), 1);
+        let file = make!(outside, &db, File, "a".to_owned());
+        assert_eq!(ask!(outside, &db, byte_len, file), 1);
         File::set_text(file, &mut db).to("a\nb".to_owned());
 
         // Insert the first line count while replacing the cached byte length.
         let other = db.clone();
-        let lines = thread::spawn(move || ask!(&other, line_count, file));
+        let mut other_outside = outside.another();
+        let lines = thread::spawn(move || ask!(other_outside, &other, line_count, file));
         let (len, again) = outside
             .session(&db, |session| {
                 let key = session.adopt(file).unwrap();

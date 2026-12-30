@@ -29,6 +29,13 @@ struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
+}
+
 impl salsa::Database for TestDb {}
 
 common::execute_validate_logger_database!(jars(
@@ -91,31 +98,33 @@ impl TrackedTrait for MyInput {
 
 #[test]
 fn execute() {
-    let db = TestDb::default();
-    salsa::with_session(&db, |session| {
-        let object = MyInput::new_in(session, 22).key();
-        assert_eq!(MyInput_tracked_fn::in_session(session, object).unwrap(), 44);
-        assert_eq!(
-            *MyInput_tracked_fn_ref::in_session(session, object).unwrap(),
-            66
-        );
-        assert_eq!(
-            MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object).unwrap(),
-            88
-        );
-        let _: () = MyInput_tracked_unit::in_session(session, object).unwrap();
-    })
-    .unwrap();
+    let (db, mut outside) = TestDb::open();
+    outside
+        .session(&db, |session| {
+            let object = MyInput::new_in(session, 22).key();
+            assert_eq!(MyInput_tracked_fn::in_session(session, object).unwrap(), 44);
+            assert_eq!(
+                *MyInput_tracked_fn_ref::in_session(session, object).unwrap(),
+                66
+            );
+            assert_eq!(
+                MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object).unwrap(),
+                88
+            );
+            let _: () = MyInput_tracked_unit::in_session(session, object).unwrap();
+        })
+        .unwrap();
 }
 
 #[test]
 fn debug_name() {
-    let db = ExecuteValidateLoggerDatabase::default();
-    let output = salsa::with_session(&db, |session| {
-        let object = MyInput::new_in(session, 22).key();
-        MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object).unwrap()
-    })
-    .unwrap();
+    let (db, mut outside) = ExecuteValidateLoggerDatabase::open();
+    let output = outside
+        .session(&db, |session| {
+            let object = MyInput::new_in(session, 22).key();
+            MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object).unwrap()
+        })
+        .unwrap();
     assert_eq!(output, 88);
     db.assert_logs(expect![[r#"
         [

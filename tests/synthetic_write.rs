@@ -38,23 +38,29 @@ fn tracked_fn<'db, 'b>(
     Ok(MyInput::field_in(query.slotted(input), query) * 2)
 }
 
-fn run(db: &ExecuteValidateLoggerDatabase, input: MyInput) -> u32 {
-    salsa::with_session(db, |session| {
-        tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
-    })
-    .unwrap()
+fn run(
+    outside: &mut salsa::Outside<ExecuteValidateLoggerDatabase>,
+    db: &ExecuteValidateLoggerDatabase,
+    input: MyInput,
+) -> u32 {
+    outside
+        .session(db, |session| {
+            tracked_fn::in_session(session, session.adopt(input).unwrap()).unwrap()
+        })
+        .unwrap()
 }
 
 #[test]
 fn execute() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
+    let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
 
-    let input = salsa::with_session(&db, |session| {
-        session.detach(MyInput::new_in(session, 22).key())
-    })
-    .unwrap()
-    .to_db(&db);
-    assert_eq!(run(&db, input), 44);
+    let input = outside
+        .session(&db, |session| {
+            session.detach(MyInput::new_in(session, 22).key())
+        })
+        .unwrap()
+        .to_db(&db);
+    assert_eq!(run(&mut outside, &db, input), 44);
 
     db.assert_logs(expect![[r#"
         [
@@ -65,7 +71,7 @@ fn execute() {
     db.synthetic_write(Durability::LOW);
 
     // Query should re-run
-    assert_eq!(run(&db, input), 44);
+    assert_eq!(run(&mut outside, &db, input), 44);
 
     db.assert_logs(expect![[r#"
         [

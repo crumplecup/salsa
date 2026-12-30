@@ -44,28 +44,31 @@ fn query_c<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, s
 /// recompute the query and get the correct result.
 #[test]
 fn multiple_threads_blocked_on_cancelled() {
-    let db = Knobs::default();
+    let (db, mut db_outside) = Knobs::open();
     let db2 = db.clone();
+    let mut db2_outside = db_outside.another();
     let db3 = db.clone();
+    let mut db3_outside = db_outside.another();
     let db_signaler = db.clone();
+    let _db_signaler_outside = db_outside.another();
     let token = db.cancellation_token();
 
     // Thread 1: Starts computing query_a -> query_b, will be cancelled
-    let t1 = std::thread::spawn(move || ask_cancellable!(&db, query_a));
+    let t1 = std::thread::spawn(move || ask_cancellable!(db_outside, &db, query_a));
 
     // Wait for t1 to start query_b
     db_signaler.wait_for(1);
 
     // Thread 2: Will block on query_a (which is blocked on query_b)
     db2.signal_on_will_block(2);
-    let t2 = std::thread::spawn(move || ask_cancellable!(&db2, query_a));
+    let t2 = std::thread::spawn(move || ask_cancellable!(db2_outside, &db2, query_a));
 
     // Wait for t2 to block
     db_signaler.wait_for(2);
 
     // Thread 3: Also blocks on query_a
     db3.signal_on_will_block(3);
-    let t3 = std::thread::spawn(move || ask_cancellable!(&db3, query_a));
+    let t3 = std::thread::spawn(move || ask_cancellable!(db3_outside, &db3, query_a));
 
     // Wait for t3 to block
     db_signaler.wait_for(3);

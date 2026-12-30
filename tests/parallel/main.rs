@@ -1,9 +1,9 @@
 /// What a query gives, asked of a database that may be cancelled: the cancellation is the error. The keys are structs of the
 /// database, which the session admits.
 macro_rules! ask_cancellable {
-    ($db:expr, $query:ident $(, $key:expr)*) => {
+    ($outside:expr, $db:expr, $query:ident $(, $key:expr)*) => {
         // The value is taken once the session says it was not cancelled: a cancelled read gives an error.
-        salsa::with_session($db, |session| {
+        $outside.session($db, |session| {
             $query::in_session(session $(, session.adopt($key).unwrap())*)
                 .map(|value| value.to_owned())
         })
@@ -14,8 +14,8 @@ macro_rules! ask_cancellable {
 /// What a query gives, asked of a database. A thread that is cancelled, or that blocked on a query that panicked, unwinds as the
 /// query does.
 macro_rules! ask {
-    ($db:expr, $query:ident $(, $key:expr)*) => {
-        match ask_cancellable!($db, $query $(, $key)*) {
+    ($outside:expr, $db:expr, $query:ident $(, $key:expr)*) => {
+        match ask_cancellable!($outside, $db, $query $(, $key)*) {
             Ok(value) => value,
             Err(cancelled) => std::panic::resume_unwind(Box::new(cancelled)),
         }
@@ -24,9 +24,9 @@ macro_rules! ask {
 
 /// A new struct, as the database holds it.
 macro_rules! make {
-    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+    ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
-        salsa::with_session(db, |session| {
+        $outside.session(db, |session| {
             session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
         })
         .unwrap()

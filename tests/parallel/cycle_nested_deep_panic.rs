@@ -83,8 +83,9 @@ fn initial(
 
 /// What a thread asks, which is the value the cycle converges to.
 macro_rules! ask {
-    ($db:expr, $query:ident) => {
-        salsa::with_session($db, |session| $query::in_session(session))
+    ($outside:expr, $db:expr, $query:ident) => {
+        $outside
+            .session($db, |session| $query::in_session(session))
             .unwrap()
             .unwrap()
     };
@@ -92,25 +93,28 @@ macro_rules! ask {
 
 fn run() {
     tracing::debug!("Starting new run");
-    let db_t1 = Knobs::default();
+    let (db_t1, mut db_t1_outside) = Knobs::open();
     let db_t2 = db_t1.clone();
+    let mut db_t2_outside = db_t1_outside.another();
     let db_t3 = db_t1.clone();
+    let mut db_t3_outside = db_t1_outside.another();
     let db_t4 = db_t1.clone();
+    let mut db_t4_outside = db_t1_outside.another();
 
     let t1 = thread::spawn(move || {
         let _span = tracing::debug_span!("t1", thread_id = ?thread::current().id()).entered();
         db_t1.wait_for(1);
-        ask!(&db_t1, query_a)
+        ask!(db_t1_outside, &db_t1, query_a)
     });
     let t2 = thread::spawn(move || {
         let _span = tracing::debug_span!("t2", thread_id = ?thread::current().id()).entered();
         db_t2.wait_for(1);
-        ask!(&db_t2, query_b)
+        ask!(db_t2_outside, &db_t2, query_b)
     });
     let t3 = thread::spawn(move || {
         let _span = tracing::debug_span!("t3", thread_id = ?thread::current().id()).entered();
         db_t3.signal(2);
-        ask!(&db_t3, query_d)
+        ask!(db_t3_outside, &db_t3, query_d)
     });
 
     assert_eq!(t1.join().unwrap(), MAX);
@@ -118,7 +122,7 @@ fn run() {
     assert_eq!(t3.join().unwrap(), MAX);
 
     // And so does asking for the query that cannot recover, afterwards.
-    assert_eq!(ask!(&db_t4, query_c), MAX);
+    assert_eq!(ask!(db_t4_outside, &db_t4, query_c), MAX);
 }
 
 #[test_log::test]

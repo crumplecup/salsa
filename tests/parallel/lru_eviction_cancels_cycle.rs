@@ -61,15 +61,18 @@ fn cycle_initial(
 /// Test that `trigger_lru_eviction` during cycle iteration causes the query to recompute.
 #[test]
 fn lru_eviction_recomputes_cycle_query() {
-    let db = Knobs::default();
+    let (db, mut db_outside) = Knobs::open();
 
     // Create clones BEFORE setting up signal handlers
     let db_writer = db.clone();
+    let _db_writer_outside = db_outside.another();
     let db_t1 = db.clone();
+    let mut db_t1_outside = db_outside.another();
     let db_waiter = db.clone();
+    let _db_waiter_outside = db_outside.another();
 
     // Create input before setting up signal handlers
-    let input = make!(&db, Input, 42);
+    let input = make!(db_outside, &db, Input, 42);
 
     // Set up: when cancellation flag is set, signal stage 2 so thread 1 can continue
     db.signal_on_did_cancel(2);
@@ -79,7 +82,7 @@ fn lru_eviction_recomputes_cycle_query() {
     drop(db);
 
     // Thread 1: Start a cycle query that will be interrupted
-    let t1 = thread::spawn(move || ask_cancellable!(&db_t1, cycle_query, input));
+    let t1 = thread::spawn(move || ask_cancellable!(db_t1_outside, &db_t1, cycle_query, input));
 
     // Wait for thread 1 to enter the cycle query and signal stage 1
     db_waiter.wait_for(1);
@@ -109,7 +112,7 @@ fn lru_eviction_recomputes_cycle_query() {
     // Thread 2 should complete successfully
     let db_after = t2.join().unwrap();
 
-    assert_eq!(ask!(&db_after, cycle_query, input), 42);
+    assert_eq!(ask!(db_outside, &db_after, cycle_query, input), 42);
 }
 
 /// Test that local cancellation via CancellationToken does NOT poison
@@ -117,13 +120,14 @@ fn lru_eviction_recomputes_cycle_query() {
 /// cycle iteration.
 #[test]
 fn local_cancellation_does_not_poison_cycle_query() {
-    let db = Knobs::default();
+    let (db, mut db_outside) = Knobs::open();
 
     // Create clones BEFORE setting up signal handlers
     let db_t1 = db.clone();
+    let _db_t1_outside = db_outside.another();
 
     // Create input before setting up signal handlers
-    let input = make!(&db, Input, 42);
+    let input = make!(db_outside, &db, Input, 42);
 
     // Get cancellation token for t1
     let token = db_t1.cancellation_token();
@@ -137,7 +141,7 @@ fn local_cancellation_does_not_poison_cycle_query() {
         let db = db_t1;
         move || {
             // This query has cycle recovery, so cancellation should be disabled
-            ask!(&db, cycle_query, input)
+            ask!(db_outside, &db, cycle_query, input)
         }
     });
 
@@ -162,15 +166,18 @@ fn local_cancellation_does_not_poison_cycle_query() {
 /// Test that the recomputed query remains valid after a revision bump.
 #[test]
 fn revision_bump_after_cancellation_recomputes_cycle_query() {
-    let db = Knobs::default();
+    let (db, mut db_outside) = Knobs::open();
 
     // Create clones BEFORE setting up signal handlers
     let db_writer = db.clone();
+    let _db_writer_outside = db_outside.another();
     let db_t1 = db.clone();
+    let mut db_t1_outside = db_outside.another();
     let db_waiter = db.clone();
+    let _db_waiter_outside = db_outside.another();
 
     // Create input before setting up signal handlers
-    let input = make!(&db, Input, 42);
+    let input = make!(db_outside, &db, Input, 42);
 
     // Set up: when cancellation flag is set, signal stage 2 so thread 1 can continue
     db.signal_on_did_cancel(2);
@@ -179,7 +186,7 @@ fn revision_bump_after_cancellation_recomputes_cycle_query() {
     drop(db);
 
     // Thread 1: Start a cycle query that will be interrupted
-    let t1 = thread::spawn(move || ask_cancellable!(&db_t1, cycle_query, input));
+    let t1 = thread::spawn(move || ask_cancellable!(db_t1_outside, &db_t1, cycle_query, input));
 
     // Wait for thread 1 to enter the cycle query
     db_waiter.wait_for(1);
@@ -203,10 +210,10 @@ fn revision_bump_after_cancellation_recomputes_cycle_query() {
     // Thread 2 should complete
     let mut db_after = t2.join().unwrap();
 
-    assert_eq!(ask!(&db_after, cycle_query, input), 42);
+    assert_eq!(ask!(db_outside, &db_after, cycle_query, input), 42);
 
     // Trigger a synthetic write to bump the revision
     db_after.synthetic_write(salsa::Durability::HIGH);
 
-    assert_eq!(ask!(&db_after, cycle_query, input), 42);
+    assert_eq!(ask!(db_outside, &db_after, cycle_query, input), 42);
 }

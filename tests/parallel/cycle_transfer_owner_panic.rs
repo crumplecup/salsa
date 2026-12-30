@@ -109,19 +109,21 @@ fn a_waiter_for_a_member_is_told_through_a_nested_head() {
 }
 
 fn check_waiter_is_told(nested: bool) {
-    let mut db = Knobs::default();
-    let input = make!(&db, Input, 0, nested);
-    assert_eq!(ask!(&db, owner, input).value, 3);
+    let (mut db, mut db_outside) = Knobs::open();
+    let input = make!(db_outside, &db, Input, 0, nested);
+    assert_eq!(ask!(db_outside, &db, owner, input).value, 3);
 
     Input::set_epoch(input, &mut db).to(1);
     let db_waiter = db.clone();
+    let mut db_waiter_outside = db_outside.another();
     let db_owner = db.clone();
+    let mut db_owner_outside = db_outside.another();
     db_waiter.signal_on_will_block(2);
 
     // The owner computes the participant, which signals once it has its claim and goes on only when the waiter waits for it.
-    let owner = thread::spawn(move || ask!(&db_owner, owner, input));
+    let owner = thread::spawn(move || ask!(db_owner_outside, &db_owner, owner, input));
     db.wait_for(1);
-    let waiter = thread::spawn(move || ask!(&db_waiter, participant, input));
+    let waiter = thread::spawn(move || ask!(db_waiter_outside, &db_waiter, participant, input));
 
     let owner_result = owner.join();
     let waiter_result = waiter.join();

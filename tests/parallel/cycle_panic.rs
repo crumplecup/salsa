@@ -43,13 +43,15 @@ fn initial(
 
 #[test]
 fn execute() {
-    let db = Knobs::default();
+    let (db, mut db_outside) = Knobs::open();
 
     let db_t1 = db.clone();
-    let t1 = std::thread::spawn(move || ask!(&db_t1, query_a));
+    let mut db_t1_outside = db_outside.another();
+    let t1 = std::thread::spawn(move || ask!(db_t1_outside, &db_t1, query_a));
 
     let db_t2 = db.clone();
-    let t2 = std::thread::spawn(move || ask!(&db_t2, query_b));
+    let mut db_t2_outside = db_outside.another();
+    let t2 = std::thread::spawn(move || ask!(db_t2_outside, &db_t2, query_b));
 
     // The main thing here is that we don't deadlock.
     let (r1, r2) = (t1.join(), t2.join());

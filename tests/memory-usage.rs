@@ -196,12 +196,13 @@ macro_rules! make_input {
 
 /// What a query gives, asked of a database: a key that is a struct of the database is admitted by the session.
 macro_rules! ask {
-    ($db:expr, $query:ident, $key:expr) => {{
+    ($outside:expr, $db:expr, $query:ident, $key:expr) => {{
         let key = $key;
-        salsa::with_session($db, |session| {
-            $query::in_session(session, session.attach(key).unwrap()).unwrap()
-        })
-        .unwrap()
+        $outside
+            .session($db, |session| {
+                $query::in_session(session, session.attach(key).unwrap()).unwrap()
+            })
+            .unwrap()
     }};
 }
 
@@ -216,14 +217,14 @@ fn test() {
     let input2 = make_input!(outside, &db, "a".repeat(150));
     let input3 = make_input!(outside, &db, "a".repeat(250));
 
-    let _tracked1 = ask!(&db, input_to_tracked, input1);
-    let _tracked2 = ask!(&db, input_to_tracked, input2);
+    let _tracked1 = ask!(outside, &db, input_to_tracked, input1);
+    let _tracked2 = ask!(outside, &db, input_to_tracked, input2);
 
-    let _tracked_tuple = ask!(&db, input_to_tracked_tuple, input1);
+    let _tracked_tuple = ask!(outside, &db, input_to_tracked_tuple, input1);
 
-    let _interned1 = ask!(&db, input_to_interned, input1);
-    let _interned2 = ask!(&db, input_to_interned, input2);
-    let _interned3 = ask!(&db, input_to_interned, input3);
+    let _interned1 = ask!(outside, &db, input_to_interned, input1);
+    let _interned2 = ask!(outside, &db, input_to_interned, input2);
+    let _interned3 = ask!(outside, &db, input_to_interned, input3);
 
     let _string1 = outside
         .session(&db, |session| input_to_string::in_session(session).unwrap())
@@ -613,14 +614,14 @@ fn cancellation_does_not_allocate_extra_for_ordinary_memos() {
     let input1 = make_input!(outside, &db, "a".repeat(50));
     let input2 = make_input!(outside, &db, "a".repeat(150));
 
-    assert_eq!(ask!(&db, input_to_length, input1), 50);
+    assert_eq!(ask!(outside, &db, input_to_length, input1), 50);
     let before = salsa::MemoryUsageExt::memory_usage(&mut db);
     let before = &before.queries["input_to_length"];
     assert_eq!(before.count(), 1);
 
     db.trigger_lru_eviction();
 
-    assert_eq!(ask!(&db, input_to_length, input2), 150);
+    assert_eq!(ask!(outside, &db, input_to_length, input2), 150);
     let after = salsa::MemoryUsageExt::memory_usage(&mut db);
     let after = &after.queries["input_to_length"];
     assert_eq!(after.count(), 2);
@@ -643,12 +644,12 @@ fn never_change_query_discards_edges() {
         .unwrap();
     let mutable = make_input!(outside, &db, "a".repeat(150));
 
-    assert_eq!(ask!(&db, input_to_length, never_change), 50);
+    assert_eq!(ask!(outside, &db, input_to_length, never_change), 50);
     let before = salsa::MemoryUsageExt::memory_usage(&mut db);
     let before = &before.queries["input_to_length"];
     assert_eq!(before.count(), 1);
 
-    assert_eq!(ask!(&db, input_to_length, mutable), 150);
+    assert_eq!(ask!(outside, &db, input_to_length, mutable), 150);
     let after = salsa::MemoryUsageExt::memory_usage(&mut db);
     let after = &after.queries["input_to_length"];
     assert_eq!(after.count(), 2);
@@ -671,12 +672,12 @@ fn never_change_cycle_query_discards_edges_after_converging() {
         .unwrap();
     let mutable = make_input!(outside, &db, "a".repeat(150));
 
-    assert_eq!(ask!(&db, cycle_input_to_length, never_change), 50);
+    assert_eq!(ask!(outside, &db, cycle_input_to_length, never_change), 50);
     let before = salsa::MemoryUsageExt::memory_usage(&mut db);
     let before = &before.queries["cycle_input_to_length"];
     assert_eq!(before.count(), 1);
 
-    assert_eq!(ask!(&db, cycle_input_to_length, mutable), 150);
+    assert_eq!(ask!(outside, &db, cycle_input_to_length, mutable), 150);
     let after = salsa::MemoryUsageExt::memory_usage(&mut db);
     let after = &after.queries["cycle_input_to_length"];
     assert_eq!(after.count(), 2);
@@ -691,8 +692,8 @@ fn never_change_cycle_query_discards_edges_after_converging() {
 fn structs_that_hold_memos_are_measured_through_their_slots() {
     let (mut db, mut outside) = TestDb::open();
     let input = make_input!(outside, &db, "a".repeat(10));
-    assert_eq!(ask!(&db, input_to_length, input), 10);
-    let tracked = ask!(&db, input_to_tracked, input);
+    assert_eq!(ask!(outside, &db, input_to_length, input), 10);
+    let tracked = ask!(outside, &db, input_to_tracked, input);
     assert_eq!(
         outside
             .session(&db, |session| tracked_field_length::in_session(
@@ -703,7 +704,7 @@ fn structs_that_hold_memos_are_measured_through_their_slots() {
             .unwrap(),
         10
     );
-    let interned = ask!(&db, input_to_interned, input);
+    let interned = ask!(outside, &db, input_to_interned, input);
     assert_eq!(
         outside
             .session(&db, |session| interned_field_length::in_session(
@@ -732,9 +733,9 @@ fn page_info_tracks_allocated_slots_after_tracked_struct_deletion() {
     let (mut db, mut outside) = TestDb::open();
     let input = make_input!(outside, &db, "value".to_owned());
 
-    assert!(ask!(&db, maybe_input_to_tracked, input).is_some());
+    assert!(ask!(outside, &db, maybe_input_to_tracked, input).is_some());
     MyInput::set_field(input, &mut db).to(String::new());
-    assert!(ask!(&db, maybe_input_to_tracked, input).is_none());
+    assert!(ask!(outside, &db, maybe_input_to_tracked, input).is_none());
 
     let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
     let tracked = memory_usage
@@ -797,7 +798,7 @@ mod cancellation {
         let (storage, mut outside) = salsa::Storage::open_with(Cancelled(cancelled_tx));
         let mut db = TestDatabase { storage };
         let input = make_input!(outside, &db, "value".to_owned());
-        assert_eq!(ask!(&db, input_to_length, input), 5);
+        assert_eq!(ask!(outside, &db, input_to_length, input), 5);
 
         let snapshot = db.clone();
         let worker = thread::spawn(move || {
@@ -814,6 +815,6 @@ mod cancellation {
         cancelled.expect("memory usage should cancel other database handles");
         assert!(!finished_with_snapshot);
         assert_eq!(memory_usage.queries["input_to_length"].count(), 1);
-        assert_eq!(ask!(&db, input_to_length, input), 5);
+        assert_eq!(ask!(outside, &db, input_to_length, input), 5);
     }
 }
