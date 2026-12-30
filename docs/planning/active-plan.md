@@ -249,17 +249,30 @@ attempt numbers, `settle_members`.
     persistence, the field are gone; saved memos keep the field they always had, written as final.
   - A `specify` memo that read what is unsettled is published through the same `Alone` exchange as any run's result.
 
-  **Dropped exchanges that remain on this path (each is a missing token, to be built, and not a note):**
-  1. `Unfinished::of(local)` is an `Option`: a read holds an `Unsettled` and drops it once the heads are recorded; the frame
-     (`ActiveQuery`, lifetime-free, on a stack in `ZalsaLocal`) never receives the proof, so the end of the run asks the local for the
-     round again and falls back to `Final`. A probe (a panic in both fallbacks, cycle and parallel files) never fired, so the state is not
-     reachable in the tests, but it is representable. Closing it needs the frame to carry the proof of the read (a lifetime on the
-     stack of frames, or a key that only a round hands out and `round_of` takes back).
-  2. `unreachable!("... but no provisional memo found")` in the head's loop: `put_initial` returns an `Unsettled` to the reader, in user
-     code, so the head finds its own initial memo by looking in its round. The outcome of the cycle's detection should carry it.
-  3. Tracked structs, accumulated values and the persistence ownership/layers of an unfinished member have no cells in the round
+  **Dropped exchanges that remain on this path.** Each is a proof that exists at one step and is thrown away, so the next step finds it
+  again by a lookup that can come up empty, and panics (`unreachable!`, `expect`, `panic!`) or falls back (to `Final`, which publishes a
+  memo with cycle heads to a slot) when it does. A probe that panicked in both fallbacks never fired in the cycle and parallel files;
+  that says the tests do not reach the state, not that the types do not allow it. Not an accepted gap: the work list.
+  1. **The read's proof is dropped at the read.** A read is given an `Unsettled` and records the heads in the frame (`ActiveQuery`,
+     lifetime-free, on a stack in `ZalsaLocal`), which cannot hold it; the end of the run asks `Local::round()` again (`Unfinished::of`,
+     an `Option`, with a `Final` fallback). *Chain:* every lookup of an unsettled memo goes through `Local`, which starts from the
+     reader's innermost round, and the `Unsettled` it makes carries that round (so do `hand_up` and `put_initial`'s results); the `Local`
+     of a run carries an evidence cell that the engine makes; the read boundary (`finish_read`) deposits the round of an `Unsettled` it was
+     given; the engine takes the evidence out at the end and builds `Alone` from it, so `Unfinished` is the evidence and `has_cycle_heads`
+     no longer decides. A member's result comes back through its reader as an `Unsettled`, so the deposit continues up to the head.
+     `specify` takes the same evidence (its `is_provisional` is a `bool`).
+  2. **The head's initial memo.** `put_initial` returns an `Unsettled` to a reader in user code and the head loop finds it again by
+     looking in its round (`unreachable!`). The outcome of detection should carry it.
+  3. **`Outer`.** A head that is nested or a participant hands its result to the round outside its own; the outer head is found by the
+     stack and the claims (`outer_cycle`), the round by `Unfinished::of`, and `try_complete_query` panics if a participant has none. A
+     head claimed by a verification walk, and not running, has no round: a run that depends on it publishes to a slot (the `Final`
+     fallback). The walk has to hand its runs a round, and `outer_cycle` has to return the proof, the key and its round together.
+  4. **Erasure.** `Ingredient::memo_in`/`absorb`/`settle` take and return `ErasedMemo` and `Cells<Db>`, and the heads and flatten walks
+     visit erased headers by `IngredientIndex` (`expect("cycle head memo must have been created ...")`); `Found` wraps `ErasedMemo`. The
+     walks should be generic over the query (`Unsettled<C>`), and only the heads cross the erased boundary.
+  5. Tracked structs, accumulated values and the persistence ownership/layers of an unfinished member have no cells in the round
      (`complete_cycle_query` still asserts there are no accumulated values).
-  4. A `specify` run's "read something unsettled" is `!cycle_heads.is_empty()`, a `bool`; it should be the frame's proof (see 1).
+
 - The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
   is green only when none of those logs changed, except the one accepted above.
 
