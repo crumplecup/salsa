@@ -86,11 +86,46 @@ pub struct Unfinished<'db, Db: crate::Database> {
     round: &'db crate::round::Round<'db, Db>,
 }
 
-impl<'db, Db: crate::Database> Unfinished<'db, Db> {
-    /// Of a run that read what is unsettled, under a round to put what it made in: what it made is the cycle's. There is no round to
-    /// put it in if nothing iterates below the read, and then nothing of a cycle's was read.
-    pub(super) fn of(local: Local<'db, Db>) -> Option<Self> {
-        local.round().map(|round| Self { round })
+/// Where a run is placed, which is established once, as it starts, and is what its end is made from: under a round, which is where
+/// what it reads that is unsettled puts it, or under none. The reads of a run look for what is unsettled in the round that the run's
+/// `Local` is under, so a run under none reads nothing unsettled, and what it made is final.
+pub enum Placed<'db, Db: crate::Database> {
+    Under(&'db crate::round::Round<'db, Db>),
+    Outside,
+}
+
+impl<'db, Db: crate::Database> Clone for Placed<'db, Db> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'db, Db: crate::Database> Copy for Placed<'db, Db> {}
+
+impl<'db, Db: crate::Database> Placed<'db, Db> {
+    /// The placement of a run that is given `local`.
+    #[inline(always)]
+    pub(super) fn of(local: Local<'db, Db>) -> Self {
+        local.round().map_or(Self::Outside, Self::Under)
+    }
+
+    /// What a run that heads no cycle made, given whether it read what is unsettled.
+    #[inline(always)]
+    pub(super) fn alone(self, read_unsettled: bool) -> Alone<'db, Db> {
+        match self {
+            Self::Under(round) if read_unsettled => Alone::Unfinished(Unfinished { round }),
+            Self::Under(_) | Self::Outside => Alone::Final,
+        }
+    }
+
+    /// What a run that may head a cycle made, when it is a member of another's, or a head that another drives.
+    #[inline(always)]
+    pub(super) fn member(self) -> Option<Unfinished<'db, Db>> {
+        match self {
+            Self::Under(round) => Some(Unfinished { round }),
+            Self::Outside => None,
+        }
     }
 }
 

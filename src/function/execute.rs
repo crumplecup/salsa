@@ -6,7 +6,7 @@ use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, IterationStamp};
 #[cfg(feature = "persistence")]
 use crate::function::Settled;
-use crate::function::claim::{Alone, Claim, Ended, Ending, Unfinished, Unlost};
+use crate::function::claim::{Alone, Claim, Ended, Ending, Placed, Unfinished, Unlost};
 #[cfg(feature = "persistence")]
 use crate::function::claim::{Keyed, Tried};
 use crate::function::memo::{Memo, MemoHeader, Previous};
@@ -787,6 +787,8 @@ where
         let function_key = claim.guard().database_key_index();
         let zalsa = self.zalsa();
         let zalsa_local = claim.guard().zalsa_local();
+        // Where it is placed is established as it starts: its reads look for what is unsettled in the round it runs under.
+        let placed = Placed::of(zalsa_local);
         let active_query = zalsa_local.push_query(function_key);
         #[cfg(feature = "persistence")]
         self.ingredient()
@@ -805,10 +807,7 @@ where
         let (new_value, unlost) = Unlost::after_run(new_value, zalsa_local)?;
 
         // What it read says whether what it made is final or a cycle's.
-        let ended = match Unfinished::of(zalsa_local).filter(|_| active_query.has_cycle_heads()) {
-            Some(unfinished) => Alone::Unfinished(unfinished),
-            None => Alone::Final,
-        };
+        let ended = placed.alone(active_query.has_cycle_heads());
 
         // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
         // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
@@ -837,6 +836,9 @@ where
         // The struct the query is of is live while it runs: the slot it holds is the proof that makes the key a tag.
         let tag = claim.tag();
         let zalsa_local = claim.guard().zalsa_local();
+        // Where it is placed is established as it starts: a member of an outer cycle, or a head that one drives, hands what it made to
+        // the round it runs under.
+        let placed = Placed::of(zalsa_local);
         // What this iteration makes and does not settle is its own, in no slot: it is lent to what runs under it.
         let round = crate::round::Round::of(function_key, zalsa_local.round());
 
@@ -956,12 +958,7 @@ where
                             iteration,
                         );
 
-                        break Ok((
-                            new_value,
-                            completed_query,
-                            unlost,
-                            Finish::of_cycle(zalsa_local),
-                        ));
+                        break Ok((new_value, completed_query, unlost, Finish::of_cycle(placed)));
                     }
                     QueryExecutionOutcome::CycleHead {
                         active_query,
@@ -1068,12 +1065,7 @@ where
                     break Ok((new_value, completed_query, unlost, Finish::Agreed(agreed)));
                 }
                 Turn::Nested => {
-                    break Ok((
-                        new_value,
-                        completed_query,
-                        unlost,
-                        Finish::of_cycle(zalsa_local),
-                    ));
+                    break Ok((new_value, completed_query, unlost, Finish::of_cycle(placed)));
                 }
             }
 
@@ -1373,8 +1365,8 @@ enum Finish<'db, Db: Database> {
 
 impl<'db, Db: Database> Finish<'db, Db> {
     /// A member of an outer cycle's, or a head that an outer one drives: what it made goes in the round of the query it runs under.
-    fn of_cycle(zalsa_local: Local<'db, Db>) -> Self {
-        Unfinished::of(zalsa_local).map_or(Self::Final, Self::Unfinished)
+    fn of_cycle(placed: Placed<'db, Db>) -> Self {
+        placed.member().map_or(Self::Final, Self::Unfinished)
     }
 }
 

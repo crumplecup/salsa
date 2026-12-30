@@ -4,7 +4,7 @@ use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::active_query::CompletedQuery;
 use crate::cycle::CycleHeads;
 use crate::function::IngredientImpl;
-use crate::function::claim::{Alone, Ending, Keyed, Tried, Unfinished};
+use crate::function::claim::{Ending, Keyed, Placed, Tried};
 use crate::function::memo::{ErasedMemo, Memo, MemoHeader, Previous, Shown};
 use crate::function::sync::Reentrancy;
 use crate::ingredient_cache::Bound;
@@ -99,6 +99,7 @@ where
         let at = Keyed::open(this, key).unwrap_or_else(|gone| {
             panic!("cannot specify a value for a struct that is gone: {gone:?}")
         });
+        let placed = Placed::of(zalsa_local);
         let claim = match at.try_claim(this, zalsa_local, Reentrancy::Deny) {
             Some(Tried::Claimed(claim)) => claim,
             None | Some(Tried::Cycle(_)) => {
@@ -192,12 +193,9 @@ where
         // Nothing was waited for since the claim was made, so it is still held. What it made that read what a cycle has not
         // settled is the cycle's, as what any run makes is, and goes where the run's result goes.
         if let Some(unlost) = claim.unlost() {
-            let ending =
-                match Unfinished::of(claim.guard().zalsa_local()).filter(|_| is_provisional) {
-                    Some(unfinished) => Alone::Unfinished(unfinished),
-                    None => Alone::Final,
-                };
-            ending.publish(claim, unlost, this, memo);
+            placed
+                .alone(is_provisional)
+                .publish(claim, unlost, this, memo);
         }
 
         // Record that the current query *specified* a value for this cell.
