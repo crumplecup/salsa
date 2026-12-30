@@ -78,14 +78,19 @@ is the proof. Everything that takes `&mut Db` and cancels or writes (setters, pe
 clone of the database inside a query, since a clone is a handle that a body can make. They should take `&mut Outside<Db>` too. It is
 a larger change than step 1 (601 setter calls), so it follows it.
 
-Then, in order:
+Then, in order (**done 2026-12-30** except 5):
 
-1. `Movement::player` takes `&mut Outside` (11 calls).
-2. Delete `with_session`, `with_query` (15 calls) and `NoQueryRunning`.
-3. Delete every way to a storage that gives no token: `Default for Storage`, `Storage::new`, `with_spill`, `builder`, `DatabaseImpl::new`
-   and `Default`. Look at `StorageHandle::into_storage`: it makes a handle, and must make no token.
-4. A compile-fail test: a query body has nothing to open a session with.
-5. Book, doc comments and examples.
+1. `Movement::player` takes `&mut Outside` (`84181ea7`). Each player thread brings the token of its own (`outside.another()`).
+   `with_movement` itself takes none: its conductor opens no session, and what runs in the movement is the players.
+2. `with_session`, `with_query` and `NoQueryRunning` are deleted (`d849c938`); the db-form tracked functions that used `with_query`
+   (`fn f(db: &impl Needs)`) were written in the query form.
+3. Every way to a storage that gives no token is deleted (`9258bd3d`): `Default` and `new` of `Storage` and `StorageHandle`, `with_spill`,
+   `builder` and `StorageBuilder`, `DatabaseImpl::new` and `Default`, and the test helpers that made a database with the token thrown away.
+   `StorageHandle::into_storage` makes a storage the way `clone` does, with no token, and stays: a clone is another handle of a storage.
+4. A compile-fail case: a query body can neither make an `Outside` nor default one (`6d4fcdcb`).
+5. Book, doc comments and examples. Doc comments and examples are done. **The book is not**: it describes the pre-session API throughout
+   (`MyInput::new(&db, ..)`, `tracked_fn(&db, input)`, `MyDatabase::default()`), so a line here and there is not the fix; it needs its own
+   rewrite once the API settles.
 
 **Decided with it (2026-12-29): `Detached::to_db` goes.** It checks nothing and drops which database a key is of. Callers keep the
 `Detached`, which borrows nothing, and `attach` it, which looks up only whether the struct is still there.
