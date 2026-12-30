@@ -1,5 +1,4 @@
 use expect_test::expect;
-use salsa::Backtrace;
 use test_log::test;
 
 trait Needs:
@@ -84,11 +83,10 @@ fn query_e<'db, 'b>(
     query: &salsa::Query<'db, 'b, impl Needs>,
     thing: salsa::Branded<'db, 'b, Thing>,
 ) -> Result<String, salsa::Stopped> {
-    let zalsa = salsa::plumbing::ZalsaDatabase::zalsa(query.db());
     Ok(if Thing::detailed_in(query.slotted(thing), query) {
-        format!("{:#}", Backtrace::capture(zalsa).unwrap())
+        format!("{:#}", query.backtrace().unwrap())
     } else {
-        format!("{}", Backtrace::capture(zalsa).unwrap())
+        format!("{}", query.backtrace().unwrap())
     })
 }
 

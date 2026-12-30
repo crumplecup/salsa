@@ -796,86 +796,86 @@ impl ActiveQuery {
 /// What the query that is running has read so far, by the name of what it read and how many times, most first: what
 /// the memo it will make depends on. Empty when no query is running. For saying, in the log, why a memo is not out of
 /// date when something it should have read has changed: the thing is not in this list.
-pub fn current_query_inputs() -> Vec<(crate::IngredientIndex, u64)> {
-    crate::with_attached_local(|local| {
-        local
-            .try_with_query_stack(|stack| {
-                let mut counted: std::collections::HashMap<crate::IngredientIndex, u64> =
-                    std::collections::HashMap::new();
-                if let Some(active) = stack.last() {
-                    for key in active.read_keys() {
-                        *counted.entry(key.ingredient_index().erase()).or_default() += 1;
-                    }
+pub(crate) fn current_query_inputs<Db: crate::Database>(
+    local: crate::zalsa_local::Local<'_, Db>,
+) -> Vec<(crate::IngredientIndex, u64)> {
+    local
+        .try_with_query_stack(|stack| {
+            let mut counted: std::collections::HashMap<crate::IngredientIndex, u64> =
+                std::collections::HashMap::new();
+            if let Some(active) = stack.last() {
+                for key in active.read_keys() {
+                    *counted.entry(key.ingredient_index().erase()).or_default() += 1;
                 }
-                let mut sorted: Vec<(crate::IngredientIndex, u64)> = counted.into_iter().collect();
-                sorted.sort_by_key(|(index, count)| (std::cmp::Reverse(*count), *index));
-                sorted
-            })
-            .unwrap_or_default()
-    })
-    .unwrap_or_default()
+            }
+            let mut sorted: Vec<(crate::IngredientIndex, u64)> = counted.into_iter().collect();
+            sorted.sort_by_key(|(index, count)| (std::cmp::Reverse(*count), *index));
+            sorted
+        })
+        .unwrap_or_default()
 }
 
 /// What the query that is running has read so far, in the order it read it, by the name of what it read and its number:
 /// the order a memo's dependencies are verified in, and verifying stops at the first that changed. Empty when no query is
 /// running.
-pub fn current_query_inputs_in_order() -> Vec<(crate::IngredientIndex, u64)> {
-    crate::with_attached_local(|local| {
-        local
-            .try_with_query_stack(|stack| {
-                stack
-                    .last()
-                    .map(|active| {
-                        active
-                            .read_keys()
-                            .map(|key| {
-                                (
-                                    key.ingredient_index().erase(),
-                                    crate::plumbing::AsId::as_id(&key.key_index()).as_bits(),
-                                )
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default()
-    })
-    .unwrap_or_default()
+pub(crate) fn current_query_inputs_in_order<Db: crate::Database>(
+    local: crate::zalsa_local::Local<'_, Db>,
+) -> Vec<(crate::IngredientIndex, u64)> {
+    local
+        .try_with_query_stack(|stack| {
+            stack
+                .last()
+                .map(|active| {
+                    active
+                        .read_keys()
+                        .map(|key| {
+                            (
+                                key.ingredient_index().erase(),
+                                crate::plumbing::AsId::as_id(&key.key_index()).as_bits(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
 }
 
 pub struct Backtrace(Box<[CapturedQuery]>);
 
 impl Backtrace {
-    pub fn capture<Db: crate::Database>(zalsa: &crate::zalsa::Zalsa<Db>) -> Option<Self> {
-        crate::with_attached_local(|local| {
-            local.try_with_query_stack(|stack| {
-                Backtrace(
-                    stack
-                        .iter()
-                        .rev()
-                        .map(|query| CapturedQuery {
-                            database_key_index: query.database_key_index.erase(),
-                            name: zalsa
-                                .ingredient_at(query.database_key_index.ingredient_index().erase())
-                                .debug_name(),
-                            durability: query.durability,
-                            changed_at: query.changed_at,
-                            cycle_heads: query
-                                .shown_heads
-                                .iter()
-                                .map(|(key, stamp)| CapturedHead {
-                                    database_key_index: *key,
-                                    name: zalsa
-                                        .ingredient_at(key.ingredient_index().erase())
-                                        .debug_name(),
-                                    iteration: stamp.iteration(),
-                                })
-                                .collect(),
-                        })
-                        .collect(),
-                )
-            })
-        })?
+    /// The queries that are running, innermost first, as the running query sees them: `None` if the stack is being written.
+    pub(crate) fn capture<Db: crate::Database>(
+        zalsa: &crate::zalsa::Zalsa<Db>,
+        local: crate::zalsa_local::Local<'_, Db>,
+    ) -> Option<Self> {
+        local.try_with_query_stack(|stack| {
+            Backtrace(
+                stack
+                    .iter()
+                    .rev()
+                    .map(|query| CapturedQuery {
+                        database_key_index: query.database_key_index.erase(),
+                        name: zalsa
+                            .ingredient_at(query.database_key_index.ingredient_index().erase())
+                            .debug_name(),
+                        durability: query.durability,
+                        changed_at: query.changed_at,
+                        cycle_heads: query
+                            .shown_heads
+                            .iter()
+                            .map(|(key, stamp)| CapturedHead {
+                                database_key_index: *key,
+                                name: zalsa
+                                    .ingredient_at(key.ingredient_index().erase())
+                                    .debug_name(),
+                                iteration: stamp.iteration(),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            )
+        })
     }
 }
 

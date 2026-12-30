@@ -14,6 +14,7 @@ where
     pub(super) fn backdate_if_appropriate(
         &self,
         zalsa: &crate::zalsa::Zalsa<C::DbView>,
+        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
         previous: Previous<'_, C>,
         index: DatabaseKeyIndex,
         revisions: &mut crate::zalsa_local::Building<C::DbView>,
@@ -34,7 +35,7 @@ where
                 }
                 None => "not backdated: the old memo holds no value",
                 Some(old_value) if C::values_equal(old_value, value) => {
-                    old_header.backdate(zalsa, index, revisions);
+                    old_header.backdate(zalsa, zalsa_local, index, revisions);
                     "backdated: the value is equal"
                 }
                 Some(_) => "not backdated: the value is different",
@@ -67,6 +68,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     fn backdate(
         &self,
         zalsa: &crate::zalsa::Zalsa<Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, Db>,
         index: DatabaseKeyIndex,
         revisions: &mut crate::zalsa_local::Building<Db>,
     ) {
@@ -78,6 +80,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         if self.revisions.changed_at > revisions.changed_at() {
             report_backdate_violation(
                 zalsa,
+                zalsa_local,
                 index,
                 self.revisions.changed_at,
                 revisions.changed_at(),
@@ -92,6 +95,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
 #[inline(never)]
 fn report_backdate_violation<Db: crate::Database>(
     zalsa: &crate::zalsa::Zalsa<Db>,
+    zalsa_local: crate::zalsa_local::Local<'_, Db>,
     index: DatabaseKeyIndex,
     old_changed_at: crate::Revision,
     new_changed_at: crate::Revision,
@@ -109,7 +113,7 @@ fn report_backdate_violation<Db: crate::Database>(
             index,
             old_changed_at,
             new_changed_at,
-            backtrace: Backtrace::capture(zalsa),
+            backtrace: Backtrace::capture(zalsa, zalsa_local),
         };
         crate::tracing::warn!("{message}");
     }

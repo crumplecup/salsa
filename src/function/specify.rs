@@ -172,6 +172,7 @@ where
             );
             ingredient.backdate_if_appropriate(
                 zalsa,
+                zalsa_local,
                 previous,
                 database_key_index,
                 &mut completed_query.revisions,

@@ -620,6 +620,15 @@ impl<Db: Database> Clone for Local<'_, Db> {
 impl<Db: Database> Copy for Local<'_, Db> {}
 
 impl<'r, Db: Database> Local<'r, Db> {
+    /// Reads the stack of the running queries, if it is not being written at this moment.
+    #[inline]
+    pub(crate) fn try_with_query_stack<R>(
+        self,
+        f: impl UnwindSafe + FnOnce(&QueryStack) -> R,
+    ) -> Option<R> {
+        self.local.core.try_with_query_stack(f)
+    }
+
     /// The state of a database handle, outside every round: a query that is run from outside every query.
     #[inline(always)]
     pub(crate) fn of(local: &'r DbLocal<Db>) -> Self {

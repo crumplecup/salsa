@@ -1524,6 +1524,24 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         self.zalsa_local
     }
 
+    /// The queries that are running, innermost first, as this session sees them.
+    pub fn backtrace(&self) -> Option<crate::Backtrace> {
+        crate::Backtrace::capture(self.zalsa, self.zalsa_local)
+    }
+
+    /// What the query that is running has read so far, by the name of what it read and how many times, most first: what the memo it
+    /// will make depends on. Empty when no query is running. For saying, in the log, why a memo is not out of date when something it
+    /// should have read has changed: the thing is not in this list.
+    pub fn current_query_inputs(&self) -> Vec<(crate::IngredientIndex, u64)> {
+        crate::active_query::current_query_inputs(self.zalsa_local)
+    }
+
+    /// What the query that is running has read so far, in the order it read it, by the name of what it read and its number: the order
+    /// a memo's dependencies are verified in, and verifying stops at the first that changed. Empty when no query is running.
+    pub fn current_query_inputs_in_order(&self) -> Vec<(crate::IngredientIndex, u64)> {
+        crate::active_query::current_query_inputs_in_order(self.zalsa_local)
+    }
+
     /// Reports that the query depends on some state unknown to salsa.
     ///
     /// Queries which report untracked reads will be re-executed in the next revision.

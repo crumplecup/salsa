@@ -753,6 +753,7 @@ where
             // old value.
             this.backdate_if_appropriate(
                 zalsa,
+                claim.guard().zalsa_local(),
                 previous,
                 database_key_index,
                 &mut completed_query.revisions,

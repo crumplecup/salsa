@@ -417,7 +417,7 @@ pub(crate) fn eviction_label(ingredient: &str) -> String {
 
 #[cfg(feature = "accumulator")]
 pub use self::accumulator::{Accumulator, AccumulatorReadError};
-pub use self::active_query::{Backtrace, current_query_inputs, current_query_inputs_in_order};
+pub use self::active_query::Backtrace;
 pub use self::cancelled::Cancelled;
 pub use self::failed::{CycleFound, Failed, Reason, Stopped, Unmet, Unsupported};
 pub use self::round::Provisional;
