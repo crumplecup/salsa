@@ -1,12 +1,11 @@
-//! What a thread says of the query it is running: whose storage it is attached to, and its local state.
+//! What a thread says of the query it is running: whose storage it is attached to.
 //!
-//! No database is kept here, so nothing is erased: what a caller needs of the database it is given, and the thread's own state is all that
-//! is looked up here. A debug print of a name, which has no database to be given, says the name's indices and not the ingredient's.
-use crate::zalsa_local::Local;
+//! No database and no state is kept here, so nothing is erased and nothing aliases what a query holds: a number that says which handle is
+//! attached is all there is. A debug print of a name, which has no database to be given, says the name's indices and not the ingredient's.
+use crate::zalsa_local::{CancellationToken, Local};
 use std::cell::Cell;
-use std::ptr::NonNull;
 
-use crate::{Database, zalsa::Zalsa, zalsa_local::ZalsaLocal};
+use crate::{Database, zalsa::Zalsa};
 
 #[cfg(shuttle)]
 crate::sync::thread_local! {
@@ -21,22 +20,17 @@ crate::sync::thread_local! {
     static ATTACHED: Attached = const { Attached::new() }
 }
 
-/// State that is specific to a single execution thread.
+/// Which database handle the thread is attached to.
 ///
 /// **Note also that all mutations to the database handle (and hence
 /// to the local-state) must be undone during unwinding.**
 struct Attached {
-    /// The active attachment borrows the local storage of the database it is of.
-    database: Cell<Option<Handle>>,
-}
-
-#[derive(Clone, Copy)]
-struct Handle {
-    local: NonNull<ZalsaLocal>,
+    /// The identity of the handle that is attached (its cancellation token's), which is nothing that can be read through.
+    database: Cell<Option<usize>>,
 }
 
 /// Clears an attachment installed on a previously empty thread.
-struct RootGuard<'db>(&'db ZalsaLocal);
+struct RootGuard<'db>(&'db CancellationToken);
 
 impl Drop for RootGuard<'_> {
     #[inline]
@@ -46,7 +40,7 @@ impl Drop for RootGuard<'_> {
         #[cfg(not(feature = "persistence"))]
         {
             ATTACHED.with(|a| a.database.set(None));
-            self.0.uncancel();
+            self.0.reset();
         }
     }
 }
@@ -55,9 +49,9 @@ impl Drop for RootGuard<'_> {
 /// was called from outside of one.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-fn detach_root(local: &ZalsaLocal) {
+fn detach_root(token: &CancellationToken) {
     ATTACHED.with(|a| a.database.set(None));
-    local.uncancel();
+    token.reset();
 }
 
 impl Attached {
@@ -67,95 +61,62 @@ impl Attached {
         }
     }
 
-    /// Whether the thread is attached to the database that `local` is the storage of.
-    #[cfg(feature = "persistence")]
+    /// Whether the thread is attached to the handle that `token` is of.
     #[inline]
-    fn is_attached_to(&self, local: &ZalsaLocal) -> bool {
-        self.database
-            .get()
-            .is_some_and(|handle| std::ptr::eq(handle.local.as_ptr(), local))
+    fn is_attached_to(&self, token: &CancellationToken) -> bool {
+        self.database.get() == Some(token.identity())
     }
 
     #[inline]
-    fn attach<'db>(&self, local: &'db ZalsaLocal) -> Option<RootGuard<'db>> {
-        // HasStorage requires an owned Storage<Self>, and its ZalsaLocal is unique.
-        // A borrowed local is never null, so one comparison covers an empty slot.
-        let current = self
-            .database
-            .get()
-            .map_or(std::ptr::null(), |handle| handle.local.as_ptr());
-        if std::ptr::eq(current, local) {
+    fn attach<'db>(&self, token: &'db CancellationToken) -> Option<RootGuard<'db>> {
+        if self.is_attached_to(token) {
             return None;
         }
 
         std::hint::cold_path();
-        self.attach_unattached(local)
+        self.attach_unattached(token)
     }
 
-    /// [`Self::attach`] once the thread is known not to be attached to `local`'s database: it may be
+    /// [`Self::attach`] once the thread is known not to be attached to `token`'s handle: it may be
     /// attached to another, or to none.
     #[inline]
-    fn attach_unattached<'db>(&self, local: &'db ZalsaLocal) -> Option<RootGuard<'db>> {
+    fn attach_unattached<'db>(&self, token: &'db CancellationToken) -> Option<RootGuard<'db>> {
         if let Some(current) = self.database.get() {
             panic!(
-                "Cannot change database mid-query. current: {:?}, new: {:?}",
-                current.local,
-                NonNull::from(local)
+                "Cannot change database mid-query. current: {current:#x}, new: {:#x}",
+                token.identity()
             );
         }
-        self.database.set(Some(Handle {
-            local: NonNull::from(local),
-        }));
-        Some(RootGuard(local))
+        self.database.set(Some(token.identity()));
+        Some(RootGuard(token))
     }
 
     #[inline]
-    fn attach_allow_change<Db: Database, R>(&self, db: &Db, op: impl FnOnce() -> R) -> R {
+    fn attach_allow_change<R>(&self, token: &CancellationToken, op: impl FnOnce() -> R) -> R {
         struct DbGuard<'s> {
             attached: &'s Attached,
-            prev: Option<Handle>,
+            token: &'s CancellationToken,
+            prev: Option<usize>,
         }
 
         impl Drop for DbGuard<'_> {
             #[inline]
             fn drop(&mut self) {
-                if let Some(current) = self.attached.database.replace(self.prev) {
-                    // SAFETY: The database is borrowed for the duration of this scope.
-                    unsafe { current.local.as_ref().uncancel() };
-                }
+                self.attached.database.set(self.prev);
+                self.token.reset();
             }
         }
 
-        let local: &ZalsaLocal = db.zalsa_local();
-        if self.is_attached_to_local(local) {
+        if self.is_attached_to(token) {
             return op();
         }
 
-        let handle = Handle {
-            local: NonNull::from(local),
-        };
         let _guard = DbGuard {
             attached: self,
-            prev: self.database.replace(Some(handle)),
+            token,
+            prev: self.database.replace(Some(token.identity())),
         };
         op()
-    }
-
-    #[inline]
-    fn is_attached_to_local(&self, local: &ZalsaLocal) -> bool {
-        self.database
-            .get()
-            .is_some_and(|handle| std::ptr::eq(handle.local.as_ptr(), local))
-    }
-
-    /// Access the local state of the attached database. Returns `None` if no database is attached.
-    #[inline]
-    fn with_local<R>(&self, op: impl FnOnce(&ZalsaLocal) -> R) -> Option<R> {
-        let local = self.database.get()?.local;
-
-        // SAFETY: We always attach the database in for the entire duration of a function,
-        // so it cannot become "unattached" while this function is running.
-        Some(op(unsafe { local.as_ref() }))
     }
 }
 
@@ -163,7 +124,7 @@ impl Attached {
 /// Panics if a different database has already been attached.
 #[inline]
 pub fn attach<R, Db: Database>(db: &Db, op: impl FnOnce() -> R) -> R {
-    let _guard = ATTACHED.with(|a| a.attach(db.zalsa_local()));
+    let _guard = ATTACHED.with(|a| a.attach(db.zalsa_local().cancelled()));
     op()
 }
 
@@ -175,7 +136,7 @@ pub fn attach_query<'db, R, Db: Database>(
     op: impl FnOnce(&'db Zalsa<Db>, Local<'db, Db>) -> R,
 ) -> R {
     let (zalsa, local) = db.zalsas();
-    let _guard = ATTACHED.with(|a| a.attach(&local));
+    let _guard = ATTACHED.with(|a| a.attach(local.cancelled()));
     op(zalsa, local)
 }
 
@@ -192,10 +153,10 @@ pub fn attach_query<'db, R, Db: Database>(
     let (zalsa, local) = db.zalsas();
     // The thread-local is read once: `attach_root` is given what was read.
     let _guard = ATTACHED.with(|a| {
-        if a.is_attached_to(&local) {
+        if a.is_attached_to(local.cancelled()) {
             None
         } else {
-            attach_root(a, &local)
+            attach_root(a, local.cancelled())
         }
     });
     op(zalsa, local)
@@ -204,8 +165,8 @@ pub fn attach_query<'db, R, Db: Database>(
 /// Attaches a thread that has no database.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-fn attach_root<'db>(attached: &Attached, local: &'db ZalsaLocal) -> Option<RootGuard<'db>> {
-    attached.attach_unattached(local)
+fn attach_root<'db>(attached: &Attached, token: &'db CancellationToken) -> Option<RootGuard<'db>> {
+    attached.attach_unattached(token)
 }
 
 /// Attach the database to the current thread and execute `op`.
@@ -218,15 +179,6 @@ fn attach_root<'db>(attached: &Attached, local: &'db ZalsaLocal) -> Option<RootG
 pub fn attach_allow_change<R, Db: Database>(db: &Db, op: impl FnOnce() -> R) -> R {
     ATTACHED.with(
         #[inline]
-        |a| a.attach_allow_change(db, op),
-    )
-}
-
-/// Access the local state of the database that is attached to this thread: the queries it is running. `None` if no database is attached.
-#[inline]
-pub fn with_attached_local<R>(op: impl FnOnce(&ZalsaLocal) -> R) -> Option<R> {
-    ATTACHED.with(
-        #[inline]
-        |a| a.with_local(op),
+        |a| a.attach_allow_change(db.zalsa_local().cancelled(), op),
     )
 }

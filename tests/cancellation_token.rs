@@ -236,7 +236,9 @@ fn nested_attachment_keeps_cancellation_until_outer_detach() {
     });
 
     assert!(!token.is_cancelled());
-    assert!(salsa::with_attached_local(|_| ()).is_none());
+    // Nothing is attached any more, so another handle is attached without a change being asked for.
+    let other = db.clone();
+    salsa::attach(&other, || ());
 }
 
 #[test]

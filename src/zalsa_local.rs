@@ -128,8 +128,14 @@ impl CancellationToken {
         self.0.load(Ordering::Relaxed) == Self::CANCELLED_MASK
     }
 
-    fn reset(&self) {
+    pub(crate) fn reset(&self) {
         self.0.store(0, Ordering::Relaxed);
+    }
+
+    /// Which handle this is the token of: the same for every clone of it, and for no other.
+    #[inline]
+    pub(crate) fn identity(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
     }
 }
 
@@ -562,8 +568,8 @@ impl ZalsaLocal {
     }
 
     #[inline]
-    pub(crate) fn uncancel(&self) {
-        self.cancelled.reset();
+    pub(crate) fn cancelled(&self) -> &CancellationToken {
+        &self.cancelled
     }
 
     #[inline]
