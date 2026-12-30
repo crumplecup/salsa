@@ -1,9 +1,16 @@
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Identity<Is = TestDb> {}
 
 #[salsa::db(jars(Cell, double))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
+}
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for TestDb {}
@@ -24,22 +31,25 @@ fn double<'db, 'b>(
 }
 
 fn main() {
-    let db = TestDb::default();
-    let cell = salsa::with_session(&db, |session| {
-        session.detach(Cell::new_in(session, 1).key()).to_db(&db)
-    })
-    .unwrap();
-    // A key admitted by a plain session is of that session, and a player of a movement does not take it.
-    salsa::with_session(&db, |session| {
-        let key = session.adopt(cell).unwrap();
-        salsa::with_movement(&db, |movement| {
-            movement
-                .player(&db, |player| {
-                    double::in_session(player, key).unwrap();
-                })
-                .unwrap();
+    let (db, mut outside) = TestDb::open();
+    let mut player_outside = outside.another();
+    let cell = outside
+        .session(&db, |session| {
+            session.detach(Cell::new_in(session, 1).key()).to_db(&db)
         })
         .unwrap();
-    })
-    .unwrap();
+    // A key admitted by a plain session is of that session, and a player of a movement does not take it.
+    outside
+        .session(&db, |session| {
+            let key = session.adopt(cell).unwrap();
+            salsa::with_movement(&db, |movement| {
+                movement
+                    .player(&mut player_outside, &db, |player| {
+                        double::in_session(player, key).unwrap();
+                    })
+                    .unwrap();
+            })
+            .unwrap();
+        })
+        .unwrap();
 }

@@ -1120,11 +1120,14 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     /// Runs `player` in a session on `handle`, which is attached to the thread for as long, with the
     /// identity of the movement. The handle is the one of the thread that runs the player, as a clone of
     /// the database is; it must be of the storage of the movement, which is looked at here and not again.
+    /// The token is the one of that thread ([`Outside::another`](crate::Outside::another)): a player is not
+    /// run in a query, as a session is not opened there.
     ///
-    /// What is given back is as for [`with_session`]. A player that was cancelled is noted in the
+    /// What is given back is as for [`Outside::session`](crate::Outside::session). A player that was cancelled is noted in the
     /// movement, which is given back as cancelled too.
     pub fn player<'h, R>(
         &self,
+        _outside: &mut crate::Outside<<Db as crate::Identity>::Is>,
         handle: &'h Db,
         player: impl FnOnce(&Session<'h, 'b, Db>) -> R,
     ) -> Result<R, Cancelled> {

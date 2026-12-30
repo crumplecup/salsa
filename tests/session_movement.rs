@@ -98,9 +98,12 @@ fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
                 .map(|&key| {
                     // Each player has a handle of its own, as a clone of the database.
                     let handle = db.clone();
+                    let mut player_outside = outside.another();
                     scope.spawn(move || {
                         movement
-                            .player(&handle, |session| double::in_session(session, key).unwrap())
+                            .player(&mut player_outside, &handle, |session| {
+                                double::in_session(session, key).unwrap()
+                            })
                             .unwrap()
                     })
                 })
@@ -121,10 +124,12 @@ fn a_key_goes_from_one_player_of_the_movement_to_the_next() {
     let got = salsa::with_movement(&db, |movement| {
         // What a player gives back may be a key of the movement, and another player takes it.
         let key = movement
-            .player(&db, |session| session.attach(cell).unwrap())
+            .player(&mut outside, &db, |session| session.attach(cell).unwrap())
             .unwrap();
         movement
-            .player(&db, |session| double::in_session(session, key).unwrap())
+            .player(&mut outside, &db, |session| {
+                double::in_session(session, key).unwrap()
+            })
             .unwrap()
     });
     assert_eq!(got.unwrap(), 42);
@@ -142,11 +147,12 @@ fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
     let got = salsa::with_movement(&db, |movement| {
         let key = movement.attach_slot(node).unwrap().key();
         let handle = db.clone();
+        let mut player_outside = outside.another();
         thread::scope(|scope| {
             scope
                 .spawn(move || {
                     movement
-                        .player(&handle, |session| {
+                        .player(&mut player_outside, &handle, |session| {
                             let slot = session.slotted(key);
                             (
                                 *Node::weight_in(slot, session),
@@ -169,12 +175,17 @@ fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does(
     let got = salsa::with_movement(&db, |movement| {
         let key = movement.attach(cell).unwrap();
         let handle = db.clone();
+        let mut player_outside = outside.another();
         // Only this handle is asked to cancel; it runs on another thread, which the conductor's own
         // thread does not see.
         handle.cancellation_token().cancel();
         let player = thread::scope(|scope| {
             scope
-                .spawn(move || movement.player(&handle, |session| double::in_session(session, key)))
+                .spawn(move || {
+                    movement.player(&mut player_outside, &handle, |session| {
+                        double::in_session(session, key)
+                    })
+                })
                 .join()
                 .unwrap()
         });
@@ -192,11 +203,14 @@ fn a_movement_none_of_whose_players_was_cancelled_is_ok() {
     let got = salsa::with_movement(&db, |movement| {
         let key = movement.attach(cell).unwrap();
         let handle = db.clone();
+        let mut player_outside = outside.another();
         thread::scope(|scope| {
             scope
                 .spawn(move || {
                     movement
-                        .player(&handle, |session| double::in_session(session, key).unwrap())
+                        .player(&mut player_outside, &handle, |session| {
+                            double::in_session(session, key).unwrap()
+                        })
                         .unwrap()
                 })
                 .join()

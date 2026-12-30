@@ -1,9 +1,16 @@
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Identity<Is = TestDb> {}
 
 #[salsa::db(jars(Cell, double))]
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
+}
+
+impl TestDb {
+    fn open() -> (Self, salsa::Outside<Self>) {
+        let (storage, outside) = salsa::Storage::open();
+        (Self { storage }, outside)
+    }
 }
 
 impl salsa::Database for TestDb {}
@@ -24,18 +31,19 @@ fn double<'db, 'b>(
 }
 
 fn main() {
-    let a = TestDb::default();
-    let b = TestDb::default();
-    let cell = salsa::with_session(&a, |session| {
-        session.detach(Cell::new_in(session, 1).key()).to_db(&a)
-    })
-    .unwrap();
+    let (a, mut outside_a) = TestDb::open();
+    let (b, mut outside_b) = TestDb::open();
+    let cell = outside_a
+        .session(&a, |session| {
+            session.detach(Cell::new_in(session, 1).key()).to_db(&a)
+        })
+        .unwrap();
     salsa::with_movement(&a, |movement_a| {
         let cell = movement_a.adopt(cell).unwrap();
         // A key that one movement admitted is not accepted by the players of another.
         salsa::with_movement(&b, |movement_b| {
             movement_b
-                .player(&b, |session| {
+                .player(&mut outside_b, &b, |session| {
                     double::in_session(session, cell).unwrap();
                 })
                 .unwrap();

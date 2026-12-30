@@ -385,7 +385,7 @@ fn run_players_sessions(outside: &mut salsa::Outside<TestDb>, db: &TestDb, cells
 }
 
 /// The handlers are the players of one movement, whose conductor admits every cell once.
-fn run_players_movement(db: &TestDb, cells: &[Cell]) -> u32 {
+fn run_players_movement(outside: &mut salsa::Outside<TestDb>, db: &TestDb, cells: &[Cell]) -> u32 {
     salsa::with_movement(db, |movement| {
         let keys: Vec<_> = cells
             .iter()
@@ -394,7 +394,7 @@ fn run_players_movement(db: &TestDb, cells: &[Cell]) -> u32 {
         let mut sum = 0_u32;
         for _ in 0..PLAYERS {
             let played = movement
-                .player(db, |session| {
+                .player(outside, db, |session| {
                     let mut sum = 0_u32;
                     for &key in &keys {
                         for query in &QUERIES_IN[..PLAYER_TYPES] {
@@ -440,10 +440,13 @@ fn players_movement() {
             run_all(&mut outside, &db, &cells, PLAYER_TYPES).wrapping_mul(PLAYERS as u32);
         (db, outside, cells, expected)
     };
-    let (db, _outside, cells, expected) = &mut state;
+    let (db, outside, cells, expected) = &mut state;
     timed(|| {
         for _ in 0..PASSES {
-            assert_eq!(black_box(run_players_movement(db, cells)), *expected);
+            assert_eq!(
+                black_box(run_players_movement(outside, db, cells)),
+                *expected
+            );
         }
     });
 }

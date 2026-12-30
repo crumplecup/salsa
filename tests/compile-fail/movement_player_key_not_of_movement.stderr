@@ -1,28 +1,28 @@
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/movement_player_key_not_of_movement.rs:36:13
+  --> tests/compile-fail/movement_player_key_not_of_movement.rs:46:17
    |
-33 |       salsa::with_session(&db, |session| {
-   |                                 -------
-   |                                 |
-   |                                 `session` is only valid in the closure body
-   |                                 has type `&Session<'_, '1, TestDb>`
+43 |           .session(&db, |session| {
+   |                          -------
+   |                          |
+   |                          `session` is only valid in the closure body
+   |                          has type `&Session<'_, '1, TestDb>`
 ...
-36 | /             movement
-37 | |                 .player(&db, |player| {
-38 | |                     double::in_session(player, key).unwrap();
-39 | |                 })
-   | |                  ^
-   | |                  |
-   | |__________________`session` escapes the closure body here
-   |                    argument requires that `'1` must outlive `'static`
+46 | /                 movement
+47 | |                     .player(&mut player_outside, &db, |player| {
+48 | |                         double::in_session(player, key).unwrap();
+49 | |                     })
+   | |                      ^
+   | |                      |
+   | |______________________`session` escapes the closure body here
+   |                        argument requires that `'1` must outlive `'static`
 
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/movement_player_key_not_of_movement.rs:38:21
+  --> tests/compile-fail/movement_player_key_not_of_movement.rs:48:25
    |
-34 |         let key = session.adopt(cell).unwrap();
-   |             --- `key` declared here, outside of the closure body
-35 |         salsa::with_movement(&db, |movement| {
-   |                                    -------- `movement` is only valid in the closure body
+44 |             let key = session.adopt(cell).unwrap();
+   |                 --- `key` declared here, outside of the closure body
+45 |             salsa::with_movement(&db, |movement| {
+   |                                        -------- `movement` is only valid in the closure body
 ...
-38 |                     double::in_session(player, key).unwrap();
-   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `movement` escapes the closure body here
+48 |                         double::in_session(player, key).unwrap();
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `movement` escapes the closure body here
