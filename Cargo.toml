@@ -160,6 +160,9 @@ harness = false
 name = "wide_queries"
 path = "benches/wide_queries.rs"
 harness = false
+# It declares up to 128 tracked functions, which is what it measures and what makes it slow to build: `--all-targets` and `--benches`
+# leave it out, and it is built by name (`cargo build --profile .. --bench wide_queries`) when it is measured.
+bench = false
 
 [[bench]]
 name = "mixed_reads"
