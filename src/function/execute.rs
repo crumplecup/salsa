@@ -923,7 +923,16 @@ where
             }
 
             let (mut active_query, cycle_heads, outer, cycle_iteration, hit) =
-                match try_complete_query::<C>(zalsa, &round, tag, placed, active_query, iteration) {
+                match try_complete_query::<C>(
+                    zalsa,
+                    claim.guard().zalsa_local(),
+                    &round,
+                    tag,
+                    placed,
+                    active_query,
+                    iteration,
+                ) {
+                    QueryExecutionOutcome::Stopped(stopped) => break Err(stopped),
                     QueryExecutionOutcome::Completed(completed_query) => {
                         break Ok((new_value, completed_query, unlost, Finish::Final));
                     }
@@ -1408,6 +1417,8 @@ struct PreviousIteration {
 
 enum QueryExecutionOutcome<'db, 'r, C: Inputs> {
     Completed(CompletedQuery<'db, C::DbView>),
+    /// The query gave no value: it was refused, and what it computed is nobody's.
+    Stopped(Stopped),
     Participant {
         active_query: ActiveQueryGuard<'db, C::DbView>,
         cycle_heads: CycleHeads<C::DbView>,
@@ -1460,8 +1471,31 @@ impl<Db: crate::Database> MemoHeader<Db> {
     }
 }
 
+/// The stamp of the iteration after `stamp`, or the refusal of a cycle that has gone round as many times as it is let.
+fn next_iteration<Db: Database>(
+    zalsa: &Zalsa<Db>,
+    zalsa_local: Local<'_, Db>,
+    key: crate::cycle::FunctionKey,
+    stamp: IterationStamp,
+) -> Result<IterationStamp, Stopped> {
+    stamp.increment_iteration().ok_or_else(|| {
+        tracing::warn!(
+            "{key:?}: execute: too many cycle iterations",
+            key = key.named(zalsa)
+        );
+        zalsa_local.refused(Failed::unsupported(
+            crate::Unmet::NoConvergence,
+            format!(
+                "{key:?}: the cycle did not converge in {} iterations",
+                crate::cycle::MAX_ITERATIONS
+            ),
+        ))
+    })
+}
+
 fn try_complete_query<'db, 'r, C: Inputs>(
     zalsa: &'db Zalsa<C::DbView>,
+    zalsa_local: Local<'db, C::DbView>,
     round: &'r crate::round::Round<'r, C::DbView>,
     tag: Id<C::StructShape>,
     placed: Placed<'db, C::DbView>,
@@ -1479,13 +1513,10 @@ fn try_complete_query<'db, 'r, C: Inputs>(
         let iteration = if iteration.is_initial_iteration() {
             IterationStamp::default()
         } else {
-            iteration.increment_iteration().unwrap_or_else(|| {
-                tracing::warn!(
-                    "{database_key_index:?}: execute: too many cycle iterations",
-                    database_key_index = database_key_index.named(zalsa)
-                );
-                panic!("{database_key_index:?}: execute: too many cycle iterations")
-            })
+            match next_iteration(zalsa, zalsa_local, database_key_index, iteration) {
+                Ok(next) => next,
+                Err(stopped) => return QueryExecutionOutcome::Stopped(stopped),
+            }
         };
 
         return QueryExecutionOutcome::Completed(
@@ -1682,13 +1713,12 @@ fn complete_cycle_participant<'db, 'r, Db: Database>(
     let zalsa = claim_guard.zalsa();
 
     let database_key_index = active_query.database_key_index;
-    let iteration = iteration.increment_iteration().unwrap_or_else(|| {
-        tracing::warn!(
-            "{database_key_index:?}: execute: too many cycle iterations",
-            database_key_index = database_key_index.named(zalsa)
-        );
-        panic!("{database_key_index:?}: execute: too many cycle iterations")
-    });
+    let iteration = next_iteration(
+        zalsa,
+        claim_guard.zalsa_local(),
+        database_key_index,
+        iteration,
+    )?;
 
     let mut completed_query = complete_cycle_query(
         zalsa,
@@ -1800,10 +1830,7 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
     }
 
     // The fixpoint iteration hasn't converged. Iterate again...
-    let iteration = max_iteration.increment_iteration().unwrap_or_else(|| {
-        tracing::warn!("{me:?}: execute: too many cycle iterations");
-        panic!("{me:?}: execute: too many cycle iterations")
-    });
+    let iteration = next_iteration(zalsa, claim_guard.zalsa_local(), me, max_iteration)?;
 
     zalsa.event(|| {
         Event::new(EventKind::WillIterateCycle {

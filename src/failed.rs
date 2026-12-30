@@ -66,6 +66,8 @@ pub enum Unmet {
     TrackedInInitial,
     /// The function that recovers from a cycle read a query, and so introduced a cycle of its own.
     RecoveryCycled,
+    /// The cycle iterated as many times as it is let ([`MAX_ITERATIONS`](crate::MAX_ITERATIONS)) and its values did not converge.
+    NoConvergence,
 }
 
 /// A cycle that nothing recovers from, as it was found.
