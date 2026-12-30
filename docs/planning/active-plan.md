@@ -286,10 +286,17 @@ attempt numbers, `settle_members`.
      the cycle accumulates too.) **Left of it:** persistence ownership/layers of an unfinished member have no cells in the round.
   9. **Done: `ErasedMemo` is `MemoRef`**: the reference to a memo's header, which is what it is.
   10. **Next: the tokens the invariant needs.** A head in a run's heads is live while the round its query owns is on the run's chain and
-     holds its provisional memo. Three tokens: `Iterating<'r, C>` (made only by `Round::of`; a `HeadKey` is made from one or from another
-     head; the walk goes from head to round by it), `Hit<'r, C>` (the reader that found the head claimed deposits the initial
-     `Unsettled`, by depth like the heads, and the head takes it: replaces `depends_on_self` and the `unreachable!`), and `Outer` made
-     from an `Iterating`. They remove the `unreachable!`, the `expect` in `collect_recursive` and the participant panic.
+     holds its provisional memo. Tokens, each made by whoever is entitled to it:
+     - `Iterating<'r, C>`, made only by `Round::of`; a `HeadKey` is made from one or from another head, so the walk goes from a head to
+       its round by it, with no lookup that can miss (the `expect` in `collect_recursive`).
+     - `Hit<'r, C>`, which the head's round holds, typed by the query like its other cells, **written by the read of the head's own
+       memo and not only by the put of the initial one**: a body in iteration two reads the memo that exists and puts nothing, so a hit
+       recorded at the put would miss it. It is per lap, and what the head compares its new value with is the memo the body read.
+       It replaces `depends_on_self` (a bool from the walk) and the `unreachable!`.
+       **Open:** a run in lap two that reuses the memo of a nested head from lap one has heads that name the head without having read
+       it in this lap; whether that is a hit of this lap decides whether the head-ness is the hit or the hit together with the walk.
+       The cycle tests that nest heads (`cycle_nested*`, `parallel/cycle_nested_deep_panic`) are the oracle for it.
+     - `Outer`, made from an `Iterating` (the round of the head, which the run is under) and not from the owner's key.
 
 - The oracle is the cycle tests (about 100 files, parallel and shuttle included); their logs assert which queries ran, so a stage
   is green only when none of those logs changed, except the one accepted above.
