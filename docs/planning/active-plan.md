@@ -897,3 +897,19 @@ specify, frames), counted outside tests at `8a6ccc0c`, are **eleven**, and each 
 
 `ClaimGuard::drop`'s `thread::panicking()` is not a site of the engine's: it is a panic of the user's query body passing through, and
 what the guard must do for the tasks that wait on the claim. It stays, and it is not a state the engine can be in on its own.
+
+**Reclassified (2026-12-31, by the same rule): finding the round of a claimed key is a fallible question, not an invalid state.** A
+key can be claimed on the path and have no round in the chain for three reasons that are all states of the world (it does not
+recover; it recovers and has not made a round yet; another handle's claim), and the answer for the last-but-not-least case is
+`Failed::cycle`, which is what `lesson::found` gives today. So `Local::round_under` and `InCycle::iterating` returning `Option` are
+`Result`-shaped and need no brand; the earlier reading of them as the floor was mine, and the generative brand for a round is not
+needed for this. What is an invalid state, and is to be designed away, is the two `Defect`s and the pair "the frame's heads" and "what
+it depends on" (two writes that must agree). Order from here, each standing on nothing open:
+
+1. The small sites of the table above (a thread's number is `NonZeroU32` all the way: done; `specify`'s two; `Spare`'s assert).
+2. Heads and `Depends` become one value, written by one function that takes the token of the door a read went through.
+3. The three roles (`Free`, `Under`, `Owns`) and the doors, with `Driven` a unit.
+4. Then the defects have nothing left to be, and `Provenance` (4.5).
+
+The count of the table is of explicit sites (`panic!`, `expect`, `unwrap`, `assert!`, `unreachable!`, `Failed::defect`); an index or
+a slice that can be out of range is not in it, and is not yet counted.

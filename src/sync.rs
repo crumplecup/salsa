@@ -91,6 +91,12 @@ impl ThreadNo {
         self.0.get()
     }
 
+    /// The number, as the type that says it is not zero: what a claim is held under.
+    #[inline(always)]
+    pub(crate) const fn non_zero(self) -> std::num::NonZeroU32 {
+        self.0
+    }
+
     /// The thread that has this number, from a cell that held one.
     #[inline(always)]
     pub(crate) const fn from_cell(number: std::num::NonZeroU32) -> Self {

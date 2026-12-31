@@ -28,7 +28,7 @@ pub(crate) type Custody = custody::Custody<ClaimKey>;
 /// The task that asks.
 #[inline]
 pub(crate) fn this_task() -> NonZeroU32 {
-    NonZeroU32::new(ThreadNo::current().get()).expect("a thread's number is not zero")
+    ThreadNo::current().non_zero()
 }
 
 /// The word of a key that a handle has claimed, looked up: for a claim that is not the claimer's own at hand.
