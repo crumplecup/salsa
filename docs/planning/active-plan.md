@@ -404,41 +404,57 @@ And one that is not a drop but a missing type: a settled memo of a cycle member 
 `accumulator_graph` (3), `contribution_snapshot`) ask whether the heads are non-empty and mean "this memo was made in a cycle": a
 flag by emptiness, where the type is the provenance.
 
+### No cells, and where the tags are missing
+
+A cell in the cycle's code is a missing token: it is there because nothing says who may write what, and when. Nothing this step adds is
+a `Cell`, `RefCell`, `OnceCell`, `Rc`, `Arc` or atomic that the cycle's code names. Where a reader holds a reference into the round
+while a run goes on putting more, a **tag** says who may write which slot, as `wishing_tree.rs` does: a tag is affine (not `Clone`),
+made in one place, and written through by its one holder; a slot is lent by reference once written; and a slot is taken back only
+against a `Quiescent`, an exclusive borrow of what owns every reader. A cell, if the primitive needs one, is inside it and reachable
+only through a tag.
+
+What the round has instead is `Unfinished<T>` (in `round.rs`, not the token `Unfinished<'db, Db>`), a chain of `OnceCell`s that anyone
+with `&Round` can push to, and `MayPut`, a right that names no slot. Those are the gap, and 4.0 closes it. The step also removes the other cells that the cycle has: `Round.lap` (`Cell`),
+`Round.read` (`Read`, an atomic), `CycleHead.removed` (an `AtomicBool`) and the iteration atomics (`AtomicIterationStamp`).
+
+A proof otherwise moves **up by value** (what a run made is returned with it), is **lent down by borrow** (the frame and the round
+lend what they hold to what runs under them), and is written only through `&mut` (the frame by the run in it; the round by its owner,
+between laps, which is the `Quiescent`).
+
 ### The three answers
 
 1. **Must never happen:** a decision about a cycle (converged? who drives it? was the head read?) made on a head that the deciding
    query cannot show; a number of the cycle's iteration that two holders say differently; a settled memo holding cycle state that is not
    a fact about where it came from.
-2. **The value:** an `Anchor`, a shared handle on a head's `Standing`, held by whoever depends on that head and made only by reading a
-   round's memo; a `Hit`, made from the tokens that readers of the head deposited in the lap; an `Iteration`, held by the round that
-   drives a cycle and lent to what runs under it.
-3. **Who makes it:** the head's own run (`execute_maybe_iterate`, the only holder of its round) makes standings, adopts its memo and
-   advances its iteration. A reader makes an anchor only from the memo it read, and a deposit only for a memo it read. Nothing that is
-   reached from `&db` makes one.
+2. **The value:** an `Anchor`, which a read of a round's memo makes in the reader's frame and which says what that memo depends on; a
+   `Hit`, which is the head's own anchor among those its frame collected, with the memo of its lap; an `Iteration`, held by the round
+   that drives a cycle and lent to what runs under it.
+3. **Who makes it:** a read makes an anchor, only from the memo it read, in its own frame. The head's run (`execute_maybe_iterate`, the
+   only holder of its round) adopts its memo and advances its iteration. Nothing that is reached from `&db` makes one.
 
 ### The chain
 
 - **A head's memo is the head's by value.** The owner holds its last memo across laps, and the round holds it only for the lap. At the
   start of a lap the owner adopts it into the round, having reseeded it while it holds it by value (the heads of the lap before come
   off it: what `removed` does today by mutation through `&`). When there is no memo to adopt, the first reader puts the head's initial
-  one. At the lap boundary the owner holds `&mut Round` and takes the memo out. Entries are **not** shared: a shared entry cannot be
-  moved into a slot when the cycle settles without a fallible unwrap, and that would be a check where a type should be.
-- **A read of the head is a deposit.** The reader deposits a token (zero-sized, append-only, made only from the `Unsettled` it read);
-  the head's `Hit` is those tokens taken out with the memo of the lap. There is no lap flag and no second route to the memo.
-- **A standing is what a head says of itself,** immutable: `{ converged, depends: [Anchor], next: OnceCell<Standing> }`. A head
-  completing a lap appends its successor; holders follow `next` to the latest. An `Anchor` is a shared handle (`Rc`) on a standing, so
-  keeping it keeps what it proves, and it survives the memo moving between rounds (`absorb`) where a borrow would not. The round is
-  thread-local, so there are no atomics and no locks.
-- **A frame collects anchors, never names.** A read gives the reader the anchors of the memo it read; the frame's anchors become the
-  `Dependence` of the memo it completes; a re-read from the round returns them. Heads of heads (`X -> A`, where `A` depends on `B`) are
-  a walk over standings, which cannot fail. Names are written at completion, for the backtrace and `Debug`, and are never read to decide.
+  one. At the lap boundary the owner holds `&mut Round` and takes the memo out, which is what lets `Lap` be a plain field.
+- **Whether the head was read is in the head's own frame.** A read records its proof in the reader's frame, through the `&mut` the
+  reader holds. It reaches the head by the way the value does: a participant's completion makes its memo carry its anchors, as plain
+  data (the head, whether it converged), and the head's frame collects them when it reads that memo. `Hit` is the head's own anchor
+  among them, with the memo of its lap. There is no lap flag and no deposit.
+- **A frame collects anchors, not names.** The frame's anchors become the memo's `Dependence` at completion, and a re-read of the memo
+  gives them to the reader. Names are written at completion, for the backtrace and `Debug`, and are not read to decide.
+- **A participant is placed by the round it runs under.** A run that holds an anchor read a round's memo, so it runs under a round
+  (`Placed::Under`, which `Local` already knows); it hands what it made up to that round. It is not found by filtering the rounds by
+  the names of its heads, which is where `Defect` lives. A *head* is nested or outermost by whether a round above it is one that it
+  holds an anchor of (4.4).
 - **The iteration is the driving round's and is lent.** `Generation` (the cancellation epoch) is the run's and comes from its claim.
   `Iteration` is the lap's number, held by the round that drives a cycle; only its owner advances it, with `&mut Round`, consuming the
   lap's token (`advance`, which gives the next or a typed `Exhausted`). What runs under the round is lent it through `Outer`, so it
-  cannot see a number that is stale, because the lend is shared and `advance` needs `&mut`. A head that runs under a round it does not
-  depend on drives its own cycle (`Driver::Own`); only completion knows, because that is when `Outer` is made. Checked in the code
-  first: no iteration number decides reuse (`validate_same_iteration` appears only in a comment; `Lap` and `Held` decide), so the number
-  names a lap.
+  cannot see a number that is stale: the lend is shared and `advance` needs `&mut`. A head that runs under a round it does not depend
+  on drives its own cycle (`Driver::Own`); only completion knows, because that is when `Outer` is made. Checked in the code first: no
+  iteration number decides reuse (`validate_same_iteration` appears only in a comment; `Lap` and `Held` decide), so the number names
+  a lap.
 - **A settled memo has a provenance,** `Plain` or `Cycle`, which the seven readers branch on. The serialized `cycle_heads` field is
   written empty, so the saved format does not change.
 
@@ -446,15 +462,27 @@ flag by emptiness, where the type is the provenance.
 
 | | Step | Picks up | Removes | Tests |
 |---|---|---|---|---|
-| 4.1 | The head's lap: adoption, reseed by value, deposits, `&mut Round` at the boundary, `Lap` not a `Cell` | 3, 6 | `CycleHead.removed`, `remove_all_except`, `Round::read`, `mark_hit`, `Round::hit`'s search, the borrow in `last_provisional_memo_opt`, the chain search in `recover_in_cycle` | `--lib`, `cycle*`, `fallible`, `dataflow`, `backtrace`, `persistence`, `salsa_flatten` |
-| 4.2 | `Generation` and `Iteration`; the lend through `Outer`; `advance` | the iteration message | `set_iteration`, `store_iteration`, the stamp in each head, `merge_stamp`, `max_iteration`, the cancellation asserts, the stale comment | the same, and `cycle_never_converges` |
-| 4.3 | Standings and anchors; the frame collects anchors; entries carry a `Dependence` | 1, 2, 5, 8 | `CycleHeads` in the frame, the by-name lookup in `resolve`, the collapse of `Found`, `Failed::defect` in `resolve` | the same, and `parallel` (cycle tests), shuttle if claim code changes |
-| 4.4 | `outer` from the cycle token of the anchors | 4 | the filter by names in `Placed::outer` | the same |
+| 4.0 | The round's arena by tags: a put is the use of a slot's tag, granted down the run; the owner's `take`, `forget`, `absorb` and `settle` need a `Quiescent` | the put right that names no slot | `Unfinished`, `Round.cells` (`OnceCell`), the chain walk in `push` | `--lib`, `cycle*`, `fallible`, `dataflow`, `persistence`, `salsa_flatten`, and `parallel` (cycle tests); shuttle if the arena is shared across threads |
+| 4.1 | The head's lap: adoption, reseed by value, `&mut Round` at the boundary, `Lap` a plain field | 3, 6 | `CycleHead.removed`, `remove_all_except`, `Round::read`, `mark_hit`, `Round::hit`'s search, the borrow in `last_provisional_memo_opt`, the chain search in `recover_in_cycle` | `--lib`, `cycle*`, `fallible`, `dataflow`, `backtrace`, `persistence`, `salsa_flatten` |
+| 4.2 | `Generation` and `Iteration`; the lend through `Outer`; `advance` | the iteration message | `set_iteration`, `store_iteration`, `AtomicIterationStamp`, the stamp in each head, `merge_stamp`, `max_iteration`, the cancellation asserts, the stale comment | the same, and `cycle_never_converges` |
+| 4.3 | The frame collects anchors; memos carry a `Dependence`; a participant is placed by its round | 1, 2, 5, 8 | `CycleHeads` in the frame, the collapse of `Found`, `Failed::defect` in `resolve` and in `try_complete_query` | the same, and `parallel` (cycle tests), shuttle if claim code changes |
+| 4.4 | A head is nested by the rounds it holds an anchor of | 4 | the filter by names in `Placed::outer` | the same |
 | 4.5 | `Provenance`; the heads out of `QueryRevisions` | the flag by emptiness | `was_cycle_participant`'s reading of heads, the head names of settled memos | the same, `persistence`, `salsa_accumulator_persistence`, `salsa_accumulator_reuse`, `backtrace` |
 | 4.6 | One derivation of "reached by the last lap" for `absorb` and `settle` | 7 | the two filters | `cycle*` |
 
-Left to settle **inside** the step, by a test and not by a guess: whether a participant with no outer head can be provoked. If it can,
-it gets a state of its own; if it cannot, the `Defect` is deleted, and `Reason::Defect` with it.
+**Open, to be settled inside the step by reading and by a test, not by a guess:**
+
+- *Heads of heads.* `X -> A`, where `A` depends on `B`, and `B` completed after `A` did: `X` must come to depend on what `B` depends
+  on now, which `A`'s memo does not say. Today that is a lookup by name of `B`'s newest memo (`Anchored::resolve`), and it is the only
+  one that can fail. I have not found how to keep that proof without a cell. 4.1 and 4.2 do not need it; 4.3 starts from it.
+- *`Hit` has two sources until 4.3:* the head's anchor in its frame, and the memo of its lap in its round. They agree because a read
+  of the head makes both; an arm that says they do not is the one alarm 4.1 leaves, and it is named, not hidden.
+- *The arena's items.* `wishing_tree::Pool` stores small `Copy` items, and a round holds memos with values that are dropped (the module
+  says such a slot goes back only through `Pool::recycle`, with the pool exclusive). 4.0 is a sibling of the pool with the same
+  protocol (affine tag, written once through it, lent by reference, taken back against a `Quiescent`), and I have read the protocol,
+  not yet what of `Pool` can be reused for it.
+- Whether a participant with no outer head can be provoked. If it can, it gets a state of its own; if it cannot, the `Defect` is
+  deleted, and `Reason::Defect` with it.
 
 Each step: the three answers shown first; no `unsafe`; clippy on the four feature sets; the unsafe diff is checked; instructions
 measured on `claim_path` (default) once at the end of 4.3, and with `persistence` then.
