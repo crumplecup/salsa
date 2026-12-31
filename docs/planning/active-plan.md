@@ -563,40 +563,42 @@ because a read of the head makes both. It is named, and is the same alarm as `Hi
 
 ### The floor under the cycle's lookups (4.F: to be designed before anything above it is built)
 
-Every alarm that is left in the cycle's code is one lookup of a typed thing **by a name** that returns an `Option` the types cannot
-make total:
+**What was found by stepping back (2026-12-31).** Every alarm left in the cycle's code is one fact derived again by a name: *this
+frame owns this round*. A run's frames are a lent chain (`Link`, since `f2d0b9be`) and its rounds are another (`Round.parent`), and
+the two are one fact seen twice (a round is its owner's iteration, and its owner is a frame). They are joined at exactly two lines
+(`execute.rs`: `cancelled.local().under(&round)` and `push_query(function_key)`) and from there on only by equality of names: `Round.owner`
+against the frame's key, `Taking`, `made_under`, `driver_of`, `iterating`, the old `Placed::outer` search, `driven.head != me`. The
+`Depends` and `Driven` of `604272b0` are a second copy of that tie, hung on the frame; `Driven` holds a `FunctionKey` because a name was
+the only way left to say it. They are to be replaced by the tie, not shrunk (`bb1d88b0` already took them off what a read returns).
 
-- `Local::round_under(claim)` and `InCycle::iterating`: the round of a head, found in one chain that holds the rounds of every kind
-  by an owner's `FunctionKey` or a claim's `Taking`;
-- `Round::hit`: the head's own memo, found by its key after a reader far below made it;
-- through those, the participant `Defect` in `try_complete_query` (a frame that holds heads and nothing that drives it, which is
-  also a state that two hand-synced fields, the frame's heads and its `Depends`, can hold), `Anchored`'s `unknown` at the outermost
-  head, and `lesson::found`'s "no round" for a recovering query.
+Alarms that stand on it: `Local::round_under`, `InCycle::iterating`, `Round::hit`, the participant `Defect`, `Anchored`'s `unknown` at
+the outermost head, `lesson::found`'s "no round".
 
-I took these one at a time from above, and each time the arm moved. They stand on one missing floor: **what a claim names is found
-by the claim, and not by a name that a second source has to agree with.**
+**The three answers.**
 
-The code is monomorphic where it was designed to be (`Ingredient::Unfinished` is an associated type per ingredient and `Cells<Db>`
-is their composition, so `C::unfinished(cells)` is total) and it is not where a round was made a single type for every kind. The
-reader of a head is always of the head's own kind, because the head is the query that is read: the kind is known to the reader and
-needs no name.
+1. What must never happen: a query is told that it read its own cycle when it read another's, or the reverse; a run looks for the round
+   it runs under and finds none; a head's memo is put where its own head cannot read it.
+2. The value: a zero-sized proof, made once where the frame and the round are joined, that this frame *owns* this round, and the other
+   that this frame *runs under* it. A read of what the own round holds is `Mine`; a read of what a round below holds is `Driven`.
+   Which of the two a read is told is which door it went through, not a comparison.
+3. Who makes it: only the one join (the head's run, where the round is made and its frame begun). A participant's run is given the
+   other. Nothing is made from `&db`, and a name never decides.
 
-Direction to read and weigh against the code before building:
+**Scope, counted at `bb1d88b0`:** `Local<'` is written 196 times in 44 files, `ActiveQueryGuard` 21, `push_query` has 6 callers (3 in
+tests/guards), and `.under(` is called once. A role as a type parameter of `Local` is therefore the widest of the carriers, free at run
+time, and not to be taken before the others are weighed.
 
-- **A round is of its kind.** `Round<C>` is made by the head's run, on its stack, and each ingredient says what is lent of it by an
-  associated type, as `Unfinished` is said (a recovering ingredient lends `Option<&'r Round<C>>` of its own kind, an ingredient that
-  does not recover lends `()`), composed by the jars. A reader of kind `C` finds the rounds of kind `C` by `C`, with no key.
-- **Being on the path is being in that chain.** For a recovering kind, the claim of a key *is* a node in the kind's chain, so "this
-  handle is computing it further down" and "here is its round" are one fact, found once, and the claim table's thread-wide word
-  only says that it is this task's. What is found is a sum with both outcomes valid (a round of this tag, or none on this path:
-  another handle's, or not recovering), and the join between two sources that I have been guarding goes.
-- **The head's own entry** is in the round of its kind, reached through the same proof, so the head holds what the reader made and
-  not a lookup of it.
+**Carriers, to read and weigh:**
 
-What has to be read first: the cost of rebuilding a `Local` that lends one slot per recovering kind where a recovering query starts
-(it is done by `Local::under` today with one slot), how `Claims`' `Held` list is used for kinds that do not recover and for kept
-members, and whether `Round`'s `parent` chain across kinds is still needed once each kind has its own (`absorb` and the lap-scope
-borrow rely on it).
+- (a) A role on `ActiveQueryGuard` and the `Local` made from it (a type parameter): the door is chosen by the type; most signatures
+  are generic over it already as `'s`, `'r` are.
+- (b) The tie made in the **frame's start**: the head's run gives `push_query` the round, so the frame knows what it owns, as a unit
+  state (`Owns | Runs under`) written once by the only function that can, and read by the two doors.
+- (c) The round inside what the guard holds (the head's guard owns the frame and the round), so that "own" is "in my guard" and "below"
+  is "in the `Link` chain", and the chain of rounds is the chain of frames that have one: one chain, not two.
+
+(c) is the one that removes the second chain and with it `Taking` and `made_under`; it needs the round to live as long as the
+head's whole run (its laps), where a frame is begun again each lap. Not read yet: how `Spare` frames and a round that outlives a lap fit.
 
 Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
 doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
