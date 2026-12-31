@@ -537,7 +537,7 @@ the order is by what each guarantee stands on, and not by what is nearest to han
   design: chain position is time, because one thread puts them (`OnceCell` makes a round `!Sync`). A child round borrows its parent,
   so the parent's `next_lap(&mut)` cannot happen while it lives: that is what makes `absorb`'s lap stamp sound.
 - What is left of the name match: the chain search for the round made under a claim, whose `None` in a recovering query is
-  unrepresentable only by a brand (the generative brand in `prototypes/brand`), which is the step after this one, not part of it.
+  unrepresentable only by the floor of 4.F below (not by the session brand in `prototypes/brand`, which types the database and not a round).
 
 9. **A query that is entered tells its frame how its heads completed** (`d098a39c`): `enter` (the run that `enter_first` makes of a
    head that a cycle said is to be entered before another) dropped what it came to, so a nested head that was entered that way and
@@ -561,7 +561,41 @@ a round says is driven. By the types that is a query that read only its own head
 round (`Hit` is `None`): the head's own fact in the frame and the memo of its lap are the two sources of 4.2's `Hit`, which agree
 because a read of the head makes both. It is named, and is the same alarm as `Hit`'s, not a separate one.
 
-Left, in the order of what stands on what:
+### The floor under the cycle's lookups (4.F: to be designed before anything above it is built)
+
+Every alarm that is left in the cycle's code is one lookup from an **erased chain** to a **typed entry** whose result is an `Option`
+that the types cannot make total:
+
+- `Local::round_under(claim)` and `InCycle::iterating` (the round made under a claim, in a chain of rounds of many kinds);
+- `Round::hit` (the head's own memo in the arena, found by its key after a reader far below made it);
+- through those, the participant `Defect` in `try_complete_query` (a frame that holds heads and nothing that drives it, which is
+  also a state that two hand-synced fields, the frame's heads and its `Depends`, can hold), `Anchored`'s `unknown` at the outermost
+  head, and `lesson::found`'s "no round" for a recovering query.
+
+I took these one at a time from above, and each time the arm moved. They stand on one missing floor, and it has to be designed
+before the arms are: **a lookup from what a claim names to what that claim's run holds, that cannot fail while the claim is held.**
+
+What is known:
+
+- The brand in `prototypes/brand` and in the code (`Session<'s, 'b, Db>`) is a *session* brand: which database a handle belongs to.
+  It does not type a round, and a lifetime brand cannot by itself, because the chain mixes kinds: a head of one query under a head of
+  another under a third. No static type lists them, since the depth is a run-time fact.
+- So the lookup is a dynamic one by nature, and what can be made total is the *proof that it will succeed*: an identity that is issued
+  once, by the claim, while the thing it names cannot be taken away (the claim's guard holds the round's life; a child cannot outlive
+  the borrow of its parent). `Taking` is the beginning of that and is not enough: it is a plain number that outlives the borrow.
+- The head's own entry is the same problem one level down: made by a reader far below, found by the head by its key.
+
+Candidates to read and weigh, not to build yet: (a) the rounds live in an owned stack in `Local` and a claim's proof is an index
+branded by that stack's borrow, so it cannot outlive the round; (b) the head reserves its own entry when its round is born, so it
+holds it by value for the lap, and a reader fills it through a proof that the head issued; (c) a proof that holds a reference, lent
+down the frames' links as the `Link` chain already is, so that finding is a walk of what was lent and the claim's proof is a position
+in it.
+
+Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
+doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
+answers for 4.F are written when the design is chosen, not before.
+
+Left, in the order of what stands on what (4.F first):
 
 Still named alarms: `Failed::defect` in `try_complete_query` (a participant with no outer head), and `Hit`'s two sources.
 
