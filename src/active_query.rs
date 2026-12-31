@@ -15,7 +15,7 @@ use crate::tracked_struct::IdentityMap;
 use crate::zalsa_local::{OriginAndExtra, QueryEdge, QueryRevisions, QueryRevisionsExtra};
 use crate::{
     Id,
-    cycle::{CycleHeads, FunctionKey, IterationStamp},
+    cycle::{CycleHeads, IterationStamp},
 };
 use crate::{durability::Durability, tracked_struct::Identity};
 
@@ -52,11 +52,6 @@ pub(crate) struct ActiveQuery {
     /// has any accumulated values.
     #[cfg(feature = "accumulator")]
     accumulated_inputs: InputAccumulatedValues,
-
-    /// The cycle heads that this query depends on, as a backtrace shows them: what the frame says, with no database to say it with. What
-    /// the query depends on is the typed heads that the database handle keeps for the frame (`DbLocal::deposit_heads`), which this is
-    /// written from and nothing reads for any other purpose.
-    shown_heads: Vec<(FunctionKey, IterationStamp)>,
 
     /// Why a read of this query gave no value, if one did: what it computes is then not published.
     pub(crate) stopped: bool,
@@ -133,23 +128,6 @@ impl ActiveQuery {
         // Mark all tracked structs from the previous iteration as active and reserve
         // their identities so that newly created structs receive later disambiguators.
         self.tracked_struct_ids.mark_all_active(active_tracked_ids);
-    }
-
-    /// The query no longer depends on the heads that were shown: it handed them on.
-    pub(crate) fn clear_shown_heads(&mut self) {
-        self.shown_heads.clear();
-    }
-
-    /// Notes heads that the query depends on, for a backtrace to show.
-    pub(crate) fn show_heads<Db: Database>(&mut self, heads: &CycleHeads<Db>) {
-        for head in heads {
-            let key = head.key();
-            let stamp = head.iteration.load();
-            match self.shown_heads.iter_mut().find(|(shown, _)| *shown == key) {
-                Some(shown) => shown.1 = stamp,
-                None => self.shown_heads.push((key, stamp)),
-            }
-        }
     }
 
     pub(crate) fn detach_input_outputs(&mut self) -> DetachedInputOutputs {
@@ -354,12 +332,19 @@ impl<Db: Database> Frame<Db> {
 
 /// The frames below the one that runs, as it is lent them: the query that asked for it, and the ones that asked that one. Shared, so that
 /// they are looked at (a backtrace, the keys of the path of a cycle) and not written; and covariant, so that it is lent on for less like any
-/// shared reference.
-#[derive(Clone, Copy)]
-pub(crate) struct Link<'a> {
-    pub(crate) query: &'a ActiveQuery,
-    pub(crate) up: Option<&'a Link<'a>>,
+/// shared reference. It holds the whole frame, so what a query depends on is read from the frame that has it, and is kept nowhere else.
+pub(crate) struct Link<'a, Db: crate::storage_layout::HasJars> {
+    pub(crate) frame: &'a Frame<Db>,
+    pub(crate) up: Option<&'a Link<'a, Db>>,
 }
+
+impl<Db: crate::storage_layout::HasJars> Clone for Link<'_, Db> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> Copy for Link<'_, Db> {}
 
 impl ActiveQuery {
     fn new(database_key_index: DatabaseKeyIndex<crate::zalsa::Function>) -> Self {
@@ -372,7 +357,6 @@ impl ActiveQuery {
             input_outputs: QueryEdgeSet::default(),
             untracked_read: false,
             tracked_struct_ids: Default::default(),
-            shown_heads: Vec::new(),
             stopped: false,
             #[cfg(feature = "persistence")]
             unrecorded: Scope::new(),
@@ -401,7 +385,6 @@ impl ActiveQuery {
             input_outputs: _,
             untracked_read,
             ref mut tracked_struct_ids,
-            ref mut shown_heads,
             // A frame that was stopped is dropped, not completed.
             stopped: _,
             #[cfg(feature = "persistence")]
@@ -412,7 +395,6 @@ impl ActiveQuery {
 
         #[cfg(feature = "accumulator")]
         let accumulated_inputs = AtomicInputAccumulatedValues::new(accumulated_inputs);
-        shown_heads.clear();
         let (active_tracked_structs, stale_tracked_structs) = tracked_struct_ids.drain();
 
         let extra = QueryRevisionsExtra::<Db>::new(
@@ -450,7 +432,6 @@ impl ActiveQuery {
             input_outputs,
             untracked_read,
             tracked_struct_ids,
-            shown_heads,
             #[cfg(feature = "accumulator")]
             accumulated_inputs,
             stopped,
@@ -473,10 +454,6 @@ impl ActiveQuery {
         );
         debug_assert!(
             tracked_struct_ids.is_empty(),
-            "the completion of the query that ran in the frame should have left it empty"
-        );
-        debug_assert!(
-            shown_heads.is_empty(),
             "the completion of the query that ran in the frame should have left it empty"
         );
         #[cfg(feature = "accumulator")]
@@ -842,22 +819,23 @@ impl Backtrace {
         Backtrace(
             local
                 .running()
-                .map(|query| CapturedQuery {
-                    database_key_index: query.database_key_index.erase(),
+                .map(|frame| CapturedQuery {
+                    database_key_index: frame.query.database_key_index.erase(),
                     name: zalsa
-                        .ingredient_at(query.database_key_index.ingredient_index().erase())
+                        .ingredient_at(frame.query.database_key_index.ingredient_index().erase())
                         .debug_name(),
-                    durability: query.durability,
-                    changed_at: query.changed_at,
-                    cycle_heads: query
-                        .shown_heads
+                    durability: frame.query.durability,
+                    changed_at: frame.query.changed_at,
+                    cycle_heads: frame
+                        .waiting
+                        .cycle_heads
                         .iter()
-                        .map(|(key, stamp)| CapturedHead {
-                            database_key_index: *key,
+                        .map(|head| CapturedHead {
+                            database_key_index: head.key(),
                             name: zalsa
-                                .ingredient_at(key.ingredient_index().erase())
+                                .ingredient_at(head.key().ingredient_index().erase())
                                 .debug_name(),
-                            iteration: stamp.iteration(),
+                            iteration: head.iteration.load().iteration(),
                         })
                         .collect(),
                 })

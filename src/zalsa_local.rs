@@ -259,7 +259,7 @@ pub struct DbLocal<Db: crate::storage_layout::HasJars> {
 pub struct Local<'s, 'r, Db: crate::storage_layout::HasJars> {
     local: &'s mut DbLocal<Db>,
     top: Option<&'s mut Frame<Db>>,
-    below: Option<&'s Link<'s>>,
+    below: Option<&'s Link<'s, Db>>,
     round: Option<&'r crate::round::Round<'r, Db>>,
 }
 
@@ -362,7 +362,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             None => Box::new(Frame::new(database_key_index)),
         };
         let link = top.as_deref().map(|running| Link {
-            query: &running.query,
+            frame: running,
             up: *below,
         });
         ActiveQueryGuard {
@@ -381,13 +381,13 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
     }
 
     /// The queries that run, the one that runs now first: the frames that it is lent, and the chain of those that asked for it.
-    pub(crate) fn running(&self) -> impl Iterator<Item = &ActiveQuery> {
-        let top = self.top.as_deref().map(|frame| &frame.query);
+    pub(crate) fn running(&self) -> impl Iterator<Item = &Frame<Db>> {
+        let top = self.top.as_deref();
         let mut below = self.below;
         top.into_iter().chain(std::iter::from_fn(move || {
             let link = below?;
             below = link.up;
-            Some(link.query)
+            Some(link.frame)
         }))
     }
 
@@ -401,7 +401,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
     pub(crate) fn query_stack_keys(&self) -> Vec<DatabaseKeyIndex> {
         let mut keys: Vec<_> = self
             .running()
-            .map(|query| query.database_key_index.erase())
+            .map(|frame| frame.query.database_key_index.erase())
             .collect();
         keys.reverse();
         keys
@@ -414,7 +414,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
     ) -> Vec<crate::cycle::FunctionKey> {
         let mut path: Vec<_> = self
             .running()
-            .map(|query| query.database_key_index)
+            .map(|frame| frame.query.database_key_index)
             .collect();
         path.reverse();
         path.into_iter()
@@ -429,9 +429,10 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         key: DatabaseKeyIndex,
     ) -> Option<Box<crate::ownership::MemoOwnership>> {
         self.running()
-            .find(|frame| frame.database_key_index.erase() == key)
+            .find(|frame| frame.query.database_key_index.erase() == key)
             .and_then(|frame| {
                 frame
+                    .query
                     .ownership
                     .as_ref()
                     .map(|ownership| ownership.copy_declaration())
@@ -660,7 +661,6 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             return;
         };
         frame.query.add_read(input, revisions, in_cycle, reading);
-        frame.query.show_heads(heads);
         if in_cycle {
             frame.waiting.cycle_heads.extend(heads);
         }
@@ -3558,7 +3558,7 @@ pub(crate) struct ActiveQueryGuard<'me, Db: Database> {
     /// The state the frame runs on, held for as long as the frame is: the body is lent it, and gets it back when it ends.
     local: &'me mut DbLocal<Db>,
     /// The frame of the query that asked for this one, and the chain above it, if a query asked.
-    link: Option<Link<'me>>,
+    link: Option<Link<'me, Db>>,
     /// The frame of this query.
     frame: Box<Frame<Db>>,
     /// The round the query runs under, if it runs under one.
@@ -3625,7 +3625,6 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
 
     /// The heads that the query depends on, which it no longer does: they are the cycle's to hand on.
     pub(crate) fn take_cycle_heads(&mut self) -> CycleHeads<Db> {
-        self.frame.query.clear_shown_heads();
         std::mem::take(&mut self.frame.waiting.cycle_heads)
     }
 

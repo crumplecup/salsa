@@ -1287,9 +1287,9 @@ impl TimedRun {
         let asked_by = zalsa_local
             .running()
             .nth(1)
-            .map(|query| {
+            .map(|frame| {
                 zalsa
-                    .ingredient_at(query.database_key_index.ingredient_index().erase())
+                    .ingredient_at(frame.query.database_key_index.ingredient_index().erase())
                     .debug_name()
             })
             .unwrap_or("none");
