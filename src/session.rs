@@ -106,6 +106,14 @@ impl<S: SalsaStructInDb, Sh> Clone for Branded<'_, '_, S, Sh> {
 
 impl<S: SalsaStructInDb, Sh> Copy for Branded<'_, '_, S, Sh> {}
 
+impl<'s, S: SalsaStructInDb, Sh> Branded<'s, '_, S, Sh> {
+    /// The guard of the slot of the struct: the proof that it is live in the storage it was found in.
+    #[inline(always)]
+    pub(crate) fn guard(self) -> SlotGuard<'s, Sh> {
+        self.guard
+    }
+}
+
 impl<S: SalsaStructInDb, Sh> Branded<'_, '_, S, Sh> {
     /// The id this key names: data only, which gives no access to what it names. For the code that the macros write.
     #[doc(hidden)]
@@ -1292,6 +1300,14 @@ impl<'s, 'b, S: SlotStruct> Made<'s, 'b, S> {
     #[inline(always)]
     pub fn tag(self) -> Id<S::Shape> {
         self.0.key().tag()
+    }
+
+    /// The guard of the slot of the struct, which the query that made the struct read-locked: the proof that it is live in the storage it was
+    /// made in, for what is kept in the slot of the struct.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn guard(self) -> crate::table::column::SlotGuard<'s, S::Shape> {
+        self.0.key().guard()
     }
 }
 

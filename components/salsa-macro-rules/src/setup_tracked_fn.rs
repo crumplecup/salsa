@@ -598,8 +598,7 @@ macro_rules! setup_tracked_fn {
                     where
                         $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                     {
-                        let key = ($($input_id.tag()),*);
-                        $fn_name::fn_ingredient_(query.db(), query.zalsa()).specify_made(query, key, value)
+                        $fn_name::fn_ingredient_(query.db(), query.zalsa()).specify_made(query, $($input_id),*, value)
                     }
                 }
 

@@ -21,14 +21,17 @@ where
     /// Specify the value for a struct that the running query made, and which `query` is the proof of: that a query
     /// is running, and that it made the struct, is said by the types of `query` and `made`, and the stack of queries is not
     /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
-    pub fn specify_made<M, P: crate::session::Role>(
+    pub fn specify_made<'b, M, P: crate::session::Role, S>(
         self,
-        query: &mut crate::session::Query<'db, '_, '_, C::DbView, M, P>,
-        key: Id<C::StructShape>,
+        query: &mut crate::session::Query<'db, 'b, '_, C::DbView, M, P>,
+        made: crate::session::Made<'db, 'b, S>,
         value: C::Output,
     ) where
         C::Input<'db>: TrackedStructInDb<C::DbView>,
+        S: crate::salsa_struct::SlotStruct<Shape = C::StructShape>,
     {
+        let key = made.tag();
+        let guard = made.guard();
         let zalsa = query.zalsa();
         let running = query.running();
         #[cfg(feature = "persistence")]
@@ -46,6 +49,7 @@ where
         self.specify_with(
             zalsa_local,
             key,
+            guard,
             value,
             context,
             #[cfg(feature = "persistence")]
@@ -61,6 +65,7 @@ where
         self,
         mut zalsa_local: crate::zalsa_local::Local<'_, 'db, C::DbView>,
         key: Id<C::StructShape>,
+        guard: crate::table::column::SlotGuard<'db, C::StructShape>,
         value: C::Output,
         (active_query_key, current_deps, cycle_heads, depends): (
             DatabaseKeyIndex,
@@ -107,11 +112,9 @@ where
         let revision = zalsa.current_revision();
         let database_key_index = self.database_key_index(key);
 
-        // The key is of a struct that the running query made, which `specify_in` takes the proof of: its slot is there to be had.
+        // The key is of a struct that the running query made, which `specify_in` takes the proof of, and the proof is the guard of its slot.
         let this = self;
-        let at = Keyed::open(this, key).unwrap_or_else(|gone| {
-            panic!("cannot specify a value for a struct that is gone: {gone:?}")
-        });
+        let at = Keyed::made(this, key, guard);
         let placed = Placed::of(zalsa_local.round());
         let mut claim = match at.try_claim(this, zalsa_local.reborrow(), Reentrancy::Deny) {
             Some(Tried::Claimed(claim)) => claim,

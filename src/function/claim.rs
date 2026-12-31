@@ -382,6 +382,19 @@ impl<'db, C: Inputs> Keyed<'db, C> {
         }
     }
 
+    /// Of the struct that the running query made, whose slot it read-locked: the slot is live, which its guard says, so there is no key
+    /// that may be stale to look for.
+    pub(super) fn made(
+        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        tag: Id<C::StructShape>,
+        guard: crate::table::column::SlotGuard<'db, C::StructShape>,
+    ) -> Self {
+        Self {
+            tag,
+            slot: TypedSlot::at(ingredient, guard),
+        }
+    }
+
     /// Of a key that may be stale.
     pub(super) fn open(
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
