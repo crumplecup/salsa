@@ -703,6 +703,11 @@ it** (priority), which today is `min_by_key` over the *names* of the candidate h
 list already guarantees (claims by age: the elder is outer). So the one that takes the signal is the outermost recovering head on the
 path, which is a fact of the head's `Local` being made from none (the role `Owns` made from `Free`), not of a key compared.
 
+**WITHDRAWN (user, 2026-12-31: "no unwinding. Panics should be unrepresentable."):** the `Met` signal below unwinds a recovering cycle
+to its head and runs the lap again, which throws away what the frames in between did and makes every cycle pay for it. A cycle is
+handled where it is met, with nothing discarded and nothing that can panic. What survives of it is that the reader asks the rounds it
+runs under for the memo of the key by the key (no round found by a claim). What replaces the signal is below ("Reserve and fill").
+
 **The design on its own terms (2026-12-31, after reading `execute_maybe_iterate`; the user: "the way we were doing it wasn't working"):**
 
 - **The reader of a claimed head asks one question, of what it already holds: is there a memo for this key in the rounds I run
@@ -861,3 +866,17 @@ measured on `claim_path` (default) once at the end of 4.3, and with `persistence
   no `allow`.
 - Instructions by callgrind, per `benches/CHECKPOINTS.md`. Say what was run and what was not.
 - Push only the salsa branch and only when useful; never push rust-analyzer; never force. `prototypes/` is never committed.
+
+### Reserve and fill (2026-12-31; to be read against the code before it is built)
+
+A head's own memo is the thing a reader of a claimed head needs. It is the head's, so the head makes the place for it when its round
+is born, and a reader that meets the claim **fills the place that is there** (the kind's `cycle_initial`, run by the reader, who is
+reading that kind and so knows it), and reads it. Nothing is sent up, nothing is run again, and a reader is never given a round to
+look for, because the place is found by the key it is reading, which is its proof of which head. A key that has no such place is a
+claimed key that does not recover, and that is a cycle that nothing recovers, which has its own answer (`Failed::cycle`, as today),
+not a state that should not be.
+
+What it asks, to be read: the place must cost nothing in a run that meets no cycle (an empty cell inline in a round that is typed by
+the kind of its owner, `Round<C>`, so that nothing is made until a fill, as `Unfinished` is today); how a reader of a claimed key
+reaches the place of *that* key through a chain of rounds of many kinds without a search that can mean "should not be"; and where
+the panic sites of this path are today (`ClaimGuard`'s drop on `thread::panicking`, the `Defect` arms), so that none is left.
