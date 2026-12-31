@@ -994,3 +994,24 @@ kind's body a `Query` of a type that the user did not write: either the role is 
 
 (A) is the user's own pattern and a breaking change that gives the caller a proof; (B) is a state, which the rule says is a missing
 token, but is one that cannot be seen by the compiler through user code without (A).
+
+### The role, narrowed (2026-12-31; user: tokens in the user's types are the goal, and the plain form of a recovering kind is refused)
+
+The door (`Mine` | `Driven`) is chosen at one place only: `Fetched::read`, which only a read that starts in user code reaches
+(`fetch`, `fetch_in`, from a `Query`, a `Session` or the plain `&db` form). Everything the engine does on its own (`enter`,
+`maybe_changed_after`, `accumulated_*`) goes through `Fetched::learn`, which has no door. So the role is not a parameter of `Local`
+(196 uses, and a trait object cannot be generic): it is a parameter of the **reader**, and the reader is a `Query` or the plain form.
+
+- A kind that recovers owns its round, so it is written in the query form and its `Query` is `Query<.., Owns>`: a recovering function
+  written plain, or written with the member role, is a compile error from the macro, and `PickQuery` has no impl for it.
+- Every other kind, and every plain-form body, is a `Member`: it never owns a round, so the doors it can be told through are the ones
+  that say *driven*: its `Reached` has no `Itself` state, and a member with heads has an outer by its type, so the participant `Defect`
+  has no arm.
+- An `Owns` read of its own round is `Itself` (it is its own head, so it names itself: inserted by the door, not searched for) or
+  `Driven` (an entry that an outer head drove). Which of the two is a fact with two valid answers, decided by the claim's `Taking`
+  that the entry was put with and the round's, which are tokens and not names.
+- Read path generic over `R: Role` as a turbofish (`fetch::<R>`, `read_slot`, `read_missed`, `finish_read`, `Fetched::read`), so each
+  role has its own copy of the cold read and the hit path stays one copy (to be measured with `claim_path`).
+
+Order: (1) the role types, `Query`'s parameter, the kind's role, the macro's rejection, the 143 signatures; (2) `Reached<R>` with the
+states the role has; (3) the door by role; (4) `Driven` loses its key; (5) the participant `Defect` goes.
