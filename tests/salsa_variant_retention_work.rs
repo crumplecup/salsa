@@ -64,10 +64,16 @@ fn native<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     let input = query.slotted(input);
     let previous = match *Input::previous_in(input, query) {
-        Some(previous) => *native::in_query(query, query.attach(previous).unwrap())?,
+        Some(previous) => *{
+            let arg = query.attach(previous).unwrap();
+            native::in_query(query, arg)
+        }?,
         None => 0,
     };
-    let output = Output::new_in(query, previous + Input::value_in(input, query).0);
+    let output = {
+        let arg = previous + Input::value_in(input, query).0;
+        Output::new_in(query, arg)
+    };
     Ok(*Output::value_in(output.slotted(), query))
 }
 
@@ -79,7 +85,11 @@ fn native_of(
 ) -> usize {
     outside
         .session(db, |session| {
-            native::in_session(session, session.attach(input).unwrap()).unwrap()
+            {
+                let arg = session.attach(input).unwrap();
+                native::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }

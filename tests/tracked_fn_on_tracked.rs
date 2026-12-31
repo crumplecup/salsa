@@ -44,7 +44,10 @@ fn tracked_fn<'db, 'b>(
     query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
-    let made = MyTracked::new_in(query, MyInput::field_in(query.slotted(input), query) * 2);
+    let made = {
+        let arg = MyInput::field_in(query.slotted(input), query) * 2;
+        MyTracked::new_in(query, arg)
+    };
     Ok(query.detach(made.key()))
 }
 
@@ -59,7 +62,8 @@ fn execute() {
         .unwrap();
     outside
         .session(&db, |session| {
-            let node = session.slotted(session.attach::<MyTracked<'_>>(made).unwrap());
+            let made = session.attach::<MyTracked<'_>>(made).unwrap();
+            let node = session.slotted(made);
             assert_eq!(MyTracked::field_in(node, session), 44);
         })
         .unwrap();

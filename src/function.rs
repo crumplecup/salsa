@@ -558,7 +558,7 @@ where
         &self,
         zalsa: &Zalsa<C::DbView>,
         id: layers::Slot,
-        active_query: &crate::zalsa_local::ActiveQueryGuard<'_, C::DbView>,
+        active_query: &mut crate::zalsa_local::ActiveQueryGuard<'_, C::DbView>,
     ) {
         if self
             .layers

@@ -94,24 +94,33 @@ fn inspect_symbols(
                 let made = ModuleName::new_in(session, module.as_str()).key();
                 let module = session.detach(made);
                 let file = resolve_module::in_session(session, project, module).unwrap();
-                let scope =
-                    module_scope::in_session(session, session.attach::<File>(file).unwrap())
-                        .unwrap();
+                let scope = {
+                    let arg = session.attach::<File>(file).unwrap();
+                    module_scope::in_session(session, arg)
+                }
+                .unwrap();
 
                 for name in names {
                     let made = Name::new_in(session, name.as_str()).key();
                     let name = session.detach(made);
                     let symbol = Symbol::new_in(session, scope, name).key();
                     let definition = resolve_symbol::in_session(session, symbol).unwrap();
-                    let definition =
-                        session.slotted(session.attach::<Definition<'static>>(definition).unwrap());
+                    let definition = {
+                        let made = session.attach::<Definition<'static>>(definition).unwrap();
+                        session.slotted(made)
+                    };
                     let ty = inferred_type::in_session(session, definition.key()).unwrap();
                     let scope_file = Scope::file_in(
-                        session.slotted(session.attach::<Scope<'static>>(scope).unwrap()),
+                        {
+                            let made = session.attach::<Scope<'static>>(scope).unwrap();
+                            session.slotted(made)
+                        },
                         session,
                     );
-                    let file = session.slotted(session.attach::<File>(scope_file).unwrap());
-                    let ty = session.slotted(session.attach::<Name<'static>>(ty).unwrap());
+                    let made = session.attach::<File>(scope_file).unwrap();
+                    let file = session.slotted(made);
+                    let made = session.attach::<Name<'static>>(ty).unwrap();
+                    let ty = session.slotted(made);
                     black_box((
                         File::path_in(file, session).as_str(),
                         Definition::line_in(definition, session),
@@ -155,11 +164,25 @@ fn resolve_module<'db, 'b>(
     project: salsa::Branded<'db, 'b, Project>,
     module: salsa::Detached<ModuleName<'static>, TestDb>,
 ) -> Result<salsa::Detached<File, TestDb>, salsa::Stopped> {
-    let name = ModuleName::text_in(query.slotted(query.attach(module).unwrap()), query).as_str();
+    let name = ModuleName::text_in(
+        {
+            let made = query.attach(module).unwrap();
+            query.slotted(made)
+        },
+        query,
+    )
+    .as_str();
     Ok(*Project::files_in(query.slotted(project), query)
         .iter()
         .find(|&&file| {
-            File::path_in(query.slotted(query.attach(file).unwrap()), query).strip_suffix(".py")
+            File::path_in(
+                {
+                    let made = query.attach(file).unwrap();
+                    query.slotted(made)
+                },
+                query,
+            )
+            .strip_suffix(".py")
                 == Some(name)
         })
         .unwrap())
@@ -205,7 +228,11 @@ fn module_scope<'db, 'b>(
         })
         .collect();
     Ok({
-        let made = Scope::new_in(query, query.detach(file), definitions).key();
+        let made = {
+            let arg = query.detach(file);
+            Scope::new_in(query, arg, definitions)
+        }
+        .key();
         query.detach(made)
     })
 }
@@ -225,10 +252,19 @@ fn resolve_symbol<'db, 'b>(
 ) -> Result<salsa::Detached<Definition<'static>, TestDb>, salsa::Stopped> {
     let symbol = query.slotted(symbol);
     let name = Symbol::name_in(symbol, query);
-    let scope = query.slotted(query.attach(Symbol::scope_in(symbol, query)).unwrap());
+    let made = query.attach(Symbol::scope_in(symbol, query)).unwrap();
+    let scope = query.slotted(made);
     Ok(*Scope::definitions_in(scope, query)
         .iter()
-        .find(|&&def| Definition::name_in(query.slotted(query.attach(def).unwrap()), query) == name)
+        .find(|&&def| {
+            Definition::name_in(
+                {
+                    let made = query.attach(def).unwrap();
+                    query.slotted(made)
+                },
+                query,
+            ) == name
+        })
         .unwrap())
 }
 

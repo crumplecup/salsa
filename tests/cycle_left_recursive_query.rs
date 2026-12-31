@@ -40,7 +40,10 @@ fn query_a<'db, 'b>(
 ) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Stopped> {
     let kept = *query_b::in_query(query)?;
     let value = Interned::value_in(
-        query.slotted(query.attach::<Interned<'static>>(kept).unwrap()),
+        {
+            let made = query.attach::<Interned<'static>>(kept).unwrap();
+            query.slotted(made)
+        },
         query,
     );
     Ok(if value < 10 {
@@ -55,7 +58,10 @@ fn query_b<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Stopped> {
     let kept = *query_a::in_query(query)?;
-    query_x::in_query(query, query.attach::<Interned<'static>>(kept).unwrap())?;
+    {
+        let arg = query.attach::<Interned<'static>>(kept).unwrap();
+        query_x::in_query(query, arg)
+    }?;
     Ok(kept)
 }
 
@@ -111,7 +117,10 @@ fn run(
         .session(db, |session| {
             let result = query_a::in_session(session).unwrap();
             Interned::value_in(
-                session.slotted(session.attach::<Interned<'static>>(result).unwrap()),
+                {
+                    let made = session.attach::<Interned<'static>>(result).unwrap();
+                    session.slotted(made)
+                },
                 session,
             )
         })

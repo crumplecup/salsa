@@ -318,7 +318,7 @@ fn is_reusable<C: Configuration>(durability: Durability) -> bool {
 
 /// Record a dependency on this value if its slot can be reused.
 fn report_tracked_read_if_reusable<C: Configuration>(
-    zalsa_local: &ZalsaLocal,
+    zalsa_local: &mut ZalsaLocal,
     index: DatabaseKeyIndex,
     current_revision: Revision,
     durability: Durability,
@@ -906,7 +906,7 @@ where
     pub fn report_open<Db: Database>(
         &self,
         zalsa: &Zalsa<Db>,
-        zalsa_local: &ZalsaLocal,
+        zalsa_local: &mut ZalsaLocal,
         tag: Id<crate::table::column::One<Value<C>>>,
     ) {
         let value = self.pages.at(tag);

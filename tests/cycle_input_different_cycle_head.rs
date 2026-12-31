@@ -90,7 +90,10 @@ fn query_a<'db, 'b>(
 ) -> Result<u32, salsa::Stopped> {
     query_b::in_query(query)?;
     Ok(Input::value_in(
-        query.slotted(query.attach(query.db().input()).unwrap()),
+        {
+            let made = query.attach(query.db().input()).unwrap();
+            query.slotted(made)
+        },
         query,
     ))
 }

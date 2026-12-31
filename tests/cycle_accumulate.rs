@@ -71,7 +71,10 @@ fn check_file<'db, 'b>(
     let mut collected_issues = HashSet::<u32>::from_iter(issues.iter().copied());
 
     for &dep in File::dependencies_in(file, query) {
-        let issues = check_file::in_query(query, query.attach(dep).unwrap())?;
+        let issues = {
+            let arg = query.attach(dep).unwrap();
+            check_file::in_query(query, arg)
+        }?;
         collected_issues.extend(issues.iter().copied());
     }
 

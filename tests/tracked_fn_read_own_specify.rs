@@ -39,7 +39,10 @@ fn tracked_fn<'db, 'b>(
 ) -> Result<u32, salsa::Stopped> {
     let slot = query.slotted(input);
     query.db().push_log(format!("tracked_fn({:?})", slot.id()));
-    let t = MyTracked::new_in(query, MyInput::field_in(slot, query) * 2);
+    let t = {
+        let arg = MyInput::field_in(slot, query) * 2;
+        MyTracked::new_in(query, arg)
+    };
     tracked_fn_extra::specify_in(query, t, 2222);
     Ok(*tracked_fn_extra::in_query(query, t.slotted().key())?)
 }
@@ -49,7 +52,10 @@ fn tracked_fn_specify_twice<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
-    let t = MyTracked::new_in(query, MyInput::field_in(query.slotted(input), query) * 2);
+    let t = {
+        let arg = MyInput::field_in(query.slotted(input), query) * 2;
+        MyTracked::new_in(query, arg)
+    };
     tracked_fn_extra::specify_in(query, t, 1111);
     tracked_fn_extra::specify_in(query, t, 2222);
     Ok(())
@@ -86,7 +92,11 @@ fn execute() {
     let run = |outside: &mut salsa::Outside<_>, db: &LoggerDatabase| {
         outside
             .session(db, |session| {
-                tracked_fn::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    tracked_fn::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };
@@ -113,7 +123,11 @@ fn specify_twice_panics() {
     let input = new_input(&mut outside, &db, 22);
     outside
         .session(&db, |session| {
-            tracked_fn_specify_twice::in_session(session, session.attach(input).unwrap()).unwrap();
+            {
+                let arg = session.attach(input).unwrap();
+                tracked_fn_specify_twice::in_session(session, arg)
+            }
+            .unwrap();
         })
         .unwrap();
 }

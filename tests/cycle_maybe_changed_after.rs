@@ -113,7 +113,11 @@ fn first_iteration_input_only() {
     let run = |outside: &mut salsa::Outside<_>, db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
-                query_a::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    query_a::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };
@@ -185,7 +189,10 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
             let scope = ClassLiteral::scope_in(query.slotted(this), query);
             // Access a field on `scope` that changed in the new revision.
             Ok(Scope::field_in(
-                query.slotted(query.attach::<Scope<'static>>(scope).unwrap()),
+                {
+                    let made = query.attach::<Scope<'static>>(scope).unwrap();
+                    query.slotted(made)
+                },
                 query,
             ))
         }
@@ -227,10 +234,10 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
             Some(b) => Some(b),
             None => {
                 let scope = index::in_query(query, input)?.scope;
-                Some(*create_interned::in_query(
-                    query,
-                    query.attach::<Scope<'static>>(scope).unwrap(),
-                )?)
+                Some(*{
+                    let arg = query.attach::<Scope<'static>>(scope).unwrap();
+                    create_interned::in_query(query, arg)
+                }?)
             }
         })
     }
@@ -299,10 +306,14 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
         Ok(head
             .or(participant)
             .map(|class| {
-                let class = query.slotted(query.attach::<ClassLiteral<'static>>(class).unwrap());
+                let made = query.attach::<ClassLiteral<'static>>(class).unwrap();
+                let class = query.slotted(made);
                 let scope = ClassLiteral::scope_in(class, query);
                 Scope::field_in(
-                    query.slotted(query.attach::<Scope<'static>>(scope).unwrap()),
+                    {
+                        let made = query.attach::<Scope<'static>>(scope).unwrap();
+                        query.slotted(made)
+                    },
                     query,
                 )
             })
@@ -324,7 +335,11 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     let run = |outside: &mut salsa::Outside<_>, db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
-                entry::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    entry::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };

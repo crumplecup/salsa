@@ -95,7 +95,10 @@ impl<'db> TrackedTrait<'db> for MyOutput<'db> {
         query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         input: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<u32, salsa::Stopped> {
-        let made = MyOutput::new_in(query, 4 * MyInput::field_in(query.slotted(input), query));
+        let made = {
+            let arg = 4 * MyInput::field_in(query.slotted(input), query);
+            MyOutput::new_in(query, arg)
+        };
         Ok(MyOutput::field_in(made.slotted(), query))
     }
 }
@@ -166,10 +169,10 @@ fn debug_name() {
 
     let output = outside
         .session(&db, |session| {
-            MyOutput_TrackedTrait_tracked_trait_fn::in_session(
-                session,
-                session.attach(input).unwrap(),
-            )
+            {
+                let arg = session.attach(input).unwrap();
+                MyOutput_TrackedTrait_tracked_trait_fn::in_session(session, arg)
+            }
             .unwrap()
         })
         .unwrap();

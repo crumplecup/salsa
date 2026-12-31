@@ -127,14 +127,22 @@ impl Input {
                 query.report_untracked_read();
                 value
             }
-            Self::MinIterate(inputs) => {
-                *min_iterate::in_query(query, query.attach(inputs).unwrap())?
-            }
-            Self::MaxIterate(inputs) => {
-                *max_iterate::in_query(query, query.attach(inputs).unwrap())?
-            }
-            Self::MinPanic(inputs) => *min_panic::in_query(query, query.attach(inputs).unwrap())?,
-            Self::MaxPanic(inputs) => *max_panic::in_query(query, query.attach(inputs).unwrap())?,
+            Self::MinIterate(inputs) => *{
+                let arg = query.attach(inputs).unwrap();
+                min_iterate::in_query(query, arg)
+            }?,
+            Self::MaxIterate(inputs) => *{
+                let arg = query.attach(inputs).unwrap();
+                max_iterate::in_query(query, arg)
+            }?,
+            Self::MinPanic(inputs) => *{
+                let arg = query.attach(inputs).unwrap();
+                min_panic::in_query(query, arg)
+            }?,
+            Self::MaxPanic(inputs) => *{
+                let arg = query.attach(inputs).unwrap();
+                max_panic::in_query(query, arg)
+            }?,
             Self::Successor(ref input) => match input.eval_in(query)? {
                 Value::N(num) => Value::N(num + 1),
                 other => other,
@@ -172,17 +180,21 @@ impl Input {
                 value
             }
             Self::MinIterate(inputs) => {
-                min_iterate::in_session(session, session.attach(inputs).unwrap())?
-            }
+                let arg = session.attach(inputs).unwrap();
+                min_iterate::in_session(session, arg)
+            }?,
             Self::MaxIterate(inputs) => {
-                max_iterate::in_session(session, session.attach(inputs).unwrap())?
-            }
+                let arg = session.attach(inputs).unwrap();
+                max_iterate::in_session(session, arg)
+            }?,
             Self::MinPanic(inputs) => {
-                min_panic::in_session(session, session.attach(inputs).unwrap())?
-            }
+                let arg = session.attach(inputs).unwrap();
+                min_panic::in_session(session, arg)
+            }?,
             Self::MaxPanic(inputs) => {
-                max_panic::in_session(session, session.attach(inputs).unwrap())?
-            }
+                let arg = session.attach(inputs).unwrap();
+                max_panic::in_session(session, arg)
+            }?,
             Self::Successor(ref input) => match input.eval_of(session)? {
                 Value::N(num) => Value::N(num + 1),
                 other => other,
@@ -1148,7 +1160,11 @@ fn repeat_query_participating_in_cycle() {
     ) -> u32 {
         outside
             .session(db, |session| {
-                head::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    head::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     }
@@ -1314,7 +1330,11 @@ fn repeat_query_participating_in_cycle2() {
     ) -> u32 {
         outside
             .session(db, |session| {
-                head::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    head::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     }

@@ -87,10 +87,10 @@ fn infer_class<'db, 'b>(
     let node = query.slotted(node);
     let name = ClassNode::name_in(node, query).clone();
     let type_params = match ClassNode::type_params_in(node, query) {
-        Some(tp) => Some(*infer_type_param::in_query(
-            query,
-            query.attach(tp).unwrap(),
-        )?),
+        Some(tp) => Some(*{
+            let arg = query.attach(tp).unwrap();
+            infer_type_param::in_query(query, arg)
+        }?),
         None => None,
     };
     let class = Class::new_in(query, name, type_params);
@@ -122,9 +122,13 @@ fn infer_type_param<'db, 'b>(
             // that this query doesn't re-create the `TypeParam` tracked struct in the second iteration
             // and instead returns the one from the first iteration which
             // then is returned in the overall result (Class).
-            match *infer_class::in_query(query, query.attach(constraint).unwrap())? {
+            match *{
+                let arg = query.attach(constraint).unwrap();
+                infer_class::in_query(query, arg)
+            }? {
                 Type::Class(class) => {
-                    let class = query.slotted(query.attach::<Class<'static>>(class).unwrap());
+                    let made = query.attach::<Class<'static>>(class).unwrap();
+                    let class = query.slotted(made);
                     match Class::type_params_in(class, query) {
                         Some(kept) => kept,
                         None => unknown(query, node),
@@ -172,7 +176,11 @@ fn main() {
 
     let ty = outside
         .session(&db, |session| {
-            infer_class::in_session(session, session.attach(class_node).unwrap()).unwrap()
+            {
+                let arg = session.attach(class_node).unwrap();
+                infer_class::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap();
     db.assert_logs(expect![[r#"
@@ -196,10 +204,13 @@ fn main() {
     // `infer_type_param`. This should not panic!
     outside
         .session(&db, |session| {
-            let class = session.slotted(session.attach::<Class<'static>>(class).unwrap());
+            let made = session.attach::<Class<'static>>(class).unwrap();
+            let class = session.slotted(made);
             let type_param = Class::type_params_in(class, session).unwrap();
-            let type_param =
-                session.slotted(session.attach::<TypeParam<'static>>(type_param).unwrap());
+            let type_param = {
+                let made = session.attach::<TypeParam<'static>>(type_param).unwrap();
+                session.slotted(made)
+            };
             assert_eq!(TypeParam::name_in(type_param, session), "T");
         })
         .unwrap();

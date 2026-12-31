@@ -65,9 +65,12 @@ macro_rules! ask {
         let input = $input;
         $outside
             .session($db, |session| {
-                $query::in_session(session, session.attach(input).unwrap())
-                    .unwrap()
-                    .clone()
+                {
+                    let arg = session.attach(input).unwrap();
+                    $query::in_session(session, arg)
+                }
+                .unwrap()
+                .clone()
             })
             .unwrap()
     }};
@@ -187,13 +190,15 @@ fn maker<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Made<'static>, TestDb>, salsa::Stopped> {
     let slotted = query.slotted(input);
-    let made = Made::new_in(query, Input::text_in(slotted, query).clone());
+    let made = {
+        let arg = Input::text_in(slotted, query).clone();
+        Made::new_in(query, arg)
+    };
     if *Input::n_in(slotted, query) != 0 {
-        specified::specify_in(
-            query,
-            made,
-            format!("specified {}", Input::text_in(slotted, query)),
-        );
+        {
+            let arg = format!("specified {}", Input::text_in(slotted, query));
+            specified::specify_in(query, made, arg)
+        };
     }
     Ok(query.detach(made.slotted().key()))
 }
@@ -215,7 +220,11 @@ macro_rules! specified_of_made {
         let input = $input;
         $outside
             .session($db, |session| {
-                let made = maker::in_session(session, session.attach(input).unwrap()).unwrap();
+                let made = {
+                    let arg = session.attach(input).unwrap();
+                    maker::in_session(session, arg)
+                }
+                .unwrap();
                 let made = session.attach::<Made<'static>>(made).unwrap();
                 specified::in_session(session, made).unwrap().clone()
             })

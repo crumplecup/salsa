@@ -76,7 +76,13 @@ fn top<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     Cells::list_in(query.slotted(cells), query)
         .iter()
-        .map(|&cell| middle::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
+        .map(|&cell| {
+            {
+                let arg = query.attach(cell).unwrap();
+                middle::in_query(query, arg)
+            }
+            .map(|value| *value)
+        })
         .sum::<Result<_, salsa::Stopped>>()
 }
 
@@ -93,7 +99,11 @@ fn verify_rounds(
         Tick::set_value(outside, tick, db).to(round + 1);
         sum += outside
             .session(black_box(&*db), |session| {
-                top::in_session(session, session.attach(black_box(cells)).unwrap()).unwrap()
+                {
+                    let arg = session.attach(black_box(cells)).unwrap();
+                    top::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap();
     }
@@ -125,10 +135,10 @@ fn main() {
     // Made once, so that every fetch that is counted verifies a memo and runs nothing.
     assert_eq!(
         outside
-            .session(&db, |session| top::in_session(
-                session,
-                session.attach(cells).unwrap()
-            )
+            .session(&db, |session| {
+                let arg = session.attach(cells).unwrap();
+                top::in_session(session, arg)
+            }
             .unwrap())
             .unwrap(),
         expected

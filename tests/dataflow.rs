@@ -97,7 +97,11 @@ fn use_type(
 ) -> Type {
     outside
         .session(db, |session| {
-            infer_use::in_session(session, session.attach(u).unwrap()).unwrap()
+            {
+                let arg = session.attach(u).unwrap();
+                infer_use::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }
@@ -127,7 +131,11 @@ fn infer_definition<'db, 'b>(
     let def = query.slotted(def);
     let increment_ty = Type::Values(Box::from([Definition::increment_in(def, query)]));
     Ok(if let Some(base) = Definition::base_in(def, query) {
-        let base_ty = (*infer_use::in_query(query, query.attach(base).unwrap())?).clone();
+        let base_ty = (*{
+            let arg = query.attach(base).unwrap();
+            infer_use::in_query(query, arg)
+        }?)
+        .clone();
         add(&base_ty, &increment_ty)
     } else {
         increment_ty

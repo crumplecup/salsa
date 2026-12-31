@@ -38,7 +38,8 @@ mod schema {
     ) -> Result<String, salsa::Stopped> {
         super::RUNS.fetch_add(1, super::Ordering::Relaxed);
         let name = Path::name_in(query.slotted(path), query);
-        let name = query.slotted(query.attach(name).unwrap());
+        let made = query.attach(name).unwrap();
+        let name = query.slotted(made);
         Ok(Name::text_in(name, query).clone())
     }
 }
@@ -84,7 +85,8 @@ fn nested_handles_keep_the_application_identity() {
             assert_eq!(RUNS.load(Ordering::Relaxed), 1);
             let slot = session.slotted(key);
             let name = schema::Path::name_in(slot, session);
-            let name = session.slotted(session.attach(name).unwrap());
+            let made = session.attach(name).unwrap();
+            let name = session.slotted(made);
             assert_eq!(schema::Name::text_in(name, session), "crate");
         })
         .unwrap();
@@ -94,7 +96,11 @@ fn answer(outside: &mut salsa::Outside<Db>, db: &Db) -> String {
     outside
         .session(db, |session| {
             let path = Root::path_in(Root::get_in(session).unwrap(), session);
-            schema::text::in_session(session, session.attach(path).unwrap()).unwrap()
+            {
+                let arg = session.attach(path).unwrap();
+                schema::text::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }
@@ -110,7 +116,10 @@ fn nested_identity_and_memo_survive_restart() {
                     let name = schema::Name::new_in(session, "saved");
                     let name = session.detach(name.key());
                     let path = schema::Path::new_in(session, name);
-                    Root::new_in(session, session.detach(path.key()));
+                    {
+                        let arg = session.detach(path.key());
+                        Root::new_in(session, arg)
+                    };
                 })
                 .unwrap();
             assert_eq!(answer(&mut outside, &db), "saved");
@@ -213,7 +222,11 @@ fn identity_parameter_does_not_prevent_reclamation() {
         .unwrap();
     let first = outside
         .session(&db, |session| {
-            intern_value::in_session(session, session.attach(input).unwrap()).unwrap()
+            {
+                let arg = session.attach(input).unwrap();
+                intern_value::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap();
     let mut reused = false;
@@ -221,13 +234,17 @@ fn identity_parameter_does_not_prevent_reclamation() {
         Input::set_value(&mut outside, input, &mut db).to(value);
         outside
             .session(&db, |session| {
-                let current =
-                    intern_value::in_session(session, session.attach(input).unwrap()).unwrap();
+                let current = {
+                    let arg = session.attach(input).unwrap();
+                    intern_value::in_session(session, arg)
+                }
+                .unwrap();
                 if current.id().index() == first.id().index() {
                     assert_ne!(current, first, "reuse must advance the generation");
                     reused = true;
                 }
-                let slot = session.slotted(session.attach(current).unwrap());
+                let made = session.attach(current).unwrap();
+                let slot = session.slotted(made);
                 assert_eq!(Value::value_in(slot, session).0, value);
             })
             .unwrap();

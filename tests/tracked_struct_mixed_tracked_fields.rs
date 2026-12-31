@@ -70,15 +70,11 @@ fn intermediate<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<Tracked<'static>, TestDb>, salsa::Stopped> {
     let input = query.slotted(input);
-    let tracked = Tracked::new_in(
-        query,
-        0,
-        MyInput::field1_in(input, query),
-        0,
-        0,
-        MyInput::field2_in(input, query),
-        0,
-    );
+    let tracked = {
+        let arg0 = MyInput::field1_in(input, query);
+        let arg1 = MyInput::field2_in(input, query);
+        Tracked::new_in(query, 0, arg0, 0, 0, arg1, 0)
+    };
     Ok(query.detach(tracked.slotted().key()))
 }
 
@@ -123,7 +119,11 @@ fn execute() {
     let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
-                accumulate::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    accumulate::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };

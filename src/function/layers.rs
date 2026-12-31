@@ -141,7 +141,7 @@ impl<Db: crate::Database> Layers<Db> {
         &self,
         zalsa: &Zalsa<Db>,
         id: Slot,
-        active_query: &crate::zalsa_local::ActiveQueryGuard<'_, Db>,
+        active_query: &mut crate::zalsa_local::ActiveQueryGuard<'_, Db>,
     ) {
         let held = self.held_of_key(zalsa, id);
         if !held.is_empty() {

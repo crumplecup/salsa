@@ -74,7 +74,15 @@ fn total<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     let cells: usize = Group::cells_in(query.slotted(group), query)
         .iter()
-        .map(|&cell| Cell::value_in(query.slotted(query.attach(cell).unwrap()), query))
+        .map(|&cell| {
+            Cell::value_in(
+                {
+                    let made = query.attach(cell).unwrap();
+                    query.slotted(made)
+                },
+                query,
+            )
+        })
         .sum();
     Ok(cells + Library::value_in(Library::get_in(query).unwrap(), query))
 }
@@ -148,7 +156,11 @@ impl Fixture {
                     for n in 0..2 {
                         let made = Key::new_in(session, group * 2 + n).key();
                         let key = session.detach(made);
-                        member::in_session(session, session.attach(*handle).unwrap(), key).unwrap();
+                        {
+                            let arg = session.attach(*handle).unwrap();
+                            member::in_session(session, arg, key)
+                        }
+                        .unwrap();
                     }
                 }
             })

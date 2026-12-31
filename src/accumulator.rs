@@ -91,7 +91,7 @@ pub trait Accumulator: Send + Sync + Any + Sized + UnwindSafe {
 
     /// Accumulates an instance of this, in the database, for later retrieval, by the query that is running, which the [`Query`](crate::Query) is the proof of: there is no
     /// database to find the query through and no query to be absent, so this cannot be called outside of a tracked function.
-    fn accumulate_in<Db, M>(self, query: &crate::Query<'_, '_, '_, Db, M>)
+    fn accumulate_in<Db, M>(self, query: &mut crate::Query<'_, '_, '_, Db, M>)
     where
         Db: Database + crate::zalsa::StoresJar<JarImpl<Self>>;
 }
@@ -144,7 +144,7 @@ impl<A: Accumulator> IngredientImpl<A> {
 
     pub fn push<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>>(
         &self,
-        zalsa_local: Local<'_, '_, Db>,
+        mut zalsa_local: Local<'_, '_, Db>,
         value: A,
     ) {
         if let Err(()) = zalsa_local.accumulate(value) {
@@ -155,10 +155,11 @@ impl<A: Accumulator> IngredientImpl<A> {
     /// [`Self::push`] for the query that `query` is the proof of.
     pub fn push_in<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>, M>(
         &self,
-        query: &crate::Query<'_, '_, '_, Db, M>,
+        query: &mut crate::Query<'_, '_, '_, Db, M>,
         value: A,
     ) {
-        query.state().accumulate_by(query.running(), value);
+        let running = query.running();
+        query.state_mut().accumulate_by(running, value);
     }
 
     pub fn index(&self) -> IngredientIndex {

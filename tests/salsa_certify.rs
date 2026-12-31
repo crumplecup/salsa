@@ -184,7 +184,8 @@ macro_rules! database_and_subject {
                         .sum(),
                     Read::Made(k) => {
                         let made = *{ let arg = Slot::new_in(query, k).key(); made::in_query(query, arg) }.unwrap();
-                        let made = query.slotted(query.attach::<Made<'static>>(made).unwrap());
+                        let made = query.attach::<Made<'static>>(made).unwrap();
+                        let made = query.slotted(made);
                         Made::weight_in(made, query)
                     }
                 };

@@ -248,7 +248,7 @@ impl KeyedIngredient {
 /// [`read`], saying what kind of key it is: the owner of the kind says what such a key holds (see `Database::describe_keys`), so that a result that read it can be kept by
 /// what it held. A key is not a slot of the database and need not be one: its kind is not found from it.
 pub fn read_of<Db: Database, M>(
-    query: &crate::Query<'_, '_, '_, Db, M>,
+    query: &mut crate::Query<'_, '_, '_, Db, M>,
     kind: u32,
     scope: Id,
     key: Id,
@@ -273,13 +273,14 @@ pub fn read_of<Db: Database, M>(
 /// Say that the running query read `key` under `scope`, whether it is there or not, and that what it read has the
 /// `durability` of what holds it.
 pub fn read<Db: Database, M>(
-    query: &crate::Query<'_, '_, '_, Db, M>,
+    query: &mut crate::Query<'_, '_, '_, Db, M>,
     scope: Id,
     key: Id,
     durability: Durability,
 ) {
     READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (zalsa, zalsa_local) = (query.zalsa(), query.state());
+    let zalsa = query.zalsa();
+    let zalsa_local = query.state_mut();
     let ingredient = KeyedIngredient::of(zalsa);
     zalsa_local.report_tracked_read_simple(
         DatabaseKeyIndex::new(ingredient.index, key),
@@ -288,19 +289,34 @@ pub fn read<Db: Database, M>(
     );
 }
 
+/// While alive, what the thread reads is not recorded as a dependency of the running query. It holds the session for as long, and
+/// lends it to what reads: the scope is closed when it ends, however it ends.
+struct Unrecorded<'a, 's, 'b, 'q, Db: Database> {
+    session: &'a mut crate::Session<'s, 'b, 'q, Db>,
+}
+
+impl<Db: Database> Drop for Unrecorded<'_, '_, '_, '_, Db> {
+    fn drop(&mut self) {
+        self.session.state_mut().close_unrecorded();
+    }
+}
+
 /// Runs `read`, which only reads fields, without the running query depending on what it reads. A reader that does
 /// this says what it depends on instead, with [`read`]. Nothing that runs a query belongs inside it: what such a
 /// query read would not be recorded either.
 ///
 /// It also says the lowest durability of the fields read, which is the durability of what the reader depends on.
-pub fn unrecorded<R, Db: Database>(
-    session: &crate::Session<'_, '_, '_, Db>,
-    read: impl FnOnce() -> R,
+///
+/// What reads is given the session, which it reads fields in: the session is held by the scope, so nothing else reads in it
+/// meanwhile.
+pub fn unrecorded<'s, 'b, 'q, R, Db: Database>(
+    session: &mut crate::Session<'s, 'b, 'q, Db>,
+    read: impl FnOnce(&mut crate::Session<'s, 'b, 'q, Db>) -> R,
 ) -> (R, Durability) {
-    let zalsa_local = session.state();
-    let scope = zalsa_local.unrecorded_scope();
-    let read = read();
-    let durability = zalsa_local.unrecorded_durability();
+    session.state_mut().open_unrecorded();
+    let scope = Unrecorded { session };
+    let read = read(&mut *scope.session);
+    let durability = scope.session.state().unrecorded_durability();
     drop(scope);
     (read, durability)
 }

@@ -105,7 +105,8 @@ fn batch<'db, 'b>(
     Ok(MyInputs::field_in(query.slotted(inputs), query)
         .iter()
         .map(|input| {
-            let input = query.slotted(query.attach(*input).unwrap());
+            let made = query.attach(*input).unwrap();
+            let input = query.slotted(made);
             match alternate(query, input) {
                 Either::Left(made) => Either::Left(query.detach(made.slotted().key())),
                 Either::Right(made) => Either::Right(query.detach(made.slotted().key())),
@@ -133,7 +134,11 @@ fn execute() {
     let mut run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
-                batch::in_session(session, session.attach(inputs).unwrap()).unwrap()
+                {
+                    let arg = session.attach(inputs).unwrap();
+                    batch::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };

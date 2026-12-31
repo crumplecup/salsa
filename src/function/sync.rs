@@ -67,14 +67,14 @@ impl SyncTable {
     pub(crate) fn try_claim<'s, 'r, Db: Database>(
         &self,
         zalsa: &'r Zalsa<Db>,
-        zalsa_local: Local<'s, 'r, Db>,
+        mut zalsa_local: Local<'s, 'r, Db>,
         key_index: Id<crate::table::column::Many>,
         cell: &'r ClaimCell,
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<'s, 'r, Db>> {
         let key = DatabaseKeyIndex::of_function(self.ingredient, key_index);
         let claimed = zalsa.runtime().custody().try_claim(
-            &mut zalsa_local.claims(),
+            zalsa_local.claims_mut(),
             this_task(),
             want(key, cell, reentrant),
         )?;
@@ -86,14 +86,14 @@ impl SyncTable {
     pub(crate) fn claim<'s, 'r, Db: Database>(
         &self,
         zalsa: &'r Zalsa<Db>,
-        zalsa_local: Local<'s, 'r, Db>,
+        mut zalsa_local: Local<'s, 'r, Db>,
         key_index: Id<crate::table::column::Many>,
         cell: &'r ClaimCell,
         reentrant: Reentrancy,
     ) -> Result<ClaimResult<'s, 'r, Db>, Denied<'s, 'r, Db>> {
         let key = DatabaseKeyIndex::of_function(self.ingredient, key_index);
         let claimed = zalsa.runtime().custody().claim(
-            &mut zalsa_local.claims(),
+            zalsa_local.claims_mut(),
             this_task(),
             want(key, cell, reentrant),
             |other| word_of(zalsa, other),
@@ -221,17 +221,16 @@ impl<'s, 'r, Db: Database> ClaimGuard<'s, 'r, Db> {
             return;
         };
         let zalsa = self.zalsa;
-        let mut claims = self.zalsa_local.claims();
+        let claims = self.zalsa_local.claims_mut();
         if keep && !panicked {
             claims.keep(mark);
         } else {
-            zalsa.runtime().custody().release(
-                &mut claims,
-                mark,
-                self.cell.word(),
-                panicked,
-                |other| word_of(zalsa, other),
-            );
+            zalsa
+                .runtime()
+                .custody()
+                .release(claims, mark, self.cell.word(), panicked, |other| {
+                    word_of(zalsa, other)
+                });
         }
     }
 }
@@ -276,11 +275,11 @@ impl Reason for crate::zalsa_local::Learnt {}
 #[cold]
 pub(crate) fn start_again<Db: Database>(
     zalsa: &Zalsa<Db>,
-    zalsa_local: Local<'_, '_, Db>,
+    mut zalsa_local: Local<'_, '_, Db>,
     _because: impl Reason,
 ) {
     zalsa
         .runtime()
         .custody()
-        .release_all(&mut zalsa_local.claims(), false, |key| word_of(zalsa, key));
+        .release_all(zalsa_local.claims_mut(), false, |key| word_of(zalsa, key));
 }

@@ -29,7 +29,10 @@ fn query_a<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<(), salsa::Stopped> {
     let b = *query_b::in_query(query)?;
-    query_d::in_query(query, query.attach::<Interned<'static>>(b).unwrap())?;
+    {
+        let arg = query.attach::<Interned<'static>>(b).unwrap();
+        query_d::in_query(query, arg)
+    }?;
     Ok(())
 }
 

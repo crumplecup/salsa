@@ -107,7 +107,11 @@ fn infer_definition<'db, 'b>(
     let def = query.slotted(def);
     let increment_ty = Type::Values(Box::from([Definition::increment_in(def, query)]));
     Ok(if let Some(base) = Definition::base_in(def, query) {
-        let base_ty = (*infer_use::in_query(query, query.attach(base).unwrap())?).clone();
+        let base_ty = (*{
+            let arg = query.attach(base).unwrap();
+            infer_use::in_query(query, arg)
+        }?)
+        .clone();
         add(&base_ty, &increment_ty)
     } else {
         increment_ty
@@ -150,7 +154,11 @@ fn type_of_use(
 ) -> Type {
     outside
         .session(db, |session| {
-            infer_use::in_session(session, session.attach(u).unwrap()).unwrap()
+            {
+                let arg = session.attach(u).unwrap();
+                infer_use::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }
@@ -162,7 +170,11 @@ fn type_of_definition(
 ) -> Type {
     outside
         .session(db, |session| {
-            infer_definition::in_session(session, session.attach(def).unwrap()).unwrap()
+            {
+                let arg = session.attach(def).unwrap();
+                infer_definition::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }
@@ -376,7 +388,13 @@ fn verify_cycle() {
         let (mut db, x, mut outside) = loop_assignments();
         let defs = outside
             .session(&db, |session| {
-                Use::reaching_definitions_in(session.slotted(session.attach(x).unwrap()), session)
+                Use::reaching_definitions_in(
+                    {
+                        let made = session.attach(x).unwrap();
+                        session.slotted(made)
+                    },
+                    session,
+                )
             })
             .unwrap();
         assert_eq!(

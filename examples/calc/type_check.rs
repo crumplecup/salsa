@@ -32,7 +32,8 @@ pub fn type_check_function<'db, 'b>(
     function: Kept<Function<'static>>,
     program: Kept<Program<'static>>,
 ) -> Result<(), salsa::Stopped> {
-    let function = query.slotted(query.attach(function).unwrap());
+    let made = query.attach(function).unwrap();
+    let function = query.slotted(made);
     let (args, body) = (
         Function::args_in(function, query),
         Function::body_in(function, query),
@@ -47,12 +48,19 @@ pub fn find_function<'db, 'b>(
     program: Kept<Program<'static>>,
     name: Kept<FunctionId<'static>>,
 ) -> Result<Option<Kept<Function<'static>>>, salsa::Stopped> {
-    let program = query.slotted(query.attach(program).unwrap());
+    let made = query.attach(program).unwrap();
+    let program = query.slotted(made);
     Ok(Program::statements_in(program, query)
         .iter()
         .flat_map(|s| match &s.data {
             StatementData::Function(f)
-                if Function::name_in(query.slotted(query.attach(*f).unwrap()), query) == name =>
+                if Function::name_in(
+                    {
+                        let made = query.attach(*f).unwrap();
+                        query.slotted(made)
+                    },
+                    query,
+                ) == name =>
             {
                 Some(*f)
             }
@@ -82,18 +90,14 @@ impl<'input, 'q, 'r, 'db, 'b, Db: crate::Db> CheckExpression<'input, 'q, 'r, 'db
 }
 
 impl<Db: crate::Db> CheckExpression<'_, '_, '_, '_, '_, Db> {
-    fn text_of_variable(&self, v: Kept<VariableId<'static>>) -> &str {
-        VariableId::text_in(
-            self.query.slotted(self.query.attach(v).unwrap()),
-            self.query,
-        )
+    fn text_of_variable(&mut self, v: Kept<VariableId<'static>>) -> &str {
+        let v = self.query.attach(v).unwrap();
+        VariableId::text_in(self.query.slotted(v), self.query)
     }
 
-    fn text_of_function(&self, f: Kept<FunctionId<'static>>) -> &str {
-        FunctionId::text_in(
-            self.query.slotted(self.query.attach(f).unwrap()),
-            self.query,
-        )
+    fn text_of_function(&mut self, f: Kept<FunctionId<'static>>) -> &str {
+        let f = self.query.attach(f).unwrap();
+        FunctionId::text_in(self.query.slotted(f), self.query)
     }
 
     fn check(&mut self, expression: &Expression) {
@@ -105,24 +109,20 @@ impl<Db: crate::Db> CheckExpression<'_, '_, '_, '_, '_, Db> {
             crate::ir::ExpressionData::Number(_) => {}
             crate::ir::ExpressionData::Variable(v) => {
                 if !self.names_in_scope.contains(v) {
-                    self.report_error(
-                        expression.span,
-                        format!(
-                            "the variable `{}` is not declared",
-                            self.text_of_variable(*v)
-                        ),
+                    let message = format!(
+                        "the variable `{}` is not declared",
+                        self.text_of_variable(*v)
                     );
+                    self.report_error(expression.span, message);
                 }
             }
             crate::ir::ExpressionData::Call(f, args) => {
                 if self.find_function(*f).is_none() {
-                    self.report_error(
-                        expression.span,
-                        format!(
-                            "the function `{}` is not declared",
-                            self.text_of_function(*f)
-                        ),
+                    let message = format!(
+                        "the function `{}` is not declared",
+                        self.text_of_function(*f)
                     );
+                    self.report_error(expression.span, message);
                 }
                 for arg in args {
                     self.check(arg);
@@ -136,7 +136,8 @@ impl<Db: crate::Db> CheckExpression<'_, '_, '_, '_, '_, Db> {
     }
 
     fn report_error(&mut self, span: Kept<Span<'static>>, message: String) {
-        let span = self.query.slotted(self.query.attach(span).unwrap());
+        let span = self.query.attach(span).unwrap();
+        let span = self.query.slotted(span);
         Diagnostic::new(
             Span::start_in(span, self.query),
             Span::end_in(span, self.query),
@@ -167,7 +168,8 @@ fn check_string(
     // Create the source program
     let source_program = outside
         .session(&db, |session| {
-            session.detach(SourceProgram::new_in(session, source_text.to_string()).key())
+            let made = SourceProgram::new_in(session, source_text.to_string()).key();
+            session.detach(made)
         })
         .unwrap();
 

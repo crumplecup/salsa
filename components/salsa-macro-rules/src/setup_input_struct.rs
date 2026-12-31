@@ -327,7 +327,7 @@ macro_rules! setup_input_struct {
                     #[allow(non_snake_case)]
                     $field_getter_vis fn $field_getter_in_id<'s, 'b, $Db>(
                         slot: $zalsa::Slotted<'s, 'b, Self>,
-                        session: &$zalsa::Session<'s, 'b, '_, $Db>,
+                        session: &mut $zalsa::Session<'s, 'b, '_, $Db>,
                     ) -> $zalsa::return_mode_ty!($field_option, 's, $field_ty)
                     where
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,

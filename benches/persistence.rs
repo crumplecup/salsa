@@ -295,7 +295,13 @@ fn summary<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)
         .iter()
-        .map(|&cell| render::in_query(query, query.attach(cell).unwrap()).map(|line| line.len()))
+        .map(|&cell| {
+            {
+                let arg = query.attach(cell).unwrap();
+                render::in_query(query, arg)
+            }
+            .map(|line| line.len())
+        })
         .sum::<Result<_, salsa::Stopped>>()
 }
 
@@ -326,9 +332,12 @@ fn read_all(outside: &mut salsa::Outside<TestDb>, db: &TestDb) -> usize {
             Sheet::cells_in(Sheet::get_in(session).unwrap(), session)
                 .iter()
                 .map(|&cell| {
-                    render::in_session(session, session.attach(black_box(cell)).unwrap())
-                        .unwrap()
-                        .len()
+                    {
+                        let arg = session.attach(black_box(cell)).unwrap();
+                        render::in_session(session, arg)
+                    }
+                    .unwrap()
+                    .len()
                 })
                 .sum()
         })

@@ -196,8 +196,11 @@ fn total_saved<'db, 'b>(
     Node::children_in(query.slotted(node), query)
         .iter()
         .try_fold(0, |all: usize, &child| {
-            leaf_saved::in_query(query, query.attach(child).unwrap())
-                .map(|value| all.wrapping_add(*value))
+            {
+                let arg = query.attach(child).unwrap();
+                leaf_saved::in_query(query, arg)
+            }
+            .map(|value| all.wrapping_add(*value))
         })
 }
 
@@ -210,8 +213,11 @@ fn total_left<'db, 'b>(
     Node::children_in(query.slotted(node), query)
         .iter()
         .try_fold(0, |all: usize, &child| {
-            leaf_left::in_query(query, query.attach(child).unwrap())
-                .map(|value| all.wrapping_add(*value))
+            {
+                let arg = query.attach(child).unwrap();
+                leaf_left::in_query(query, arg)
+            }
+            .map(|value| all.wrapping_add(*value))
         })
 }
 
@@ -285,10 +291,16 @@ fn edit(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, changed: usize) -
                 .iter()
                 .step_by(stride)
                 .map(|&root| {
-                    let root = session.slotted(session.attach(root).unwrap());
+                    let made = session.attach(root).unwrap();
+                    let root = session.slotted(made);
                     let leaf = Node::children_in(root, session)[0];
-                    let value =
-                        Node::value_in(session.slotted(session.attach(leaf).unwrap()), session);
+                    let value = Node::value_in(
+                        {
+                            let made = session.attach(leaf).unwrap();
+                            session.slotted(made)
+                        },
+                        session,
+                    );
                     (leaf, value)
                 })
                 .collect()

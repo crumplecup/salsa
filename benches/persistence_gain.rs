@@ -190,8 +190,11 @@ fn row_sum<'db, 'b>(
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)[first..first + WIDTH]
         .iter()
         .try_fold(0, |all: usize, &cell| {
-            render::in_query(query, query.attach(cell).unwrap())
-                .map(|value| all.wrapping_add(*value))
+            {
+                let arg = query.attach(cell).unwrap();
+                render::in_query(query, arg)
+            }
+            .map(|value| all.wrapping_add(*value))
         })
 }
 
@@ -241,7 +244,11 @@ fn read_rows(outside: &mut salsa::Outside<TestDb>, db: &TestDb, rows: usize) -> 
             (0..rows)
                 .map(|row| {
                     let row = Sheet::rows_in(sheet, session)[row];
-                    row_sum::in_session(session, session.attach(black_box(row)).unwrap()).unwrap()
+                    {
+                        let arg = session.attach(black_box(row)).unwrap();
+                        row_sum::in_session(session, arg)
+                    }
+                    .unwrap()
                 })
                 .fold(0, usize::wrapping_add)
         })
@@ -257,8 +264,13 @@ fn edit(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, changed: usize) -
                 .iter()
                 .step_by(stride)
                 .map(|&cell| {
-                    let value =
-                        Cell::value_in(session.slotted(session.attach(cell).unwrap()), session);
+                    let value = Cell::value_in(
+                        {
+                            let made = session.attach(cell).unwrap();
+                            session.slotted(made)
+                        },
+                        session,
+                    );
                     (cell, value)
                 })
                 .collect()
@@ -316,7 +328,11 @@ fn timed_restored_edit(
     black_box(read_rows(outside, db, 1));
     black_box(outside.session(&*db, |session| {
         let cell = Sheet::cells_in(Sheet::get_in(session).unwrap(), session)[0];
-        render::in_session(session, session.attach(cell).unwrap()).unwrap()
+        {
+            let arg = session.attach(cell).unwrap();
+            render::in_session(session, arg)
+        }
+        .unwrap()
     }))
     .unwrap();
     let edited = edit(outside, db, changed);

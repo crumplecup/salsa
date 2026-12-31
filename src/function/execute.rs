@@ -796,8 +796,12 @@ where
         let mut zalsa_local = guard.zalsa_local();
         let active_query = zalsa_local.push_query(function_key);
         #[cfg(feature = "persistence")]
-        self.ingredient()
-            .seed_held(zalsa, function_key.slot().erase(), &active_query);
+        let active_query = {
+            let mut active_query = active_query;
+            self.ingredient()
+                .seed_held(zalsa, function_key.slot().erase(), &mut active_query);
+            active_query
+        };
         let (new_value, mut active_query) = IngredientImpl::<C>::execute_query(
             db,
             zalsa,
@@ -885,7 +889,7 @@ where
 
         let outcome = loop {
             let mut zalsa_local = cancelled.local().under(&round);
-            let active_query = zalsa_local.push_query(function_key);
+            let mut active_query = zalsa_local.push_query(function_key);
 
             // Tracked struct ids that existed in the previous revision
             // but weren't recreated in the last iteration. It's important that we seed the next
@@ -1133,11 +1137,9 @@ where
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        active_query: ActiveQueryGuard<'r, C::DbView>,
+        mut active_query: ActiveQueryGuard<'r, C::DbView>,
         opt_old: Option<Old<'_, C>>,
     ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'r, C::DbView>) {
-        #[cfg(feature = "persistence")]
-        let mut active_query = active_query;
         if let Some(old) = opt_old {
             let old_header = old.header();
             // If we already executed this query once, then use the tracked-struct ids from the
@@ -1279,18 +1281,16 @@ impl TimedRun {
         let run = CHILDREN_RUN.with(|run| run.replace(outer_run.saturating_add(1)));
         // How many distinct dependencies and outputs it has, as far as it got: what it will be saved with.
         let edges = zalsa_local
-            .try_with_query_stack(|stack| stack.last().map_or(0, |query| query.edge_count()))
-            .unwrap_or(0);
+            .with_query_stack(|stack| stack.last().map_or(0, |query| query.edge_count()));
         // Which query asked for this one: the one below it on the stack, or none, when what asked is not a query (the host, or a verification running it again).
         let asked_by = zalsa_local
-            .try_with_query_stack(|stack| {
+            .with_query_stack(|stack| {
                 stack.iter().rev().nth(1).map(|query| {
                     zalsa
                         .ingredient_at(query.database_key_index.ingredient_index().erase())
                         .debug_name()
                 })
             })
-            .flatten()
             .unwrap_or("none");
         crate::tracing::diag!(INFO, target: "salsa::execution",
             asked_by,

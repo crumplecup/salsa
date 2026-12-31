@@ -153,11 +153,10 @@ fn recover(
         if Input::read_previous_in_recovery_in(query.slotted(input), query)
             && let Some(previous) = &previous
         {
-            read_previous_literal::in_query(
-                query,
-                input,
-                query.attach::<Literal<'static>>(*previous).unwrap(),
-            )
+            {
+                let arg = query.attach::<Literal<'static>>(*previous).unwrap();
+                read_previous_literal::in_query(query, input, arg)
+            }
             .unwrap();
         }
     };
@@ -198,21 +197,31 @@ fn check_recovery_retains_inputs(read_previous_in_recovery: bool) {
     // Warm from u, then enter the old cycle from w through a.
     outside
         .session(&db, |session| {
-            u::in_session(session, session.attach(input).unwrap()).unwrap();
+            {
+                let arg = session.attach(input).unwrap();
+                u::in_session(session, arg)
+            }
+            .unwrap();
         })
         .unwrap();
     Input::set_phase(&mut outside, input, &mut db).to(3);
     let a = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
         outside
             .session(db, |session| {
-                a::in_session(session, session.attach(input).unwrap())
-                    .unwrap()
-                    .map(|literal| {
-                        Literal::value_in(
-                            session.slotted(session.attach::<Literal<'static>>(literal).unwrap()),
-                            session,
-                        )
-                    })
+                {
+                    let arg = session.attach(input).unwrap();
+                    a::in_session(session, arg)
+                }
+                .unwrap()
+                .map(|literal| {
+                    Literal::value_in(
+                        {
+                            let made = session.attach::<Literal<'static>>(literal).unwrap();
+                            session.slotted(made)
+                        },
+                        session,
+                    )
+                })
             })
             .unwrap()
     };

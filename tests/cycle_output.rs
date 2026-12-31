@@ -98,7 +98,15 @@ fn query_d<'db, 'b>(
     Ok(query
         .db()
         .get_input()
-        .map(|input| InputValue::value_in(query.slotted(query.attach(input).unwrap()), query))
+        .map(|input| {
+            InputValue::value_in(
+                {
+                    let made = query.attach(input).unwrap();
+                    query.slotted(made)
+                },
+                query,
+            )
+        })
         .unwrap_or(0))
 }
 
@@ -197,7 +205,11 @@ fn run_b(
 ) -> u32 {
     outside
         .session(db, |session| {
-            query_b::in_session(session, session.attach(input).unwrap()).unwrap()
+            {
+                let arg = session.attach(input).unwrap();
+                query_b::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }
@@ -209,7 +221,11 @@ fn run_c(
 ) -> u32 {
     outside
         .session(db, |session| {
-            query_c::in_session(session, session.attach(input).unwrap()).unwrap()
+            {
+                let arg = session.attach(input).unwrap();
+                query_c::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }

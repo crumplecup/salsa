@@ -103,7 +103,8 @@ fn reload(
 ) -> Result<()> {
     let path = outside
         .session(db, |session| {
-            let file = session.slotted(session.attach::<File>(file).unwrap());
+            let made = session.attach::<File>(file).unwrap();
+            let file = session.slotted(made);
             File::path_in(file, session).to_path_buf()
         })
         .unwrap();
@@ -112,7 +113,8 @@ fn reload(
     // Only create a new Salsa revision if the contents changed.
     let changed = outside
         .session(db, |session| {
-            let file = session.slotted(session.attach::<File>(file).unwrap());
+            let made = session.attach::<File>(file).unwrap();
+            let file = session.slotted(made);
             File::contents_in(file, session) != contents
         })
         .unwrap();
@@ -259,10 +261,10 @@ fn compile<'db, 'b>(
     input: salsa::Branded<'db, 'b, File>,
 ) -> Result<u32, salsa::Stopped> {
     let parsed = *parse::in_query(query, input)?;
-    Ok(*sum::in_query(
-        query,
-        query.attach::<ParsedFile<'static>>(parsed).unwrap(),
-    )?)
+    Ok(*{
+        let arg = query.attach::<ParsedFile<'static>>(parsed).unwrap();
+        sum::in_query(query, arg)
+    }?)
 }
 
 #[salsa::tracked(returns(copy))]
@@ -297,8 +299,11 @@ fn parse<'db, 'b>(
                 .join(relative_path);
             match query.db().input(query, link_path) {
                 Ok(file) => Some(
-                    parse::in_query(query, query.attach::<File>(file).unwrap())
-                        .map(|parsed| *parsed),
+                    {
+                        let arg = query.attach::<File>(file).unwrap();
+                        parse::in_query(query, arg)
+                    }
+                    .map(|parsed| *parsed),
                 ),
                 Err(err) => {
                     Diagnostic::push_error(query, input, err);
@@ -323,8 +328,11 @@ fn sum<'db, 'b>(
         + ParsedFile::links_in(input, query)
             .iter()
             .map(|&file| {
-                sum::in_query(query, query.attach::<ParsedFile<'static>>(file).unwrap())
-                    .map(|value| *value)
+                {
+                    let arg = query.attach::<ParsedFile<'static>>(file).unwrap();
+                    sum::in_query(query, arg)
+                }
+                .map(|value| *value)
             })
             .sum::<Result<u32, salsa::Stopped>>()?)
 }

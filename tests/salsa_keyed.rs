@@ -218,7 +218,8 @@ fn contains<'db, 'b>(
     name: salsa::Detached<Name<'static>, Db>,
     whole: bool,
 ) -> Result<bool, salsa::Stopped> {
-    let name = query.slotted(query.attach::<Name<'static>>(name).unwrap());
+    let made = query.attach::<Name<'static>>(name).unwrap();
+    let name = query.slotted(made);
     let text = Name::text_in(name, query);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
     let held = query.slotted(held);
@@ -226,7 +227,7 @@ fn contains<'db, 'b>(
         return Ok(Held::names_in(held, query).contains(text));
     }
     let (found, durability) = {
-        let arg = || Held::names_in(held, query).contains(text);
+        let arg = |query: &mut _| Held::names_in(held, query).contains(text);
         salsa::keyed::unrecorded(query, arg)
     };
     {
@@ -244,7 +245,7 @@ fn unrecorded_durability<'db, 'b>(
 ) -> Result<Durability, salsa::Stopped> {
     let held = query.slotted(held);
     Ok({
-        let arg = || Held::names_in(held, query);
+        let arg = |query: &mut _| Held::names_in(held, query);
         salsa::keyed::unrecorded(query, arg)
     }
     .1)

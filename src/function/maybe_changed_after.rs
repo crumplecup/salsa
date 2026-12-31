@@ -249,8 +249,8 @@ where
             Ok(Tried::Cycle(..)) => return Some(VerifyResult::changed()),
             // Claims taken for this walk were lost: it is made again if none below it was, and otherwise what asked is told it
             // changed, and finds its own claim gone when it comes to run.
-            Err(Denied(Stop::Lost, zalsa_local)) => {
-                let Some(lost) = zalsa_local.claims().lost_above(depth) else {
+            Err(Denied(Stop::Lost, mut zalsa_local)) => {
+                let Some(lost) = zalsa_local.claims_mut().lost_above(depth) else {
                     return Some(VerifyResult::changed());
                 };
                 if depth == 0 {

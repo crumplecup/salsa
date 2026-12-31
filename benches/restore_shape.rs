@@ -191,8 +191,11 @@ fn total<'db, 'b>(
     Node::children_in(node, query)
         .iter()
         .try_fold(Node::value_in(node, query), |all, &child| {
-            total::in_query(query, query.attach(child).unwrap())
-                .map(|value| all.wrapping_add(*value))
+            {
+                let arg = query.attach(child).unwrap();
+                total::in_query(query, arg)
+            }
+            .map(|value| all.wrapping_add(*value))
         })
 }
 

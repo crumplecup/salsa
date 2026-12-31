@@ -799,20 +799,18 @@ impl ActiveQuery {
 pub(crate) fn current_query_inputs<Db: crate::Database>(
     local: &crate::zalsa_local::Local<'_, '_, Db>,
 ) -> Vec<(crate::IngredientIndex, u64)> {
-    local
-        .try_with_query_stack(|stack| {
-            let mut counted: std::collections::HashMap<crate::IngredientIndex, u64> =
-                std::collections::HashMap::new();
-            if let Some(active) = stack.last() {
-                for key in active.read_keys() {
-                    *counted.entry(key.ingredient_index().erase()).or_default() += 1;
-                }
+    local.with_query_stack(|stack| {
+        let mut counted: std::collections::HashMap<crate::IngredientIndex, u64> =
+            std::collections::HashMap::new();
+        if let Some(active) = stack.last() {
+            for key in active.read_keys() {
+                *counted.entry(key.ingredient_index().erase()).or_default() += 1;
             }
-            let mut sorted: Vec<(crate::IngredientIndex, u64)> = counted.into_iter().collect();
-            sorted.sort_by_key(|(index, count)| (std::cmp::Reverse(*count), *index));
-            sorted
-        })
-        .unwrap_or_default()
+        }
+        let mut sorted: Vec<(crate::IngredientIndex, u64)> = counted.into_iter().collect();
+        sorted.sort_by_key(|(index, count)| (std::cmp::Reverse(*count), *index));
+        sorted
+    })
 }
 
 /// What the query that is running has read so far, in the order it read it, by the name of what it read and its number:
@@ -821,35 +819,33 @@ pub(crate) fn current_query_inputs<Db: crate::Database>(
 pub(crate) fn current_query_inputs_in_order<Db: crate::Database>(
     local: &crate::zalsa_local::Local<'_, '_, Db>,
 ) -> Vec<(crate::IngredientIndex, u64)> {
-    local
-        .try_with_query_stack(|stack| {
-            stack
-                .last()
-                .map(|active| {
-                    active
-                        .read_keys()
-                        .map(|key| {
-                            (
-                                key.ingredient_index().erase(),
-                                crate::plumbing::AsId::as_id(&key.key_index()).as_bits(),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        })
-        .unwrap_or_default()
+    local.with_query_stack(|stack| {
+        stack
+            .last()
+            .map(|active| {
+                active
+                    .read_keys()
+                    .map(|key| {
+                        (
+                            key.ingredient_index().erase(),
+                            crate::plumbing::AsId::as_id(&key.key_index()).as_bits(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
 }
 
 pub struct Backtrace(Box<[CapturedQuery]>);
 
 impl Backtrace {
-    /// The queries that are running, innermost first, as the running query sees them: `None` if the stack is being written.
+    /// The queries that are running, innermost first, as the running query sees them.
     pub(crate) fn capture<Db: crate::Database>(
         zalsa: &crate::zalsa::Zalsa<Db>,
         local: &crate::zalsa_local::Local<'_, '_, Db>,
-    ) -> Option<Self> {
-        local.try_with_query_stack(|stack| {
+    ) -> Self {
+        local.with_query_stack(|stack| {
             Backtrace(
                 stack
                     .iter()

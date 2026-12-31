@@ -37,7 +37,8 @@ fn final_result<'db, 'b>(
         .db()
         .push_log(format!("final_result({:?})", input.id()));
     let tracked = *intermediate_result::in_query(query, input)?;
-    let tracked = query.slotted(query.attach::<MyTracked<'static>>(tracked).unwrap());
+    let made = query.attach::<MyTracked<'static>>(tracked).unwrap();
+    let tracked = query.slotted(made);
     Ok(MyTracked::field_in(tracked, query) * 2)
 }
 
@@ -82,7 +83,11 @@ fn run(
 ) -> u32 {
     outside
         .session(db, |session| {
-            final_result::in_session(session, session.attach(input).unwrap()).unwrap()
+            {
+                let arg = session.attach(input).unwrap();
+                final_result::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }

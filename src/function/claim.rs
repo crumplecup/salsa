@@ -238,7 +238,7 @@ impl Unlost {
     #[inline(always)]
     pub(super) fn after_run<T, Db: crate::Database>(
         handed_in: Result<T, Stopped>,
-        zalsa_local: Local<'_, '_, Db>,
+        mut zalsa_local: Local<'_, '_, Db>,
     ) -> Result<(T, Unlost), Stopped> {
         let refused = zalsa_local.take_stopped();
         match handed_in {

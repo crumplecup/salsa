@@ -83,7 +83,7 @@ impl<Db: crate::Db> Parser<'_, '_, '_, '_, '_, Db> {
 
     // ANCHOR: report_error
     /// Report an error diagnostic at the current position.
-    fn report_error(&self) {
+    fn report_error(&mut self) {
         let next_position = match self.peek() {
             Some(ch) => self.position + ch.len_utf8(),
             None => self.position,
@@ -93,7 +93,7 @@ impl<Db: crate::Db> Parser<'_, '_, '_, '_, '_, Db> {
             end: next_position,
             message: "unexpected character".to_string(),
         }
-        .accumulate_in(&*self.query);
+        .accumulate_in(&mut *self.query);
     }
     // ANCHOR_END: report_error
 
@@ -363,8 +363,10 @@ fn parse_string(source_text: &str) -> String {
                 parse_statements::accumulated_in::<Diagnostic, _>(session, source_program).unwrap();
 
             // Format the result as a string and return it
-            let statements =
-                session.slotted(session.attach::<Program<'static>>(statements).unwrap());
+            let statements = {
+                let made = session.attach::<Program<'static>>(statements).unwrap();
+                session.slotted(made)
+            };
             format!(
                 "{:#?}",
                 (Program::debug_in(statements, session), accumulated)

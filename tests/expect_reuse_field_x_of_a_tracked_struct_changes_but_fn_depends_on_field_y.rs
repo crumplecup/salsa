@@ -47,7 +47,8 @@ fn final_result_depends_on_x<'db, 'b>(
         .db()
         .push_log(format!("final_result_depends_on_x({:?})", input.id()));
     let tracked = *intermediate_result::in_query(query, input)?;
-    let tracked = query.slotted(query.attach::<MyTracked<'static>>(tracked).unwrap());
+    let made = query.attach::<MyTracked<'static>>(tracked).unwrap();
+    let tracked = query.slotted(made);
     Ok(MyTracked::x_in(tracked, query) * 2)
 }
 
@@ -60,7 +61,8 @@ fn final_result_depends_on_y<'db, 'b>(
         .db()
         .push_log(format!("final_result_depends_on_y({:?})", input.id()));
     let tracked = *intermediate_result::in_query(query, input)?;
-    let tracked = query.slotted(query.attach::<MyTracked<'static>>(tracked).unwrap());
+    let made = query.attach::<MyTracked<'static>>(tracked).unwrap();
+    let tracked = query.slotted(made);
     Ok(MyTracked::y_in(tracked, query) * 2)
 }
 
@@ -109,16 +111,22 @@ fn execute() {
     let x = |outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase| {
         outside
             .session(db, |session| {
-                final_result_depends_on_x::in_session(session, session.attach(input).unwrap())
-                    .unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    final_result_depends_on_x::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };
     let y = |outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase| {
         outside
             .session(db, |session| {
-                final_result_depends_on_y::in_session(session, session.attach(input).unwrap())
-                    .unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    final_result_depends_on_y::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };

@@ -337,7 +337,7 @@ macro_rules! setup_tracked_struct {
                 }
 
                 #[inline]
-                fn retain_for_query(zalsa: &$zalsa::Zalsa<$Db>, zalsa_local: &$zalsa::ZalsaLocal, tag: $zalsa::Id<Self::Shape>) {
+                fn retain_for_query(zalsa: &$zalsa::Zalsa<$Db>, zalsa_local: &mut $zalsa::ZalsaLocal, tag: $zalsa::Id<Self::Shape>) {
                     $Configuration::ingredient_(zalsa).report_open(zalsa_local, tag)
                 }
 
@@ -426,13 +426,13 @@ macro_rules! setup_tracked_struct {
                     #[allow(non_snake_case)]
                     $tracked_getter_vis fn $tracked_getter_in_id<'b, $Db>(
                         slot: $zalsa::Slotted<$db_lt, 'b, Self>,
-                        session: &$zalsa::Session<$db_lt, 'b, '_, $Db>,
+                        session: &mut $zalsa::Session<$db_lt, 'b, '_, $Db>,
                     ) -> $crate::return_mode_ty!($tracked_option, $db_lt, $tracked_ty)
                     where
                         $Db: $zalsa::Database,
                     {
                         let fields = $zalsa_struct::IngredientImpl::<$Configuration>::tracked_field_in(
-                            session.state(),
+                            session.state_mut(),
                             slot.id(),
                             slot.resolved(),
                             $relative_tracked_index,

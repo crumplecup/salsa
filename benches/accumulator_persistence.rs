@@ -176,7 +176,13 @@ fn root<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)
         .iter()
-        .map(|&cell| check::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
+        .map(|&cell| {
+            {
+                let arg = query.attach(cell).unwrap();
+                check::in_query(query, arg)
+            }
+            .map(|value| *value)
+        })
         .sum::<Result<_, salsa::Stopped>>()
 }
 

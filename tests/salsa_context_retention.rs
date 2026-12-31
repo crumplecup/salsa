@@ -224,9 +224,12 @@ fn maps<'db, 'b>(
         external: Arc::new(Payload::new(MapInputs::external_in(slotted, query))),
         local: Arc::new(Payload::new(MapInputs::local_in(slotted, query))),
         module: {
-            let made = Module::new_in(query, MapInputs::name_in(slotted, query))
-                .slotted()
-                .key();
+            let made = {
+                let arg = MapInputs::name_in(slotted, query);
+                Module::new_in(query, arg)
+            }
+            .slotted()
+            .key();
             query.detach(made)
         },
     })
@@ -301,7 +304,11 @@ fn referenced_module<'db, 'b>(
     context: salsa::Branded<'db, 'b, ModuleContext>,
 ) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     let dependency = ModuleContext::dependency_in(query.slotted(context), query);
-    Ok(maps::in_query(query, query.attach(dependency).unwrap())?.module)
+    Ok({
+        let arg = query.attach(dependency).unwrap();
+        maps::in_query(query, arg)
+    }?
+    .module)
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -404,7 +411,11 @@ fn pair_marker(
     context: salsa::Detached<Context, Db>,
 ) -> Weak<()> {
     run(outside, db, |session| {
-        let pair = *pair::in_session(session, session.attach(context).unwrap()).unwrap();
+        let pair = *{
+            let arg = session.attach(context).unwrap();
+            pair::in_session(session, arg)
+        }
+        .unwrap();
         let pair = session.attach::<Pair<'static>>(pair).unwrap();
         Arc::downgrade(&Pair::map_in(session.slotted(pair), session).alive)
     })
@@ -417,9 +428,12 @@ fn direct_marker(
 ) -> Weak<()> {
     run(outside, db, |session| {
         Arc::downgrade(
-            &direct::in_session(session, session.attach(context).unwrap())
-                .unwrap()
-                .alive,
+            &{
+                let arg = session.attach(context).unwrap();
+                direct::in_session(session, arg)
+            }
+            .unwrap()
+            .alive,
         )
     })
 }
@@ -430,7 +444,11 @@ fn read_map_of(
     context: salsa::Detached<Context, Db>,
 ) -> usize {
     run(outside, db, |session| {
-        read_map::in_session(session, session.attach(context).unwrap()).unwrap()
+        {
+            let arg = session.attach(context).unwrap();
+            read_map::in_session(session, arg)
+        }
+        .unwrap()
     })
 }
 
@@ -440,9 +458,12 @@ fn maps_module(
     inputs: salsa::Detached<MapInputs, Db>,
 ) -> salsa::Detached<Module<'static>, Db> {
     run(outside, db, |session| {
-        maps::in_session(session, session.attach(inputs).unwrap())
-            .unwrap()
-            .module
+        {
+            let arg = session.attach(inputs).unwrap();
+            maps::in_session(session, arg)
+        }
+        .unwrap()
+        .module
     })
 }
 
@@ -452,10 +473,13 @@ fn maps_external_byte(
     inputs: salsa::Detached<MapInputs, Db>,
 ) -> u8 {
     run(outside, db, |session| {
-        maps::in_session(session, session.attach(inputs).unwrap())
-            .unwrap()
-            .external
-            .bytes[0]
+        {
+            let arg = session.attach(inputs).unwrap();
+            maps::in_session(session, arg)
+        }
+        .unwrap()
+        .external
+        .bytes[0]
     })
 }
 
@@ -465,9 +489,12 @@ fn external_byte(
     inputs: salsa::Detached<MapInputs, Db>,
 ) -> u8 {
     run(outside, db, |session| {
-        external_map::in_session(session, session.attach(inputs).unwrap())
-            .unwrap()
-            .bytes[0]
+        {
+            let arg = session.attach(inputs).unwrap();
+            external_map::in_session(session, arg)
+        }
+        .unwrap()
+        .bytes[0]
     })
 }
 
@@ -477,9 +504,12 @@ fn local_byte(
     inputs: salsa::Detached<MapInputs, Db>,
 ) -> u8 {
     run(outside, db, |session| {
-        local_map::in_session(session, session.attach(inputs).unwrap())
-            .unwrap()
-            .bytes[0]
+        {
+            let arg = session.attach(inputs).unwrap();
+            local_map::in_session(session, arg)
+        }
+        .unwrap()
+        .bytes[0]
     })
 }
 
@@ -489,7 +519,11 @@ fn external_consumer_of(
     inputs: salsa::Detached<MapInputs, Db>,
 ) -> u8 {
     run(outside, db, |session| {
-        external_consumer::in_session(session, session.attach(inputs).unwrap()).unwrap()
+        {
+            let arg = session.attach(inputs).unwrap();
+            external_consumer::in_session(session, arg)
+        }
+        .unwrap()
     })
 }
 
@@ -499,7 +533,11 @@ fn local_consumer_of(
     inputs: salsa::Detached<MapInputs, Db>,
 ) -> u8 {
     run(outside, db, |session| {
-        local_consumer::in_session(session, session.attach(inputs).unwrap()).unwrap()
+        {
+            let arg = session.attach(inputs).unwrap();
+            local_consumer::in_session(session, arg)
+        }
+        .unwrap()
     })
 }
 
@@ -509,7 +547,11 @@ fn remembered_module_of(
     inputs: salsa::Detached<MapInputs, Db>,
 ) -> salsa::Detached<Module<'static>, Db> {
     run(outside, db, |session| {
-        remembered_module::in_session(session, session.attach(inputs).unwrap()).unwrap()
+        {
+            let arg = session.attach(inputs).unwrap();
+            remembered_module::in_session(session, arg)
+        }
+        .unwrap()
     })
 }
 
@@ -519,7 +561,11 @@ fn context_module_of(
     context: salsa::Detached<ModuleContext, Db>,
 ) -> salsa::Detached<Module<'static>, Db> {
     run(outside, db, |session| {
-        context_module::in_session(session, session.attach(context).unwrap()).unwrap()
+        {
+            let arg = session.attach(context).unwrap();
+            context_module::in_session(session, arg)
+        }
+        .unwrap()
     })
 }
 
@@ -529,8 +575,11 @@ fn child_module_of(
     module: salsa::Detached<Module<'static>, Db>,
 ) -> salsa::Detached<Module<'static>, Db> {
     run(outside, db, |session| {
-        child_module::in_session(session, session.attach::<Module<'static>>(module).unwrap())
-            .unwrap()
+        {
+            let arg = session.attach::<Module<'static>>(module).unwrap();
+            child_module::in_session(session, arg)
+        }
+        .unwrap()
     })
 }
 

@@ -322,7 +322,7 @@ impl<C: Configuration> IngredientImpl<C> {
     /// Reads a field for a session that found the slot of `id`.
     #[inline(always)]
     pub fn field_in<'db>(
-        zalsa_local: &ZalsaLocal,
+        zalsa_local: &mut ZalsaLocal,
         id: Id,
         resolved: Resolved<'db, C>,
         field_index: usize,
@@ -339,7 +339,7 @@ impl<C: Configuration> IngredientImpl<C> {
     /// [`Self::field`] for a caller that has the slot of `id` and the ingredient it belongs to.
     #[inline(always)]
     pub(crate) fn read_field<'db>(
-        zalsa_local: &ZalsaLocal,
+        zalsa_local: &mut ZalsaLocal,
         ingredient_index: IngredientIndex,
         id: Id,
         value: &'db Value<C>,

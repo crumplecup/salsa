@@ -58,7 +58,10 @@ fn compute<'db, 'b>(
 ) -> Result<(), salsa::Stopped> {
     compute_single::in_query(query, input)?;
     if let Some(next) = List::next_in(query.slotted(input), query) {
-        compute::in_query(query, query.attach(next).unwrap())?;
+        {
+            let arg = query.attach(next).unwrap();
+            compute::in_query(query, arg)
+        }?;
     };
     Ok(())
 }

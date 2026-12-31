@@ -135,8 +135,10 @@ where
             };
             debug_assert_eq!(owner, active_query_key);
 
-            let first_assignment_in_execution =
-                claim.guard().state().add_output(database_key_index);
+            let first_assignment_in_execution = claim
+                .guard_mut()
+                .zalsa_local()
+                .add_output(database_key_index);
             // Outputs from a prior provisional iteration are seeded into the active query,
             // so they don't count as duplicate calls in this execution.
             if cycle_heads.is_empty()

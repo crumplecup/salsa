@@ -149,7 +149,13 @@ fn row_sum<'db, 'b>(
     let first = Row::first_in(query.slotted(row), query);
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)[first..first + WIDTH]
         .iter()
-        .map(|&cell| render::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
+        .map(|&cell| {
+            {
+                let arg = query.attach(cell).unwrap();
+                render::in_query(query, arg)
+            }
+            .map(|value| *value)
+        })
         .sum::<Result<_, salsa::Stopped>>()
 }
 
@@ -188,7 +194,13 @@ fn computed(rows: usize, shuffled: bool) -> (TestDb, salsa::Outside<TestDb>) {
                 let sheet = Sheet::get_in(session).unwrap();
                 for row in order {
                     let row = Sheet::rows_in(sheet, session)[row];
-                    black_box(row_sum::in_session(session, session.attach(row).unwrap()).unwrap());
+                    black_box(
+                        {
+                            let arg = session.attach(row).unwrap();
+                            row_sum::in_session(session, arg)
+                        }
+                        .unwrap(),
+                    );
                 }
             })
             .unwrap();
@@ -205,7 +217,11 @@ fn read_rows(outside: &mut salsa::Outside<TestDb>, db: &TestDb, rows: usize) -> 
             (0..rows)
                 .map(|row| {
                     let row = Sheet::rows_in(sheet, session)[row];
-                    row_sum::in_session(session, session.attach(black_box(row)).unwrap()).unwrap()
+                    {
+                        let arg = session.attach(black_box(row)).unwrap();
+                        row_sum::in_session(session, arg)
+                    }
+                    .unwrap()
                 })
                 .sum()
         })

@@ -58,7 +58,10 @@ fn intermediate_result<'db, 'b>(
         "intermediate_result({:?})",
         MyInput::debug_in(input, query)
     ));
-    let tracked = MyTracked::new_in(query, MyInput::field_in(input, query) / 2);
+    let tracked = {
+        let arg = MyInput::field_in(input, query) / 2;
+        MyTracked::new_in(query, arg)
+    };
     let _ = MyTracked::field_in(tracked.slotted(), query); // read the field of an entity we created
     Ok(query.detach(tracked.key()))
 }
@@ -85,7 +88,11 @@ fn result(
 ) -> u32 {
     outside
         .session(db, |session| {
-            final_result::in_session(session, session.attach(input).unwrap()).unwrap()
+            {
+                let arg = session.attach(input).unwrap();
+                final_result::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }

@@ -50,7 +50,10 @@ fn compute<'db, 'b>(
 
     // return value changes
     Ok(if let Some(next) = List::next_in(input, query) {
-        let next_integers = accumulated::in_query(query, query.attach(next).unwrap())?;
+        let next_integers = {
+            let arg = query.attach(next).unwrap();
+            accumulated::in_query(query, arg)
+        }?;
         List::value_in(input, query) + next_integers.iter().sum::<u32>()
     } else {
         List::value_in(input, query)
@@ -87,7 +90,11 @@ fn test1() {
     let run = |outside: &mut salsa::Outside<_>, db: &LoggerDatabase| {
         outside
             .session(db, |session| {
-                compute::in_session(session, session.attach(l2).unwrap()).unwrap()
+                {
+                    let arg = session.attach(l2).unwrap();
+                    compute::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };

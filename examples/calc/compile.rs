@@ -8,6 +8,9 @@ pub fn compile<'db, 'b>(
     source_program: salsa::Branded<'db, 'b, SourceProgram>,
 ) -> Result<(), salsa::Stopped> {
     let program = *parse_statements::in_query(query, source_program)?;
-    type_check_program::in_query(query, query.attach(program).unwrap())?;
+    {
+        let arg = query.attach(program).unwrap();
+        type_check_program::in_query(query, arg)
+    }?;
     Ok(())
 }

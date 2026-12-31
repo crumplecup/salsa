@@ -97,7 +97,8 @@ fn describe<'db, 'b>(
     let _ = Switch::on_in(Switch::get_in(query).unwrap(), query);
     let item = query.slotted(item);
     let module = *Item::module_in(item, query);
-    let module = query.slotted(query.attach::<Module<'static>>(module).unwrap());
+    let made = query.attach::<Module<'static>>(module).unwrap();
+    let module = query.slotted(made);
     Ok(format!(
         "{}:{}",
         Module::name_in(module, query),
@@ -113,9 +114,12 @@ fn modules_of(
 ) -> Vec<salsa::Detached<Module<'static>, Db>> {
     outside
         .session(db, |session| {
-            modules::in_session(session, session.attach(switch).unwrap())
-                .unwrap()
-                .clone()
+            {
+                let arg = session.attach(switch).unwrap();
+                modules::in_session(session, arg)
+            }
+            .unwrap()
+            .clone()
         })
         .unwrap()
 }
@@ -136,9 +140,12 @@ fn item_of(
 fn describe_of(outside: &mut salsa::Outside<Db>, db: &Db, item: salsa::Id) -> String {
     outside
         .session(db, |session| {
-            describe::in_session(session, session.adopt_id::<Item>(item).unwrap())
-                .unwrap()
-                .clone()
+            {
+                let arg = session.adopt_id::<Item>(item).unwrap();
+                describe::in_session(session, arg)
+            }
+            .unwrap()
+            .clone()
         })
         .unwrap()
 }
@@ -147,7 +154,11 @@ fn describe_of(outside: &mut salsa::Outside<Db>, db: &Db, item: salsa::Id) -> St
 fn stable_of(outside: &mut salsa::Outside<Db>, db: &Db, item: salsa::Id) -> usize {
     outside
         .session(db, |session| {
-            stable::in_session(session, session.adopt_id::<Item>(item).unwrap()).unwrap()
+            {
+                let arg = session.adopt_id::<Item>(item).unwrap();
+                stable::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }

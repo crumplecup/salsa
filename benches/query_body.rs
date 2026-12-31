@@ -79,7 +79,13 @@ fn nested_proof<'db, 'b>(
     let _ = Cells::round_in(cells, query);
     Cells::list_in(cells, query)
         .iter()
-        .map(|&cell| root::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
+        .map(|&cell| {
+            {
+                let arg = query.attach(cell).unwrap();
+                root::in_query(query, arg)
+            }
+            .map(|value| *value)
+        })
         .sum::<Result<_, salsa::Stopped>>()
 }
 
@@ -95,7 +101,13 @@ fn nested_kept<'db, 'b>(
     let _ = Cells::round_in(cells, query);
     Cells::kept_in(cells, query)
         .iter()
-        .map(|&kept| root::in_query(query, query.attach::<Cell>(kept).unwrap()).map(|value| *value))
+        .map(|&kept| {
+            {
+                let arg = query.attach::<Cell>(kept).unwrap();
+                root::in_query(query, arg)
+            }
+            .map(|value| *value)
+        })
         .sum::<Result<_, salsa::Stopped>>()
 }
 
@@ -109,7 +121,13 @@ fn warm(
         .session(db, |session| {
             cells
                 .iter()
-                .map(|&cell| root::in_session(session, session.attach(cell).unwrap()).unwrap())
+                .map(|&cell| {
+                    {
+                        let arg = session.attach(cell).unwrap();
+                        root::in_session(session, arg)
+                    }
+                    .unwrap()
+                })
                 .sum()
         })
         .unwrap()
@@ -171,7 +189,10 @@ fn main() {
     let kept: Vec<salsa::Detached<Cell, TestDb>> = outside
         .session(&db, |session| {
             list.iter()
-                .map(|&cell| session.detach(session.attach::<Cell>(cell).unwrap()))
+                .map(|&cell| {
+                    let made = session.attach::<Cell>(cell).unwrap();
+                    session.detach(made)
+                })
                 .collect()
         })
         .unwrap();

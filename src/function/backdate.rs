@@ -113,7 +113,7 @@ fn report_backdate_violation<Db: crate::Database>(
             index,
             old_changed_at,
             new_changed_at,
-            backtrace: Backtrace::capture(zalsa, &zalsa_local),
+            backtrace: Some(Backtrace::capture(zalsa, &zalsa_local)),
         };
         crate::tracing::warn!("{message}");
     }

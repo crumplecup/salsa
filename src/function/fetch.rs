@@ -88,11 +88,12 @@ where
         // what it does is in the hit's way.
         #[cfg(feature = "persistence")]
         {
+            let mut zalsa_local = zalsa_local;
             let key = this.database_key_index(id);
             let page = slot.page_if_made();
             let hit = page.and_then(|page| page.get()).and_then(|memo| {
                 Settled::held(memo).verified_by(|header| {
-                    super::memo::verified_and_read(zalsa, &zalsa_local, header, key)
+                    super::memo::verified_and_read(zalsa, &mut zalsa_local, header, key)
                 })
             });
             match hit.and_then(|settled| Some((settled, settled.memo().value(zalsa)?))) {
@@ -168,9 +169,11 @@ where
         }
 
         #[cfg(not(feature = "persistence"))]
+        let mut zalsa_local = zalsa_local;
+        #[cfg(not(feature = "persistence"))]
         self.ingredient().record_memo_read(
             self.zalsa(),
-            &zalsa_local,
+            &mut zalsa_local,
             id,
             fetched,
             self.zalsa().reading(),
@@ -210,7 +213,11 @@ where
                     table: zalsa.table(),
                     column: &this.column,
                 });
-                memo.record_read(&zalsa_local, this.database_key_index(id), zalsa.reading());
+                memo.record_read(
+                    &mut zalsa_local,
+                    this.database_key_index(id),
+                    zalsa.reading(),
+                );
             }
             // The memo that was refreshed holds a value, which it says: one that somehow does not is refreshed again.
             if let Some(value) = memo.value(zalsa) {
@@ -242,7 +249,7 @@ where
     pub(super) fn record_memo_read<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: &crate::zalsa_local::DbLocal<C::DbView>,
+        zalsa_local: &mut crate::zalsa_local::DbLocal<C::DbView>,
         id: Id<C::StructShape>,
         fetched: Fetched<'db, C>,
         reading: crate::reading::Reading<'_, C::DbView>,
@@ -416,7 +423,7 @@ where
                 Ok(memo) => return Ok(memo),
                 Err(stopped) => {
                     // Claims taken for this read were lost, and none below it: it is asked again, of whoever has them now.
-                    let lost = zalsa_local.claims().lost_above(depth);
+                    let lost = zalsa_local.claims_mut().lost_above(depth);
                     if let Some(lost) = lost {
                         if depth == 0 {
                             start_again(zalsa, zalsa_local.reborrow(), lost);

@@ -148,7 +148,7 @@ pub trait InDb<Db: Database>: SalsaStructInDb {
     #[inline(always)]
     fn retain_for_query(
         zalsa: &Zalsa<Db>,
-        zalsa_local: &crate::zalsa_local::ZalsaLocal,
+        zalsa_local: &mut crate::zalsa_local::ZalsaLocal,
         tag: Id<Self::Shape>,
     ) {
         let _ = (zalsa, zalsa_local, tag);

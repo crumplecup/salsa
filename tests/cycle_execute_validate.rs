@@ -89,10 +89,14 @@ impl Input {
     ) -> Result<Value, salsa::Stopped> {
         Ok(match *self {
             Self::Value(value) => value,
-            Self::MinIterate(inputs) => {
-                *min_iterate::in_query(query, query.attach(inputs).unwrap())?
-            }
-            Self::MinPanic(inputs) => *min_panic::in_query(query, query.attach(inputs).unwrap())?,
+            Self::MinIterate(inputs) => *{
+                let arg = query.attach(inputs).unwrap();
+                min_iterate::in_query(query, arg)
+            }?,
+            Self::MinPanic(inputs) => *{
+                let arg = query.attach(inputs).unwrap();
+                min_panic::in_query(query, arg)
+            }?,
         })
     }
 
@@ -118,11 +122,13 @@ impl Input {
         Ok(match *self {
             Self::Value(value) => value,
             Self::MinIterate(inputs) => {
-                min_iterate::in_session(session, session.attach(inputs).unwrap())?
-            }
+                let arg = session.attach(inputs).unwrap();
+                min_iterate::in_session(session, arg)
+            }?,
             Self::MinPanic(inputs) => {
-                min_panic::in_session(session, session.attach(inputs).unwrap())?
-            }
+                let arg = session.attach(inputs).unwrap();
+                min_panic::in_session(session, arg)
+            }?,
         })
     }
 

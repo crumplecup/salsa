@@ -109,7 +109,10 @@ macro_rules! first_field {
         $outside
             .session(db, |session| {
                 $struct::field1_in(
-                    session.slotted(session.attach::<$struct<'static>>(kept).unwrap()),
+                    {
+                        let made = session.attach::<$struct<'static>>(kept).unwrap();
+                        session.slotted(made)
+                    },
                     session,
                 )
                 .0
@@ -1198,7 +1201,10 @@ fn test_reuse_multiple_interned_input() {
     ) -> Result<usize, salsa::Stopped> {
         let kept = NestedInterned::interned_in(query.slotted(nested_interned), query);
         Ok(Interned::field1_in(
-            query.slotted(query.attach::<Interned<'static>>(kept).unwrap()),
+            {
+                let made = query.attach::<Interned<'static>>(kept).unwrap();
+                query.slotted(made)
+            },
             query,
         )
         .0)

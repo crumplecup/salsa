@@ -84,9 +84,9 @@ fn query_e<'db, 'b>(
     thing: salsa::Branded<'db, 'b, Thing>,
 ) -> Result<String, salsa::Stopped> {
     Ok(if Thing::detailed_in(query.slotted(thing), query) {
-        format!("{:#}", query.backtrace().unwrap())
+        format!("{:#}", query.backtrace())
     } else {
-        format!("{}", query.backtrace().unwrap())
+        format!("{}", query.backtrace())
     })
 }
 

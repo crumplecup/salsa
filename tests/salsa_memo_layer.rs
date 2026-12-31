@@ -75,7 +75,7 @@ fn payload<'db, 'b>(
 }
 
 /// The setting, read by a query.
-fn setting_value(query: &salsa::Query<'_, '_, '_, impl Needs>) -> usize {
+fn setting_value(query: &mut salsa::Query<'_, '_, '_, impl Needs>) -> usize {
     Setting::value_in(Setting::get_in(query).unwrap(), query)
 }
 
@@ -162,7 +162,10 @@ fn tens<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     let made = *made::in_query(query)?;
     Ok(*Cell::tens_in(
-        query.slotted(query.attach::<Cell<'static>>(made).unwrap()),
+        {
+            let made = query.attach::<Cell<'static>>(made).unwrap();
+            query.slotted(made)
+        },
         query,
     ))
 }
@@ -216,7 +219,13 @@ fn marker_value(
 ) -> u32 {
     outside
         .session(db, |session| {
-            PersistedMarker::value_in(session.slotted(session.attach(marker).unwrap()), session)
+            PersistedMarker::value_in(
+                {
+                    let made = session.attach(marker).unwrap();
+                    session.slotted(made)
+                },
+                session,
+            )
         })
         .unwrap()
 }

@@ -98,7 +98,10 @@ fn definitions<'db, 'b>(
 ) -> Result<salsa::Detached<Definitions<'static>, Database>, salsa::Stopped> {
     let index = *index::in_query(query, file)?;
     Ok(Index::definitions_in(
-        query.slotted(query.attach::<Index<'static>>(index).unwrap()),
+        {
+            let made = query.attach::<Index<'static>>(index).unwrap();
+            query.slotted(made)
+        },
         query,
     ))
 }
@@ -114,13 +117,22 @@ fn infer<'db, 'b>(
         let dependent_file = query.attach(query.db().file(1)).unwrap();
         let defs = *definitions::in_query(query, dependent_file)?;
         let next = Definitions::definition_in(
-            query.slotted(query.attach::<Definitions<'static>>(defs).unwrap()),
+            {
+                let made = query.attach::<Definitions<'static>>(defs).unwrap();
+                query.slotted(made)
+            },
             query,
         );
-        *infer::in_query(query, query.attach::<Definition<'static>>(next).unwrap())?
+        *{
+            let arg = query.attach::<Definition<'static>>(next).unwrap();
+            infer::in_query(query, arg)
+        }?
     } else {
         File::field_in(
-            query.slotted(query.attach(query.db().file(0)).unwrap()),
+            {
+                let made = query.attach(query.db().file(0)).unwrap();
+                query.slotted(made)
+            },
             query,
         );
         index::in_query(query, file)?;
@@ -139,13 +151,16 @@ fn check<'db, 'b>(
 ) -> Result<salsa::Detached<Inference<'static>, Database>, salsa::Stopped> {
     let defs = *definitions::in_query(query, file)?;
     let definition = Definitions::definition_in(
-        query.slotted(query.attach::<Definitions<'static>>(defs).unwrap()),
+        {
+            let made = query.attach::<Definitions<'static>>(defs).unwrap();
+            query.slotted(made)
+        },
         query,
     );
-    Ok(*infer::in_query(
-        query,
-        query.attach::<Definition<'static>>(definition).unwrap(),
-    )?)
+    Ok(*{
+        let arg = query.attach::<Definition<'static>>(definition).unwrap();
+        infer::in_query(query, arg)
+    }?)
 }
 
 #[salsa::db(jars(File, Definition<'static>, Index<'static>, Definitions<'static>, Inference<'static>, index, definitions, infer, check))]
@@ -186,14 +201,28 @@ fn checked(
 ) -> usize {
     outside
         .session(db, |session| {
-            let inference = check::in_session(session, session.attach(file).unwrap()).unwrap();
-            let inference =
-                session.slotted(session.attach::<Inference<'static>>(inference).unwrap());
+            let inference = {
+                let arg = session.attach(file).unwrap();
+                check::in_session(session, arg)
+            }
+            .unwrap();
+            let inference = {
+                let made = session.attach::<Inference<'static>>(inference).unwrap();
+                session.slotted(made)
+            };
             let definition = Inference::definition_in(inference, session);
-            let definition =
-                session.slotted(session.attach::<Definition<'static>>(definition).unwrap());
+            let definition = {
+                let made = session.attach::<Definition<'static>>(definition).unwrap();
+                session.slotted(made)
+            };
             let file = Definition::file_in(definition, session);
-            File::field_in(session.slotted(session.attach(file).unwrap()), session)
+            File::field_in(
+                {
+                    let made = session.attach(file).unwrap();
+                    session.slotted(made)
+                },
+                session,
+            )
         })
         .unwrap()
 }

@@ -111,7 +111,7 @@ struct Setting {
 }
 
 /// The setting, read by a query.
-fn setting_value(query: &salsa::Query<'_, '_, '_, impl Needs>) -> usize {
+fn setting_value(query: &mut salsa::Query<'_, '_, '_, impl Needs>) -> usize {
     Setting::value_in(Setting::get_in(query).unwrap(), query)
 }
 
@@ -123,7 +123,13 @@ fn setting_now(
 ) -> usize {
     outside
         .session(db, |session| {
-            Setting::value_in(session.slotted(session.attach(setting).unwrap()), session)
+            Setting::value_in(
+                {
+                    let made = session.attach(setting).unwrap();
+                    session.slotted(made)
+                },
+                session,
+            )
         })
         .unwrap()
 }
@@ -414,7 +420,7 @@ static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 const NAMES: u32 = 1;
 
 /// What the table holds for a number, if it holds anything.
-fn held_value(session: &salsa::Session<'_, '_, '_, Db>, wanted: usize) -> Option<usize> {
+fn held_value(session: &mut salsa::Session<'_, '_, '_, Db>, wanted: usize) -> Option<usize> {
     let names = Names::get_in(session)?;
     Names::held_in(names, session)
         .iter()
@@ -432,7 +438,7 @@ fn looked_up<'db, 'b>(
     let names = Names::get_in(query).unwrap();
     let wanted = *Name::n_in(query.slotted(name), query);
     let (found, durability) = {
-        let arg = || {
+        let arg = |query: &mut _| {
             Names::held_in(names, query)
                 .iter()
                 .find(|(n, _)| *n == wanted)
@@ -471,7 +477,7 @@ fn name_holds(
     };
     Some(
         {
-            let arg = || held_value(session, wanted);
+            let arg = |session: &mut _| held_value(session, wanted);
             salsa::keyed::unrecorded(session, arg)
         }
         .0
@@ -515,7 +521,14 @@ fn held_of(
 ) -> Vec<(usize, usize)> {
     outside
         .session(db, |session| {
-            Names::held_in(session.slotted(session.attach(names).unwrap()), session).clone()
+            Names::held_in(
+                {
+                    let made = session.attach(names).unwrap();
+                    session.slotted(made)
+                },
+                session,
+            )
+            .clone()
         })
         .unwrap()
 }
@@ -596,7 +609,7 @@ fn looked_up_by_number<'db, 'b>(
     let names = Names::get_in(query).unwrap();
     let wanted = *Name::n_in(query.slotted(name), query);
     let (found, durability) = {
-        let arg = || {
+        let arg = |query: &mut _| {
             Names::held_in(names, query)
                 .iter()
                 .find(|(n, _)| *n == wanted)
@@ -617,7 +630,7 @@ fn number_holds(
     let n = (key.as_bits() - 1_500_000_001) as usize;
     Some(
         {
-            let arg = || held_value(session, n);
+            let arg = |session: &mut _| held_value(session, n);
             salsa::keyed::unrecorded(session, arg)
         }
         .0
@@ -807,9 +820,10 @@ fn the_held<'db, 'b>(
 ) -> Result<salsa::Detached<Held<'static>, Db>, salsa::Stopped> {
     HELD_RUNS.fetch_add(1, Ordering::Relaxed);
     let holder = *holder::in_query(query)?;
-    let slot = query.slotted(query.attach::<Holder<'static>>(holder).unwrap());
+    let made = query.attach::<Holder<'static>>(holder).unwrap();
+    let slot = query.slotted(made);
     let (held, durability) = {
-        let arg = || Holder::held_in(slot, query);
+        let arg = |query: &mut _| Holder::held_in(slot, query);
         salsa::keyed::unrecorded(query, arg)
     };
     salsa::keyed::read_of(query, HELD, holder.id(), holder.id(), durability);
@@ -843,7 +857,10 @@ fn identity_of_the_held<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     let held = *the_held::in_query(query)?;
     Ok(*Held::identity_in(
-        query.slotted(query.attach::<Held<'static>>(held).unwrap()),
+        {
+            let made = query.attach::<Held<'static>>(held).unwrap();
+            query.slotted(made)
+        },
         query,
     ))
 }
@@ -1632,7 +1649,10 @@ fn reads_the_made<'db, 'b>(
         .iter()
         .map(|made| {
             Made::holds_in(
-                query.slotted(query.attach::<Made<'static>>(*made).unwrap()),
+                {
+                    let made = query.attach::<Made<'static>>(*made).unwrap();
+                    query.slotted(made)
+                },
                 query,
             )
         })

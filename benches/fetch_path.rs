@@ -63,7 +63,13 @@ fn nested<'db, 'b>(
     let _ = Round::value_in(query.slotted(round), query);
     Cells::list_in(query.slotted(cells), query)
         .iter()
-        .map(|&cell| root::in_query(query, query.attach(cell).unwrap()).map(|value| *value))
+        .map(|&cell| {
+            {
+                let arg = query.attach(cell).unwrap();
+                root::in_query(query, arg)
+            }
+            .map(|value| *value)
+        })
         .sum::<Result<_, salsa::Stopped>>()
 }
 
@@ -107,7 +113,13 @@ fn warm(
         .session(db, |session| {
             cells
                 .iter()
-                .map(|&cell| root::in_session(session, session.attach(cell).unwrap()).unwrap())
+                .map(|&cell| {
+                    {
+                        let arg = session.attach(cell).unwrap();
+                        root::in_session(session, arg)
+                    }
+                    .unwrap()
+                })
                 .sum()
         })
         .unwrap()
@@ -126,8 +138,11 @@ fn fetch_cached(
             .session(black_box(db), |session| {
                 let mut sum = 0;
                 for &cell in cells {
-                    sum += root::in_session(session, session.attach(black_box(cell)).unwrap())
-                        .unwrap();
+                    sum += {
+                        let arg = session.attach(black_box(cell)).unwrap();
+                        root::in_session(session, arg)
+                    }
+                    .unwrap();
                 }
                 sum
             })
@@ -150,11 +165,11 @@ fn fetch_nested(
         Round::set_value(outside, round, db).to(r + 1);
         sum += outside
             .session(&*db, |session| {
-                nested::in_session(
-                    session,
-                    session.attach(round).unwrap(),
-                    session.attach(cells).unwrap(),
-                )
+                {
+                    let arg0 = session.attach(round).unwrap();
+                    let arg1 = session.attach(cells).unwrap();
+                    nested::in_session(session, arg0, arg1)
+                }
                 .unwrap()
             })
             .unwrap();
@@ -189,7 +204,10 @@ fn main() {
                 let round = session.detach(made);
                 let list = list
                     .iter()
-                    .map(|&cell| session.detach(session.attach::<Cell>(cell).unwrap()))
+                    .map(|&cell| {
+                        let made = session.attach::<Cell>(cell).unwrap();
+                        session.detach(made)
+                    })
                     .collect();
                 let made = Cells::new_in(session, list).key();
                 let cells = session.detach(made);

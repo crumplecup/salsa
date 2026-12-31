@@ -48,7 +48,10 @@ fn create_tracked<'db, 'b>(
     query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, Input>,
 ) -> Result<Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
-    let made = MyTracked::new_in(query, Input::value_in(query.slotted(input), query));
+    let made = {
+        let arg = Input::value_in(query.slotted(input), query);
+        MyTracked::new_in(query, arg)
+    };
     Ok(query.detach(made.key()))
 }
 

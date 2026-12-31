@@ -624,12 +624,16 @@ impl<'s, 'b, 'q, Db: Database, M> Query<'s, 'b, 'q, Db, M> {
     /// reused, so that what it makes of it is verified by retaining the slot again, and made again if the slot was reused.
     #[inline]
     pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
-        &self,
+        &mut self,
         detached: Detached<S::Static, <Db as crate::Identity>::Is, impl Maker>,
     ) -> Result<Branded<'s, 'b, S>, AttachError> {
         let attached = attach_to(self.session.zalsa, detached)?;
         if S::CAN_BE_GONE {
-            S::retain_for_query(self.session.zalsa, &self.session.zalsa_local, attached.id);
+            S::retain_for_query(
+                self.session.zalsa,
+                &mut self.session.zalsa_local,
+                attached.id,
+            );
         }
         Ok(attached)
     }
@@ -1278,11 +1282,11 @@ where
     #[inline]
     pub fn field<'q, Db: Database>(
         self,
-        session: &Session<'s, 'b, 'q, Db>,
+        session: &mut Session<'s, 'b, 'q, Db>,
         field_index: usize,
     ) -> &'s <S::Configuration as input::Configuration>::Fields {
         input::IngredientImpl::<S::Configuration>::field_in(
-            &session.zalsa_local,
+            &mut session.zalsa_local,
             self.key.id.erase(),
             self.resolved,
             field_index,
@@ -1593,7 +1597,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
     }
 
     /// The queries that are running, innermost first, as this session sees them.
-    pub fn backtrace(&self) -> Option<crate::Backtrace> {
+    pub fn backtrace(&self) -> crate::Backtrace {
         crate::Backtrace::capture(self.zalsa, &self.zalsa_local)
     }
 
@@ -1613,7 +1617,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
     /// Reports that the query depends on some state unknown to salsa.
     ///
     /// Queries which report untracked reads will be re-executed in the next revision.
-    pub fn report_untracked_read(&self) {
+    pub fn report_untracked_read(&mut self) {
         self.zalsa_local
             .report_untracked_read(self.zalsa.current_revision());
     }

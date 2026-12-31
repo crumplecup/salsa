@@ -47,7 +47,10 @@ fn compute<'db, 'b>(
 ) -> Result<(), salsa::Stopped> {
     compute_single::in_query(query, input)?;
     if let Some(next) = List::next_in(query.slotted(input), query) {
-        compute::in_query(query, query.attach(next).unwrap())?;
+        {
+            let arg = query.attach(next).unwrap();
+            compute::in_query(query, arg)
+        }?;
     };
     Ok(())
 }
@@ -80,7 +83,11 @@ fn shallow_verification_preserves_accumulated_values() {
     List::set_value(&mut outside, head, &mut db).to(11);
     outside
         .session(&db, |session| {
-            compute_single::in_session(session, session.attach(tail).unwrap()).unwrap();
+            {
+                let arg = session.attach(tail).unwrap();
+                compute_single::in_session(session, arg)
+            }
+            .unwrap();
         })
         .unwrap();
     assert_eq!(values(&mut outside, &db), [11, 1]);

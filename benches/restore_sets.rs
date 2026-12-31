@@ -64,7 +64,15 @@ fn reach<'db, 'b>(
     own: usize,
 ) -> Result<usize, salsa::Stopped> {
     let nodes = Nodes::all_in(query.slotted(nodes), query);
-    let read = |at: usize| Node::value_in(query.slotted(query.attach(nodes[at]).unwrap()), query);
+    let mut read = |at: usize| {
+        Node::value_in(
+            {
+                let made = query.attach(nodes[at]).unwrap();
+                query.slotted(made)
+            },
+            query,
+        )
+    };
     // The scatter of the inputs all the memos share, and one that is its own: a write to that changes one memo.
     Ok(read(NODES + own)
         + (0..SCATTER)
@@ -93,7 +101,10 @@ fn group_sum<'db, 'b>(
     Ok((0..GROUP)
         .map(|at| {
             Node::value_in(
-                query.slotted(query.attach(all[(at * 2_731) % GROUP]).unwrap()),
+                {
+                    let made = query.attach(all[(at * 2_731) % GROUP]).unwrap();
+                    query.slotted(made)
+                },
                 query,
             )
         })
@@ -108,7 +119,13 @@ fn wide_reach<'db, 'b>(
 ) -> Result<usize, salsa::Stopped> {
     let own_node = Nodes::all_in(query.slotted(nodes), query)[GROUP + own];
     Ok(*group_sum::in_query(query, nodes)?
-        + Node::value_in(query.slotted(query.attach(own_node).unwrap()), query))
+        + Node::value_in(
+            {
+                let made = query.attach(own_node).unwrap();
+                query.slotted(made)
+            },
+            query,
+        ))
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -127,7 +144,13 @@ fn plain<'db, 'b>(
     own: usize,
 ) -> Result<usize, salsa::Stopped> {
     let at = Nodes::all_in(query.slotted(nodes), query)[own % NODES];
-    Ok(Node::value_in(query.slotted(query.attach(at).unwrap()), query) + own)
+    Ok(Node::value_in(
+        {
+            let made = query.attach(at).unwrap();
+            query.slotted(made)
+        },
+        query,
+    ) + own)
 }
 
 /// The set of `count` inputs, as the plain handle that the cases keep.

@@ -243,8 +243,11 @@ fn total<'db, 'b>(
     Node::children_in(node, query)
         .iter()
         .try_fold(Node::value_in(node, query), |all, &child| {
-            total::in_query(query, query.attach(child).unwrap())
-                .map(|value| all.wrapping_add(*value))
+            {
+                let arg = query.attach(child).unwrap();
+                total::in_query(query, arg)
+            }
+            .map(|value| all.wrapping_add(*value))
         })
 }
 
@@ -308,8 +311,11 @@ fn read_trees(outside: &mut salsa::Outside<TestDb>, db: &TestDb, count: usize) -
             let roots = Forest::roots_in(Forest::get_in(session).unwrap(), session);
             (0..count)
                 .map(|tree| {
-                    total::in_session(session, session.attach(black_box(roots[tree])).unwrap())
-                        .unwrap()
+                    {
+                        let arg = session.attach(black_box(roots[tree])).unwrap();
+                        total::in_session(session, arg)
+                    }
+                    .unwrap()
                 })
                 .fold(0, usize::wrapping_add)
         })
