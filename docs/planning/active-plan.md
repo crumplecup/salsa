@@ -627,6 +627,24 @@ Read (2026-12-31):
 
 Not read yet: what `Query` shows of the role to users (expected: nothing, as `M` is hidden by its default).
 
+**Invalid states that the design above still represents, by the rule that one means a token is missing (user, 2026-12-31):**
+
+1. `Below` holding `Option<&Round>` is two situations in one type: running under a round, and running outside every round
+   (`Placed::{Under, Outside}` is the same `Option`). The roles are **three**, each holding exactly what it has: `Free` (no round, and
+   no door that reads one), `Under` (the round it runs under, no `Option`), `Owns` (its own round, and those below through its parent).
+2. The transitions are the only way between them, as consuming moves: a plain query pushed from `Free` is `Free`, from `Owns` or
+   `Under` it is `Under`, and a head's push takes the `&Round` and is `Owns`. No function makes a role from a value.
+3. The `Option<&Round>` argument that travels through `Ingredient` repeats what the `Local` holds, so a caller can pass one that
+   disagrees with it. It goes with the role: with the round in the role there is nothing to pass.
+4. An entry's `Option<Driven>` says "own memo" or "participant" as a value anyone can get wrong. The fact is the door: the head's own
+   memo is put through the `Owns` door and a participant's through the `Under` door, so the entry's kind is the type it was put by.
+
+**Not yet unrepresentable, and not to be called floor until it is:** a read that finds a head claimed is given that head's round by
+`Local::round_under` (an `Option`, found by `Taking`, a number). With one chain it is still a search through it. It is total only if the
+claim's proof carries the position, so that "the head is on my path" and "here is its round" are one value; a plain number cannot,
+and the generative brand (`prototypes/brand`, which is for the database and has not been made for a round) is where that comes from.
+No design yet.
+
 Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
 doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
 answers for 4.F are written when the design is chosen, not before.
