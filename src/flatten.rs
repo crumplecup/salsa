@@ -1713,6 +1713,7 @@ impl Known {
 #[cfg(feature = "persistence")]
 pub(crate) fn edge_unchanged<Db: Database>(
     db: &Db,
+    zalsa_local: crate::zalsa_local::Local<'_, Db>,
     edge: QueryEdge,
     since: crate::Revision,
 ) -> bool {
@@ -1730,11 +1731,7 @@ pub(crate) fn edge_unchanged<Db: Database>(
         return false;
     }
     matches!(
-        edge.key().maybe_changed_after(
-            db,
-            crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(db)),
-            since
-        ),
+        edge.key().maybe_changed_after(db, zalsa_local, since),
         crate::function::VerifyResult::Unchanged { .. }
     )
 }
@@ -1806,6 +1803,7 @@ impl EdgeFlattener {
 /// kept across a change: the answer is a fact about the inputs as they are in one revision.
 pub(crate) fn set_changed_after<Db: Database>(
     db: &Db,
+    zalsa_local: crate::zalsa_local::Local<'_, Db>,
     id: RestoredSetId,
     since: crate::Revision,
 ) -> Option<QueryEdge> {
@@ -1899,11 +1897,7 @@ pub(crate) fn set_changed_after<Db: Database>(
             }
             if edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
                 && matches!(
-                    edge.key().maybe_changed_after(
-                        db,
-                        crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(db)),
-                        since
-                    ),
+                    edge.key().maybe_changed_after(db, zalsa_local, since),
                     crate::function::VerifyResult::Changed
                 )
             {

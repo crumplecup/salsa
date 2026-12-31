@@ -158,7 +158,12 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, _db: &Db, _input: Id<Self::Key>) -> Option<u64> {
+    fn fingerprint(
+        &self,
+        _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _input: Id<Self::Key>,
+    ) -> Option<u64> {
         None
     }
 
@@ -738,7 +743,12 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
     /// be for what they read.
     #[doc(hidden)]
-    fn keep_variants(&self, _db: &Db, _pass: &crate::variants::KeepPass<Db>) -> (u64, u64) {
+    fn keep_variants(
+        &self,
+        _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _pass: &crate::variants::KeepPass<Db>,
+    ) -> (u64, u64) {
         (0, 0)
     }
 
@@ -829,7 +839,13 @@ pub trait PersistIngredient<Db: Database> {
     /// Verify the memo of `input`, if it is persisted and not current.
     /// Keys requiring their creator's validation are left to the ordinary query walk.
     #[doc(hidden)]
-    fn verify_persisted_key(&self, _db: &Db, _input: Id) {}
+    fn verify_persisted_key(
+        &self,
+        _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _input: Id,
+    ) {
+    }
     /// Whether `input`, a key of a query, is still the value it was, made so that it can be read in this revision. Only what is interned or a tracked struct can
     /// be gone: an input is there.
     #[doc(hidden)]
@@ -887,11 +903,23 @@ pub trait PersistIngredient<Db: Database> {
     /// goes with the revision they are valid at. A query a memo reads may have run again since the
     /// memo was verified, onto inputs that did not exist then: the memo is still valid, but
     /// saved with those inputs and its old revision it would be found out of date.
-    fn verify_persisted(&self, _db: &Db, _part: usize, _parts: usize) {}
+    fn verify_persisted(
+        &self,
+        _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _part: usize,
+        _parts: usize,
+    ) {
+    }
     /// Verify the persisted memos that what flattening them sees is enough to verify (see
     /// `flatten::Closure`), at the current revision. It runs no query, so ingredients can do it
     /// on several threads at once; the rest are verified by `verify_persisted`.
-    fn verify_persisted_by_closure(&self, _db: &Db) {}
+    fn verify_persisted_by_closure(
+        &self,
+        _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+    ) {
+    }
     /// Whether a persisted memo's dependency on `input` is saved as the watermark edge instead:
     /// the input is of the durability that rarely changes, and the memo is out of date whenever
     /// any such input has changed, without saying which.

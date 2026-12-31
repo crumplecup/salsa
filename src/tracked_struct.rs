@@ -1474,7 +1474,12 @@ where
 
     /// Whether the slot of `input` holds the struct the id is of: its generation, if it does and the struct is there.
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &Db, input: Id<Self::Key>) -> Option<u64> {
+    fn fingerprint(
+        &self,
+        db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        input: Id<Self::Key>,
+    ) -> Option<u64> {
         let input = input.erase();
         let zalsa = db.zalsa();
         self.metadata(zalsa.table(), input)

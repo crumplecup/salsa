@@ -48,7 +48,7 @@ where
         let mut output = vec![];
 
         #[cfg(feature = "persistence")]
-        if let Some(snapshot) = self.retained_contributions(db, key) {
+        if let Some(snapshot) = self.retained_contributions(db, zalsa_local, key) {
             // This read proves contributions only, not the current scalar memo
             // or any tracked fields it owns. Enclosing queries remain untracked.
             zalsa_local.report_retained_contributions_read(
@@ -198,6 +198,7 @@ where
     fn retained_contributions(
         self,
         db: &'db C::DbView,
+        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
         key: Id<C::StructShape>,
     ) -> Option<&'db super::contribution_snapshot::ContributionSnapshot<C::DbView>> {
         if !self
@@ -226,7 +227,7 @@ where
         };
         let snapshot = candidates
             .into_iter()
-            .find(|snapshot| snapshot.matches(db))?;
+            .find(|snapshot| snapshot.matches(db, zalsa_local))?;
         {
             let mut variants = this
                 .variants

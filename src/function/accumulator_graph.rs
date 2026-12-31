@@ -175,10 +175,11 @@ impl AccumulatorGraph {
 
     /// Borrow a current contribution header after validating its argument identity.
     /// The database supplies the ingredient, registry and revision-protected reader.
-    pub(crate) fn current_header<Db: Database>(
-        db: &Db,
+    pub(crate) fn current_header<'db, Db: Database>(
+        db: &'db Db,
+        zalsa_local: crate::zalsa_local::Local<'_, Db>,
         key: DatabaseKeyIndex,
-    ) -> Option<&MemoHeader<Db>> {
+    ) -> Option<&'db MemoHeader<Db>> {
         let zalsa = db.zalsa();
         zalsa.memo_key_input(key)?;
         if !Self::validate_key(db, key) {
@@ -195,11 +196,7 @@ impl AccumulatorGraph {
             .is_verified_at(zalsa.current_revision())
         {
             crate::function::maybe_changed_after::running_nothing(|| {
-                key.maybe_changed_after(
-                    db,
-                    crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(db)),
-                    zalsa.current_revision(),
-                );
+                key.maybe_changed_after(db, zalsa_local, zalsa.current_revision());
             });
         }
         let header = function.memo(key.key_index())?.header();
@@ -228,6 +225,7 @@ impl AccumulatorGraph {
     /// execution may replace the live forwarding memos.
     pub(crate) fn capture_current<Db: Database>(
         db: &Db,
+        zalsa_local: crate::zalsa_local::Local<'_, Db>,
         header: &MemoHeader<Db>,
         pass: &crate::variants::KeepPass<Db>,
     ) -> Option<CapturedContributors> {
@@ -253,7 +251,7 @@ impl AccumulatorGraph {
         let edges = graph.inputs(
             zalsa,
             header.revisions.accumulator_origin(zalsa.reading()),
-            &mut |key| Self::current_header(db, key),
+            &mut |key| Self::current_header(db, zalsa_local, key),
             &mut below,
         )?;
         let has_native = below.has_native

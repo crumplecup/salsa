@@ -932,7 +932,12 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &C::DbView, input: Id<Self::Key>) -> Option<u64> {
+    fn fingerprint(
+        &self,
+        db: &C::DbView,
+        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
+        input: Id<Self::Key>,
+    ) -> Option<u64> {
         let typed = input;
         let input = input.erase();
         let zalsa = db.zalsa();
@@ -955,16 +960,10 @@ where
         let bound = Bound::of_own(db, self);
         // An empty slot (a flip's result that the swap took out) is filled from what was kept for it, if that matches: what a result read is the same whether or not
         // something else has asked for it first.
-        Self::give_back_into_empty_slot(bound, view, typed.many());
+        Self::give_back_into_empty_slot(bound, view, zalsa_local, typed.many());
         // Up to date first: verified, or run. Not fetched as a reader would fetch it: the one comparing holds its claim, and a fetch that runs a query which reads it
         // back is a cycle. A slot that is still empty has nothing to run from and is taken as changed.
-        Self::maybe_changed_after(
-            bound,
-            view,
-            crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(view)),
-            input,
-            zalsa.current_revision(),
-        );
+        Self::maybe_changed_after(bound, view, zalsa_local, input, zalsa.current_revision());
         let memo = self.get_memo_from_table_for(zalsa, typed)?;
         // What could not be brought up to date (a capture runs nothing) holds no value to tell of.
         if !memo.header.is_verified_at(zalsa.current_revision()) {
@@ -1596,9 +1595,10 @@ where
     fn keep_variants(
         &self,
         database: &C::DbView,
+        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
         pass: &crate::variants::KeepPass<C::DbView>,
     ) -> (u64, u64) {
-        keep::keep_variants(self, database, pass)
+        keep::keep_variants(self, database, zalsa_local, pass)
     }
 }
 
@@ -1819,20 +1819,36 @@ where
             false
         }
     }
-    fn verify_persisted_by_closure(&self, own: &C::DbView) {
+    fn verify_persisted_by_closure(
+        &self,
+        own: &C::DbView,
+        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
+    ) {
         // Flattened value dependencies cannot update accumulator summaries. Use
         // native verification without running queries when accumulators are enabled.
         #[cfg(feature = "accumulator")]
         if own.zalsa().has_accumulators() {
             crate::tracing::diag!(DEBUG, target: "salsa::persistence", ingredient = C::DEBUG_NAME, strategy = "native_accumulators", "verification preserves the accumulator contributor graph");
             crate::function::maybe_changed_after::running_nothing(|| {
-                crate::ingredient::PersistIngredient::verify_persisted(self, own, 0, 1);
+                crate::ingredient::PersistIngredient::verify_persisted(
+                    self,
+                    own,
+                    zalsa_local,
+                    0,
+                    1,
+                );
             });
             return;
         }
-        persistence::verify_by_closure(self, own);
+        persistence::verify_by_closure(self, own, zalsa_local);
     }
-    fn verify_persisted(&self, db: &C::DbView, part: usize, parts: usize) {
+    fn verify_persisted(
+        &self,
+        db: &C::DbView,
+        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
+        part: usize,
+        parts: usize,
+    ) {
         let zalsa = db.zalsa();
         if !C::PERSIST {
             return;
@@ -1869,7 +1885,7 @@ where
             match Self::maybe_changed_after(
                 Bound::of_own(own, self),
                 db,
-                crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(db)),
+                zalsa_local,
                 entry.key_index(),
                 verified_at,
             ) {
@@ -1910,7 +1926,12 @@ where
             }
         }
     }
-    fn verify_persisted_key(&self, db: &C::DbView, input: Id) {
+    fn verify_persisted_key(
+        &self,
+        db: &C::DbView,
+        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
+        input: Id,
+    ) {
         let zalsa = db.zalsa();
         let Some(input_ingredient) = zalsa.memo_key_input(self.database_key_index(input)) else {
             return;
@@ -1933,7 +1954,7 @@ where
         Self::maybe_changed_after(
             Bound::of_own(own, self),
             db,
-            crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(db)),
+            zalsa_local,
             input,
             verified_at,
         );
@@ -2793,6 +2814,7 @@ mod persistence {
     pub(super) fn verify_by_closure<C: super::Inputs<DbView = Db>, Db: Database>(
         ingredient: &IngredientImpl<C>,
         database: &Db,
+        zalsa_local: crate::zalsa_local::Local<'_, Db>,
     ) {
         if !C::PERSIST {
             return;
@@ -2835,10 +2857,9 @@ mod persistence {
                 continue;
             }
             let lap = std::time::Instant::now();
-            if !own
-                .iter()
-                .all(|edge| crate::flatten::edge_unchanged(database, *edge, verified_at))
-            {
+            if !own.iter().all(|edge| {
+                crate::flatten::edge_unchanged(database, zalsa_local, *edge, verified_at)
+            }) {
                 continue;
             }
             let sets_unchanged = sets.iter().all(|set| {
@@ -2846,7 +2867,7 @@ mod persistence {
                     .entry((Arc::as_ptr(set), verified_at))
                     .or_insert_with(|| {
                         flattener.all_hold_since(set, verified_at, &mut known, |edge| {
-                            crate::flatten::edge_unchanged(database, edge, verified_at)
+                            crate::flatten::edge_unchanged(database, zalsa_local, edge, verified_at)
                         })
                     })
             });

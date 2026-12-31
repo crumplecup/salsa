@@ -83,7 +83,12 @@ impl<Db: crate::Database> KeepPass<Db> {
     }
 
     /// The number for the value of `key` as it is in force, as [`crate::ingredient::Ingredient::fingerprint`] gives it: worked out once in the pass.
-    pub(crate) fn fingerprint(&self, db: &Db, key: DatabaseKeyIndex) -> Option<u64> {
+    pub(crate) fn fingerprint(
+        &self,
+        db: &Db,
+        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        key: DatabaseKeyIndex,
+    ) -> Option<u64> {
         let known = self
             .fingerprints
             .lock()
@@ -97,7 +102,7 @@ impl<Db: crate::Database> KeepPass<Db> {
         let held = db
             .zalsa()
             .ingredient_at(key.ingredient_index())
-            .fingerprint(db, key.key_index());
+            .fingerprint(db, zalsa_local, key.key_index());
         self.fingerprints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -1237,10 +1237,16 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn fingerprint(&self, _db: &Db, _input: Id) -> Option<u64> {
+    pub(crate) fn fingerprint(
+        &self,
+        _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _input: Id,
+    ) -> Option<u64> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
+            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
             _input: Id,
             _o: Marker<'o, Db>,
         }
@@ -1253,7 +1259,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.fingerprint(self._db, self._input.of_kind())
+                ingredient.fingerprint(self._db, self._zalsa_local, self._input.of_kind())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1268,6 +1274,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     _db,
+                    _zalsa_local,
                     _input,
                     _o: ::std::marker::PhantomData,
                 },
@@ -2886,11 +2893,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn keep_variants(
         &self,
         _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
         _pass: &crate::variants::KeepPass<Db>,
     ) -> (u64, u64) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
+            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
             _pass: &'o crate::variants::KeepPass<Db>,
             _o: Marker<'o, Db>,
         }
@@ -2903,7 +2912,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.keep_variants(self._db, self._pass)
+                ingredient.keep_variants(self._db, self._zalsa_local, self._pass)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -2918,6 +2927,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     _db,
+                    _zalsa_local,
                     _pass,
                     _o: ::std::marker::PhantomData,
                 },
@@ -3005,10 +3015,16 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn verify_persisted_key(&self, _db: &Db, _input: Id) {
+    pub(crate) fn verify_persisted_key(
+        &self,
+        _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _input: Id,
+    ) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
+            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
             _input: Id,
             _o: Marker<'o, Db>,
         }
@@ -3021,7 +3037,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.verify_persisted_key(self._db, self._input)
+                ingredient.verify_persisted_key(self._db, self._zalsa_local, self._input)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -3036,6 +3052,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     _db,
+                    _zalsa_local,
                     _input,
                     _o: ::std::marker::PhantomData,
                 },
@@ -3183,10 +3200,17 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn verify_persisted(&self, _db: &Db, _part: usize, _parts: usize) {
+    pub(crate) fn verify_persisted(
+        &self,
+        _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _part: usize,
+        _parts: usize,
+    ) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
+            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
             _part: usize,
             _parts: usize,
             _o: Marker<'o, Db>,
@@ -3200,7 +3224,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.verify_persisted(self._db, self._part, self._parts)
+                ingredient.verify_persisted(self._db, self._zalsa_local, self._part, self._parts)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -3215,6 +3239,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     _db,
+                    _zalsa_local,
                     _part,
                     _parts,
                     _o: ::std::marker::PhantomData,
@@ -3225,10 +3250,15 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn verify_persisted_by_closure(&self, _db: &Db) {
+    pub(crate) fn verify_persisted_by_closure(
+        &self,
+        _db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+    ) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
+            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
             _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
@@ -3240,7 +3270,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.verify_persisted_by_closure(self._db)
+                ingredient.verify_persisted_by_closure(self._db, self._zalsa_local)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -3255,6 +3285,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     _db,
+                    _zalsa_local,
                     _o: ::std::marker::PhantomData,
                 },
             ),

@@ -229,7 +229,7 @@ fn search_kept<Db: Database>(
         let current = db
             .zalsa()
             .ingredient_at(key.ingredient_index())
-            .fingerprint(db, key.key_index());
+            .fingerprint(db, claim.zalsa_local(), key.key_index());
         if current != Some(held) {
             crate::tracing::diag!(DEBUG, target: "salsa::variants",
                 query = query_name,
@@ -303,7 +303,7 @@ fn search_kept<Db: Database>(
                 if let Some(snapshot) = read
                     .contribution_snapshot
                     .as_ref()
-                    .filter(|snapshot| snapshot.matches(db))
+                    .filter(|snapshot| snapshot.matches(db, claim.zalsa_local()))
                 {
                     matched_snapshot = Some(snapshot.clone());
                     return true;
@@ -370,10 +370,8 @@ fn search_kept<Db: Database>(
                         // can read-lock their fields. Header variants may supply
                         // contributions without reconstructing return values.
                         let owner = db.zalsa().ingredient_at(key.ingredient_index());
-                        let zalsa_local =
-                            Local::of(crate::plumbing::ZalsaDatabase::zalsa_local(db));
                         if owner
-                            .accumulated_in(db, zalsa_local, key.key_index())
+                            .accumulated_in(db, claim.zalsa_local(), key.key_index())
                             .is_err()
                         {
                             return false;
@@ -497,6 +495,7 @@ where
     pub(super) fn give_back_into_empty_slot<'db>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
+        zalsa_local: Local<'_, C::DbView>,
         id: Id<crate::table::column::Many>,
     ) {
         let this = bound.ingredient();
@@ -514,7 +513,6 @@ where
         if at.slot().get().is_some() {
             return;
         }
-        let zalsa_local = Local::of(crate::plumbing::ZalsaDatabase::zalsa_local(db));
         let Some(Tried::Claimed(claim)) =
             at.try_claim(bound, zalsa_local, crate::function::sync::Reentrancy::Deny)
         else {

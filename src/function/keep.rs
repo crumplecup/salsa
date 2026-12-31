@@ -51,13 +51,14 @@ pub(super) trait KeepSource<Db: Database> {
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<ClaimGuard<'db, Db>>>;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
-    fn verify(&self, database: &Db, id: Id);
+    fn verify(&self, database: &Db, zalsa_local: Local<'_, Db>, id: Id);
     fn memo<'z>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Option<&'z Self::Memo>;
 }
 
 pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
     source: &S,
     own: &Db,
+    zalsa_local: Local<'_, Db>,
     pass: &crate::variants::KeepPass<Db>,
 ) -> (u64, u64) {
     let (persist, name, layers) = (source.persists(), source.name(), source.layers());
@@ -95,17 +96,14 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
         }
         // Verified, running nothing: a memo is kept as the answer to the values in force, and one computed before they were written, and not asked for since,
         // is the answer to the values before them.
-        source.verify(own, id);
+        source.verify(own, zalsa_local, id);
         // A metadata-only native memo can be current while a scalar
         // reader still needs to reconstruct its value. Hold the creator's
         // claim while capturing fields, rather than assuming verification
         // alone prevents a concurrent reconstruction from writing them.
-        let Some(ClaimResult::Claimed(capture_claim)) = source.try_claim(
-            zalsa,
-            Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(database)),
-            id,
-            Reentrancy::Deny,
-        ) else {
+        let Some(ClaimResult::Claimed(capture_claim)) =
+            source.try_claim(zalsa, zalsa_local, id, Reentrancy::Deny)
+        else {
             continue;
         };
         let Some(memo) = source.memo(zalsa, id) else {
@@ -150,7 +148,12 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
                         .next()
                         .is_some()))
             .then(|| {
-                accumulator_graph::AccumulatorGraph::capture_current(database, memo.header(), pass)
+                accumulator_graph::AccumulatorGraph::capture_current(
+                    database,
+                    zalsa_local,
+                    memo.header(),
+                    pass,
+                )
             })
             .flatten();
             let contributors = contributors.map(|mut capture| {
@@ -254,6 +257,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
         .then(|| {
             contribution_snapshot::ContributionSnapshot::capture(
                 database,
+                zalsa_local,
                 DatabaseKeyIndex::new(index, id),
                 memo.header(),
                 pass,
@@ -284,7 +288,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
         let read = read.and_then(|mut read| {
             let items = pass
                 .reads()
-                .items(database, pass, through_contributors, in_order)?;
+                .items(database, zalsa_local, pass, through_contributors, in_order)?;
             read.set_items(items, bypassed);
             if read.is_keepable() {
                 Some(read)
@@ -308,6 +312,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
                         crate::key::DatabaseKeyIndex::new(index, held.erase()),
                         pass.fingerprint(
                             database,
+                            zalsa_local,
                             crate::key::DatabaseKeyIndex::new(index, held.erase()),
                         )?,
                     ));
@@ -416,11 +421,11 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
             .try_claim(zalsa, zalsa_local, tag.many(), slot.claim_cell(), reentrant)
     }
 
-    fn verify(&self, database: &C::DbView, id: Id) {
+    fn verify(&self, database: &C::DbView, zalsa_local: Local<'_, C::DbView>, id: Id) {
         Self::maybe_changed_after(
             Bound::of_own(database, self),
             database,
-            crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(database)),
+            zalsa_local,
             id,
             database.zalsa().current_revision(),
         );

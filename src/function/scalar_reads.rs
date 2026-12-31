@@ -48,6 +48,7 @@ impl ReadTable {
     pub(crate) fn items<Db: Database>(
         &self,
         db: &Db,
+        zalsa_local: crate::zalsa_local::Local<'_, Db>,
         pass: &KeepPass<Db>,
         through_contributors: bool,
         edges: Vec<QueryEdge>,
@@ -59,7 +60,15 @@ impl ReadTable {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stack = vec![Open {
             key: None,
-            items: Self::scan(&nodes, zalsa, db, pass, through_contributors, edges)?,
+            items: Self::scan(
+                &nodes,
+                zalsa,
+                db,
+                zalsa_local,
+                pass,
+                through_contributors,
+                edges,
+            )?,
             next: 0,
         }];
         // The queries whose reads are being worked out.
@@ -89,8 +98,15 @@ impl ReadTable {
                 }
             }
             if let Some((key, below)) = descend {
-                let Some(items) = Self::scan(&nodes, zalsa, db, pass, through_contributors, below)
-                else {
+                let Some(items) = Self::scan(
+                    &nodes,
+                    zalsa,
+                    db,
+                    zalsa_local,
+                    pass,
+                    through_contributors,
+                    below,
+                ) else {
                     nodes.insert((key, through_contributors), None);
                     return Self::fail(&mut nodes, &stack, through_contributors);
                 };
@@ -150,6 +166,7 @@ impl ReadTable {
         nodes: &Nodes,
         zalsa: &Zalsa<Db>,
         db: &Db,
+        zalsa_local: crate::zalsa_local::Local<'_, Db>,
         pass: &KeepPass<Db>,
         through_contributors: bool,
         edges: Vec<QueryEdge>,
@@ -205,7 +222,10 @@ impl ReadTable {
                     .collect();
                 items.push(Raw::Below(key, below));
             } else {
-                items.push(Raw::Item(ReadItem::Leaf(key, pass.fingerprint(db, key))));
+                items.push(Raw::Item(ReadItem::Leaf(
+                    key,
+                    pass.fingerprint(db, zalsa_local, key),
+                )));
             }
         }
         Some(items)

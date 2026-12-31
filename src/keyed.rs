@@ -363,7 +363,12 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
+    fn fingerprint(
+        &self,
+        db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        input: Id,
+    ) -> Option<u64> {
         self.holds(db, input)
     }
 

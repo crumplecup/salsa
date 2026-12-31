@@ -483,7 +483,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
             && self
                 .revisions
                 .contribution_snapshot(zalsa.reading())
-                .is_some_and(|snapshot| !snapshot.matches(db))
+                .is_some_and(|snapshot| !snapshot.matches(db, claim_guard.zalsa_local()))
         {
             self.revisions
                 .invalidate_contribution_snapshot(zalsa, database_key_index);
@@ -620,7 +620,9 @@ fn deep_verify_edges<Db: Database>(
         // of them: it is out of date if any edge of the set has changed since the memo was verified.
         #[cfg(feature = "persistence")]
         if let Some(id) = edge.restored_set() {
-            if let Some(changed) = crate::flatten::set_changed_after(db, id, old_verified_at) {
+            if let Some(changed) =
+                crate::flatten::set_changed_after(db, zalsa_local, id, old_verified_at)
+            {
                 crate::flatten::stale_event(zalsa, changed, database_key_index, old_verified_at);
                 return VerifyResult::changed();
             }

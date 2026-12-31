@@ -499,11 +499,12 @@ mod persistence {
         fn keep_variants_in(&self, pass: &crate::variants::KeepPass<Self>) {
             let started = std::time::Instant::now();
             let (mut kept, mut not_kept) = (0_u64, 0_u64);
+            let zalsa_local = crate::zalsa_local::Local::of(self.zalsa_local());
             crate::function::maybe_changed_after::running_nothing(|| {
                 for (said, not) in self
                     .zalsa()
                     .ingredients()
-                    .map(|ingredient| ingredient.keep_variants(self, pass))
+                    .map(|ingredient| ingredient.keep_variants(self, zalsa_local, pass))
                 {
                     kept += said;
                     not_kept += not;
@@ -557,6 +558,7 @@ mod persistence {
         /// Queries keyed by tracked structs are left to the ordinary query walk,
         /// which reaches these keys after their creators have been validated.
         fn verify_persisted_memos_by_closure_part(&self, part: usize, parts: usize) {
+            let zalsa_local = crate::zalsa_local::Local::of(self.zalsa_local());
             for (index, ingredient) in self
                 .zalsa()
                 .ingredients()
@@ -566,7 +568,7 @@ mod persistence {
                 if index % parts.max(1) != part {
                     continue;
                 }
-                ingredient.verify_persisted_by_closure(self);
+                ingredient.verify_persisted_by_closure(self, zalsa_local);
             }
         }
 
@@ -575,12 +577,13 @@ mod persistence {
         /// thread, verifies every memo as [`Self::verify_persisted_memos`](crate::Database#method.verify_persisted_memos) does, with the walks
         /// through what the memos read shared between the threads as queries are.
         fn verify_persisted_memos_part(&self, part: usize, parts: usize) {
+            let zalsa_local = crate::zalsa_local::Local::of(self.zalsa_local());
             for ingredient in self
                 .zalsa()
                 .ingredients()
                 .filter(|ingredient| ingredient.is_persistable())
             {
-                ingredient.verify_persisted(self, part, parts);
+                ingredient.verify_persisted(self, zalsa_local, part, parts);
             }
         }
 
@@ -608,11 +611,12 @@ mod persistence {
 
         /// [`Self::verify_persisted_memos_without_running_part`](crate::Database#method.verify_persisted_memos_without_running_part) for the memos given, which any share of [`Self::unverified_persisted_memos`](crate::Database#method.unverified_persisted_memos) is.
         fn verify_memos_without_running(&self, memos: &[crate::DatabaseKeyIndex]) {
+            let zalsa_local = crate::zalsa_local::Local::of(self.zalsa_local());
             crate::function::maybe_changed_after::running_nothing(|| {
                 for memo in memos {
                     self.zalsa()
                         .ingredient_at(memo.ingredient_index())
-                        .verify_persisted_key(self, memo.key_index());
+                        .verify_persisted_key(self, zalsa_local, memo.key_index());
                 }
             });
         }

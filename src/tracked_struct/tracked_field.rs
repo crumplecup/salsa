@@ -114,7 +114,12 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &Db, input: Id<Self::Key>) -> Option<u64> {
+    fn fingerprint(
+        &self,
+        db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        input: Id<Self::Key>,
+    ) -> Option<u64> {
         let input = input.erase();
         let zalsa = db.zalsa();
         self.owner(zalsa).fingerprint_of(zalsa, input)

@@ -1545,7 +1545,12 @@ where
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
     /// it was read for (the arguments of a query among them).
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &Db, input: Id<Self::Key>) -> Option<u64> {
+    fn fingerprint(
+        &self,
+        db: &Db,
+        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        input: Id<Self::Key>,
+    ) -> Option<u64> {
         let input = input.erase();
         if !C::PERSIST {
             return None;
