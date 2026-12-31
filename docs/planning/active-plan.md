@@ -1,6 +1,7 @@
 # The active plan
 
-Written 2026-12-29 at `8ecce5d3`, branch `fetch-returns-result` (all local, nothing pushed). **Plan from here.** The other documents in
+Written 2026-12-29 at `8ecce5d3`, branch `fetch-returns-result` (all local, nothing pushed); step 4 added 2026-12-31 at `f213c3a9`.
+**Plan from here.** The other documents in
 this directory are history and design notes: `bachata.md` (how the layers were built), `tokens.md` (the census of `unsafe` and panics),
 `memo-custody.md` (claims, stealing, cycle rule), `cycle-build.md` (what the cycle steps replaced), `jung-migration.md`.
 
@@ -38,6 +39,10 @@ is missing. This applies to obstacles met on the way, which is where it has been
 | `1fa6e2bc` | Cycle callbacks are given the `Query`, not the database |
 | `9dea95ea` | `Outside`, born with the storage, opens sessions |
 | `be4dc84b`, `791f32e9`, `8ecce5d3` | First batches of callers moved to `Outside::session` |
+| `7ddd9539`, `1c0dfc64` | K4: what a thread keeps (reasons, lessons, cancellation, pages, the stack, the claims, the unrecorded scope) is plain state written through the exclusive right |
+| `f2d0b9be` | A running query's frame is owned by its guard; the frames below are lent as a shared chain (`Link`); no stack, no depth, no push and pop |
+| `a7599d37`, `daace36e` | A backtrace reads heads from the frame; an unsettled memo of an earlier lap has its own type (`Held::{Reusable, Earlier}`) |
+| `75e0e804`, `f213c3a9` | A head is exchanged for its memo once (`Anchored`); a head with no memo, and a participant with no outer head, are `Reason::Defect`; `merge_stamp` is a join |
 
 Eviction benchmark at `b00359ab` (callgrind, `no_eviction`): `fast_path` 94319, `fill_and_evict` 466747. Full suite last run there:
 982 passed, plus doctests. Since then only the tests of each change have run.
@@ -374,6 +379,86 @@ rest smaller. The hit path has no symbol of its own: it is inlined into the call
 Not designed in detail: `TypedSlot` is (column, guard) and would be (directory, position). That is the core of the engine's reads, so it
 is its own step, with instruction counts for the hit path before and after.
 
+## Step 4: a cycle's proofs are kept (active, 2026-12-31)
+
+The cycle protocol decides who drives a cycle, whether it converged, and whether the head was read, and it decides them from names and
+flags, not from the proofs that its reads held. Each is a proof that was held, dropped, and bought back by a search. **Exchange, never
+discard** is the rule this step applies, and its test is that a function that can fail to find a memo has no caller that could have
+been handed it.
+
+### What is dropped today (read in the code, 2026-12-31)
+
+| # | Held | Dropped where | Bought back by |
+|---|---|---|---|
+| 1 | The memo of a head, in the read (`Unsettled`, the reader has `&QueryRevisions`) | `report_unsettled_read` keeps the head's name | `Anchored::resolve`, a lookup by name that can fail (`Failed::defect`) |
+| 2 | Whether the memo is a round's or a slot's (`Found::{Unsettled, Settled}`) | `resolve` collapses it with `found.memo().header()` | nothing: `set_iteration` can write a published memo, and `all_converged` is false for a memo with no extra |
+| 3 | The memo that the reader read (`Round::mark_hit(_unsettled)`) | the round stores a lap flag (`Read`) | `Round::hit`: `chain().find_map(newest)`, which can be another memo than the one read |
+| 4 | Which round holds a head | `Placed::outer` | a filter of `round.chain()` by `heads.contains(owner)`, names against names |
+| 5 | The set of heads | the frame's `CycleHeads` (names, stamps), `Anchored` (memos) and `max_iteration` all travel together to `try_complete_cycle_head`, and each is updated apart | three copies of one fact |
+| 6 | The head's own previous memo (`last_provisional_memo_opt`, the owner's) | the reader finds it again in `recover_in_cycle` by `round.chain().find_map(newest)` | two routes to one memo; and the reader writes to it through `&` (`remove_all_except`, the `removed` flag) |
+| 7 | That a memo of an earlier lap was not reached | `Round::absorb` (`if lap != from_lap { continue }`), and `settle_unfinished` (`passing`) | the same filter, written twice |
+| 8 | Which head, which round | `Failed::defect(String)` | text |
+
+And one that is not a drop but a missing type: a settled memo of a cycle member **keeps its heads**, because `settle_members` calls
+`into_memo()` and nothing clears them. Seven readers (`was_cycle_participant`: `specify`, `keep`, `maybe_changed_after`,
+`accumulator_graph` (3), `contribution_snapshot`) ask whether the heads are non-empty and mean "this memo was made in a cycle": a
+flag by emptiness, where the type is the provenance.
+
+### The three answers
+
+1. **Must never happen:** a decision about a cycle (converged? who drives it? was the head read?) made on a head that the deciding
+   query cannot show; a number of the cycle's iteration that two holders say differently; a settled memo holding cycle state that is not
+   a fact about where it came from.
+2. **The value:** an `Anchor`, a shared handle on a head's `Standing`, held by whoever depends on that head and made only by reading a
+   round's memo; a `Hit`, made from the tokens that readers of the head deposited in the lap; an `Iteration`, held by the round that
+   drives a cycle and lent to what runs under it.
+3. **Who makes it:** the head's own run (`execute_maybe_iterate`, the only holder of its round) makes standings, adopts its memo and
+   advances its iteration. A reader makes an anchor only from the memo it read, and a deposit only for a memo it read. Nothing that is
+   reached from `&db` makes one.
+
+### The chain
+
+- **A head's memo is the head's by value.** The owner holds its last memo across laps, and the round holds it only for the lap. At the
+  start of a lap the owner adopts it into the round, having reseeded it while it holds it by value (the heads of the lap before come
+  off it: what `removed` does today by mutation through `&`). When there is no memo to adopt, the first reader puts the head's initial
+  one. At the lap boundary the owner holds `&mut Round` and takes the memo out. Entries are **not** shared: a shared entry cannot be
+  moved into a slot when the cycle settles without a fallible unwrap, and that would be a check where a type should be.
+- **A read of the head is a deposit.** The reader deposits a token (zero-sized, append-only, made only from the `Unsettled` it read);
+  the head's `Hit` is those tokens taken out with the memo of the lap. There is no lap flag and no second route to the memo.
+- **A standing is what a head says of itself,** immutable: `{ converged, depends: [Anchor], next: OnceCell<Standing> }`. A head
+  completing a lap appends its successor; holders follow `next` to the latest. An `Anchor` is a shared handle (`Rc`) on a standing, so
+  keeping it keeps what it proves, and it survives the memo moving between rounds (`absorb`) where a borrow would not. The round is
+  thread-local, so there are no atomics and no locks.
+- **A frame collects anchors, never names.** A read gives the reader the anchors of the memo it read; the frame's anchors become the
+  `Dependence` of the memo it completes; a re-read from the round returns them. Heads of heads (`X -> A`, where `A` depends on `B`) are
+  a walk over standings, which cannot fail. Names are written at completion, for the backtrace and `Debug`, and are never read to decide.
+- **The iteration is the driving round's and is lent.** `Generation` (the cancellation epoch) is the run's and comes from its claim.
+  `Iteration` is the lap's number, held by the round that drives a cycle; only its owner advances it, with `&mut Round`, consuming the
+  lap's token (`advance`, which gives the next or a typed `Exhausted`). What runs under the round is lent it through `Outer`, so it
+  cannot see a number that is stale, because the lend is shared and `advance` needs `&mut`. A head that runs under a round it does not
+  depend on drives its own cycle (`Driver::Own`); only completion knows, because that is when `Outer` is made. Checked in the code
+  first: no iteration number decides reuse (`validate_same_iteration` appears only in a comment; `Lap` and `Held` decide), so the number
+  names a lap.
+- **A settled memo has a provenance,** `Plain` or `Cycle`, which the seven readers branch on. The serialized `cycle_heads` field is
+  written empty, so the saved format does not change.
+
+### The order, with the tests of each
+
+| | Step | Picks up | Removes | Tests |
+|---|---|---|---|---|
+| 4.1 | The head's lap: adoption, reseed by value, deposits, `&mut Round` at the boundary, `Lap` not a `Cell` | 3, 6 | `CycleHead.removed`, `remove_all_except`, `Round::read`, `mark_hit`, `Round::hit`'s search, the borrow in `last_provisional_memo_opt`, the chain search in `recover_in_cycle` | `--lib`, `cycle*`, `fallible`, `dataflow`, `backtrace`, `persistence`, `salsa_flatten` |
+| 4.2 | `Generation` and `Iteration`; the lend through `Outer`; `advance` | the iteration message | `set_iteration`, `store_iteration`, the stamp in each head, `merge_stamp`, `max_iteration`, the cancellation asserts, the stale comment | the same, and `cycle_never_converges` |
+| 4.3 | Standings and anchors; the frame collects anchors; entries carry a `Dependence` | 1, 2, 5, 8 | `CycleHeads` in the frame, the by-name lookup in `resolve`, the collapse of `Found`, `Failed::defect` in `resolve` | the same, and `parallel` (cycle tests), shuttle if claim code changes |
+| 4.4 | `outer` from the cycle token of the anchors | 4 | the filter by names in `Placed::outer` | the same |
+| 4.5 | `Provenance`; the heads out of `QueryRevisions` | the flag by emptiness | `was_cycle_participant`'s reading of heads, the head names of settled memos | the same, `persistence`, `salsa_accumulator_persistence`, `salsa_accumulator_reuse`, `backtrace` |
+| 4.6 | One derivation of "reached by the last lap" for `absorb` and `settle` | 7 | the two filters | `cycle*` |
+
+Left to settle **inside** the step, by a test and not by a guess: whether a participant with no outer head can be provoked. If it can,
+it gets a state of its own; if it cannot, the `Defect` is deleted, and `Reason::Defect` with it.
+
+Each step: the three answers shown first; no `unsafe`; clippy on the four feature sets; the unsafe diff is checked; instructions
+measured on `claim_path` (default) once at the end of 4.3, and with `persistence` then.
+
 ## Follow-ups (not the active step: return to them, do not start them from inside another)
 
 - **The handle's state is behind `RefCell`s and `Cell`s: each is a guarantee that is hidden from the type system.** Anything that holds the
@@ -411,6 +496,8 @@ is its own step, with instruction counts for the hit path before and after.
   and the thread-local no longer read the stack, so nothing aliases a `&mut`); the thread-local is an address and holds no pointer
   (two `unsafe` blocks gone); the cancellation token has its own door (`ZalsaDatabase::cancellation`). The dead-read event of a
   tracked struct lost its backtrace, because the read has no state to take one from. **Done since (2026-12-30):** (K3b) verification, fingerprinting and keeping take the caller's `Local`, so no inner function makes one; (K3c-1) the engine callbacks (describers, ownership resolvers) take the `Local` of the read that calls them; (K3c-2) `Outside` owns the state of a session (`DbLocal`), `Storage` keeps only `Parked` (the token, and the pools a thread has been dealt, which a session is lent and gives back in `Lent::drop` however it ends; a session nested on the same handle is dealt what is new and the second return is released to the pools), `ZalsaDatabase::zalsa_local`/`zalsas` are gone, `Identity::of_is` is the proof that a database is the one its `Outside` is of, and the host's persistence roots (`keep_variants*`, `verify_*`) take `&mut Outside`, so each thread names its own. `Session<'s>` now holds the `Outside` borrowed for `'s` (a helper that names `'s` takes `&'s mut Outside`). **Left:** (K4) the cells of `DbLocal`. They are interior because a query body is given the state shared (`&Query`); making them plain fields means a query body is given it `&mut`, which changes the signature of every tracked function and of `Query` (see the design questions answered in the session for K4), then `ClaimGuard`/`ActiveQueryGuard` give way to the release in `Lent::drop`, and the cycle-head panics become unrepresentable (heads lent `&'r`).
+  **Status 2026-12-31: K4 is done** (the frame is owned by its guard, `Local` holds `&mut`, the cells are plain state). What is left of what
+  it hid is step 4. The paragraph below is the measurement that planned it.
   **Measured (2026-12-30, a throwaway worktree): making `Local` non-`Copy`, holding
   `&'r mut DbLocal`, is 32 errors in the first wave, not hundreds**: 24 of `zalsa_local` used after it was passed by value (`fetch.rs` 11,
   `execute.rs` 7, `session.rs`, `lesson.rs`, `specify.rs`, `maybe_changed_after.rs`: each is a call that takes it by value and then goes on,
@@ -448,6 +535,11 @@ is its own step, with instruction counts for the hit path before and after.
 - Every write, cancel, save, restore, eviction and memo-layer call takes `&mut Outside`: `set_field(&mut outside, key, &mut db)`;
   `db.synthetic_write(&mut outside, d)`. A closure that writes takes the token as a parameter, as it would hold the borrow otherwise.
 - (Step 2) `cycle_initial` is no longer offered the value of a member that left the cycle.
+- (K4) A query body is given `&mut Query` (a session, `&mut Session`): tracked functions take it, and so do the getters that read inside
+  one; `Queries::pick` takes `self`; the closure of `keyed::unrecorded` takes the session. `Local` is exported in `plumbing` for the
+  macros. `Session::backtrace` is not an `Option`.
+- (Step 4) `Reason::Defect` is a new public variant: salsa's own account of a cycle did not hold together, not a fault of the query that
+  was read. It goes if 4.3 and the test of 4.3 show that it cannot happen.
 - From earlier: a `.unwrap()` on a read panics under cancellation; `unwind_if_revision_cancelled` is `check_cancelled()?`;
   `Cancelled::catch` and `try_accumulated_in` are gone.
 
