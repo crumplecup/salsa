@@ -484,7 +484,7 @@ after them.
 | 4.4 | A participant is placed by the round it runs under; a head is nested by the facts of the rounds above it | 4 | the filter by names in `Placed::outer`, `Defect` in `try_complete_query` if the test says it cannot happen | the same, and `parallel` (cycle tests), shuttle if claim code changes |
 | 4.5 | `Provenance`; the heads out of `QueryRevisions` | the flag by emptiness | `was_cycle_participant`'s reading of heads, the head names of settled memos | the same, `persistence`, `salsa_accumulator_persistence`, `salsa_accumulator_reuse`, `backtrace` |
 | 4.6 | One derivation of "reached by the last lap" for `absorb` and `settle` | 7 | the two filters | `cycle*` |
-| 4.0 | The round's arena by tags: a put is the use of a slot's tag, granted down the run; the owner's `take`, `forget`, `absorb` and `settle` need a `Quiescent`. Independent of the others, so it can go whenever the cycle's code is quiet | the put right that names no slot | `Unfinished<T>`, `Round.cells` (`OnceCell`), the chain walk in `push` | `--lib`, `cycle*`, `fallible`, `dataflow`, `persistence`, `salsa_flatten`, and `parallel` (cycle tests); shuttle if the arena is shared across threads |
+| 4.0 | The round's arena by tags: a put is the use of a right that names its key (done: items 7 and 8; the `Quiescent` is the `&mut Round` that the owner's `take`, `forget`, `absorb` and `settle` already need). The cell stays inside `Unfinished` | the put right that names no slot | `Unfinished<T>`, `Round.cells` (`OnceCell`), the chain walk in `push` | `--lib`, `cycle*`, `fallible`, `dataflow`, `persistence`, `salsa_flatten`, and `parallel` (cycle tests); shuttle if the arena is shared across threads |
 
 **Status 2026-12-31, and the order it fixes.** A tower is built from the floor up, and what is above lines up with what is below, so
 the order is by what each guarantee stands on, and not by what is nearest to hand. Done, from the floor:
@@ -512,6 +512,32 @@ the order is by what each guarantee stands on, and not by what is nearest to han
 6. **That a head was read in its own cycle is a fact that came up** (`c7fd324a`): `Round::hit` takes the head's own entry among its
    heads and finds only the memo of the lap. `Read`, its atomic and `mark_hit` are gone. The cycle's code now holds no cell, atomic
    or `RefCell` but the arena (`Unfinished`, `Round.cells`), which is 4.0.
+
+7. **A claim says which cycle it met** (`1d982c96`): reading a key the task has claimed was one outcome (`OnPath`) for three states
+   that the handle's own list tells apart. `Cycled` is `OnPath(Taking)` (this handle computes it further down: the claim is in its
+   list), `Kept` (a member kept for its head, not to be entered again; only the `Deny` callers meet it, and none of them looks for a
+   round), and `Elsewhere` (another handle of the same thread has it: reachable only through a second `Outside` used inside a query,
+   which the API does not give a query, and which nothing in the types forbids). `Taking` is the number the handle's own counter gave
+   the claim. The round is born under the claim of its owner (`ClaimGuard::taking`), and a reader on the path finds the round made
+   under *that* claim (`Round::made_under`), not the round whose owner has the same name.
+8. **A memo is put under the key of its run, in the round the claim was found under** (`81764de3`): `MayPut<C>` names its key
+   (made from `Unlost` and the opened key, or from the claim that the key is on the path), `Round::put` takes the key from it, and
+   `Carried` holds the right. `Iterating<'r, C>`, made only by `InCycle::iterating`, is the round `put_initial` goes in. The kind's
+   registration for settling is part of the one write that `put` and `absorb` share.
+
+**Read while doing 4.0, and what it changed in the plan:**
+
+- `Quiescent` is dropped from 4.0: `forget`, `cells_mut` and `next_lap` take `&mut Round` and every reader borrows from `&Round`, so
+  the exclusive borrow is it.
+- `wishing_tree::Pool` is for small `Copy` cells in a fixed array with an atomic bump; a round holds memos that are dropped and an
+  unbounded number of them, so only its protocol is reused (a write right named for its key, written once, lent by `&`).
+- The cell cannot go: a query body holds `&Output` into a round memo while later puts go on below it, so the writers cannot be `&mut`.
+  It stays inside `Unfinished`, which only a `MayPut<C>` or the round's own `absorb` reaches.
+- A key can have several entries in a round (`absorb` pushes a child's newest after the parent's own). "The latest counts" is the
+  design: chain position is time, because one thread puts them (`OnceCell` makes a round `!Sync`). A child round borrows its parent,
+  so the parent's `next_lap(&mut)` cannot happen while it lives: that is what makes `absorb`'s lap stamp sound.
+- What is left of the name match: the chain search for the round made under a claim, whose `None` in a recovering query is
+  unrepresentable only by a brand (the generative brand in `prototypes/brand`), which is the step after this one, not part of it.
 
 Left, in the order of what stands on what:
 
