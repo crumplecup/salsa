@@ -546,13 +546,12 @@ the order is by what each guarantee stands on, and not by what is nearest to han
    outermost head, which decides whether the cycle converged, refuses with a defect if there is one; a head that another drives does
    not ask. The alarm is where silence would be unsound, and `cycle_nested_deep_panic` is what showed that the delivery was missing.
 
-**Read while doing 4.4, and why the join is not changed:** `Fetched::Unsettled` is only ever made from a `Reusable` (the reuse of a
-memo put in this lap, and `put_initial`), so the lap proof could reach the join. But what the participant arm needs is that a driving
-round is in the reader's chain, which is true by borrow structure (a memo put in round R was put with an `Outer`, whose round is R or
-an ancestor of R, and every reader runs under R). To carry it the arena's entries would hold the driver as a `Taking`, and getting
-the round back from a `Taking` is a search that returns `Option`: the arm moved, not removed. A round cannot hold a reference to
-itself in its own cells, so only the brand makes that search total. The participant `Defect` in `try_complete_query` stays, named,
-until the brand.
+**Read while doing 4.4 (corrected: a first version of this note dropped a proof):** `Fetched::Unsettled` is only ever made from a
+`Reusable`, and the round that holds a memo is the round the reader found it in. An `Unsettled` that holds that round (a reference,
+where it held a `PhantomData`) carries the proof that the reader runs under a round that drives it: no stored `Taking`, no search, no
+`Option`. The exchange is: a round makes `Driven` of itself (`Round::drives`) -> a read of a `Reusable` or of a head gives it to the
+frame (`Waiting::driven`) -> the completion spends it for `Outer` (`Placed::outer`). `Placed::outer`'s search of the chain by the names
+in the heads goes. A read of the run's own round is the head reading itself and drives nothing.
 
 Left, in the order of what stands on what:
 
