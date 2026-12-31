@@ -913,3 +913,21 @@ it depends on" (two writes that must agree). Order from here, each standing on n
 
 The count of the table is of explicit sites (`panic!`, `expect`, `unwrap`, `assert!`, `unreachable!`, `Failed::defect`); an index or
 a slice that can be out of range is not in it, and is not yet counted.
+
+**Read for the small sites (2026-12-31):**
+
+- `specify`'s "struct that is gone" is a **dropped proof**: `specify_in` takes `Made` for each input (a struct that the running query made
+  and read-locked) and passes only its tag to `specify_made`, which opens the slot again by tag and meets a `Result` that cannot be an
+  error. The fix is to keep the proof: `Resolved` (what `Made` holds) carries the `SlotGuard` of its slot, `Made` gives it, and
+  `specify_with` is given a `Keyed` made `at` that guard (`TypedSlot::at` already takes one). It touches `tracked_struct::Resolved`'s two
+  makers, the `SlotStruct::Resolved` of the three struct macros, and `specify_in`. Not a one-line site; to be done with the layer that
+  owns `Resolved`. The tracked-struct layer has panics by the same kind of design (`write_lock_taken`, `tag_names_no_slot`, "tracked
+  struct is deleted, replaced, or write-locked"): they are L3's, outside the cycle path, and are to be counted when that layer is.
+- `specify`'s "twice for the same key": `add_output` says whether this is the first assignment in the execution; the second is the
+  caller's misuse, which `Made` can end if specifying consumes the `Made` (a `Made` that has been specified is spent, so a second
+  `specify_in` for it does not compile). `Made` is `Copy` today because it is also what the getters take: the spent state is a second
+  type (`Specified`), and the getters take either.
+- `active_query.rs:119`: it is in `seed_iteration`, called once, by `execute_query`, before the frame has read anything; the frame is
+  from `Spare`, so the edges are empty. The state "seeded after a read" is representable because the guard is one type from push to pop.
+  It is designed away by a state in the guard's type (`Fresh`, which seeds and is spent into the guard that runs), which is the same
+  change as the role in the guard's type, and is to be done with it, not alone.
