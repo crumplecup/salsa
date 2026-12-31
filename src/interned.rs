@@ -16,7 +16,7 @@ use crate::function::VerifyResult;
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::id::AsId;
 use crate::ingredient::Ingredient;
-use crate::plumbing::{self, Jar, ZalsaLocal};
+use crate::plumbing::{self, Jar};
 use crate::revision::AtomicRevision;
 use crate::sync::{Arc, Mutex, max_parallelism};
 use crate::table::Slot;
@@ -317,8 +317,8 @@ fn is_reusable<C: Configuration>(durability: Durability) -> bool {
 }
 
 /// Record a dependency on this value if its slot can be reused.
-fn report_tracked_read_if_reusable<C: Configuration>(
-    zalsa_local: &mut ZalsaLocal,
+fn report_tracked_read_if_reusable<C: Configuration, Db: Database>(
+    zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
     index: DatabaseKeyIndex,
     current_revision: Revision,
     durability: Durability,
@@ -499,7 +499,7 @@ where
     pub fn intern_id<'db, Key, Db: Database>(
         &'db self,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: &mut ZalsaLocal,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         key: Key,
     ) -> Id<crate::table::column::One<Value<C>>>
     where
@@ -581,7 +581,7 @@ where
                 // See `intern_id_cold` for why we need to use `current_revision` here. Note that just
                 // because this value was previously interned does not mean it was previously interned
                 // by *our query*, so the same considerations apply.
-                report_tracked_read_if_reusable::<C>(
+                report_tracked_read_if_reusable::<C, Db>(
                     zalsa_local,
                     index,
                     current_revision,
@@ -619,7 +619,7 @@ where
         &'db self,
         key: Key,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: &mut ZalsaLocal,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         locked: &mut Locked<'_, 'db, C>,
         hash: u64,
         current_revision: Revision,
@@ -656,7 +656,7 @@ where
         // Record a dependency on the new value if its slot can be reused.
         //
         // See `intern_id_cold` for why we need to use `current_revision` here.
-        report_tracked_read_if_reusable::<C>(zalsa_local, index, current_revision, durability);
+        report_tracked_read_if_reusable::<C, Db>(zalsa_local, index, current_revision, durability);
 
         // Reserve space while the old slot is still intact. Resizing can invoke user hashing, so
         // doing it before mutating the slot leaves the old value reachable if that panics. Once
@@ -722,7 +722,7 @@ where
         &'db self,
         key: Key,
         zalsa: &Zalsa<Db>,
-        zalsa_local: &mut ZalsaLocal,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         locked: &mut Locked<'_, 'db, C>,
         hash: u64,
     ) -> Id<crate::table::column::One<Value<C>>>
@@ -782,7 +782,7 @@ where
         // the query has changed without a corresponding input changing. Using `current_revision`
         // for dependencies on interned values encodes the fact that interned IDs are not stable
         // across revisions.
-        report_tracked_read_if_reusable::<C>(zalsa_local, index, current_revision, durability);
+        report_tracked_read_if_reusable::<C, Db>(zalsa_local, index, current_revision, durability);
 
         zalsa.event(|| {
             Event::new(EventKind::DidInternValue {
@@ -906,11 +906,11 @@ where
     pub fn report_open<Db: Database>(
         &self,
         zalsa: &Zalsa<Db>,
-        zalsa_local: &mut ZalsaLocal,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         tag: Id<crate::table::column::One<Value<C>>>,
     ) {
         let value = self.pages.at(tag);
-        report_tracked_read_if_reusable::<C>(
+        report_tracked_read_if_reusable::<C, Db>(
             zalsa_local,
             self.database_key_index(tag.erase()),
             zalsa.current_revision(),

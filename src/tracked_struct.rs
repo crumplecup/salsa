@@ -18,7 +18,7 @@ use crate::hash::FxHashMap;
 use crate::id::AsId;
 use crate::ingredient::{Ingredient, Jar};
 use crate::key::DatabaseKeyIndex;
-use crate::plumbing::{self, ZalsaLocal};
+use crate::plumbing;
 use crate::revision::AtomicRevision;
 use crate::runtime::Stamp;
 use crate::salsa_struct::SalsaStructInDb;
@@ -481,10 +481,6 @@ impl IdentityMap {
     pub(crate) fn is_empty(&self) -> bool {
         self.table.is_empty()
     }
-
-    pub(crate) fn clear(&mut self) {
-        self.table.clear()
-    }
 }
 
 /// A tracked struct identity reserved in the active query. Updating or allocating
@@ -501,7 +497,10 @@ struct TrackedStructEntry {
 impl TrackedStructEntry {
     #[inline]
     #[track_caller]
-    fn reserve(zalsa_local: &mut ZalsaLocal, key: IdentityHash) -> (Stamp, Self) {
+    fn reserve<Db: Database>(
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        key: IdentityHash,
+    ) -> (Stamp, Self) {
         zalsa_local
             .with_tracked_struct_ids(|ids, _query_key| {
                 let (identity, existing_id) = ids.identify(key);
@@ -518,7 +517,7 @@ impl TrackedStructEntry {
     /// Record a new or replacement ID in the query that reserved the identity.
     #[inline]
     #[track_caller]
-    fn insert(self, zalsa_local: &mut ZalsaLocal, id: Id) {
+    fn insert<Db: Database>(self, zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>, id: Id) {
         zalsa_local
             .with_tracked_struct_ids(|ids, _query_key| {
                 #[cfg(debug_assertions)]
@@ -798,9 +797,9 @@ where
     /// deleted. The edge is on the struct, which is answered by [`Self::existence`] alone: it never changed in itself, so it does not make
     /// what reads it newer than it is.
     #[inline]
-    pub fn report_open(
+    pub fn report_open<Db: Database>(
         &self,
-        zalsa_local: &mut ZalsaLocal,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         id: Id<crate::table::column::One<Value<C>>>,
     ) {
         let id = id.erase();
@@ -822,7 +821,7 @@ where
     /// retirement rely on it.
     fn make_struct<'db, Db: Database>(
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
-        zalsa_local: &mut ZalsaLocal,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         mut fields: C::Fields,
     ) -> C::Struct<'db> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
@@ -894,7 +893,7 @@ where
 
     fn allocate<'db, Db: Database>(
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
-        zalsa_local: &mut ZalsaLocal,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         current_deps: &Stamp,
         identity: Identity,
         fields: C::Fields,
@@ -1218,8 +1217,8 @@ where
 
     /// Reads a tracked field for a session that read-locked the slot of `id`.
     #[inline(always)]
-    pub fn tracked_field_in<'db>(
-        zalsa_local: &mut ZalsaLocal,
+    pub fn tracked_field_in<'db, Db: Database>(
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         id: Id,
         resolved: Resolved<'db, C>,
         relative_tracked_index: usize,
@@ -1228,8 +1227,8 @@ where
     }
 
     #[inline(always)]
-    fn read_tracked_field<'db>(
-        zalsa_local: &mut ZalsaLocal,
+    fn read_tracked_field<'db, Db: Database>(
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         id: Id,
         slot: ReadSlot<'db, C>,
         relative_tracked_index: usize,
@@ -1390,7 +1389,11 @@ where
 {
     /// Makes a tracked struct with these fields in the running query. The ingredient is shown to be of the storage by
     /// being `Bound` to it.
-    pub fn new_struct(self, zalsa_local: &mut ZalsaLocal, fields: C::Fields) -> C::Struct<'db> {
+    pub fn new_struct(
+        self,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        fields: C::Fields,
+    ) -> C::Struct<'db> {
         IngredientImpl::make_struct(self, zalsa_local, fields)
     }
 }
@@ -1999,7 +2002,8 @@ mod tests {
         ));
         let old = Id::from_bits(1);
         frame.seed_tracked_struct_ids(&[(Identity::new(hash, Disambiguator(0)), old)]);
-        let zalsa_local = frame.state_mut();
+        let mut running = frame.local();
+        let zalsa_local = &mut running;
         let (_, first) = TrackedStructEntry::reserve(zalsa_local, hash);
         assert_eq!(first.existing_id, Some(old));
         let replacement = old.next_generation().unwrap();

@@ -1,4 +1,4 @@
-use std::{fmt, ops};
+use std::fmt;
 
 use hashbrown::{HashTable, hash_table::Entry};
 
@@ -60,6 +60,56 @@ pub(crate) struct ActiveQuery {
 
     /// Why a read of this query gave no value, if one did: what it computes is then not published.
     pub(crate) stopped: bool,
+
+    /// The scopes that this query has open in which what it reads is not recorded (see `keyed::unrecorded`). It is the query's own: what a
+    /// query that it runs reads is recorded as it always is, whoever asked for it.
+    #[cfg(feature = "persistence")]
+    pub(crate) unrecorded: Scope,
+}
+
+/// How many scopes read without recording what they read, in what is running, and the lowest durability of what they have read.
+#[cfg(feature = "persistence")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Scope {
+    open: u32,
+    durability: Durability,
+}
+
+#[cfg(feature = "persistence")]
+impl Scope {
+    pub(crate) const fn new() -> Self {
+        Scope {
+            open: 0,
+            durability: Durability::NEVER_CHANGE,
+        }
+    }
+
+    /// Opens a scope: the outermost starts counting the durability anew.
+    pub(crate) fn open(&mut self) {
+        if self.open == 0 {
+            self.durability = Durability::NEVER_CHANGE;
+        }
+        self.open += 1;
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.open -= 1;
+    }
+
+    /// Whether what is read now is not recorded.
+    #[inline(always)]
+    pub(crate) const fn is_open(&self) -> bool {
+        self.open > 0
+    }
+
+    /// A read that was not recorded, whose durability is what a reader that depends on it says.
+    pub(crate) fn note(&mut self, durability: Durability) {
+        self.durability = self.durability.min(durability);
+    }
+
+    pub(crate) const fn durability(&self) -> Durability {
+        self.durability
+    }
 }
 
 impl ActiveQuery {
@@ -215,13 +265,100 @@ impl ActiveQuery {
     }
 }
 
-/// What waited outside a frame while its query ran, and goes into its revisions when the query completes: what it has accumulated, and the
-/// cycle heads that it depends on. Neither is in the frame, which is the same for every database; the handle of the database keeps them
-/// by the depth of the frame (`DbLocal::take_waiting`).
-pub(crate) struct Waiting<Db: Database> {
+/// What a running query has that is of the database: what it has accumulated, and the cycle heads that it depends on. It goes into the
+/// revisions when the query completes. It is the frame's own, next to the record of the query that is the same for every database.
+pub(crate) struct Waiting<Db: crate::storage_layout::HasJars> {
     #[cfg(feature = "accumulator")]
     pub(crate) accumulated: AccumulatedMap<Db>,
     pub(crate) cycle_heads: CycleHeads<Db>,
+}
+
+impl<Db: crate::storage_layout::HasJars> Default for Waiting<Db> {
+    fn default() -> Self {
+        Waiting {
+            #[cfg(feature = "accumulator")]
+            accumulated: AccumulatedMap::default(),
+            cycle_heads: CycleHeads::default(),
+        }
+    }
+}
+
+/// A running query: its record, and what it has of the database. A guard owns it from the query's start to its end, and lends it,
+/// exclusively, to what the query runs; the frames below it are lent to it as [`Link`]s, which can be looked at and not written.
+pub(crate) struct Frame<Db: crate::storage_layout::HasJars> {
+    pub(crate) query: ActiveQuery,
+    pub(crate) waiting: Waiting<Db>,
+}
+
+/// A frame that nothing runs in, and is clean: the only way to start a frame that was used before. The only way to have one is to complete
+/// the query that ran in a frame, which leaves it clean (what the query had is in its revisions), so a query never starts on what an earlier
+/// one left.
+pub(crate) struct Spare<Db: crate::storage_layout::HasJars>(Box<Frame<Db>>);
+
+impl<Db: Database> Spare<Db> {
+    /// Starts a query in this frame.
+    pub(crate) fn begin(
+        self,
+        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+    ) -> Box<Frame<Db>> {
+        let Spare(mut frame) = self;
+        frame.query.reset_for(database_key_index);
+        frame
+    }
+}
+
+impl<Db: Database> Frame<Db> {
+    /// A frame for a query, when there is none that was used before.
+    pub(crate) fn new(database_key_index: DatabaseKeyIndex<crate::zalsa::Function>) -> Self {
+        Frame {
+            query: ActiveQuery::new(database_key_index),
+            waiting: Waiting::default(),
+        }
+    }
+}
+
+impl<Db: Database> Frame<Db> {
+    /// Completes the query that ran in this frame, whose edges are given to the pools: the exchange of the frame for the revisions
+    /// of the query, and for the frame again, with nothing left in it.
+    pub(crate) fn complete<'p>(
+        mut self: Box<Self>,
+        iteration: IterationStamp,
+        dealing: (&'p crate::reading::Pools<Db>, &mut crate::reading::Lanes),
+    ) -> (CompletedQuery<'p, Db>, Spare<Db>) {
+        let waiting = std::mem::take(&mut self.waiting);
+        let completion = self
+            .query
+            .prepare_completion::<Db>(iteration, false, waiting);
+        let completed = completion.finish_edges(self.query.input_outputs.drain(), dealing);
+        (completed, Spare(self))
+    }
+
+    /// Completes the query as [`Self::complete`] does, with the edges left to be built from `detached_input_outputs`, which are given back
+    /// to the frame, empty, to be used again.
+    pub(crate) fn complete_detached(
+        mut self: Box<Self>,
+        iteration: IterationStamp,
+        detached_input_outputs: DetachedInputOutputs,
+        force_extra: bool,
+    ) -> (QueryCompletion<Db>, Spare<Db>) {
+        let waiting = std::mem::take(&mut self.waiting);
+        let completion = self
+            .query
+            .prepare_completion::<Db>(iteration, force_extra, waiting);
+        let DetachedInputOutputs(mut reusable_frame_input_outputs) = detached_input_outputs;
+        reusable_frame_input_outputs.clear();
+        self.query.input_outputs = reusable_frame_input_outputs;
+        (completion, Spare(self))
+    }
+}
+
+/// The frames below the one that runs, as it is lent them: the query that asked for it, and the ones that asked that one. Shared, so that
+/// they are looked at (a backtrace, the keys of the path of a cycle) and not written; and covariant, so that it is lent on for less like any
+/// shared reference.
+#[derive(Clone, Copy)]
+pub(crate) struct Link<'a> {
+    pub(crate) query: &'a ActiveQuery,
+    pub(crate) up: Option<&'a Link<'a>>,
 }
 
 impl ActiveQuery {
@@ -237,6 +374,8 @@ impl ActiveQuery {
             tracked_struct_ids: Default::default(),
             shown_heads: Vec::new(),
             stopped: false,
+            #[cfg(feature = "persistence")]
+            unrecorded: Scope::new(),
             #[cfg(feature = "accumulator")]
             accumulated_inputs: Default::default(),
         }
@@ -265,6 +404,8 @@ impl ActiveQuery {
             ref mut shown_heads,
             // A frame that was stopped is dropped, not completed.
             stopped: _,
+            #[cfg(feature = "persistence")]
+                unrecorded: _,
             #[cfg(feature = "accumulator")]
             accumulated_inputs,
         } = self;
@@ -299,31 +440,6 @@ impl ActiveQuery {
         }
     }
 
-    pub(crate) fn clear(&mut self) {
-        let Self {
-            #[cfg(feature = "persistence")]
-            ownership,
-            database_key_index: _,
-            durability: _,
-            changed_at: _,
-            input_outputs,
-            untracked_read: _,
-            tracked_struct_ids,
-            shown_heads,
-            #[cfg(feature = "accumulator")]
-                accumulated_inputs: _,
-            stopped,
-        } = self;
-        #[cfg(feature = "persistence")]
-        {
-            *ownership = None;
-        }
-        input_outputs.clear();
-        tracked_struct_ids.clear();
-        shown_heads.clear();
-        *stopped = false;
-    }
-
     fn reset_for(&mut self, new_database_key_index: DatabaseKeyIndex<crate::zalsa::Function>) {
         let Self {
             #[cfg(feature = "persistence")]
@@ -338,10 +454,13 @@ impl ActiveQuery {
             #[cfg(feature = "accumulator")]
             accumulated_inputs,
             stopped,
+            #[cfg(feature = "persistence")]
+            unrecorded,
         } = self;
         #[cfg(feature = "persistence")]
         {
             *ownership = None;
+            *unrecorded = Scope::new();
         }
         *database_key_index = new_database_key_index;
         *durability = Durability::MAX;
@@ -350,15 +469,15 @@ impl ActiveQuery {
         *stopped = false;
         debug_assert!(
             input_outputs.is_empty(),
-            "`ActiveQuery::clear` or `ActiveQuery::into_revisions` should've been called"
+            "the completion of the query that ran in the frame should have left it empty"
         );
         debug_assert!(
             tracked_struct_ids.is_empty(),
-            "`ActiveQuery::clear` or `ActiveQuery::into_revisions` should've been called"
+            "the completion of the query that ran in the frame should have left it empty"
         );
         debug_assert!(
             shown_heads.is_empty(),
-            "`ActiveQuery::clear` or `ActiveQuery::into_revisions` should've been called"
+            "the completion of the query that ran in the frame should have left it empty"
         );
         #[cfg(feature = "accumulator")]
         {
@@ -464,126 +583,6 @@ pub(crate) struct DetachedInputOutputs(QueryEdgeSet);
 impl DetachedInputOutputs {
     pub(crate) fn input_outputs(&self) -> &[QueryEdge] {
         &self.0.edges
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct QueryStack {
-    stack: Vec<ActiveQuery>,
-    len: usize,
-}
-
-impl std::fmt::Debug for QueryStack {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if f.alternate() {
-            f.debug_list()
-                .entries(self.stack.iter().map(|q| q.database_key_index))
-                .finish()
-        } else {
-            f.debug_struct("QueryStack")
-                .field("stack", &self.stack)
-                .field("len", &self.len)
-                .finish()
-        }
-    }
-}
-
-impl ops::Deref for QueryStack {
-    type Target = [ActiveQuery];
-
-    #[inline(always)]
-    fn deref(&self) -> &Self::Target {
-        &self.stack[..self.len]
-    }
-}
-
-impl QueryStack {
-    #[inline]
-    fn last_index(&self) -> usize {
-        debug_assert!(self.len <= self.stack.len());
-        // When len is zero, the index wraps to usize::MAX and the lookup
-        // returns None even if the stack retains frames from earlier queries.
-        self.len.wrapping_sub(1)
-    }
-
-    #[inline]
-    pub(crate) fn last(&self) -> Option<&ActiveQuery> {
-        self.stack.get(self.last_index())
-    }
-
-    #[inline]
-    pub(crate) fn last_mut(&mut self) -> Option<&mut ActiveQuery> {
-        let index = self.last_index();
-        self.stack.get_mut(index)
-    }
-
-    pub(crate) fn push_new_query(
-        &mut self,
-        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
-    ) {
-        if self.len < self.stack.len() {
-            self.stack[self.len].reset_for(database_key_index);
-        } else {
-            self.stack.push(ActiveQuery::new(database_key_index));
-        }
-        self.len += 1;
-    }
-
-    #[cfg(debug_assertions)]
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    pub(crate) fn pop_into_revisions<'p, Db: Database>(
-        &mut self,
-        key: crate::cycle::FunctionKey,
-        iteration: IterationStamp,
-        dealing: (&'p crate::reading::Pools<Db>, &mut crate::reading::Lanes),
-        #[cfg(debug_assertions)] push_len: usize,
-        waiting: Waiting<Db>,
-    ) -> CompletedQuery<'p, Db> {
-        let active_query = self.pop_active_query(
-            key,
-            #[cfg(debug_assertions)]
-            push_len,
-        );
-        let completion = active_query.prepare_completion::<Db>(iteration, false, waiting);
-        completion.finish_edges(active_query.input_outputs.drain(), dealing)
-    }
-
-    pub(crate) fn pop_detached_completion<Db: Database>(
-        &mut self,
-        key: crate::cycle::FunctionKey,
-        iteration: IterationStamp,
-        detached_input_outputs: DetachedInputOutputs,
-        force_extra: bool,
-        #[cfg(debug_assertions)] push_len: usize,
-        waiting: Waiting<Db>,
-    ) -> QueryCompletion<Db> {
-        let active_query = self.pop_active_query(
-            key,
-            #[cfg(debug_assertions)]
-            push_len,
-        );
-        let completion = active_query.prepare_completion::<Db>(iteration, force_extra, waiting);
-        let DetachedInputOutputs(mut reusable_frame_input_outputs) = detached_input_outputs;
-        reusable_frame_input_outputs.clear();
-        active_query.input_outputs = reusable_frame_input_outputs;
-        completion
-    }
-
-    pub(crate) fn pop_active_query(
-        &mut self,
-        key: crate::cycle::FunctionKey,
-        #[cfg(debug_assertions)] push_len: usize,
-    ) -> &mut ActiveQuery {
-        #[cfg(debug_assertions)]
-        assert_eq!(push_len, self.len(), "unbalanced push/pop");
-        debug_assert_ne!(self.len, 0, "too many pops");
-        self.len -= 1;
-        let active_query = &mut self.stack[self.len];
-        debug_assert_eq!(active_query.database_key_index, key, "unbalanced push/pop");
-        active_query
     }
 }
 
@@ -799,18 +798,16 @@ impl ActiveQuery {
 pub(crate) fn current_query_inputs<Db: crate::Database>(
     local: &crate::zalsa_local::Local<'_, '_, Db>,
 ) -> Vec<(crate::IngredientIndex, u64)> {
-    local.with_query_stack(|stack| {
-        let mut counted: std::collections::HashMap<crate::IngredientIndex, u64> =
-            std::collections::HashMap::new();
-        if let Some(active) = stack.last() {
-            for key in active.read_keys() {
-                *counted.entry(key.ingredient_index().erase()).or_default() += 1;
-            }
+    let mut counted: std::collections::HashMap<crate::IngredientIndex, u64> =
+        std::collections::HashMap::new();
+    local.with_active_query(|active| {
+        for key in active.read_keys() {
+            *counted.entry(key.ingredient_index().erase()).or_default() += 1;
         }
-        let mut sorted: Vec<(crate::IngredientIndex, u64)> = counted.into_iter().collect();
-        sorted.sort_by_key(|(index, count)| (std::cmp::Reverse(*count), *index));
-        sorted
-    })
+    });
+    let mut sorted: Vec<(crate::IngredientIndex, u64)> = counted.into_iter().collect();
+    sorted.sort_by_key(|(index, count)| (std::cmp::Reverse(*count), *index));
+    sorted
 }
 
 /// What the query that is running has read so far, in the order it read it, by the name of what it read and its number:
@@ -819,22 +816,19 @@ pub(crate) fn current_query_inputs<Db: crate::Database>(
 pub(crate) fn current_query_inputs_in_order<Db: crate::Database>(
     local: &crate::zalsa_local::Local<'_, '_, Db>,
 ) -> Vec<(crate::IngredientIndex, u64)> {
-    local.with_query_stack(|stack| {
-        stack
-            .last()
-            .map(|active| {
-                active
-                    .read_keys()
-                    .map(|key| {
-                        (
-                            key.ingredient_index().erase(),
-                            crate::plumbing::AsId::as_id(&key.key_index()).as_bits(),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    })
+    local
+        .with_active_query(|active| {
+            active
+                .read_keys()
+                .map(|key| {
+                    (
+                        key.ingredient_index().erase(),
+                        crate::plumbing::AsId::as_id(&key.key_index()).as_bits(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub struct Backtrace(Box<[CapturedQuery]>);
@@ -845,33 +839,30 @@ impl Backtrace {
         zalsa: &crate::zalsa::Zalsa<Db>,
         local: &crate::zalsa_local::Local<'_, '_, Db>,
     ) -> Self {
-        local.with_query_stack(|stack| {
-            Backtrace(
-                stack
-                    .iter()
-                    .rev()
-                    .map(|query| CapturedQuery {
-                        database_key_index: query.database_key_index.erase(),
-                        name: zalsa
-                            .ingredient_at(query.database_key_index.ingredient_index().erase())
-                            .debug_name(),
-                        durability: query.durability,
-                        changed_at: query.changed_at,
-                        cycle_heads: query
-                            .shown_heads
-                            .iter()
-                            .map(|(key, stamp)| CapturedHead {
-                                database_key_index: *key,
-                                name: zalsa
-                                    .ingredient_at(key.ingredient_index().erase())
-                                    .debug_name(),
-                                iteration: stamp.iteration(),
-                            })
-                            .collect(),
-                    })
-                    .collect(),
-            )
-        })
+        Backtrace(
+            local
+                .running()
+                .map(|query| CapturedQuery {
+                    database_key_index: query.database_key_index.erase(),
+                    name: zalsa
+                        .ingredient_at(query.database_key_index.ingredient_index().erase())
+                        .debug_name(),
+                    durability: query.durability,
+                    changed_at: query.changed_at,
+                    cycle_heads: query
+                        .shown_heads
+                        .iter()
+                        .map(|(key, stamp)| CapturedHead {
+                            database_key_index: *key,
+                            name: zalsa
+                                .ingredient_at(key.ingredient_index().erase())
+                                .debug_name(),
+                            iteration: stamp.iteration(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        )
     }
 }
 

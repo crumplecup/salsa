@@ -291,9 +291,9 @@ static HITS_BY_READER: [std::sync::atomic::AtomicU64; (READERS_COUNTED + 1) * RE
 /// A fetch of the value of a query of `ingredient` found its memo current and returned it, while the query
 /// that is running on the thread was `reader`, if any.
 #[inline(always)]
-pub(crate) fn note_fetch_hit(
+pub(crate) fn note_fetch_hit<Db: crate::Database>(
     ingredient: crate::IngredientIndex,
-    zalsa_local: &crate::zalsa_local::ZalsaLocal,
+    zalsa_local: &crate::zalsa_local::Local<'_, '_, Db>,
 ) {
     #[cfg(feature = "statistics")]
     {

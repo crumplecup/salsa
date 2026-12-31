@@ -14,7 +14,7 @@ use crate::id::AsId;
 use crate::ingredient::Ingredient;
 use crate::input::singleton::{Singleton, SingletonChoice};
 use crate::key::DatabaseKeyIndex;
-use crate::plumbing::{self, Jar, ZalsaLocal};
+use crate::plumbing::{self, Jar};
 use crate::table::Slot;
 use crate::table::column::StructColumns;
 use crate::table::owned::OwnedPages;
@@ -185,7 +185,7 @@ impl<C: Configuration> IngredientImpl<C> {
     pub(crate) fn new_input_slot<'db, Db: Database>(
         &'db self,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: &mut ZalsaLocal,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         fields: C::Fields,
         revisions: C::Revisions,
         durabilities: C::Durabilities,
@@ -321,8 +321,8 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// Reads a field for a session that found the slot of `id`.
     #[inline(always)]
-    pub fn field_in<'db>(
-        zalsa_local: &mut ZalsaLocal,
+    pub fn field_in<'db, Db: Database>(
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         id: Id,
         resolved: Resolved<'db, C>,
         field_index: usize,
@@ -338,8 +338,8 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// [`Self::field`] for a caller that has the slot of `id` and the ingredient it belongs to.
     #[inline(always)]
-    pub(crate) fn read_field<'db>(
-        zalsa_local: &mut ZalsaLocal,
+    pub(crate) fn read_field<'db, Db: Database>(
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         ingredient_index: IngredientIndex,
         id: Id,
         value: &'db Value<C>,

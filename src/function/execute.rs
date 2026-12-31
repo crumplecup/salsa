@@ -1257,7 +1257,7 @@ impl TimedRun {
     fn say<Db: Database>(
         self,
         zalsa: &Zalsa<Db>,
-        zalsa_local: &crate::zalsa_local::ZalsaLocal,
+        zalsa_local: &crate::zalsa_local::Local<'_, '_, Db>,
         ingredient: &'static str,
         key: DatabaseKeyIndex,
         again: bool,
@@ -1281,15 +1281,16 @@ impl TimedRun {
         let run = CHILDREN_RUN.with(|run| run.replace(outer_run.saturating_add(1)));
         // How many distinct dependencies and outputs it has, as far as it got: what it will be saved with.
         let edges = zalsa_local
-            .with_query_stack(|stack| stack.last().map_or(0, |query| query.edge_count()));
+            .with_active_query(|query| query.edge_count())
+            .unwrap_or(0);
         // Which query asked for this one: the one below it on the stack, or none, when what asked is not a query (the host, or a verification running it again).
         let asked_by = zalsa_local
-            .with_query_stack(|stack| {
-                stack.iter().rev().nth(1).map(|query| {
-                    zalsa
-                        .ingredient_at(query.database_key_index.ingredient_index().erase())
-                        .debug_name()
-                })
+            .running()
+            .nth(1)
+            .map(|query| {
+                zalsa
+                    .ingredient_at(query.database_key_index.ingredient_index().erase())
+                    .debug_name()
             })
             .unwrap_or("none");
         crate::tracing::diag!(INFO, target: "salsa::execution",

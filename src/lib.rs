@@ -565,7 +565,7 @@ pub mod plumbing {
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
     pub use crate::zalsa::{HasJar, IngredientIndex, JarKind, StoresJar, Zalsa, ZalsaDatabase};
-    pub use crate::zalsa_local::{DbLocal, ZalsaLocal};
+    pub use crate::zalsa_local::{DbLocal, Local, ZalsaLocal};
 
     #[cfg(feature = "persistence")]
     pub use serde;

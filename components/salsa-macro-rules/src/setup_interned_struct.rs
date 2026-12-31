@@ -409,7 +409,7 @@ macro_rules! setup_interned_struct {
                 }
 
                 #[inline]
-                fn retain_for_query(zalsa: &$zalsa::Zalsa<$Db>, zalsa_local: &mut $zalsa::ZalsaLocal, tag: $zalsa::Id<Self::Shape>) {
+                fn retain_for_query(zalsa: &$zalsa::Zalsa<$Db>, zalsa_local: &mut $zalsa::Local<'_, '_, $Db>, tag: $zalsa::Id<Self::Shape>) {
                     <$StructWithStatic>::ingredient(zalsa).report_open(zalsa, zalsa_local, tag)
                 }
 

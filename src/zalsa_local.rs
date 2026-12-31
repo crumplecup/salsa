@@ -16,9 +16,9 @@ use crate::accumulator::{
     Accumulator,
     accumulated_map::{AccumulatedMap, AtomicInputAccumulatedValues, InputAccumulatedValues},
 };
-use crate::active_query::{
-    ActiveQuery, CompletedQuery, DetachedInputOutputs, QueryCompletion, QueryStack,
-};
+#[cfg(feature = "persistence")]
+use crate::active_query::Scope;
+use crate::active_query::{ActiveQuery, CompletedQuery, DetachedInputOutputs, Frame, Link, Spare};
 use crate::cycle::{AtomicIterationStamp, CycleHeads, HeadKey, IterationStamp};
 use crate::durability::Durability;
 use crate::key::DatabaseKeyIndex;
@@ -36,12 +36,6 @@ use crate::{Id, Revision};
 /// **Note also that all mutations to the database handle (and hence
 /// to the local-state) must be undone during unwinding.**
 pub struct ZalsaLocal {
-    /// Vector of active queries.
-    ///
-    /// Unwinding note: pushes onto this vector must be popped -- even
-    /// during unwinding.
-    query_stack: QueryStack,
-
     /// Why a read last gave no value. It is written only where one does, which is cold.
     why: Option<crate::Failed>,
 
@@ -68,19 +62,6 @@ pub struct ZalsaLocal {
 
     /// The slots of the pools of edges that this thread has been dealt.
     lanes: crate::reading::Lanes,
-
-    /// How many scopes are reading without recording what they read (see `keyed::unrecorded`).
-    #[cfg(feature = "persistence")]
-    unrecorded: u32,
-
-    /// How deep the query stack was when the outermost of them began: what is read in a deeper frame, a query
-    /// that ran inside the scope, is recorded as it always is.
-    #[cfg(feature = "persistence")]
-    unrecorded_frame: usize,
-
-    /// The lowest durability of what the scopes that do not record have read.
-    #[cfg(feature = "persistence")]
-    unrecorded_durability: Durability,
 }
 
 /// A cancellation token that can be used to cancel a query computation for a specific local `Database`.
@@ -135,7 +116,6 @@ pub(crate) struct Learnt(());
 impl ZalsaLocal {
     pub(crate) fn new() -> Self {
         ZalsaLocal {
-            query_stack: QueryStack::default(),
             why: None,
             claims: crate::function::HandleClaims::default(),
             taught: false,
@@ -144,69 +124,7 @@ impl ZalsaLocal {
             most_recent_pages: FxHashMap::default(),
             cancelled: CancellationToken::default(),
             lanes: crate::reading::Lanes::default(),
-            #[cfg(feature = "persistence")]
-            unrecorded: 0,
-            #[cfg(feature = "persistence")]
-            unrecorded_frame: 0,
-            #[cfg(feature = "persistence")]
-            unrecorded_durability: Durability::NEVER_CHANGE,
         }
-    }
-
-    /// Opens a scope that does not record what the frame that is running reads (see `keyed::unrecorded`).
-    #[cfg(feature = "persistence")]
-    pub(crate) fn open_unrecorded(&mut self) {
-        if self.unrecorded == 0 {
-            self.unrecorded_durability = Durability::NEVER_CHANGE;
-            self.unrecorded_frame = self.stack_len();
-        }
-        self.unrecorded += 1;
-    }
-
-    /// Closes the innermost scope that does not record.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn close_unrecorded(&mut self) {
-        self.unrecorded -= 1;
-    }
-
-    /// How many queries are running on this thread, the one that is starting not counted: how deep a chain of
-    /// queries is, for the event that says a query began.
-    pub(crate) fn query_depth(&self) -> usize {
-        self.stack_len()
-    }
-
-    fn stack_len(&self) -> usize {
-        self.query_stack.len()
-    }
-
-    /// Whether what the running query reads is not to be recorded: a scope is open and it is the frame that
-    /// opened it that reads.
-    #[cfg(feature = "persistence")]
-    #[inline]
-    fn not_recording(&self) -> bool {
-        self.unrecorded > 0 && self.reads_in_unrecorded_frame()
-    }
-
-    /// Whether the frame that opened the innermost unrecorded scope is the one that reads: out of
-    /// line, as it borrows the query stack, and is asked only while a keyed reader is at work.
-    #[cfg(feature = "persistence")]
-    #[cold]
-    #[inline(never)]
-    fn reads_in_unrecorded_frame(&self) -> bool {
-        self.stack_len() == self.unrecorded_frame
-    }
-
-    /// Only a keyed reader opens a scope that does not record.
-    #[cfg(not(feature = "persistence"))]
-    #[inline(always)]
-    fn not_recording(&self) -> bool {
-        false
-    }
-
-    #[cfg(feature = "persistence")]
-    /// The lowest durability of what was read in the scopes that did not record it, since the outermost began.
-    pub(crate) fn unrecorded_durability(&self) -> Durability {
-        self.unrecorded_durability
     }
 
     /// Allocate a new id in `table` for the given ingredient
@@ -270,41 +188,6 @@ impl ZalsaLocal {
         }
     }
 
-    /// Runs `f` on the query stack, which only what runs on the thread changes.
-    #[inline(always)]
-    fn with_query_stack_mut<R>(&mut self, f: impl FnOnce(&mut QueryStack) -> R) -> R {
-        f(&mut self.query_stack)
-    }
-
-    /// Runs `f` on the query stack, as it is looked at.
-    #[inline(always)]
-    pub(crate) fn with_query_stack<R>(&self, f: impl FnOnce(&QueryStack) -> R) -> R {
-        f(&self.query_stack)
-    }
-
-    /// Copy the active keys so diagnostics can format the stack and panic after releasing its borrow.
-    pub(crate) fn query_stack_keys(&self) -> Vec<DatabaseKeyIndex> {
-        self.query_stack
-            .iter()
-            .map(|query| query.database_key_index.erase())
-            .collect()
-    }
-
-    /// Returns the index of the active query along with its *current* durability/changed-at
-    /// information. As the query continues to execute, naturally, that information may change.
-    #[inline]
-    pub(crate) fn active_query(&self) -> Option<(DatabaseKeyIndex, Stamp)> {
-        self.query_stack
-            .last()
-            .map(|query| (query.database_key_index.erase(), query.stamp()))
-    }
-
-    /// Add an output to the current query's list of dependencies, returning whether it was new.
-    pub(crate) fn add_output(&mut self, entity: DatabaseKeyIndex) -> bool {
-        self.with_active_query_mut(|query| query.add_output(entity))
-            .unwrap_or(false)
-    }
-
     #[inline]
     pub(crate) fn is_taught(&self) -> bool {
         self.taught
@@ -325,150 +208,15 @@ impl ZalsaLocal {
             .collect()
     }
 
-    /// The queries that run, from the one for `key` to the one that runs now, if it is one of them.
-    pub(crate) fn path_from(
-        &self,
-        key: crate::cycle::FunctionKey,
-    ) -> Vec<crate::cycle::FunctionKey> {
-        self.query_stack
-            .iter()
-            .map(|query| query.database_key_index)
-            .skip_while(|&running| running != key)
-            .collect()
-    }
-
     /// The claims of this handle, to be looked at.
     #[inline]
     pub(crate) fn claims(&self) -> &crate::function::HandleClaims {
         &self.claims
     }
 
-    /// Marks the running query, if there is one, as given no value by a read of it: what it computes is not published.
-    #[cold]
-    pub(crate) fn mark_stopped(&mut self) {
-        self.with_active_query_mut(|query| query.stopped = true);
-    }
-
-    /// Whether the running query was given no value by a read.
-    #[inline]
-    pub(crate) fn take_stopped(&mut self) -> bool {
-        self.with_active_query_mut(|query| std::mem::take(&mut query.stopped))
-            .unwrap_or(false)
-    }
-
     /// Why this handle was last stopped.
     pub(crate) fn why(&self) -> Option<crate::Failed> {
         self.why.clone()
-    }
-
-    /// Runs `f` on the active query, if there is one.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the query stack is already borrowed, even if it is empty.
-    /// While `f` runs, the stack is mutably borrowed, so reading an input
-    /// field through the same database handle also panics.
-    #[inline(always)]
-    fn with_active_query_mut<R>(&mut self, f: impl FnOnce(&mut ActiveQuery) -> R) -> Option<R> {
-        let Some(query) = self.query_stack.last_mut() else {
-            std::hint::cold_path();
-            return None;
-        };
-        Some(f(query))
-    }
-
-    #[inline(always)]
-    pub(crate) fn note_tracked_read<Db: Database>(
-        &self,
-        input: DatabaseKeyIndex,
-        revisions: &QueryRevisions<Db>,
-    ) {
-        if self.not_recording() {
-            // A query is read inside a scope that says it reads fields only. It is recorded: a read that is not
-            // would leave the running query without the cycles and the changes of what it read.
-            crate::tracing::info!(
-                "a query was read inside an unrecorded scope; the read is recorded: {input:?}"
-            );
-        }
-        crate::tracing::debug!(
-            "report_tracked_read(input={:?}, durability={:?}, changed_at={:?})",
-            input,
-            revisions.durability,
-            revisions.changed_at
-        );
-    }
-
-    /// Register that the active query reads the given input.
-    /// Record a read that proves only the accumulated contributions of a query (see
-    /// [`ActiveQuery::add_retained_contributions_read`]).
-    #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    pub(crate) fn report_retained_contributions_read(
-        &mut self,
-        input: DatabaseKeyIndex,
-        revision: Revision,
-    ) {
-        self.with_active_query_mut(|query| query.add_retained_contributions_read(input, revision));
-    }
-
-    #[inline(always)]
-    pub(crate) fn report_tracked_read_simple(
-        &mut self,
-        input: DatabaseKeyIndex,
-        durability: Durability,
-        changed_at: Revision,
-    ) {
-        #[cfg(feature = "persistence")]
-        if self.not_recording() {
-            self.unrecorded_durability = self.unrecorded_durability.min(durability);
-            return;
-        }
-        crate::tracing::debug!(
-            "report_tracked_read(input={:?}, durability={:?}, changed_at={:?})",
-            input,
-            durability,
-            changed_at
-        );
-
-        self.with_active_query_mut(|query| {
-            query.add_read_simple(input, durability, changed_at);
-        });
-    }
-
-    /// Update the active query's changed revision and return its durability.
-    pub(crate) fn report_tracked_read_revision(
-        &mut self,
-        changed_at: Revision,
-    ) -> Option<Durability> {
-        if self.not_recording() {
-            return None;
-        }
-        self.with_active_query_mut(|query| {
-            query.add_changed_at(changed_at);
-            query.stamp().durability
-        })
-    }
-
-    /// Register that the current query read an untracked value
-    ///
-    /// # Parameters
-    ///
-    /// * `current_revision`, the current revision
-    #[inline(always)]
-    pub(crate) fn report_untracked_read(&mut self, current_revision: Revision) {
-        self.with_active_query_mut(|query| query.add_untracked_read(current_revision));
-    }
-
-    /// Temporarily borrow the tracked identities of the active query.
-    #[inline]
-    pub(crate) fn with_tracked_struct_ids<R>(
-        &mut self,
-        f: impl FnOnce(&mut IdentityMap, DatabaseKeyIndex) -> R,
-    ) -> Option<(Stamp, R)> {
-        self.with_active_query_mut(|query| {
-            let key = query.database_key_index.erase();
-            let value = f(query.tracked_struct_ids_mut(), key);
-            (query.stamp(), value)
-        })
     }
 
     #[inline]
@@ -482,22 +230,17 @@ impl ZalsaLocal {
     }
 }
 
-/// The thread's state for one database: what does not depend on the database ([`ZalsaLocal`], which it derefs to), and what the
-/// queries that are running have accumulated so far, which is in the shape of the database's accumulators.
-///
-/// What a running query has accumulated waits here, outside its frame, keyed by the frame's depth in the stack, so that the stack
-/// (which a diagnostic reads with no database in hand) stays the same for every database. A frame that accumulates nothing has no entry,
-/// and pushing or popping one touches nothing here.
+/// The thread's state for one database: what does not depend on the database ([`ZalsaLocal`], which it derefs to), the slots of the pools
+/// of extras that it has been dealt, and the frames that were used before, which are used again.
 pub struct DbLocal<Db: crate::storage_layout::HasJars> {
     core: ZalsaLocal,
-    #[cfg(feature = "accumulator")]
-    staged: Vec<(usize, AccumulatedMap<Db>)>,
     /// The slots of the pools of extras that this thread has been dealt (the pools of extras are of the database, so the lanes are).
     extra_lanes: crate::reading::ExtraLanes<Db>,
-    /// The cycle heads that each running query depends on, which wait here, outside its frame, keyed by the frame's depth, as what it has
-    /// accumulated does: a head names where its query is in this database, which the stack, the same for every database, cannot say. A
-    /// frame that depends on no head has no entry.
-    heads: Vec<(usize, CycleHeads<Db>)>,
+    /// The frames of queries that have finished, clean, so that a query starts on allocations that are there.
+    spare: Vec<Spare<Db>>,
+    /// The scopes that do not record, where no query runs.
+    #[cfg(feature = "persistence")]
+    outside: Scope,
     _db: PhantomData<fn() -> Db>,
 }
 
@@ -508,8 +251,15 @@ pub struct DbLocal<Db: crate::storage_layout::HasJars> {
 /// The two lifetimes are the two things it is given: `'s` is for as long as the state is lent to this one, which what it calls is lent it
 /// again for less, and `'r` is for as long as what it reads is its own, which is the frame's, and the round's if it runs under one, and
 /// is not shortened by calling. What is read is bound to `'r`, and so is not given up when the state is lent on.
+///
+/// It is also the right to write the frame of the query that runs, which is exclusive like the rest, and to look at the frames below it:
+/// the guard of a frame owns it, and lends it to what its query runs; the frames of the queries that asked for it are lent as a chain
+/// that is shared, so that they are looked at (a backtrace, the path of a cycle) and not written. Where no query runs there is no frame,
+/// and what is read there is not recorded.
 pub struct Local<'s, 'r, Db: crate::storage_layout::HasJars> {
     local: &'s mut DbLocal<Db>,
+    top: Option<&'s mut Frame<Db>>,
+    below: Option<&'s Link<'s>>,
     round: Option<&'r crate::round::Round<'r, Db>>,
 }
 
@@ -575,7 +325,12 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
     /// The state of a database handle, outside every round: a query that is run from outside every query.
     #[inline(always)]
     pub(crate) fn of(local: &'s mut DbLocal<Db>) -> Self {
-        Self { local, round: None }
+        Self {
+            local,
+            top: None,
+            below: None,
+            round: None,
+        }
     }
 
     /// The same right to run, lent for as long as the borrow of this lasts: what is given to a callee, which gives it back by ending.
@@ -583,32 +338,397 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
     pub(crate) fn reborrow(&mut self) -> Local<'_, 'r, Db> {
         Local {
             local: &mut *self.local,
+            top: self.top.as_deref_mut(),
+            below: self.below,
             round: self.round,
         }
     }
 
-    /// Starts running `database_key_index`, as [`DbLocal::push_query`] does: what is lent is lent for as long as the state is borrowed, and not
-    /// for as long as this handle to it lives.
+    /// Starts running `database_key_index`: the frame is made, from one that was used before if there is one, and is the guard's. What is
+    /// lent is lent for as long as this is borrowed, and the frame that runs now is, for that long, one that is looked at.
     #[inline]
     pub(crate) fn push_query(
         &mut self,
         database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
     ) -> ActiveQueryGuard<'_, Db> {
-        #[cfg(debug_assertions)]
-        let push_len = self.local.core.with_query_stack_mut(|stack| {
-            stack.push_new_query(database_key_index);
-            stack.len()
+        let Self {
+            local,
+            top,
+            below,
+            round,
+        } = self;
+        let frame = match local.spare.pop() {
+            Some(spare) => spare.begin(database_key_index),
+            None => Box::new(Frame::new(database_key_index)),
+        };
+        let link = top.as_deref().map(|running| Link {
+            query: &running.query,
+            up: *below,
         });
-        #[cfg(not(debug_assertions))]
-        self.local
-            .core
-            .with_query_stack_mut(|stack| stack.push_new_query(database_key_index));
         ActiveQueryGuard {
-            local_state: self.reborrow(),
+            local: &mut **local,
+            link,
+            frame,
+            round: *round,
             database_key_index,
-            #[cfg(debug_assertions)]
-            push_len,
         }
+    }
+
+    /// The frame of the query that runs, to be written, if one does: what the query that runs here reads and makes is recorded in it.
+    #[inline(always)]
+    fn running_mut(&mut self) -> Option<&mut Frame<Db>> {
+        self.top.as_deref_mut()
+    }
+
+    /// The queries that run, the one that runs now first: the frames that it is lent, and the chain of those that asked for it.
+    pub(crate) fn running(&self) -> impl Iterator<Item = &ActiveQuery> {
+        let top = self.top.as_deref().map(|frame| &frame.query);
+        let mut below = self.below;
+        top.into_iter().chain(std::iter::from_fn(move || {
+            let link = below?;
+            below = link.up;
+            Some(link.query)
+        }))
+    }
+
+    /// How many queries are running on this thread, the one that is starting not counted: how deep a chain of queries is, for the event
+    /// that says a query began.
+    pub(crate) fn query_depth(&self) -> usize {
+        self.running().count()
+    }
+
+    /// The keys of the queries that run, the one that was asked for first.
+    pub(crate) fn query_stack_keys(&self) -> Vec<DatabaseKeyIndex> {
+        let mut keys: Vec<_> = self
+            .running()
+            .map(|query| query.database_key_index.erase())
+            .collect();
+        keys.reverse();
+        keys
+    }
+
+    /// The queries that run, from the one for `key` to the one that runs now, if it is one of them.
+    pub(crate) fn path_from(
+        &self,
+        key: crate::cycle::FunctionKey,
+    ) -> Vec<crate::cycle::FunctionKey> {
+        let mut path: Vec<_> = self
+            .running()
+            .map(|query| query.database_key_index)
+            .collect();
+        path.reverse();
+        path.into_iter()
+            .skip_while(|&running| running != key)
+            .collect()
+    }
+
+    /// The query for `key`, if it is running, and what it keeps of the ownership of its memo, copied.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn copy_query_ownership(
+        &self,
+        key: DatabaseKeyIndex,
+    ) -> Option<Box<crate::ownership::MemoOwnership>> {
+        self.running()
+            .find(|frame| frame.database_key_index.erase() == key)
+            .and_then(|frame| {
+                frame
+                    .ownership
+                    .as_ref()
+                    .map(|ownership| ownership.copy_declaration())
+            })
+    }
+
+    /// The scope that is open where reads are recorded: the running query's own, or the thread's where no query runs.
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    fn scope_mut(&mut self) -> &mut Scope {
+        match self.top.as_deref_mut() {
+            Some(frame) => &mut frame.query.unrecorded,
+            None => &mut self.local.outside,
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    fn scope(&self) -> &Scope {
+        match self.top.as_deref() {
+            Some(frame) => &frame.query.unrecorded,
+            None => &self.local.outside,
+        }
+    }
+
+    /// Opens a scope that does not record what is read where the running query is (see `keyed::unrecorded`).
+    #[cfg(feature = "persistence")]
+    pub(crate) fn open_unrecorded(&mut self) {
+        self.scope_mut().open();
+    }
+
+    /// Closes the innermost scope that does not record.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn close_unrecorded(&mut self) {
+        self.scope_mut().close();
+    }
+
+    /// The lowest durability of what was read in the scopes that did not record it, since the outermost began.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn unrecorded_durability(&self) -> Durability {
+        self.scope().durability()
+    }
+
+    /// Whether what the running query reads is not to be recorded: a scope is open in it. A query that it runs has a frame, and so a scope,
+    /// of its own, which is not open, so what that reads is recorded as it always is.
+    #[cfg(feature = "persistence")]
+    #[inline]
+    fn not_recording(&self) -> bool {
+        self.scope().is_open()
+    }
+
+    /// Only a keyed reader opens a scope that does not record.
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    fn not_recording(&self) -> bool {
+        false
+    }
+
+    /// Returns the index of the active query along with its *current* durability/changed-at
+    /// information. As the query continues to execute, naturally, that information may change.
+    #[inline]
+    pub(crate) fn active_query(&self) -> Option<(DatabaseKeyIndex, Stamp)> {
+        self.top
+            .as_deref()
+            .map(|frame| (frame.query.database_key_index.erase(), frame.query.stamp()))
+    }
+
+    /// The query that runs, if one does, to be written.
+    #[inline(always)]
+    fn with_active_query_mut<R>(&mut self, f: impl FnOnce(&mut ActiveQuery) -> R) -> Option<R> {
+        let Some(frame) = self.running_mut() else {
+            std::hint::cold_path();
+            return None;
+        };
+        Some(f(&mut frame.query))
+    }
+
+    /// Runs `f` on the query that runs, if one does, to be looked at.
+    pub(crate) fn with_active_query<R>(&self, f: impl FnOnce(&ActiveQuery) -> R) -> Option<R> {
+        self.top.as_deref().map(|frame| f(&frame.query))
+    }
+
+    /// Add an output to the current query's list of dependencies, returning whether it was new.
+    pub(crate) fn add_output(&mut self, entity: DatabaseKeyIndex) -> bool {
+        self.with_active_query_mut(|query| query.add_output(entity))
+            .unwrap_or(false)
+    }
+
+    /// Marks the running query, if there is one, as given no value by a read of it: what it computes is not published.
+    #[cold]
+    pub(crate) fn mark_stopped(&mut self) {
+        self.with_active_query_mut(|query| query.stopped = true);
+    }
+
+    /// Whether the running query was given no value by a read.
+    #[inline]
+    pub(crate) fn take_stopped(&mut self) -> bool {
+        self.with_active_query_mut(|query| std::mem::take(&mut query.stopped))
+            .unwrap_or(false)
+    }
+
+    #[inline(always)]
+    pub(crate) fn note_tracked_read(
+        &self,
+        input: DatabaseKeyIndex,
+        revisions: &QueryRevisions<Db>,
+    ) {
+        if self.not_recording() {
+            // A query is read inside a scope that says it reads fields only. It is recorded: a read that is not
+            // would leave the running query without the cycles and the changes of what it read.
+            crate::tracing::info!(
+                "a query was read inside an unrecorded scope; the read is recorded: {input:?}"
+            );
+        }
+        crate::tracing::debug!(
+            "report_tracked_read(input={:?}, durability={:?}, changed_at={:?})",
+            input,
+            revisions.durability,
+            revisions.changed_at
+        );
+    }
+
+    /// Record a read that proves only the accumulated contributions of a query (see
+    /// [`ActiveQuery::add_retained_contributions_read`]).
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(crate) fn report_retained_contributions_read(
+        &mut self,
+        input: DatabaseKeyIndex,
+        revision: Revision,
+    ) {
+        self.with_active_query_mut(|query| query.add_retained_contributions_read(input, revision));
+    }
+
+    #[inline(always)]
+    pub(crate) fn report_tracked_read_simple(
+        &mut self,
+        input: DatabaseKeyIndex,
+        durability: Durability,
+        changed_at: Revision,
+    ) {
+        #[cfg(feature = "persistence")]
+        if self.not_recording() {
+            self.scope_mut().note(durability);
+            return;
+        }
+        crate::tracing::debug!(
+            "report_tracked_read(input={:?}, durability={:?}, changed_at={:?})",
+            input,
+            durability,
+            changed_at
+        );
+
+        self.with_active_query_mut(|query| {
+            query.add_read_simple(input, durability, changed_at);
+        });
+    }
+
+    /// Update the active query's changed revision and return its durability.
+    pub(crate) fn report_tracked_read_revision(
+        &mut self,
+        changed_at: Revision,
+    ) -> Option<Durability> {
+        if self.not_recording() {
+            return None;
+        }
+        self.with_active_query_mut(|query| {
+            query.add_changed_at(changed_at);
+            query.stamp().durability
+        })
+    }
+
+    /// Register that the current query read an untracked value
+    ///
+    /// # Parameters
+    ///
+    /// * `current_revision`, the current revision
+    #[inline(always)]
+    pub(crate) fn report_untracked_read(&mut self, current_revision: Revision) {
+        self.with_active_query_mut(|query| query.add_untracked_read(current_revision));
+    }
+
+    /// Temporarily borrow the tracked identities of the active query.
+    #[inline]
+    pub(crate) fn with_tracked_struct_ids<R>(
+        &mut self,
+        f: impl FnOnce(&mut IdentityMap, DatabaseKeyIndex) -> R,
+    ) -> Option<(Stamp, R)> {
+        self.with_active_query_mut(|query| {
+            let key = query.database_key_index.erase();
+            let value = f(query.tracked_struct_ids_mut(), key);
+            (query.stamp(), value)
+        })
+    }
+
+    /// Records that the running query read a query's result that is final: it is no cycle's, so reading it makes the reader none.
+    #[inline(always)]
+    pub(crate) fn report_settled_read(
+        &mut self,
+        input: DatabaseKeyIndex,
+        revisions: &QueryRevisions<Db>,
+        reading: crate::reading::Reading<'_, Db>,
+    ) {
+        self.note_tracked_read(input, revisions);
+        self.with_active_query_mut(|query| {
+            if cfg!(feature = "accumulator") {
+                query.add_read(input, revisions, false, reading);
+            } else {
+                query.add_read_simple(input, revisions.durability, revisions.changed_at);
+            }
+        });
+    }
+
+    /// Records that the running query read a result that a cycle's iteration has not settled: the reader is the cycle's, and depends on
+    /// every head that the result does.
+    #[inline(always)]
+    pub(crate) fn report_unsettled_read(
+        &mut self,
+        input: DatabaseKeyIndex,
+        revisions: &QueryRevisions<Db>,
+        reading: crate::reading::Reading<'_, Db>,
+    ) {
+        self.note_tracked_read(input, revisions);
+        let heads = revisions.cycle_heads(reading);
+        let in_cycle = !heads.is_empty();
+        let Some(frame) = self.running_mut() else {
+            return;
+        };
+        frame.query.add_read(input, revisions, in_cycle, reading);
+        frame.query.show_heads(heads);
+        if in_cycle {
+            frame.waiting.cycle_heads.extend(heads);
+        }
+    }
+
+    /// What the running query has seen so far, for a `specify` that has the proof of it: the proof says a query is running, so
+    /// there is nothing to check but what it has read, which is the one thing that is not known before. `running` is that query,
+    /// as the proof has it.
+    ///
+    /// The proof is made only while a query runs and its frame goes with its guard, so a missing frame is a defect of salsa and a
+    /// `debug_assert`; what is then given is the stamp of a read that nothing can vouch for (the lowest durability, changed now),
+    /// which a query that reads it runs again for and never trusts.
+    #[inline]
+    pub(crate) fn running_context(
+        &self,
+        running: DatabaseKeyIndex,
+        revision: Revision,
+    ) -> (DatabaseKeyIndex, Stamp, CycleHeads<Db>) {
+        match self.top.as_deref() {
+            Some(frame) => (
+                running,
+                frame.query.stamp(),
+                frame.waiting.cycle_heads.clone(),
+            ),
+            None => {
+                debug_assert!(
+                    false,
+                    "the proof of a running query is held, but {running:?} is not running"
+                );
+                (
+                    running,
+                    Stamp {
+                        durability: Durability::MIN,
+                        changed_at: revision,
+                    },
+                    CycleHeads::default(),
+                )
+            }
+        }
+    }
+
+    /// Add a value to what the running query has accumulated.
+    ///
+    /// Returns `Err` if not in a query.
+    #[cfg(feature = "accumulator")]
+    pub(crate) fn accumulate<A: Accumulator>(&mut self, value: A) -> Result<(), ()>
+    where
+        Db: crate::zalsa::StoresJar<crate::accumulator::JarImpl<A>>,
+    {
+        let Some(frame) = self.running_mut() else {
+            return Err(());
+        };
+        frame.waiting.accumulated.accumulate(value);
+        Ok(())
+    }
+
+    /// [`Self::accumulate`] for the query `running`, whose [`Query`](crate::Query) was made when it was the one running: there is
+    /// nothing to report if it is not, which is a defect and not an error of the caller.
+    #[cfg(feature = "accumulator")]
+    pub(crate) fn accumulate_by<A: Accumulator>(&mut self, running: DatabaseKeyIndex, value: A)
+    where
+        Db: crate::zalsa::StoresJar<crate::accumulator::JarImpl<A>>,
+    {
+        let accumulated = self.accumulate(value).is_ok();
+        debug_assert!(
+            accumulated,
+            "{running:?} accumulated with no query on the stack"
+        );
     }
 
     /// The round that runs the query under it lend: this one, with `round` as the innermost.
@@ -619,6 +739,8 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
     {
         Local {
             local: self.local,
+            top: self.top,
+            below: self.below,
             round: Some(round),
         }
     }
@@ -681,10 +803,10 @@ impl<Db: crate::storage_layout::HasJars> DbLocal<Db> {
     pub(crate) fn new() -> Self {
         Self {
             core: ZalsaLocal::new(),
-            #[cfg(feature = "accumulator")]
-            staged: Vec::new(),
             extra_lanes: crate::reading::ExtraLanes::default(),
-            heads: Vec::new(),
+            spare: Vec::new(),
+            #[cfg(feature = "persistence")]
+            outside: Scope::new(),
             _db: PhantomData,
         }
     }
@@ -789,180 +911,6 @@ impl<Db: crate::storage_layout::HasJars> Parked<Db> {
         if let Some(pooled) = self.pooled.get_mut().take() {
             pooled.release(table, pools);
         }
-    }
-}
-
-impl<Db: Database> DbLocal<Db> {
-    /// The heads that the frame at `depth` depends on, taken: none if it depends on none.
-    #[inline]
-    pub(crate) fn take_heads(&mut self, depth: usize) -> CycleHeads<Db> {
-        let heads = &mut self.heads;
-        match heads.last() {
-            Some((at, _)) if *at == depth => {
-                heads.pop().map(|(_, found)| found).unwrap_or_default()
-            }
-            _ => CycleHeads::default(),
-        }
-    }
-
-    /// What waited outside the frame at `depth`, which the query of the frame completes with.
-    #[inline]
-    fn take_waiting(&mut self, depth: usize) -> crate::active_query::Waiting<Db> {
-        crate::active_query::Waiting {
-            #[cfg(feature = "accumulator")]
-            accumulated: self.take_staged(depth),
-            cycle_heads: self.take_heads(depth),
-        }
-    }
-
-    /// The heads that the frame at `depth` depends on, as they are now.
-    fn heads_of(&self, depth: usize) -> CycleHeads<Db> {
-        match self.heads.last() {
-            Some((at, found)) if *at == depth => found.clone(),
-            _ => CycleHeads::default(),
-        }
-    }
-
-    /// Whether the frame at `depth` depends on any head.
-    #[inline]
-    pub(crate) fn has_heads(&self, depth: usize) -> bool {
-        matches!(self.heads.last(), Some((at, found)) if *at == depth && !found.is_empty())
-    }
-
-    /// Records that the running query depends on `heads`: the heads of a result that a cycle's iteration has not settled, which it read.
-    fn deposit_heads(&mut self, heads: &CycleHeads<Db>) {
-        let depth = self.core.query_stack.len();
-        if depth == 0 {
-            return;
-        }
-        let deposited = &mut self.heads;
-        if deposited.last().is_none_or(|(at, _)| *at != depth) {
-            deposited.push((depth, CycleHeads::default()));
-        }
-        if let Some((_, found)) = deposited.last_mut() {
-            found.extend(heads);
-        }
-    }
-
-    /// Records that the running query read a query's result that is final: it is no cycle's, so reading it makes the reader none.
-    #[inline(always)]
-    pub(crate) fn report_settled_read(
-        &mut self,
-        input: DatabaseKeyIndex,
-        revisions: &QueryRevisions<Db>,
-        reading: crate::reading::Reading<'_, Db>,
-    ) {
-        self.core.note_tracked_read(input, revisions);
-        self.core.with_active_query_mut(|query| {
-            if cfg!(feature = "accumulator") {
-                query.add_read(input, revisions, false, reading);
-            } else {
-                query.add_read_simple(input, revisions.durability, revisions.changed_at);
-            }
-        });
-    }
-
-    /// Records that the running query read a result that a cycle's iteration has not settled: the reader is the cycle's, and depends on
-    /// every head that the result does.
-    #[inline(always)]
-    pub(crate) fn report_unsettled_read(
-        &mut self,
-        input: DatabaseKeyIndex,
-        revisions: &QueryRevisions<Db>,
-        reading: crate::reading::Reading<'_, Db>,
-    ) {
-        self.core.note_tracked_read(input, revisions);
-        let heads = revisions.cycle_heads(reading);
-        let in_cycle = !heads.is_empty();
-        self.core.with_active_query_mut(|query| {
-            query.add_read(input, revisions, in_cycle, reading);
-            query.show_heads(heads);
-        });
-        if in_cycle {
-            self.deposit_heads(heads);
-        }
-    }
-
-    /// What the running query has seen so far, for a `specify` that has the proof of it: the proof says a query is running, so
-    /// there is nothing to check but what it has read, which is the one thing that is not known before. `running` is that query,
-    /// as the proof has it.
-    ///
-    /// The proof is made only while a query runs and a query leaves the stack after its body, so an empty stack is a defect of salsa
-    /// and a `debug_assert`; what is then given is the stamp of a read that nothing can vouch for (the lowest durability, changed now),
-    /// which a query that reads it runs again for and never trusts.
-    #[inline]
-    pub(crate) fn running_context(
-        &self,
-        running: DatabaseKeyIndex,
-        revision: Revision,
-    ) -> (DatabaseKeyIndex, Stamp, CycleHeads<Db>) {
-        let (stamp, depth) = self
-            .core
-            .with_query_stack(|stack| (stack.last().map(|query| query.stamp()), stack.len()));
-        match stamp {
-            Some(stamp) => (running, stamp, self.heads_of(depth)),
-            None => {
-                debug_assert!(
-                    false,
-                    "the proof of a running query is held, but {running:?} is not on the stack"
-                );
-                (
-                    running,
-                    Stamp {
-                        durability: Durability::MIN,
-                        changed_at: revision,
-                    },
-                    CycleHeads::default(),
-                )
-            }
-        }
-    }
-
-    /// What the frame at `depth` has accumulated, which is nothing if it accumulated nothing.
-    #[cfg(feature = "accumulator")]
-    #[inline]
-    fn take_staged(&mut self, depth: usize) -> AccumulatedMap<Db> {
-        let staged = &mut self.staged;
-        match staged.last() {
-            Some((at, _)) if *at == depth => staged.pop().map(|(_, map)| map).unwrap_or_default(),
-            _ => AccumulatedMap::default(),
-        }
-    }
-
-    /// Add a value to what the running query has accumulated.
-    ///
-    /// Returns `Err` if not in a query.
-    #[cfg(feature = "accumulator")]
-    pub(crate) fn accumulate<A: Accumulator>(&mut self, value: A) -> Result<(), ()>
-    where
-        Db: crate::zalsa::StoresJar<crate::accumulator::JarImpl<A>>,
-    {
-        let depth = self.core.query_stack.len();
-        if depth == 0 {
-            return Err(());
-        }
-        let staged = &mut self.staged;
-        if staged.last().is_none_or(|(at, _)| *at != depth) {
-            staged.push((depth, AccumulatedMap::default()));
-        }
-        if let Some((_, map)) = staged.last_mut() {
-            map.accumulate(value);
-        }
-        Ok(())
-    }
-
-    /// [`Self::accumulate`] for the query `running`, whose [`Query`](crate::Query) was made when it was the one running: there is
-    /// nothing to report if it is not, which is a defect and not an error of the caller.
-    #[cfg(feature = "accumulator")]
-    pub(crate) fn accumulate_by<A: Accumulator>(&mut self, running: DatabaseKeyIndex, value: A)
-    where
-        Db: crate::zalsa::StoresJar<crate::accumulator::JarImpl<A>>,
-    {
-        let accumulated = self.accumulate(value).is_ok();
-        debug_assert!(
-            accumulated,
-            "{running:?} accumulated with no query on the stack"
-        );
     }
 }
 
@@ -3601,15 +3549,20 @@ pub(crate) fn output_edges(
     input_outputs.iter_outputs().map(QueryEdge::key)
 }
 
-/// When a query is pushed onto the `active_query` stack, this guard
-/// is returned to represent its slot. The guard can be used to pop
-/// the query from the stack -- in the case of unwinding, the guard's
-/// destructor will also remove the query.
+/// A query that runs, and the frame that it runs in: the guard owns the frame from the query's start to its end, and lends it, exclusively, to
+/// what the query runs (see [`Self::local`]). The frames of the queries that asked for this one are lent to it by the chain, to be looked at.
+///
+/// The frame goes with the guard: a query that ends without completing (an error, a panic unwinding through it) drops it, and there is
+/// nothing on the thread that has to be undone. A query that completes gives its frame, clean, to the thread to start another with.
 pub(crate) struct ActiveQueryGuard<'me, Db: Database> {
     /// The state the frame runs on, held for as long as the frame is: the body is lent it, and gets it back when it ends.
-    local_state: Local<'me, 'me, Db>,
-    #[cfg(debug_assertions)]
-    push_len: usize,
+    local: &'me mut DbLocal<Db>,
+    /// The frame of the query that asked for this one, and the chain above it, if a query asked.
+    link: Option<Link<'me>>,
+    /// The frame of this query.
+    frame: Box<Frame<Db>>,
+    /// The round the query runs under, if it runs under one.
+    round: Option<&'me crate::round::Round<'me, Db>>,
     pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
 }
 
@@ -3617,60 +3570,17 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     /// The state of the frame, lent for as long as this is borrowed: what the query that runs in it is given to run on.
     #[inline(always)]
     pub(crate) fn local(&mut self) -> Local<'_, 'me, Db> {
-        self.local_state.reborrow()
-    }
-
-    /// The state of the frame, as it is looked at, while the frame is held.
-    #[inline(always)]
-    #[cfg(test)]
-    pub(crate) fn state(&self) -> &DbLocal<Db> {
-        &self.local_state
-    }
-
-    /// The state of the frame, as it is written, while the frame is held.
-    #[inline(always)]
-    #[cfg(test)]
-    pub(crate) fn state_mut(&mut self) -> &mut DbLocal<Db> {
-        &mut self.local_state
-    }
-
-    /// Runs `f` on the frame this guard pushed, which must still be on top of the stack.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the query stack is empty or already borrowed. The stack stays
-    /// mutably borrowed while `f` runs, as in [`ZalsaLocal::with_query_stack_mut`].
-    ///
-    /// With debug assertions enabled, also panics if the stack depth differs
-    /// from its depth when this guard was created.
-    #[inline(always)]
-    fn with_frame_mut<R>(&mut self, f: impl FnOnce(&mut ActiveQuery) -> R) -> R {
-        #[cfg(debug_assertions)]
-        let push_len = self.push_len;
-        self.local_state.with_query_stack_mut(|stack| {
-            #[cfg(debug_assertions)]
-            assert_eq!(stack.len(), push_len, "mismatched push and pop");
-            f(stack.last_mut().unwrap())
-        })
-    }
-
-    /// How deep in the stack this guard's frame is: the key of what its query has accumulated and of the heads it depends on, which wait
-    /// outside the frame.
-    #[inline(always)]
-    fn depth(&self) -> usize {
-        #[cfg(debug_assertions)]
-        {
-            self.push_len
-        }
-        #[cfg(not(debug_assertions))]
-        {
-            self.local_state.with_query_stack(|stack| stack.len())
+        Local {
+            local: &mut *self.local,
+            top: Some(&mut *self.frame),
+            below: self.link.as_ref(),
+            round: self.round,
         }
     }
 
     #[cfg(feature = "persistence")]
     pub(crate) fn set_ownership(&mut self, ownership: Box<crate::ownership::MemoOwnership>) {
-        self.with_frame_mut(|frame| frame.ownership = Some(ownership));
+        self.frame.query.ownership = Some(ownership);
     }
 
     /// Initialize the tracked struct ids with the values from the prior execution.
@@ -3679,9 +3589,10 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
             return;
         }
 
-        self.with_frame_mut(|frame| {
-            frame.tracked_struct_ids_mut().seed(tracked_struct_ids);
-        })
+        self.frame
+            .query
+            .tracked_struct_ids_mut()
+            .seed(tracked_struct_ids);
     }
 
     /// Append the given `outputs` to the query's output list.
@@ -3697,99 +3608,47 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
 
         let tracked_ids = previous.tracked_struct_ids(reading);
 
-        self.with_frame_mut(|frame| {
-            frame.seed_iteration(durability, changed_at, edges, untracked_read, tracked_ids);
-        })
+        self.frame
+            .query
+            .seed_iteration(durability, changed_at, edges, untracked_read, tracked_ids);
     }
 
     /// Record a read of the previous result before passing it to a cycle callback.
     pub(crate) fn report_previous_result_read(&mut self, previous: &QueryRevisions<Db>) {
-        self.with_frame_mut(|frame| frame.add_previous_result_read(previous))
+        self.frame.query.add_previous_result_read(previous)
     }
 
     #[inline]
     pub(crate) fn has_cycle_heads(&self) -> bool {
-        self.local_state.has_heads(self.depth())
+        !self.frame.waiting.cycle_heads.is_empty()
     }
 
     /// The heads that the query depends on, which it no longer does: they are the cycle's to hand on.
     pub(crate) fn take_cycle_heads(&mut self) -> CycleHeads<Db> {
-        self.with_frame_mut(ActiveQuery::clear_shown_heads);
-        let depth = self.depth();
-        self.local_state.take_heads(depth)
+        self.frame.query.clear_shown_heads();
+        std::mem::take(&mut self.frame.waiting.cycle_heads)
     }
 
     pub(crate) fn detach(mut self) -> DetachedQuery<'me, Db> {
-        let input_outputs = self.with_frame_mut(ActiveQuery::detach_input_outputs);
+        let input_outputs = self.frame.query.detach_input_outputs();
         DetachedQuery {
             guard: self,
             input_outputs,
         }
     }
 
-    /// Invoked when the query has successfully completed execution.
-    fn complete<'p>(
-        mut self,
-        iteration: IterationStamp,
-        pools: &'p crate::reading::Pools<Db>,
-    ) -> CompletedQuery<'p, Db> {
-        let database_key_index = self.database_key_index;
-        #[cfg(debug_assertions)]
-        let push_len = self.push_len;
-        let local: &mut DbLocal<Db> = &mut self.local_state;
-        let depth = local.query_stack.len();
-        let waiting = local.take_waiting(depth);
-        let DbLocal { core, .. } = local;
-        let query = {
-            let stack = &mut core.query_stack;
-            let lanes = &mut core.lanes;
-            stack.pop_into_revisions::<Db>(
-                database_key_index,
-                iteration,
-                (pools, lanes),
-                #[cfg(debug_assertions)]
-                push_len,
-                waiting,
-            )
-        };
-        std::mem::forget(self);
-        query
-    }
-
-    /// Pops an active query from the stack. Returns the [`CompletedQuery`]
-    /// which summarizes the other queries that were accessed during this
-    /// query's execution.
+    /// Pops the query, which has successfully completed execution. Returns the [`CompletedQuery`] which summarizes the other queries
+    /// that were accessed during this query's execution; the frame is given, clean, to the thread to start another query with.
     #[inline]
     pub(crate) fn pop<'p>(
         self,
         iteration: IterationStamp,
         pools: &'p crate::reading::Pools<Db>,
     ) -> CompletedQuery<'p, Db> {
-        self.complete(iteration, pools)
-    }
-
-    /// Pops the frame, which is done with by the caller, which forgets this: nothing is left to the drop.
-    fn pop_detached_completion(
-        &mut self,
-        iteration: IterationStamp,
-        detached_input_outputs: DetachedInputOutputs,
-        force_extra: bool,
-    ) -> QueryCompletion<Db> {
-        let database_key_index = self.database_key_index;
-        #[cfg(debug_assertions)]
-        let push_len = self.push_len;
-        let local: &mut DbLocal<Db> = &mut self.local_state;
-        let depth = local.query_stack.len();
-        let waiting = local.take_waiting(depth);
-        local.core.query_stack.pop_detached_completion::<Db>(
-            database_key_index,
-            iteration,
-            detached_input_outputs,
-            force_extra,
-            #[cfg(debug_assertions)]
-            push_len,
-            waiting,
-        )
+        let Self { local, frame, .. } = self;
+        let (completed, spare) = frame.complete(iteration, (pools, &mut local.core.lanes));
+        local.spare.push(spare);
+        completed
     }
 }
 
@@ -3813,31 +3672,12 @@ impl<'me, Db: Database> DetachedQuery<'me, Db> {
         pools: &'p crate::reading::Pools<Db>,
     ) -> CompletedQuery<'p, Db> {
         let Self {
-            mut guard,
+            guard: ActiveQueryGuard { local, frame, .. },
             input_outputs,
         } = self;
-        let completion = guard.pop_detached_completion(iteration, input_outputs, force_extra);
-        let completed = completion.finish(edges, (pools, &mut guard.local_state.local.core.lanes));
-        std::mem::forget(guard);
-        completed
-    }
-}
-
-impl<Db: Database> Drop for ActiveQueryGuard<'_, Db> {
-    fn drop(&mut self) {
-        // Drop user values after releasing the stack borrow.
-        let depth = self.depth();
-        #[cfg(feature = "accumulator")]
-        let _discarded = self.local_state.take_staged(depth);
-        let _heads = self.local_state.take_heads(depth);
-        self.local_state
-            .query_stack
-            .pop_active_query(
-                self.database_key_index,
-                #[cfg(debug_assertions)]
-                self.push_len,
-            )
-            .clear();
+        let (completion, spare) = frame.complete_detached(iteration, input_outputs, force_extra);
+        local.spare.push(spare);
+        completion.finish(edges, (pools, &mut local.core.lanes))
     }
 }
 
@@ -4446,27 +4286,6 @@ pub(crate) mod persistence {
     }
 }
 
-impl ZalsaLocal {
-    #[cfg(feature = "persistence")]
-    pub(crate) fn copy_query_ownership(
-        &self,
-        key: DatabaseKeyIndex,
-    ) -> Option<Box<crate::ownership::MemoOwnership>> {
-        self.with_query_stack(|stack| {
-            stack
-                .iter()
-                .rev()
-                .find(|frame| frame.database_key_index.erase() == key)
-                .and_then(|frame| {
-                    frame
-                        .ownership
-                        .as_ref()
-                        .map(|ownership| ownership.copy_declaration())
-                })
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     type TestDb = crate::DatabaseImpl<crate::storage_layout::Empty>;
@@ -4540,9 +4359,9 @@ mod tests {
         let mut outer = local.push_query(function_key(1, 0, 0));
         let outer_key = outer.database_key_index.erase();
         let mut running = outer.local();
-        let inner = running.push_query(function_key(2, 0, 0));
+        let mut inner = running.push_query(function_key(2, 0, 0));
         assert_eq!(
-            inner.state().active_query().unwrap().0,
+            inner.local().active_query().unwrap().0,
             inner.database_key_index.erase()
         );
 

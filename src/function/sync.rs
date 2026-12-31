@@ -180,7 +180,7 @@ impl<'s, 'r, Db: Database> ClaimGuard<'s, 'r, Db> {
     }
 
     /// The state that the claim holds, as it is seen without being lent on: what only reads or notes in it asks.
-    pub(crate) fn state(&self) -> &crate::zalsa_local::DbLocal<Db> {
+    pub(crate) fn state(&self) -> &Local<'s, 'r, Db> {
         &self.zalsa_local
     }
 

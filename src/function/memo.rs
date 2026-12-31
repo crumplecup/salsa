@@ -404,7 +404,7 @@ fn verify_header<Db: Database>(
 #[inline(never)]
 pub(super) fn verified_and_read<Db: Database>(
     zalsa: &Zalsa<Db>,
-    zalsa_local: &mut crate::zalsa_local::DbLocal<Db>,
+    zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
     header: &MemoHeader<Db>,
     key: DatabaseKeyIndex,
 ) -> bool {
@@ -420,7 +420,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     #[inline(always)]
     pub(super) fn record_settled_read(
         &self,
-        zalsa_local: &mut crate::zalsa_local::DbLocal<Db>,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         key: DatabaseKeyIndex,
         reading: crate::reading::Reading<'_, Db>,
     ) {
@@ -431,7 +431,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     #[inline(always)]
     pub(super) fn record_unsettled_read(
         &self,
-        zalsa_local: &mut crate::zalsa_local::DbLocal<Db>,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         key: DatabaseKeyIndex,
         reading: crate::reading::Reading<'_, Db>,
     ) {

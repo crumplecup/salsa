@@ -249,7 +249,7 @@ where
     pub(super) fn record_memo_read<'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: &mut crate::zalsa_local::DbLocal<C::DbView>,
+        zalsa_local: &mut Local<'_, '_, C::DbView>,
         id: Id<C::StructShape>,
         fetched: Fetched<'db, C>,
         reading: crate::reading::Reading<'_, C::DbView>,
