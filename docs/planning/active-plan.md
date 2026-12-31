@@ -949,3 +949,32 @@ anything that is to be known statically on the way back in has to be a parameter
 
 Not read yet: how `Queries::pick` and the `Run` the macro makes would carry the second parameter, and whether the engine's own
 callbacks (`Cycle`, `cycle_initial`) are given a `Query` of the role of the kind that runs them.
+
+### The exchanges, lined up from the bottom (2026-12-31; user: "if you build the exchanges from the bottom up, there is only one way it will work")
+
+Each is *what is held* → *what is made of it*, by whom, and what it replaces. Have = built; Missing = to build, in this order.
+
+| # | Exchange | Made by | State |
+|---|---|---|---|
+| 1 | the key's tag → `SlotGuard` (the slot is live) | the table | have; `Made`/`Resolved` must carry it so `specify` is given it and does not open the tag again |
+| 2 | a key wanted → `Mark` (held) or `Cycled::{OnPath, Kept, Elsewhere}` | `Claims::take_up` | have; `OnPath`'s `Taking` stops naming a round |
+| 3 | `Mark` + `Local` → `ClaimGuard` | `guarded` | have |
+| 4 | `Spare` → `Fresh` (seeded) → `Running` | `push_query`, `start` | **done** (`125fb520`) |
+| 5 | the kind + its `Local` → the placement: `Owns(&Round)` for a kind that recovers, `Under(&Round)` or `Outside` (valid answers of the call) for one that does not | the macro (the second parameter of `Query` beside `M`) and `execute_maybe_iterate` | **missing** |
+| 6 | the placement + the key's tag → `Held::{Reusable, Earlier}`; none is the cycle's first read, answered by the kind's initial memo, put in the head's round (a `Result`: no round of that claim on the path is `Failed::cycle`) | `Round::newest`, `put_initial` | have |
+| 7 | `Reusable` (or `Head`) + the door it came through → `Told::{Mine, Driven}`, units | the placement's two doors | **missing** (replaces `Driven{key}`) |
+| 8 | the frame's cycle state, one value (heads together with how they were reached), advanced only by consuming a `Told` | `Frame::told` | **missing** (replaces `waiting.cycle_heads` + `Depends`, written in two places that must agree) |
+| 9 | the frame's cycle state × the placement → `Final`, `Unfinished` (to put), or a head to settle | the completion | **missing**: a total match; the one combination it still allows is `Driven` with `Outside` (see below) |
+| 10 | `MayPut` + the round + the drive (`Told`'s unit, kept as `Own`/`Holder`/`Outer`) → `Reusable` | `Round::put` | partly (`MayPut` have; the entry's `Option<Driven>` is to be the unit) |
+| 11 | the heads' facts + the head's own completion → `Again`, `Converged`, `Nested` | `Anchored` | have; its `unknown` arm is the dropped fact of `enter` (fixed in `d098a39c`), and what is left is to be none |
+| 12 | `Converged` → every member final | `Published`, `Ending` | have |
+
+**What lining them up shows.** 5, 7, 8, 9 are one chain and each stands on the one before: the door needs the placement, the token
+needs the door, the state needs the token, the completion needs the state. `Provenance` (4.5) and the removal of the two `Defect`s
+stand on 9. Built from the top they could not be (that is what the stretch since `604272b0` was).
+
+**The one combination 9 still allows**: a frame whose cycle state is `Driven` and whose placement is `Outside`. It cannot arise (a
+`Reusable` comes from a round, and a `Local` with none has none to read), but the state and the placement are two fields that the
+types do not tie. It is tied by making the *frame's state* come from the placement: an `Outside` run is started in a state that has
+no variant that takes a heads, and a run under a round is started in one that does, so `told` exists only on the second; the
+placement is chosen once, at the push (`Placed::of`), and the state is built from it there.
