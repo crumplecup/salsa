@@ -43,7 +43,7 @@ mod backdate;
 mod claim;
 pub(crate) mod custody;
 pub(crate) use claim::{MayPublish, MayPut, Published};
-pub(crate) use fetched::{Current, Fetched, Old, Settled};
+pub(crate) use fetched::{Current, Fetched, Head, Old, Settled};
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
 mod cycle_strategy;

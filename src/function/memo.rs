@@ -437,6 +437,19 @@ impl<Db: crate::Database> MemoHeader<Db> {
     ) {
         zalsa_local.report_unsettled_read(key, &self.revisions, reading);
     }
+
+    /// Records that the running query read this memo, which a round holds, of a head that is running: the reader is the cycle's, and
+    /// depends on that head alone.
+    #[inline(always)]
+    pub(super) fn record_head_read(
+        &self,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        key: DatabaseKeyIndex,
+        own: (crate::cycle::HeadKey<Db>, crate::cycle::IterationStamp),
+        reading: crate::reading::Reading<'_, Db>,
+    ) {
+        zalsa_local.report_head_read(key, &self.revisions, own, reading);
+    }
 }
 
 /// The memo of a key as what runs under a round finds it, with where: in a round, which is a cycle's iteration that has not settled, or

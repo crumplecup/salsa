@@ -50,7 +50,7 @@ use thin_vec::{ThinVec, thin_vec};
 use crate::Id;
 use crate::hash::FxIndexMap;
 use crate::key::DatabaseKeyIndex;
-use crate::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use crate::sync::atomic::{AtomicU16, Ordering};
 
 /// The maximum number of times we'll fixpoint-iterate before panicking.
 ///
@@ -144,15 +144,6 @@ pub struct CycleHead<Db: crate::storage_layout::HasJars> {
     /// The head: a head is always a function query of this database, and its type says so.
     head: HeadKey<Db>,
     pub(crate) iteration: AtomicIterationStamp,
-
-    /// Marks a cycle head as removed within its `CycleHeads` container.
-    ///
-    /// Cycle heads are marked as removed when the memo from the last iteration (a provisional memo)
-    /// is used as the initial value for the next iteration. It's necessary to remove all but its own
-    /// head from the `CycleHeads` container, because the query might now depend on fewer cycles
-    /// (in case of conditional dependencies). However, we can't actually remove the cycle head
-    /// within `fetch_cold_cycle` because we only have a readonly memo. That's what `removed` is used for.
-    removed: AtomicBool,
 }
 
 impl<Db: crate::storage_layout::HasJars> CycleHead<Db> {
@@ -160,7 +151,6 @@ impl<Db: crate::storage_layout::HasJars> CycleHead<Db> {
         Self {
             head,
             iteration: AtomicIterationStamp(AtomicU16::new(iteration.0)),
-            removed: AtomicBool::new(false),
         }
     }
 
@@ -182,7 +172,6 @@ impl<Db: crate::storage_layout::HasJars> std::fmt::Debug for CycleHead<Db> {
         f.debug_struct("CycleHead")
             .field("database_key_index", &self.key())
             .field("iteration", &self.iteration)
-            .field("removed", &self.removed)
             .finish()
     }
 }
@@ -192,7 +181,6 @@ impl<Db: crate::storage_layout::HasJars> Clone for CycleHead<Db> {
         Self {
             head: self.head,
             iteration: self.iteration.load().into(),
-            removed: self.removed.load(Ordering::Relaxed).into(),
         }
     }
 }
@@ -331,17 +319,22 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
         }
     }
 
-    /// The ids of the live heads, which the recovery function of a query is given: it names no database.
+    /// The ids of the heads, which the recovery function of a query is given: it names no database.
     pub(crate) fn ids(&self) -> Vec<Id> {
         self.iter().map(|head| head.key().key_index()).collect()
     }
 
     pub(crate) fn contains(&self, key: &FunctionKey) -> bool {
-        self.position(*key)
-            .is_ok_and(|i| !self.0[i].removed.load(Ordering::Relaxed))
+        self.position(*key).is_ok()
     }
 
-    /// Pairs each live head in `self` with the live head of the same key in `other`, if any.
+    /// The head `key` as this set holds it, with the iteration it is at: what a read of that head in its own cycle depends on.
+    pub(crate) fn head_of(&self, key: &FunctionKey) -> Option<(HeadKey<Db>, IterationStamp)> {
+        let head = &self.0[self.position(*key).ok()?];
+        Some((head.head(), head.iteration.load()))
+    }
+
+    /// Pairs each head in `self` with the head of the same key in `other`, if any.
     pub(crate) fn left_join<'a>(
         &'a self,
         other: &'a Self,
@@ -354,10 +347,7 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
                     std::cmp::Ordering::Less => right = rest,
                     std::cmp::Ordering::Equal => {
                         right = rest;
-                        return (
-                            left,
-                            (!head.removed.load(Ordering::Relaxed)).then_some(head),
-                        );
+                        return (left, Some(head));
                     }
                     std::cmp::Ordering::Greater => break,
                 }
@@ -366,27 +356,13 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
         })
     }
 
-    /// Yields the live heads in `self` that are absent from `other`.
+    /// Yields the heads in `self` that are absent from `other`.
     pub(crate) fn difference<'a>(
         &'a self,
         other: &'a Self,
     ) -> impl Iterator<Item = &'a CycleHead<Db>> {
         self.left_join(other)
             .filter_map(|(head, matched)| matched.is_none().then_some(head))
-    }
-
-    /// Removes all cycle heads except `except` by marking them as removed.
-    ///
-    /// Note that the heads aren't actually removed. They're only marked as removed and will be
-    /// skipped when iterating. This is because we might not have a mutable reference.
-    pub(crate) fn remove_all_except(&self, except: FunctionKey) {
-        for head in self.0.iter() {
-            if head.key() == except {
-                continue;
-            }
-
-            head.removed.store(true, Ordering::Release);
-        }
     }
 
     /// Updates the iteration count for the head `cycle_head_index` to `new_iteration`.
@@ -425,7 +401,6 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
         }
 
         if self.is_empty() {
-            // The stored length includes removed heads, but avoids a second pass to count live ones.
             self.0.reserve(other.0.len());
         }
 
@@ -497,11 +472,7 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
     /// later is what it is at. A stamp is ordered by the cancellations that came before it and then by the iteration, so the later one is
     /// the greater, whichever was seen first. Says whether the set changed.
     fn merge_stamp(existing: &mut CycleHead<Db>, iteration: IterationStamp) -> bool {
-        if *existing.removed.get_mut() {
-            *existing.removed.get_mut() = false;
-            existing.iteration = iteration.into();
-            true
-        } else if iteration > existing.iteration.load_mut() {
+        if iteration > existing.iteration.load_mut() {
             existing.iteration = iteration.into();
             true
         } else {
@@ -589,15 +560,7 @@ impl<'a, Db: crate::storage_layout::HasJars> Iterator for CycleHeadsIterator<'a,
     type Item = &'a CycleHead<Db>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let next = self.inner.next()?;
-
-            if next.removed.load(Ordering::Relaxed) {
-                continue;
-            }
-
-            return Some(next);
-        }
+        self.inner.next()
     }
 }
 

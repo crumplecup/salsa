@@ -138,10 +138,48 @@ impl<'db, C: Inputs> Old<'db, C> {
     }
 }
 
+/// The head of a cycle, read by what runs under it in its own cycle, with the memo that was read: the reader depends on that head and on
+/// no other, whatever else the memo of the last lap said that the head depended on, because it is the head that is running. Made by the
+/// read of a query that found the head claimed and that holds the entry of the head in the memo, and by nothing else.
+pub struct Head<'db, C: Inputs> {
+    unsettled: Unsettled<'db, C>,
+    head: crate::cycle::HeadKey<C::DbView>,
+    iteration: crate::cycle::IterationStamp,
+}
+
+impl<C: Inputs> Clone for Head<'_, C> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Inputs> Copy for Head<'_, C> {}
+
+impl<'db, C: Inputs> Head<'db, C> {
+    /// The memo of the head that was read, and the entry that it holds of the head: the head and the iteration it is at.
+    #[inline(always)]
+    pub(super) fn read(
+        unsettled: Unsettled<'db, C>,
+        own: (
+            crate::cycle::HeadKey<C::DbView>,
+            crate::cycle::IterationStamp,
+        ),
+    ) -> Self {
+        Self {
+            unsettled,
+            head: own.0,
+            iteration: own.1,
+        }
+    }
+}
+
 /// A memo that a read is given, and where it was found.
 pub enum Fetched<'db, C: Inputs> {
     Current(Current<'db, C>),
     Unsettled(Unsettled<'db, C>),
+    /// The memo of a head that is running, read in its own cycle.
+    Head(Head<'db, C>),
 }
 
 impl<C: Inputs> Clone for Fetched<'_, C> {
@@ -159,7 +197,14 @@ impl<'db, C: Inputs> Fetched<'db, C> {
         match self {
             Self::Current(current) => &current.memo().header,
             Self::Unsettled(unsettled) => unsettled.header(),
+            Self::Head(head) => head.unsettled.header(),
         }
+    }
+
+    /// Whether it is a result that a cycle's iteration has not settled.
+    #[inline(always)]
+    pub(crate) fn is_unsettled(self) -> bool {
+        !matches!(self, Self::Current(_))
     }
 
     /// The value it holds: a settled memo may have none in memory, and one that is unsettled always has.
@@ -168,6 +213,7 @@ impl<'db, C: Inputs> Fetched<'db, C> {
         match self {
             Self::Current(current) => current.memo().value(zalsa),
             Self::Unsettled(unsettled) => Some(unsettled.provisional().value()),
+            Self::Head(head) => Some(head.unsettled.provisional().value()),
         }
     }
 }
@@ -214,6 +260,12 @@ impl<C: Inputs> Fetched<'_, C> {
                     .header()
                     .record_unsettled_read(zalsa_local, key, reading)
             }
+            Self::Head(head) => head.unsettled.header().record_head_read(
+                zalsa_local,
+                key,
+                (head.head, head.iteration),
+                reading,
+            ),
         }
     }
 }

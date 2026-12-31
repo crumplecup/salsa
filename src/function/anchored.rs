@@ -78,11 +78,15 @@ impl<'r, Db: Database> Anchored<'r, Db> {
             };
             let memo = found.memo().header();
             max_iteration = max_iteration.max(memo.revisions.iteration(reading));
-            for named in memo.revisions.cycle_heads(reading) {
-                if named.key() == me {
-                    named_me = Some(named.head());
+            // A head that is running depends on itself, as what runs under it sees it: what its memo of the lap before names is not
+            // what the query depends on of it. Whether it was read yet in this lap does not change that.
+            if round.and_then(|round| round.iterating(key)).is_none() {
+                for named in memo.revisions.cycle_heads(reading) {
+                    if named.key() == me {
+                        named_me = Some(named.head());
+                    }
+                    pending.push(named.head());
                 }
-                pending.push(named.head());
             }
             anchors.insert(key, Anchor { head, memo });
         }

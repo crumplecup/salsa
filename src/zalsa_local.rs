@@ -666,6 +666,24 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         }
     }
 
+    /// Records that the running query read the result that a head that is running made in the lap before: the reader is the cycle's, and
+    /// depends on that head alone, whatever the result depended on.
+    #[inline(always)]
+    pub(crate) fn report_head_read(
+        &mut self,
+        input: DatabaseKeyIndex,
+        revisions: &QueryRevisions<Db>,
+        own: (crate::cycle::HeadKey<Db>, crate::cycle::IterationStamp),
+        reading: crate::reading::Reading<'_, Db>,
+    ) {
+        self.note_tracked_read(input, revisions);
+        let Some(frame) = self.running_mut() else {
+            return;
+        };
+        frame.query.add_read(input, revisions, true, reading);
+        frame.waiting.cycle_heads.insert(own.0, own.1);
+    }
+
     /// What the running query has seen so far, for a `specify` that has the proof of it: the proof says a query is running, so
     /// there is nothing to check but what it has read, which is the one thing that is not known before. `running` is that query,
     /// as the proof has it.
@@ -756,7 +774,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         &self,
         owner: crate::cycle::FunctionKey,
     ) -> Option<&'r crate::round::Round<'r, Db>> {
-        self.round?.chain().find(|round| round.owner() == owner)
+        self.round?.iterating(owner)
     }
 
     /// The state of the database handle, as it is borrowed.

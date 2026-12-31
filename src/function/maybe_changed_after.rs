@@ -6,7 +6,7 @@ use crate::function::claim::{Keyed, Published, Tried};
 use crate::function::custody::Stop;
 use crate::function::memo::{MemoHeader, MemoRef, Previous, Shown};
 use crate::function::sync::{ClaimGuard, Denied};
-use crate::function::{Fetched, IngredientImpl, Reentrancy, start_again};
+use crate::function::{IngredientImpl, Reentrancy, start_again};
 use crate::ingredient_cache::Bound;
 use crate::zalsa_local::Local;
 
@@ -303,13 +303,11 @@ where
                 // We don't know if a provisional value has actually changed. To determine whether
                 // a provisional value has changed, we need to iterate the outer cycle, which cannot
                 // be done here.
-                Some(
-                    if changed_at > revision || matches!(fetched, Fetched::Unsettled(_)) {
-                        VerifyResult::changed()
-                    } else {
-                        VerifyResult::unchanged_for_memo(&header.revisions, zalsa.reading())
-                    },
-                )
+                Some(if changed_at > revision || fetched.is_unsettled() {
+                    VerifyResult::changed()
+                } else {
+                    VerifyResult::unchanged_for_memo(&header.revisions, zalsa.reading())
+                })
             }
         }
     }

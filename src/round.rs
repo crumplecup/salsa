@@ -221,6 +221,12 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         self.owner
     }
 
+    /// The round of `owner`, if its query is iterating: this round, or one it runs under. A query that is the owner of a round is a head
+    /// that is running, and what it depended on in the lap before is not what anything that runs under it depends on of it.
+    pub(crate) fn iterating(&self, owner: crate::cycle::FunctionKey) -> Option<&Round<'p, Db>> {
+        self.chain().find(|round| round.owner() == owner)
+    }
+
     /// This round and those it runs under, innermost first.
     pub(crate) fn chain(&self) -> impl Iterator<Item = &Round<'p, Db>> {
         std::iter::successors(Some(self), |round| round.parent)

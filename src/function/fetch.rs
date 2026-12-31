@@ -562,14 +562,10 @@ where
             // An existing cycle head can reuse its memo directly. Otherwise, call
             // `cycle_initial` below so the callback can introduce a cycle marker or
             // choose to preserve the previous participant value.
-            if revisions
+            if let Some(own) = revisions
                 .cycle_heads(zalsa.reading())
-                .contains(&database_key_index)
+                .head_of(&database_key_index)
             {
-                revisions
-                    .cycle_heads(zalsa.reading())
-                    .remove_all_except(database_key_index);
-
                 crate::tracing::debug!(
                     "hit cycle at {database_key_index:#?}, \
                             returning last provisional value: {:#?}",
@@ -577,7 +573,7 @@ where
                 );
 
                 round.mark_hit(unsettled);
-                return Ok(unsettled.into());
+                return Ok(Fetched::Head(super::Head::read(unsettled, own)));
             }
         }
 
