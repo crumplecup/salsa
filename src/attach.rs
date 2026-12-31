@@ -124,7 +124,7 @@ impl Attached {
 /// Panics if a different database has already been attached.
 #[inline]
 pub fn attach<R, Db: Database>(db: &Db, op: impl FnOnce() -> R) -> R {
-    let _guard = ATTACHED.with(|a| a.attach(db.zalsa_local().cancelled()));
+    let _guard = ATTACHED.with(|a| a.attach(db.cancellation()));
     op()
 }
 
@@ -136,7 +136,7 @@ pub fn attach_query<'db, R, Db: Database>(
     op: impl FnOnce(&'db Zalsa<Db>, Local<'db, Db>) -> R,
 ) -> R {
     let (zalsa, local) = db.zalsas();
-    let _guard = ATTACHED.with(|a| a.attach(local.cancelled()));
+    let _guard = ATTACHED.with(|a| a.attach(db.cancellation()));
     op(zalsa, local)
 }
 
@@ -153,10 +153,10 @@ pub fn attach_query<'db, R, Db: Database>(
     let (zalsa, local) = db.zalsas();
     // The thread-local is read once: `attach_root` is given what was read.
     let _guard = ATTACHED.with(|a| {
-        if a.is_attached_to(local.cancelled()) {
+        if a.is_attached_to(db.cancellation()) {
             None
         } else {
-            attach_root(a, local.cancelled())
+            attach_root(a, db.cancellation())
         }
     });
     op(zalsa, local)
@@ -179,6 +179,6 @@ fn attach_root<'db>(attached: &Attached, token: &'db CancellationToken) -> Optio
 pub fn attach_allow_change<R, Db: Database>(db: &Db, op: impl FnOnce() -> R) -> R {
     ATTACHED.with(
         #[inline]
-        |a| a.attach_allow_change(db.zalsa_local().cancelled(), op),
+        |a| a.attach_allow_change(db.cancellation(), op),
     )
 }

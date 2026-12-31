@@ -563,11 +563,6 @@ impl ZalsaLocal {
     }
 
     #[inline]
-    pub(crate) fn cancellation_token(&self) -> CancellationToken {
-        self.cancelled.clone()
-    }
-
-    #[inline]
     pub(crate) fn cancelled(&self) -> &CancellationToken {
         &self.cancelled
     }

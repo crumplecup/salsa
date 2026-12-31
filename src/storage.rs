@@ -234,6 +234,11 @@ impl<T: HasStorage> ZalsaDatabase for T {
     fn zalsa_local(&self) -> &DbLocal<Self> {
         &self.storage().zalsa_local
     }
+
+    #[inline(always)]
+    fn cancellation(&self) -> &crate::zalsa_local::CancellationToken {
+        self.storage().zalsa_local.cancelled()
+    }
 }
 
 impl<Db: HasStorage> Clone for Storage<Db> {

@@ -391,7 +391,7 @@ pub trait Database: Send + ZalsaDatabase + Identity {
 
     /// Retrieves a [`CancellationToken`] for the current database handle.
     fn cancellation_token(&self) -> CancellationToken {
-        self.zalsa_local().cancellation_token()
+        self.cancellation().clone()
     }
 
     /// Return the "debug name" (i.e., the struct name, etc) for an "ingredient",

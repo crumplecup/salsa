@@ -69,6 +69,12 @@ pub trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
     #[doc(hidden)]
     fn zalsa(&self) -> &Zalsa<Self>;
 
+    /// Plumbing method: the cancellation token of this database handle, which is what says of the handle that it is this one.
+    #[doc(hidden)]
+    fn cancellation(&self) -> &crate::zalsa_local::CancellationToken
+    where
+        Self: Database;
+
     /// Plumbing method: Access the internal salsa methods for mutating the database.
     ///
     /// **WARNING:** Triggers cancellation to other database handles.
