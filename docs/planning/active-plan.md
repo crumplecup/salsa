@@ -915,6 +915,14 @@ it depends on" (two writes that must agree). Order from here, each standing on n
    `cycle_recovery_previous_result`, which the first version of `Reach` broke). What is left of the two `Defect`s: (a) a head (`Itself`,
    `Both`, or resolved) whose round holds no memo of it this lap (`Round::hit` is an `Option`); (b) a participant whose placement is
    `Outside` (`Placed`, made from the same `Option<&Round>` that the lookups used, so the two agree by construction and not by type).
+   **(b) is gone (2026-12-31):** completion is a match on (`Placed`, `Caught`): under a round, a participant is given its `Outer`
+   (`Outer::of(parent, driven)`, so the member's round is the one it runs under and no search is made), and a driven head has one; under
+   none, nothing drives the query and what it read of rounds is its own, so the fact's driver is not looked at. The type split of
+   `Round` by nesting that I proposed was not needed: the frame's state is untyped (frames are one stack of one type), so a typed `Top`
+   would still have had the arms; the match on the placement that is already a value is total, and has no state it cannot give a meaning.
+   **(a) stays**, as the one `Defect`: the head of the outermost cycle whose round holds no memo of it. It is a cross-check of two sources
+   (the frame says it read its own round; the round holds the entry), and the first implies the second by the protocol of a read of a
+   head. Closing it needs the read to hand the entry's witness to the completion, and the frame holds no lifetime; it waits for 4.3.
 3. The three roles (`Free`, `Under`, `Owns`) and the doors, with `Driven` a unit.
 4. Then the defects have nothing left to be, and `Provenance` (4.5).
 

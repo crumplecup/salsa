@@ -15,6 +15,7 @@ use crate::function::memo::{Memo, MemoHeader, Previous, Valued};
 use crate::function::{Fetched, IngredientImpl, Inputs, Old, Run};
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient_cache::Bound;
+use crate::round::Caught;
 use crate::round::{Hit, Unsettled};
 use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
@@ -1613,21 +1614,29 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
     );
 
     let caught = caught.resolved(&cycle_heads, database_key_index);
-    let outer = placed.outer(caught.driven());
 
-    // Did what the body read, in this lap, include our own provisional value, in a cycle? The reads said so (`Reach`), and the memo is
-    // the one the round holds of this key. If not, return because this query is not a cycle head.
-    let Some(hit) = caught
-        .is_head()
-        .then(|| round.hit::<C>(tag, round.head()))
-        .flatten()
-    else {
-        // A query that depends on heads and was not read in its own cycle is a member of a cycle that something outside it drives, which
-        // finishes it later. Nothing outside it is iterating if there is no outer, and then the cycle has nobody to settle it.
+    // What it is of the cycle, from what it read and where it runs. Under a round, a head that read what a head drives is driven by it,
+    // and what only that drives is a member of it, which finishes later. Under none, nothing drives it: what it read of rounds is its own,
+    // by the rows of its standing, and what the fact says of a driver is not its business.
+    let outer = match (placed, caught) {
+        (Placed::Under(parent), Caught::Participant(driven)) => {
+            return QueryExecutionOutcome::Participant {
+                active_query,
+                cycle_heads,
+                outer: Outer::of(parent, driven),
+            };
+        }
+        (Placed::Under(parent), Caught::HeadDriven(driven)) => Some(Outer::of(parent, driven)),
+        (Placed::Under(_), Caught::Head) | (Placed::Outside, _) => None,
+    };
+
+    // Did what the body read, in this lap, include our own provisional value, in a cycle? The reads said so (`Reach`), and the round holds
+    // the memo of this key. A head that is driven and finds none leaves its cycle to the head that drives it.
+    let Some(hit) = round.hit::<C>(tag, round.head()) else {
         let Some(outer) = outer else {
             return QueryExecutionOutcome::Stopped(active_query.local().refused(
                 crate::Failed::defect(format!(
-                    "{database_key_index:?} depends on cycle heads {cycle_heads:?} and was not read in a cycle of its own, but no head that it depends on is iterating below it"
+                    "{database_key_index:?} is the head of the outermost cycle {cycle_heads:?}, but the round holds no memo of it"
                 )),
             ));
         };

@@ -130,19 +130,6 @@ impl<Db: HasJars> Clone for Caught<Db> {
 impl<Db: HasJars> Copy for Caught<Db> {}
 
 impl<Db: HasJars> Caught<Db> {
-    /// What drives the query, if a round does.
-    pub(crate) fn driven(self) -> Option<Driven<Db>> {
-        match self {
-            Self::Head => None,
-            Self::Participant(driven) | Self::HeadDriven(driven) => Some(driven),
-        }
-    }
-
-    /// Whether the query is a head of the cycle it is in.
-    pub(crate) fn is_head(self) -> bool {
-        matches!(self, Self::Head | Self::HeadDriven(_))
-    }
-
     /// What it is once the heads that it depends on are resolved: the heads that completed say of their own heads that they depend on
     /// `me`, which a read of what drives it did not say, and then what it read was driven by a query that depends on it, and it is a head
     /// of that cycle too. It is the one transition that no read makes, because it is the completion of another head that brings it.

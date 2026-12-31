@@ -165,22 +165,6 @@ impl<'db, Db: crate::Database> Placed<'db, Db> {
             Self::Outside => Alone::Final,
         }
     }
-
-    /// The head that drives the cycle a run is in, if one is iterating below the run: the round that a read of the run said its owner
-    /// drives it, which is the proof, and no round is looked for by what its query is called. A run that read from no round but its own has
-    /// no outer head, and what it makes is its cycle's to settle.
-    pub(super) fn outer(self, driven: Option<crate::round::Driven<Db>>) -> Option<Outer<'db, Db>> {
-        let Self::Under(round) = self else {
-            return None;
-        };
-        driven.map(|driven| Outer {
-            head: driven.head(),
-            member: Unfinished {
-                round,
-                driver: driven,
-            },
-        })
-    }
 }
 
 /// The proof that the cycle a run is in is driven by a head that is iterating below it: what the run made is not final, and goes in
@@ -191,6 +175,22 @@ pub struct Outer<'db, Db: crate::Database> {
 }
 
 impl<'db, Db: crate::Database> Outer<'db, Db> {
+    /// The head that drives the cycle that a run is in, which is the proof that a read of the run gave (`driven`), and the round that
+    /// the run is under, which the head's round is in: no round is looked for by what its query is called. A run under no round is
+    /// driven by nothing, and has none to be given.
+    pub(super) fn of(
+        round: &'db crate::round::Round<'db, Db>,
+        driven: crate::round::Driven<Db>,
+    ) -> Self {
+        Self {
+            head: driven.head(),
+            member: Unfinished {
+                round,
+                driver: driven,
+            },
+        }
+    }
+
     /// The query that drives the cycle.
     pub(super) fn head(&self) -> crate::cycle::FunctionKey {
         self.head
