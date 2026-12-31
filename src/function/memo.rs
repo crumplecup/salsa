@@ -191,7 +191,7 @@ impl<'db, C: super::Inputs> Previous<'db, C> {
                     .chain()
                     .find_map(|round| round.newest::<C>(claim.tag()))
             })
-            .map(super::Old::Unsettled)
+            .map(super::Old::from)
             .or_else(|| {
                 claim
                     .slot()

@@ -5,7 +5,7 @@
 //! ([`Old`]), and verifying it is what makes it current.
 
 use super::{Configuration, Inputs, Memo, MemoHeader};
-use crate::round::Unsettled;
+use crate::round::{Held, Reusable, Unsettled};
 
 /// A memo that a slot holds: a final result of some revision, which is not known to be of this one. Only a slot makes one, by holding the
 /// memo. What a reader can build on is [`Current`], which verifying it makes.
@@ -73,7 +73,10 @@ impl<'db, C: Configuration> Current<'db, C> {
 /// compare with and to reuse.
 pub enum Old<'db, C: Inputs> {
     Settled(Settled<'db, C>),
-    Unsettled(Unsettled<'db, C>),
+    /// What an iteration of a cycle put in the lap its round is at: a reader may be given it as it is.
+    Reusable(Reusable<'db, C>),
+    /// What an iteration of a cycle put in a lap before: the iteration that follows starts from its value, and no reader is given it.
+    Earlier(Unsettled<'db, C>),
 }
 
 impl<C: Inputs> Clone for Old<'_, C> {
@@ -85,12 +88,33 @@ impl<C: Inputs> Clone for Old<'_, C> {
 
 impl<C: Inputs> Copy for Old<'_, C> {}
 
+impl<'db, C: Inputs> From<Held<'db, C>> for Old<'db, C> {
+    #[inline(always)]
+    fn from(held: Held<'db, C>) -> Self {
+        match held {
+            Held::Reusable(reusable) => Self::Reusable(reusable),
+            Held::Earlier(earlier) => Self::Earlier(earlier),
+        }
+    }
+}
+
 impl<'db, C: Inputs> Old<'db, C> {
+    /// The memo of an iteration of a cycle, of whichever lap, if it is one.
+    #[inline(always)]
+    pub(crate) fn unsettled(self) -> Option<Unsettled<'db, C>> {
+        match self {
+            Self::Settled(_) => None,
+            Self::Reusable(reusable) => Some(reusable.unsettled()),
+            Self::Earlier(earlier) => Some(earlier),
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn header(self) -> &'db MemoHeader<C::DbView> {
         match self {
             Self::Settled(settled) => &settled.memo().header,
-            Self::Unsettled(unsettled) => unsettled.header(),
+            Self::Reusable(reusable) => reusable.header(),
+            Self::Earlier(earlier) => earlier.header(),
         }
     }
 
@@ -99,7 +123,7 @@ impl<'db, C: Inputs> Old<'db, C> {
     pub(crate) fn holds_value(self) -> bool {
         match self {
             Self::Settled(settled) => settled.memo().holds_value(),
-            Self::Unsettled(_) => true,
+            Self::Reusable(_) | Self::Earlier(_) => true,
         }
     }
 
@@ -108,7 +132,8 @@ impl<'db, C: Inputs> Old<'db, C> {
     pub(crate) fn value(self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&'db C::Output> {
         match self {
             Self::Settled(settled) => settled.memo().value(zalsa),
-            Self::Unsettled(unsettled) => Some(unsettled.provisional().value()),
+            Self::Reusable(reusable) => Some(reusable.provisional().value()),
+            Self::Earlier(earlier) => Some(earlier.provisional().value()),
         }
     }
 }
@@ -151,6 +176,13 @@ impl<'db, C: Inputs> From<Current<'db, C>> for Fetched<'db, C> {
     #[inline(always)]
     fn from(current: Current<'db, C>) -> Self {
         Self::Current(current)
+    }
+}
+
+impl<'db, C: Inputs> From<Reusable<'db, C>> for Fetched<'db, C> {
+    #[inline(always)]
+    fn from(reusable: Reusable<'db, C>) -> Self {
+        Self::Unsettled(reusable.unsettled())
     }
 }
 

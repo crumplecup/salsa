@@ -10,7 +10,7 @@ use crate::function::{
     ColumnPages, Current, Fetched, IngredientImpl, Old, Reentrancy, Settled, start_again,
 };
 use crate::ingredient_cache::Bound;
-use crate::round::Unsettled;
+use crate::round::{Held, Unsettled};
 use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
@@ -474,10 +474,10 @@ where
             match previous.old() {
                 // What an iteration of a cycle put in this lap read what the head holds now: it is the answer, without a walk of what it
                 // read. What an earlier lap put is made again.
-                Old::Unsettled(unsettled) if unsettled.is_current() => {
-                    return Ok(unsettled.into());
+                Old::Reusable(reusable) => {
+                    return Ok(reusable.into());
                 }
-                Old::Unsettled(_) => {}
+                Old::Earlier(_) => {}
                 Old::Settled(settled) => {
                     if let Some(current) = settled.verified_by(|header| {
                         header.verify_memo(
@@ -554,6 +554,7 @@ where
         let last_unsettled = round
             .chain()
             .find_map(|round| round.newest::<C>(id))
+            .map(Held::unsettled)
             .filter(|unsettled| unsettled.header().verified_at.load() == zalsa.current_revision());
         let last_provisional_memo = last_unsettled.map(Unsettled::header);
         if let Some(unsettled) = last_unsettled {
@@ -642,7 +643,7 @@ where
                 zalsa_local.publishing(zalsa),
             ),
         );
-        round.mark_hit(unsettled);
+        round.mark_hit(unsettled.unsettled());
         Ok(unsettled.into())
     }
 }

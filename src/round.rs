@@ -47,9 +47,66 @@ pub struct Lap(u32);
 /// itself the cycle's until the cycle settles.
 pub struct Unsettled<'a, C: crate::function::Inputs> {
     memo: &'a Valued<C>,
-    /// It was put in the lap that its round is at.
-    current: bool,
     round: std::marker::PhantomData<&'a Round<'a, C::DbView>>,
+}
+
+/// An unsettled memo that was put in the lap that its round is at: it read what the head's memo holds now, and is the only kind that a
+/// reader may be given. It is made by putting a memo in the round, and by finding in the round one that was put in this lap, and by
+/// nothing else, so a read of an unsettled memo of an earlier lap cannot be written: it has no type.
+pub struct Reusable<'a, C: crate::function::Inputs>(Unsettled<'a, C>);
+
+/// What a round holds of a key, as the lap it was put in says: a memo of this lap, which a reader may be given, or one of an earlier lap,
+/// whose value is what the iteration that follows starts from and is nothing a reader is given.
+pub enum Held<'a, C: crate::function::Inputs> {
+    Reusable(Reusable<'a, C>),
+    Earlier(Unsettled<'a, C>),
+}
+
+impl<C: crate::function::Inputs> Clone for Reusable<'_, C> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: crate::function::Inputs> Copy for Reusable<'_, C> {}
+
+impl<C: crate::function::Inputs> Clone for Held<'_, C> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: crate::function::Inputs> Copy for Held<'_, C> {}
+
+impl<'a, C: crate::function::Inputs> Reusable<'a, C> {
+    /// The memo, which is the round's, as what holds it says and not as of which lap.
+    #[inline(always)]
+    pub(crate) fn unsettled(self) -> Unsettled<'a, C> {
+        self.0
+    }
+
+    #[inline(always)]
+    pub(crate) fn header(self) -> &'a crate::function::MemoHeader<C::DbView> {
+        self.0.header()
+    }
+
+    #[inline(always)]
+    pub(crate) fn provisional(self) -> Provisional<'a, C::Output> {
+        self.0.provisional()
+    }
+}
+
+impl<'a, C: crate::function::Inputs> Held<'a, C> {
+    /// The memo, which is the round's, of whichever lap.
+    #[inline(always)]
+    pub(crate) fn unsettled(self) -> Unsettled<'a, C> {
+        match self {
+            Self::Reusable(reusable) => reusable.0,
+            Self::Earlier(earlier) => earlier,
+        }
+    }
 }
 
 /// The proof that the query that heads a cycle was read by what runs under it in the lap its round is at, with the memo that was read
@@ -86,13 +143,6 @@ impl<'a, C: crate::function::Inputs> Unsettled<'a, C> {
     #[inline(always)]
     pub(crate) fn provisional(self) -> Provisional<'a, C::Output> {
         Provisional(self.memo.value())
-    }
-
-    /// Whether it was made in the lap that its round is at, which is the only one a reader may reuse it from: it read what the head's
-    /// memo holds now.
-    #[inline(always)]
-    pub(crate) fn is_current(self) -> bool {
-        self.current
     }
 }
 
@@ -182,17 +232,16 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         _right: crate::function::MayPut,
         tag: Id<C::StructShape>,
         memo: Valued<C>,
-    ) -> Unsettled<'_, C>
+    ) -> Reusable<'_, C>
     where
         C: crate::function::Inputs<DbView = Db>,
     {
         self.note::<C>();
         let cells = self.cells.get_or_init(Default::default);
-        Unsettled {
+        Reusable(Unsettled {
             memo: &C::unfinished(cells).push((tag, self.lap.get(), memo)).2,
-            current: true,
             round: std::marker::PhantomData,
-        }
+        })
     }
 
     /// A query read `unsettled`, a memo of the query of this round, because that query was found claimed: it is read in the lap this
@@ -215,7 +264,9 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         }
         self.chain()
             .find_map(|round| round.newest::<C>(tag))
-            .map(|unsettled| Hit { unsettled })
+            .map(|held| Hit {
+                unsettled: held.unsettled(),
+            })
     }
 
     /// Takes what was put in `from`, of the query of `C`, and puts it here: the round it ran under takes what a query that ended without
@@ -252,7 +303,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     }
 
     /// The latest memo of the struct `tag` that was put in this round.
-    pub(crate) fn newest<C>(&self, tag: Id<C::StructShape>) -> Option<Unsettled<'_, C>>
+    pub(crate) fn newest<C>(&self, tag: Id<C::StructShape>) -> Option<Held<'_, C>>
     where
         C: crate::function::Inputs<DbView = Db>,
     {
@@ -261,10 +312,16 @@ impl<'p, Db: HasJars> Round<'p, Db> {
             .iter()
             .filter(|(at, _, _)| *at == tag)
             .last()
-            .map(|(_, lap, memo)| Unsettled {
-                memo,
-                current: *lap == self.lap.get(),
-                round: std::marker::PhantomData,
+            .map(|(_, lap, memo)| {
+                let unsettled = Unsettled {
+                    memo,
+                    round: std::marker::PhantomData,
+                };
+                if *lap == self.lap.get() {
+                    Held::Reusable(Reusable(unsettled))
+                } else {
+                    Held::Earlier(unsettled)
+                }
             })
     }
 

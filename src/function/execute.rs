@@ -876,7 +876,7 @@ where
                 Some(previous_iteration) => {
                     // Only what an iteration of a cycle left is reused as the last of one.
                     if previous_iteration.reuse_as_provisional
-                        && let Old::Unsettled(unsettled) = previous.old()
+                        && let Some(unsettled) = previous.old().unsettled()
                     {
                         last_provisional_memo_opt = Some(unsettled);
                     }
@@ -905,7 +905,7 @@ where
                 at.slot(),
                 active_query,
                 last_provisional_memo_opt
-                    .map(Old::Unsettled)
+                    .map(Old::Earlier)
                     .or(opt_old_memo.map(Previous::old)),
             );
 
@@ -1094,7 +1094,7 @@ where
             );
             let new_memo = at.put(unlost, &round, memo);
 
-            last_provisional_memo_opt = Some(new_memo);
+            last_provisional_memo_opt = Some(new_memo.unsettled());
             // What the next iteration puts is of the lap that follows: what it does not put again was not reached by it.
             round.next_lap();
 
@@ -1149,7 +1149,7 @@ where
             // Carry over outputs and revision metadata from a previous iteration so that
             // tracked structs owned by the query remain alive even if this iteration no
             // longer creates them. Inputs are recorded when the previous result is read.
-            if matches!(old, Old::Unsettled(_))
+            if old.unsettled().is_some()
                 && old_header.verified_at.load() == zalsa.current_revision()
             {
                 active_query.seed_iteration(&old_header.revisions, zalsa.reading());

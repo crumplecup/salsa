@@ -12,7 +12,7 @@ use crate::function::memo::{Memo, Valued};
 use crate::function::sync::{ClaimGuard, ClaimResult, Denied, Reentrancy};
 use crate::function::{Configuration, Current, Fetched, IngredientImpl, Inputs};
 use crate::ingredient_cache::Bound;
-use crate::round::Unsettled;
+use crate::round::Reusable;
 use crate::table::memo::TypedSlot;
 use crate::zalsa_local::Local;
 use crate::{Id, Stopped};
@@ -274,7 +274,7 @@ impl<'db, C: Inputs> InCycle<'db, C> {
         &self,
         round: &'r crate::round::Round<'_, C::DbView>,
         memo: Valued<C>,
-    ) -> Unsettled<'r, C> {
+    ) -> Reusable<'r, C> {
         round.put::<C>(MayPut(()), self.at.tag, memo)
     }
 }
@@ -346,7 +346,7 @@ impl<'db, C: Inputs> Keyed<'db, C> {
         unlost: Unlost,
         round: &'r crate::round::Round<'_, C::DbView>,
         memo: Valued<C>,
-    ) -> Unsettled<'r, C> {
+    ) -> Reusable<'r, C> {
         round.put::<C>(unlost.into_put(), self.tag, memo)
     }
 
@@ -480,7 +480,7 @@ impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
         unlost: Unlost,
         unfinished: Unfinished<'db, C::DbView>,
         memo: Valued<C>,
-    ) -> Unsettled<'db, C> {
+    ) -> Reusable<'db, C> {
         let put = self.put(unlost, unfinished.round, memo);
         self.guard.leave_for_head();
         put
@@ -494,7 +494,7 @@ impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
         unlost: Unlost,
         round: &'r crate::round::Round<'_, C::DbView>,
         memo: Valued<C>,
-    ) -> Unsettled<'r, C>
+    ) -> Reusable<'r, C>
     where
         C: Inputs,
     {

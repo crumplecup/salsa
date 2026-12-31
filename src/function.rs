@@ -1053,7 +1053,7 @@ where
     ) -> Option<Found<'db, C::DbView>> {
         round
             .and_then(|round| round.chain().find_map(|round| round.newest::<C>(input)))
-            .map(|unsettled| Found::Unsettled(MemoRef::held(unsettled.header())))
+            .map(|held| Found::Unsettled(MemoRef::held(held.unsettled().header())))
             .or_else(|| self.memo(zalsa, input).map(Found::Settled))
     }
 
