@@ -397,7 +397,25 @@ is its own step, with instruction counts for the hit path before and after.
   are cells: **a panic unwinds through the queries** (cancellation is one), and today a `Drop` guard pops each frame with the shared
   access. With `&mut` threaded, nothing under the guard can be borrowed while it exists, so unwinding is repaired where it is caught (the
   session boundary resets the state), not by each guard; and what `with_attached_local` reads for a diagnostic, with no database in hand,
-  has to be read through the same token. **Measured (2026-12-30, a throwaway worktree): making `Local` non-`Copy`, holding
+  **Settled (2026-12-30), after the wishing tree was read:** a thread's state is a lane that its handle owns and that is shown to each
+  call, and what crosses threads is consumed, never shared. The exclusive owner is `Outside`, which is already the proof that the holder
+  is outside every query, and which every persistence root (`save`, `restore`: 56 signatures) already holds. Two kinds of state:
+  *per session* (stack, claims, heads, staged, the reason cells, the unrecorded counters) is born with the session and is unique by
+  construction, so `Outside` owns it and `session(&'s mut self, ..)` lends it; *across sessions* (pages, lanes, extra lanes) is
+  swapped with the handle at open and given back at close, with whatever a concurrent session left released to the pools, so there is no
+  failure state and no lock. `Outside` holds no storage handle (a second `Arc` or a `Weak` would make `cancel_others` wait for ever or
+  `Arc::get_mut` fail). The database then has no door to the state, and the host-callable `Database::verify_persisted_*` methods take
+  `&mut Outside`. An engine callback (`engine_session`) is a root of its own, with a fresh state, which is more correct than sharing
+  the stack of the query it was called from. Done on the way: verification, accumulated reads and `keyed` reads take the reader's
+  `Local`; `report_untracked_read`, `check_cancelled`, `backtrace` and `current_query_inputs*` are `Session` methods (the database
+  and the thread-local no longer read the stack, so nothing aliases a `&mut`); the thread-local is an address and holds no pointer
+  (two `unsafe` blocks gone); the cancellation token has its own door (`ZalsaDatabase::cancellation`). The dead-read event of a
+  tracked struct lost its backtrace, because the read has no state to take one from. **Left, in order:** (K3b) thread `Local` through
+  the persistence trait methods (`verify`, `verify_persisted*`, `fingerprint`: 8 implementors) so the roots are few; (K3c) `Outside`
+  owns the state, sessions and roots take it from `outside`, `ZalsaDatabase::zalsa_local`/`zalsas` go, `Storage` keeps only the
+  pool-bound parts; (K4) `Local` holds `&mut`, the 24 plain moves are reborrows, `ClaimGuard`/`ActiveQueryGuard` give way to a root
+  `Drop` that releases claims (telling waiters on a panic) and clears the stack, and the cells go row by row.
+  **Measured (2026-12-30, a throwaway worktree): making `Local` non-`Copy`, holding
   `&'r mut DbLocal`, is 32 errors in the first wave, not hundreds**: 24 of `zalsa_local` used after it was passed by value (`fetch.rs` 11,
   `execute.rs` 7, `session.rs`, `lesson.rs`, `specify.rs`, `maybe_changed_after.rs`: each is a call that takes it by value and then goes on,
   so becomes a reborrow), and the structural ones, which are the design points: `ClaimGuard` holds a `Local` and hands copies out
