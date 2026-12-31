@@ -575,7 +575,7 @@ where
                     revisions
                 );
 
-                return Ok(Fetched::Head(super::Head::read(unsettled, own, &iterating)));
+                return Ok(Fetched::Head(super::Head::read(unsettled, own)));
             }
         }
 

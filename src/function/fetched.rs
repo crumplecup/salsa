@@ -144,9 +144,6 @@ impl<'db, C: Inputs> Old<'db, C> {
 pub struct Head<'db, C: Inputs> {
     unsettled: Unsettled<'db, C>,
     head: crate::cycle::HeadKey<C::DbView>,
-    /// What the round of the head says of its owner: it is the round that was found claimed, which is not always the one that holds the
-    /// memo, which a round that the head runs under may hold of an earlier lap.
-    driven: crate::round::Driven,
 }
 
 impl<C: Inputs> Clone for Head<'_, C> {
@@ -164,13 +161,8 @@ impl<'db, C: Inputs> Head<'db, C> {
     pub(super) fn read(
         unsettled: Unsettled<'db, C>,
         head: crate::cycle::HeadKey<C::DbView>,
-        iterating: &super::claim::Iterating<'_, C>,
     ) -> Self {
-        Self {
-            unsettled,
-            head,
-            driven: iterating.round().drives(),
-        }
+        Self { unsettled, head }
     }
 }
 
@@ -192,8 +184,22 @@ impl<C: Inputs> Clone for Fetched<'_, C> {
 impl<C: Inputs> Copy for Fetched<'_, C> {}
 
 impl<'db, C: Inputs> Fetched<'db, C> {
+    /// What a read returns is a reference or two and a tag, as it was before a cycle's proofs were in it: the proofs that go with it are
+    /// made where the frame is told, and nothing of them travels with the memo. Checked when a kind is compiled, as `wishing_tree` does.
+    const SIZES: () = {
+        let word = size_of::<usize>();
+        assert!(size_of::<Current<'db, C>>() == word);
+        assert!(size_of::<Reusable<'db, C>>() == word);
+        assert!(
+            size_of::<Head<'db, C>>()
+                == size_of::<(Unsettled<'db, C>, crate::cycle::HeadKey<C::DbView>)>()
+        );
+        assert!(size_of::<Self>() <= size_of::<Head<'db, C>>() + word);
+    };
+
     #[inline(always)]
     pub(crate) fn header(self) -> &'db MemoHeader<C::DbView> {
+        let () = Self::SIZES;
         match self {
             Self::Current(current) => &current.memo().header,
             Self::Unsettled(reusable) => reusable.header(),
@@ -258,7 +264,7 @@ impl<C: Inputs> Fetched<'_, C> {
                 zalsa_local,
                 key,
                 head.head,
-                head.driven,
+                crate::round::Driven::by(head.head),
                 reading,
             ),
         }
