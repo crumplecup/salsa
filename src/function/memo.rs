@@ -434,7 +434,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
         &self,
         zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S>,
         key: DatabaseKeyIndex,
-        driver: crate::round::Driven,
+        driver: crate::round::Driven<Db>,
         reading: crate::reading::Reading<'_, Db>,
     ) {
         zalsa_local.report_unsettled_read(key, &self.revisions, driver, reading);
@@ -447,11 +447,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
         &self,
         zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S>,
         key: DatabaseKeyIndex,
-        head: crate::cycle::HeadKey<Db>,
-        driven: crate::round::Driven,
+        driven: crate::round::Driven<Db>,
         reading: crate::reading::Reading<'_, Db>,
     ) {
-        zalsa_local.report_head_read(key, &self.revisions, head, driven, reading);
+        zalsa_local.report_head_read(key, &self.revisions, driven, reading);
     }
 }
 

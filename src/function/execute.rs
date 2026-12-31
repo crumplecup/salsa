@@ -831,7 +831,7 @@ where
         let (new_value, unlost) = Unlost::after_run(new_value, active_query.local().beneath())?;
 
         // What it read says whether what it made is final or a cycle's.
-        let ended = placed.alone(active_query.take_depends());
+        let ended = placed.alone(active_query.caught());
 
         // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
         // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
@@ -917,7 +917,12 @@ where
         }
 
         // What this iteration makes and does not settle is its own, in no slot: it is lent to what runs under it.
-        let mut round = crate::round::Round::of(function_key, taking, outer, iteration);
+        let mut round = crate::round::Round::of(
+            crate::cycle::HeadKey::of::<C>(tag),
+            taking,
+            outer,
+            iteration,
+        );
 
         let outcome = loop {
             // The last of what the cycle was at, if it went round before: it is put in the round for the lap that reads it, and is the
@@ -1096,7 +1101,7 @@ where
                 break Err(Stopped::new().into());
             }
 
-            let new_cycle_heads = active_query.take_cycle_heads();
+            let new_cycle_heads = active_query.take_reach().into_heads();
             if let Err(failed) = no_new_cycle_heads(&cycle_heads, new_cycle_heads, function_key) {
                 break Err(active_query.local().refused(failed).into());
             }
@@ -1579,10 +1584,10 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
     let database_key_index = active_query.database_key_index;
 
     // Take the cycle heads to not-fight-rust's-borrow-checker.
-    let mut cycle_heads = active_query.take_cycle_heads();
+    let reach = active_query.take_reach();
 
-    // If there are no cycle heads, break out of the loop.
-    if cycle_heads.is_empty() {
+    // If it read nothing that a round holds, it has no cycle heads: break out of the loop.
+    let Some((caught, mut cycle_heads)) = reach.into_caught() else {
         // There's no cycle iteration state to preserve.
         let iteration = if iteration.is_initial_iteration() {
             IterationStamp::default()
@@ -1598,7 +1603,7 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
         return QueryExecutionOutcome::Completed(
             active_query.pop(iteration, zalsa.reading().pools()),
         );
-    }
+    };
 
     let (anchored, max_iteration) = Anchored::resolve(
         &active_query.local().beneath(),
@@ -1607,13 +1612,15 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
         iteration,
     );
 
-    let outer = placed.outer(active_query.take_depends());
+    let caught = caught.resolved(&cycle_heads, database_key_index);
+    let outer = placed.outer(caught.driven());
 
-    // Did what the body read, in this lap, include our own provisional value, in a cycle?
-    // If not, return because this query is not a cycle head.
-    let Some(hit) = cycle_heads
-        .head_of(&database_key_index)
-        .and_then(|own| round.hit::<C>(tag, own))
+    // Did what the body read, in this lap, include our own provisional value, in a cycle? The reads said so (`Reach`), and the memo is
+    // the one the round holds of this key. If not, return because this query is not a cycle head.
+    let Some(hit) = caught
+        .is_head()
+        .then(|| round.hit::<C>(tag, round.head()))
+        .flatten()
     else {
         // A query that depends on heads and was not read in its own cycle is a member of a cycle that something outside it drives, which
         // finishes it later. Nothing outside it is iterating if there is no outer, and then the cycle has nobody to settle it.

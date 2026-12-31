@@ -2,7 +2,6 @@ use crate::Database;
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::active_query::CompletedQuery;
-use crate::cycle::CycleHeads;
 use crate::function::IngredientImpl;
 use crate::function::claim::{Ending, Keyed, Placed, Tried};
 use crate::function::memo::{MemoHeader, MemoRef, Previous, Shown, Valued};
@@ -67,11 +66,10 @@ where
         key: Id<C::StructShape>,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
         value: C::Output,
-        (active_query_key, current_deps, cycle_heads, depends): (
+        (active_query_key, current_deps, reach): (
             DatabaseKeyIndex,
             Stamp,
-            CycleHeads<C::DbView>,
-            crate::round::Depends,
+            crate::round::Reach<C::DbView>,
         ),
         #[cfg(feature = "persistence")] ownership: Option<Box<crate::ownership::MemoOwnership>>,
     ) {
@@ -146,7 +144,7 @@ where
                 .add_output(database_key_index);
         }
 
-        let is_provisional = !cycle_heads.is_empty();
+        let caught = reach.caught();
         let mut completed_query = CompletedQuery::new(
             zalsa.reading().pools(),
             crate::zalsa_local::Building::begin(
@@ -164,7 +162,7 @@ where
         );
         #[cfg(feature = "persistence")]
         completed_query.revisions.set_ownership(ownership);
-        if is_provisional {
+        if let Some((_, cycle_heads)) = reach.into_caught() {
             // Assigned memos aren't cycle heads, so only their inherited head stamps matter.
             completed_query
                 .revisions
@@ -209,7 +207,7 @@ where
             Some(unlost) => {
                 // Made of the heads of this query's own frame, and read by no query: there is nothing the frame does not know of it.
                 placed
-                    .alone(depends)
+                    .alone(caught)
                     .publish(claim, unlost, this, memo)
                     .unread();
             }

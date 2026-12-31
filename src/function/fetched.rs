@@ -245,7 +245,6 @@ impl<'db, C: Inputs> Fetched<'db, C> {
             Found::Head(head) => head.unsettled.header().record_head_read(
                 zalsa_local,
                 key,
-                head.head,
                 crate::round::Driven::by(head.head),
                 reading,
             ),

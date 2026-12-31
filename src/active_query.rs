@@ -249,84 +249,11 @@ pub(crate) struct Waiting<Db: crate::storage_layout::HasJars> {
     #[cfg(feature = "accumulator")]
     pub(crate) accumulated: AccumulatedMap<Db>,
     /// What the query has read of what rounds hold, and the heads that it depends on for it.
-    pub(crate) reached: Reached<Db>,
+    pub(crate) reach: crate::round::Reach<Db>,
     /// The heads that the query was told completed, and not that it depends on them: what runs under it reads this to know how a head that
     /// it depends on completed, and the query reads it to say how the heads that it depends on did. It is not part of what the query
     /// made, and goes when it completes.
     pub(crate) known: CycleHeads<Db>,
-}
-
-/// What a running query has read of what rounds hold, so far, and the heads that it depends on for it: nothing is told of one without
-/// the other, because the only way in is the exchange of the standing that the reader has ([`Standing::unsettled`](crate::round::Standing::unsettled)
-/// and [`Standing::head`](crate::round::Standing::head)). What it read says whether what the query
-/// makes is final, and what drives it if it is not; the heads say which cycle it is in.
-pub struct Reached<Db: crate::storage_layout::HasJars> {
-    heads: CycleHeads<Db>,
-    depends: crate::round::Depends,
-}
-
-impl<Db: crate::storage_layout::HasJars> Default for Reached<Db> {
-    fn default() -> Self {
-        Self {
-            heads: CycleHeads::default(),
-            depends: crate::round::Depends::Nothing,
-        }
-    }
-}
-
-impl<Db: crate::storage_layout::HasJars> Reached<Db> {
-    /// Told that the reader is driven by `driven`, which is what a read of a memo that it drives, or a head that is running, says.
-    #[inline(always)]
-    pub(crate) fn driven_by(&mut self, driven: crate::round::Driven) {
-        self.depends = crate::round::Depends::OnDriven(driven);
-    }
-
-    /// Told that the reader reads itself: what its own round holds of it, which nothing drives.
-    #[inline(always)]
-    pub(crate) fn itself(&mut self) {
-        if matches!(self.depends, crate::round::Depends::Nothing) {
-            self.depends = crate::round::Depends::OnItself;
-        }
-    }
-
-    /// Told that the reader depends on every head that a memo that it read does.
-    #[inline(always)]
-    pub(crate) fn depends_on_all(&mut self, heads: &CycleHeads<Db>) {
-        if !heads.is_empty() {
-            self.heads.extend(heads);
-        }
-    }
-
-    /// Told that the reader depends on `head`, which is running.
-    #[inline(always)]
-    pub(crate) fn depends_on(&mut self, head: crate::cycle::HeadKey<Db>) {
-        self.heads.insert(head);
-    }
-
-    /// The heads that the query depends on.
-    pub(crate) fn heads(&self) -> &CycleHeads<Db> {
-        &self.heads
-    }
-
-    /// The heads, when the query completes: what it read of what rounds hold goes with it.
-    pub(crate) fn into_heads(self) -> CycleHeads<Db> {
-        self.heads
-    }
-
-    /// What it has read of what rounds hold.
-    pub(crate) fn depends(&self) -> crate::round::Depends {
-        self.depends
-    }
-
-    /// The heads that the query depends on, which it no longer does: they are the cycle's to hand on.
-    pub(crate) fn take_heads(&mut self) -> CycleHeads<Db> {
-        std::mem::take(&mut self.heads)
-    }
-
-    /// What it read of what rounds hold, which says whether what it made is final and what drives it if it is not.
-    pub(crate) fn take_depends(&mut self) -> crate::round::Depends {
-        std::mem::take(&mut self.depends)
-    }
 }
 
 impl<Db: crate::storage_layout::HasJars> Default for Waiting<Db> {
@@ -334,7 +261,7 @@ impl<Db: crate::storage_layout::HasJars> Default for Waiting<Db> {
         Waiting {
             #[cfg(feature = "accumulator")]
             accumulated: AccumulatedMap::default(),
-            reached: Reached::default(),
+            reach: crate::round::Reach::Clear,
             known: CycleHeads::default(),
         }
     }
@@ -453,10 +380,10 @@ impl ActiveQuery {
         let Waiting {
             #[cfg(feature = "accumulator")]
             mut accumulated,
-            reached,
+            reach,
             known: _,
         } = waiting;
-        let mut cycle_heads = reached.into_heads();
+        let mut cycle_heads = reach.into_heads();
         let &mut Self {
             #[cfg(feature = "persistence")]
             ref mut ownership,
@@ -914,9 +841,10 @@ impl Backtrace {
                     changed_at: frame.query.changed_at,
                     cycle_heads: frame
                         .waiting
-                        .reached
+                        .reach
                         .heads()
-                        .iter()
+                        .into_iter()
+                        .flat_map(|heads| heads.iter())
                         .map(|head| CapturedHead {
                             database_key_index: head.key(),
                             name: zalsa

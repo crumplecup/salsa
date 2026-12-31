@@ -116,7 +116,7 @@ pub trait Ending<'db, C: Configuration> {
 pub struct Unfinished<'db, Db: crate::Database> {
     round: &'db crate::round::Round<'db, Db>,
     /// What drove the run, which goes in the round with what it made: what reads it is driven by that.
-    driver: crate::round::Driven,
+    driver: crate::round::Driven<Db>,
 }
 
 /// Where a run is placed, which is established once, as it starts, and is what its end is made from: under a round, which is where
@@ -145,16 +145,19 @@ impl<'db, Db: crate::Database> Placed<'db, Db> {
 
     /// What a run that heads no cycle made, given what it read of what rounds hold.
     #[inline(always)]
-    pub(super) fn alone(self, depends: crate::round::Depends) -> Alone<'db, Db> {
+    pub(super) fn alone(self, caught: Option<crate::round::Caught<Db>>) -> Alone<'db, Db> {
         match self {
-            Self::Under(round) => match depends {
-                crate::round::Depends::Nothing => Alone::Final,
+            Self::Under(round) => match caught {
+                None => Alone::Final,
                 // Only what its own round holds was read: the memo is put in that round, driven by its owner.
-                crate::round::Depends::OnItself => Alone::Unfinished(Unfinished {
+                Some(crate::round::Caught::Head) => Alone::Unfinished(Unfinished {
                     round,
                     driver: round.drives(),
                 }),
-                crate::round::Depends::OnDriven(driven) => Alone::Unfinished(Unfinished {
+                Some(
+                    crate::round::Caught::Participant(driven)
+                    | crate::round::Caught::HeadDriven(driven),
+                ) => Alone::Unfinished(Unfinished {
                     round,
                     driver: driven,
                 }),
@@ -166,11 +169,11 @@ impl<'db, Db: crate::Database> Placed<'db, Db> {
     /// The head that drives the cycle a run is in, if one is iterating below the run: the round that a read of the run said its owner
     /// drives it, which is the proof, and no round is looked for by what its query is called. A run that read from no round but its own has
     /// no outer head, and what it makes is its cycle's to settle.
-    pub(super) fn outer(self, depends: crate::round::Depends) -> Option<Outer<'db, Db>> {
+    pub(super) fn outer(self, driven: Option<crate::round::Driven<Db>>) -> Option<Outer<'db, Db>> {
         let Self::Under(round) = self else {
             return None;
         };
-        depends.driven().map(|driven| Outer {
+        driven.map(|driven| Outer {
             head: driven.head(),
             member: Unfinished {
                 round,
@@ -443,7 +446,7 @@ impl<'db, C: Inputs> Keyed<'db, C> {
         &self,
         unlost: Unlost,
         round: &'r crate::round::Round<'_, C::DbView>,
-        driver: crate::round::Driven,
+        driver: crate::round::Driven<C::DbView>,
         memo: Valued<C>,
     ) -> Reusable<'r, C> {
         round.put::<C>(unlost.into_put(self.tag), driver, memo)
@@ -592,7 +595,7 @@ impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
         &self,
         unlost: Unlost,
         round: &'r crate::round::Round<'_, C::DbView>,
-        driver: crate::round::Driven,
+        driver: crate::round::Driven<C::DbView>,
         memo: Valued<C>,
     ) -> Reusable<'r, C>
     where
