@@ -25,8 +25,6 @@ struct Anchor<Db: Database> {
 /// the query runs under knew when it last read what makes it depend on them.
 pub(crate) struct Anchored<Db: Database> {
     anchors: Vec<Anchor<Db>>,
-    /// The heads that are named and that no fact accounts for: not running below the query, and not known to have completed.
-    unknown: Vec<FunctionKey>,
 }
 
 impl<Db: Database> Anchored<Db> {
@@ -56,7 +54,6 @@ impl<Db: Database> Anchored<Db> {
     /// to have, and is said to be unknown: the memo that names it was made while it ran, and nothing that reached the query says how it
     /// ended.
     pub(crate) fn resolve(
-        round: Option<&crate::round::Round<'_, Db>>,
         local: &crate::zalsa_local::Local<'_, '_, Db>,
         heads: &mut CycleHeads<Db>,
         me: FunctionKey,
@@ -64,15 +61,9 @@ impl<Db: Database> Anchored<Db> {
     ) -> (Self, IterationStamp) {
         let mut anchors: FxIndexMap<FunctionKey, Anchor<Db>> = FxIndexMap::default();
         let mut max_iteration = iteration;
-        let mut unknown = Vec::new();
         let mut pending: Vec<FunctionKey> = heads.iter().map(|head| head.key()).collect();
         while let Some(key) = pending.pop() {
             if key == me || anchors.contains_key(&key) {
-                continue;
-            }
-            // A head that is running depends on itself, as what runs under it sees it: what it depended on in the lap before is not
-            // what the query depends on of it.
-            if round.is_some_and(|round| round.iterating(key).is_some()) {
                 continue;
             }
             let known = heads
@@ -87,8 +78,10 @@ impl<Db: Database> Anchored<Db> {
                         .find(|head| head.completion().is_some())
                         .cloned()
                 });
+            // A head with no fact has not completed: it is running, and depends on itself, as what runs under it sees it. What it
+            // depended on in the lap before is not what the query depends on of it. Every head that completes hands its fact to
+            // whoever ran it and to what read it, so a head that none of them has a fact of is one that has not.
             let Some(known) = known else {
-                unknown.push(key);
                 continue;
             };
             heads.learn(&known);
@@ -112,7 +105,6 @@ impl<Db: Database> Anchored<Db> {
         (
             Self {
                 anchors: anchors.into_values().collect(),
-                unknown,
             },
             max_iteration,
         )
@@ -129,11 +121,6 @@ impl<Db: Database> Anchored<Db> {
             }
             anchor.converged
         })
-    }
-
-    /// The heads that are named and that no fact accounts for.
-    pub(crate) fn unknown(&self) -> &[FunctionKey] {
-        &self.unknown
     }
 
     /// The heads that the query depends on but itself: what the round of the head that drives them lends the iteration to.
