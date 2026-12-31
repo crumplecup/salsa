@@ -211,7 +211,11 @@ where
         // settled is the cycle's, as what any run makes is, and goes where the run's result goes.
         match claim.unlost() {
             Some(unlost) => {
-                placed.alone(depends).publish(claim, unlost, this, memo);
+                // Made of the heads of this query's own frame, and read by no query: there is nothing the frame does not know of it.
+                placed
+                    .alone(depends)
+                    .publish(claim, unlost, this, memo)
+                    .unread();
             }
             None => drop(claim),
         }

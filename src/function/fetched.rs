@@ -166,22 +166,44 @@ impl<'db, C: Inputs> Head<'db, C> {
     }
 }
 
-/// A memo that a read is given, and where it was found.
-pub enum Fetched<'db, C: Inputs> {
+/// What a read is given of a memo, and where it was found: and nothing of the memo can be looked at, because a memo that a cycle has not
+/// settled carries how the heads it depends on completed, and what reads it or runs it is told that, or it is not a query that knows
+/// the cycle it is in. So it is given up for [`Told`], by one of two exchanges that tell the frame: [`Fetched::read`], for a read that the
+/// query depends on, and [`Fetched::learn`], for a memo that it looked at and does not depend on. Not `Copy`: the proof is spent in
+/// telling.
+#[must_use = "a memo that is not read or learnt from tells the frame nothing of the heads that completed in it"]
+pub struct Fetched<'db, C: Inputs>(Found<'db, C>);
+
+/// Where the memo of a [`Fetched`] was found.
+enum Found<'db, C: Inputs> {
     Current(Current<'db, C>),
     Unsettled(Reusable<'db, C>),
     /// The memo of a head that is running, read in its own cycle.
     Head(Head<'db, C>),
 }
 
-impl<C: Inputs> Clone for Fetched<'_, C> {
+impl<C: Inputs> Clone for Found<'_, C> {
     #[inline(always)]
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<C: Inputs> Copy for Fetched<'_, C> {}
+impl<C: Inputs> Copy for Found<'_, C> {}
+
+/// A memo that the frame of the query that has it was told of: what it was told is what the memo said of the heads that completed in
+/// it, which is all the frame is to know of them. Made by [`Fetched::read`], [`Fetched::learn`], and [`Told::recorded`], for a memo that
+/// is final and that a read recorded already, and nothing else: what is read of a memo is read from this.
+pub struct Told<'db, C: Inputs>(Found<'db, C>);
+
+impl<C: Inputs> Clone for Told<'_, C> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Inputs> Copy for Told<'_, C> {}
 
 impl<'db, C: Inputs> Fetched<'db, C> {
     /// What a read returns is a reference or two and a tag, as it was before a cycle's proofs were in it: the proofs that go with it are
@@ -194,73 +216,33 @@ impl<'db, C: Inputs> Fetched<'db, C> {
             size_of::<Head<'db, C>>()
                 == size_of::<(Unsettled<'db, C>, crate::cycle::HeadKey<C::DbView>)>()
         );
-        assert!(size_of::<Self>() <= size_of::<Head<'db, C>>() + word);
+        assert!(size_of::<Found<'db, C>>() <= size_of::<Head<'db, C>>() + word);
     };
 
+    /// Records that the running query read the memo: a settled one makes the reader no cycle's, and an unsettled one makes it the cycle's,
+    /// and the frame is told how the heads that it names completed.
     #[inline(always)]
-    pub(crate) fn header(self) -> &'db MemoHeader<C::DbView> {
-        let () = Self::SIZES;
-        match self {
-            Self::Current(current) => &current.memo().header,
-            Self::Unsettled(reusable) => reusable.header(),
-            Self::Head(head) => head.unsettled.header(),
-        }
-    }
-
-    /// Whether it is a result that a cycle's iteration has not settled.
-    #[inline(always)]
-    pub(crate) fn is_unsettled(self) -> bool {
-        !matches!(self, Self::Current(_))
-    }
-
-    /// The value it holds: a settled memo may have none in memory, and one that is unsettled always has.
-    #[inline(always)]
-    pub(crate) fn value(self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&'db C::Output> {
-        match self {
-            Self::Current(current) => current.memo().value(zalsa),
-            Self::Unsettled(reusable) => Some(reusable.provisional().value()),
-            Self::Head(head) => Some(head.unsettled.provisional().value()),
-        }
-    }
-}
-
-impl<'db, C: Inputs> From<Current<'db, C>> for Fetched<'db, C> {
-    #[inline(always)]
-    fn from(current: Current<'db, C>) -> Self {
-        Self::Current(current)
-    }
-}
-
-impl<'db, C: Inputs> From<Reusable<'db, C>> for Fetched<'db, C> {
-    #[inline(always)]
-    fn from(reusable: Reusable<'db, C>) -> Self {
-        Self::Unsettled(reusable)
-    }
-}
-
-impl<C: Inputs> Fetched<'_, C> {
-    /// Records that the running query read the memo: a settled one makes the reader no cycle's, and an unsettled one makes it the cycle's.
-    #[inline(always)]
-    pub(super) fn record_read(
+    pub(super) fn read(
         self,
         zalsa_local: &mut crate::zalsa_local::Local<'_, '_, C::DbView>,
         key: crate::DatabaseKeyIndex,
         reading: crate::reading::Reading<'_, C::DbView>,
-    ) {
-        match self {
-            Self::Current(current) => {
+    ) -> Told<'db, C> {
+        let () = Self::SIZES;
+        match self.0 {
+            Found::Current(current) => {
                 current
                     .memo()
                     .header
                     .record_settled_read(zalsa_local, key, reading)
             }
-            Self::Unsettled(reusable) => reusable.header().record_unsettled_read(
+            Found::Unsettled(reusable) => reusable.header().record_unsettled_read(
                 zalsa_local,
                 key,
                 reusable.driver(),
                 reading,
             ),
-            Self::Head(head) => head.unsettled.header().record_head_read(
+            Found::Head(head) => head.unsettled.header().record_head_read(
                 zalsa_local,
                 key,
                 head.head,
@@ -268,5 +250,81 @@ impl<C: Inputs> Fetched<'_, C> {
                 reading,
             ),
         }
+        Told(self.0)
+    }
+
+    /// Gives the memo up unread, for a memo that is made of the running frame's own heads and that no query reads: it has nothing that
+    /// the frame does not know.
+    #[inline(always)]
+    pub(super) fn unread(self) {}
+
+    /// Tells the frame how the heads that the memo names completed, for a memo that the query ran or looked at and does not depend on:
+    /// what a run came to is not a read of the query that started it, and the facts that it made are the frame's.
+    #[inline(always)]
+    pub(super) fn learn(
+        self,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, C::DbView>,
+        reading: crate::reading::Reading<'_, C::DbView>,
+    ) -> Told<'db, C> {
+        let told = Told(self.0);
+        if told.is_unsettled() {
+            zalsa_local.report_known(told.header().revisions.cycle_heads(reading));
+        }
+        told
+    }
+}
+
+impl<'db, C: Inputs> Told<'db, C> {
+    /// A final memo that a read recorded already, which has no head to tell of.
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    pub(super) fn recorded(current: Current<'db, C>) -> Self {
+        Self(Found::Current(current))
+    }
+
+    #[inline(always)]
+    pub(crate) fn header(self) -> &'db MemoHeader<C::DbView> {
+        match self.0 {
+            Found::Current(current) => &current.memo().header,
+            Found::Unsettled(reusable) => reusable.header(),
+            Found::Head(head) => head.unsettled.header(),
+        }
+    }
+
+    /// Whether it is a result that a cycle's iteration has not settled.
+    #[inline(always)]
+    pub(crate) fn is_unsettled(self) -> bool {
+        !matches!(self.0, Found::Current(_))
+    }
+
+    /// The value it holds: a settled memo may have none in memory, and one that is unsettled always has.
+    #[inline(always)]
+    pub(crate) fn value(self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&'db C::Output> {
+        match self.0 {
+            Found::Current(current) => current.memo().value(zalsa),
+            Found::Unsettled(reusable) => Some(reusable.provisional().value()),
+            Found::Head(head) => Some(head.unsettled.provisional().value()),
+        }
+    }
+}
+
+impl<'db, C: Inputs> From<Current<'db, C>> for Fetched<'db, C> {
+    #[inline(always)]
+    fn from(current: Current<'db, C>) -> Self {
+        Self(Found::Current(current))
+    }
+}
+
+impl<'db, C: Inputs> From<Reusable<'db, C>> for Fetched<'db, C> {
+    #[inline(always)]
+    fn from(reusable: Reusable<'db, C>) -> Self {
+        Self(Found::Unsettled(reusable))
+    }
+}
+
+impl<'db, C: Inputs> From<Head<'db, C>> for Fetched<'db, C> {
+    #[inline(always)]
+    fn from(head: Head<'db, C>) -> Self {
+        Self(Found::Head(head))
     }
 }

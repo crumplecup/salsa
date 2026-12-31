@@ -111,7 +111,7 @@ where
                     Ok(self.finish_read(
                         zalsa_local,
                         id,
-                        memo.into(),
+                        super::Told::recorded(memo),
                         memo_value,
                         zalsa.reading(),
                         || None,
@@ -129,14 +129,22 @@ where
                 Some((memo, memo_value)) => {
                     crate::statistics::note_fetch_hit(this.index.erase(), &zalsa_local);
                     let visits = || Some(page.unwrap_or_else(|| slot.page()).visits());
-                    Ok(self.finish_read(
-                        zalsa_local,
-                        id,
-                        memo.into(),
-                        memo_value,
+                    let mut zalsa_local = zalsa_local;
+                    let told = Fetched::from(memo).read(
+                        &mut zalsa_local,
+                        this.database_key_index(id),
                         zalsa.reading(),
-                        visits,
-                    ))
+                    );
+                    Ok(
+                        self.finish_read(
+                            zalsa_local,
+                            id,
+                            told,
+                            memo_value,
+                            zalsa.reading(),
+                            visits,
+                        ),
+                    )
                 }
                 None => self.read_missed(db, zalsa_local, id),
             }
@@ -149,7 +157,7 @@ where
         self,
         zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id<C::StructShape>,
-        fetched: Fetched<'db, C>,
+        told: super::Told<'db, C>,
         memo_value: &'db C::Output,
         reading: crate::reading::Reading<'_, C::DbView>,
         visits: impl FnOnce() -> Option<&'db crate::table::column::PageVisits>,
@@ -161,27 +169,22 @@ where
         #[cfg(not(feature = "persistence"))]
         let _ = reading;
         #[cfg(feature = "persistence")]
-        if let Some(ownership) = fetched.header().revisions.ownership(reading) {
+        if let Some(ownership) = told.header().revisions.ownership(reading) {
             ownership.attach(
                 &self.zalsa().store.owner_index,
                 self.ingredient().database_key_index(id),
             );
         }
 
+        // The read is told already, so that what is read of the memo is read from the proof of it.
         #[cfg(not(feature = "persistence"))]
-        let mut zalsa_local = zalsa_local;
-        #[cfg(not(feature = "persistence"))]
-        self.ingredient().record_memo_read(
-            self.zalsa(),
-            &mut zalsa_local,
-            id,
-            fetched,
-            self.zalsa().reading(),
-            visits,
-        );
-
-        #[cfg(feature = "persistence")]
-        let _ = zalsa_local;
+        self.ingredient()
+            .eviction
+            .record_use(id.many(), visits, || ColumnPages {
+                table: self.zalsa().table(),
+                column: &self.ingredient().column,
+            });
+        let _ = (zalsa_local, told);
         memo_value
     }
 
@@ -199,8 +202,8 @@ where
         crate::statistics::note_fetch_cold(this.index.erase());
         let visits = || this.memo_slot_at(zalsa, id).ok().map(|slot| slot.visits());
         loop {
-            let memo = match self.refresh::<true>(db, zalsa_local.reborrow(), id) {
-                Ok(memo) => memo,
+            let fetched = match self.refresh::<true>(db, zalsa_local.reborrow(), id) {
+                Ok(fetched) => fetched,
                 // The query that is reading gets no value, and so publishes none.
                 Err(stopped) => {
                     zalsa_local.mark_stopped();
@@ -208,20 +211,18 @@ where
                 }
             };
             #[cfg(feature = "persistence")]
-            {
-                this.eviction.record_use(id.many(), visits, || ColumnPages {
-                    table: zalsa.table(),
-                    column: &this.column,
-                });
-                memo.record_read(
-                    &mut zalsa_local,
-                    this.database_key_index(id),
-                    zalsa.reading(),
-                );
-            }
+            this.eviction.record_use(id.many(), visits, || ColumnPages {
+                table: zalsa.table(),
+                column: &this.column,
+            });
+            let told = fetched.read(
+                &mut zalsa_local,
+                this.database_key_index(id),
+                zalsa.reading(),
+            );
             // The memo that was refreshed holds a value, which it says: one that somehow does not is refreshed again.
-            if let Some(value) = memo.value(zalsa) {
-                return Ok(self.finish_read(zalsa_local, id, memo, value, zalsa.reading(), visits));
+            if let Some(value) = told.value(zalsa) {
+                return Ok(self.finish_read(zalsa_local, id, told, value, zalsa.reading(), visits));
             }
         }
     }
@@ -244,7 +245,7 @@ where
 {
     /// Record the native query edge even when the caller only reads side outputs.
     /// This must not require decoding the memo's return value.
-    #[cfg(any(not(feature = "persistence"), feature = "accumulator"))]
+    #[cfg(feature = "accumulator")]
     #[inline]
     pub(super) fn record_memo_read<'db>(
         &'db self,
@@ -254,13 +255,13 @@ where
         fetched: Fetched<'db, C>,
         reading: crate::reading::Reading<'_, C::DbView>,
         visits: impl FnOnce() -> Option<&'db crate::table::column::PageVisits>,
-    ) {
+    ) -> super::Told<'db, C> {
         self.eviction.record_use(id.many(), visits, || ColumnPages {
             table: zalsa.table(),
             column: &self.column,
         });
 
-        fetched.record_read(zalsa_local, self.database_key_index(id), reading);
+        fetched.read(zalsa_local, self.database_key_index(id), reading)
     }
 
     /// Accumulators live in the memo header, independently of an evicted value.
@@ -575,7 +576,7 @@ where
                     revisions
                 );
 
-                return Ok(Fetched::Head(super::Head::read(unsettled, own)));
+                return Ok(super::Head::read(unsettled, own).into());
             }
         }
 

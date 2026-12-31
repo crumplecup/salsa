@@ -188,7 +188,12 @@ where
         key: Id<C::StructShape>,
         reading: crate::reading::Reading<'db, C::DbView>,
     ) -> ReadAccumulated<'db, C::DbView> {
-        let header = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key)?.header();
+        let mut zalsa_local = zalsa_local;
+        // What is looked at of the memo is what the frame is told of it, whether the query depends on it or not.
+        let header =
+            IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local.reborrow(), key)?
+                .learn(&mut zalsa_local, reading)
+                .header();
         Ok((
             header.revisions.accumulated(reading),
             header.revisions.accumulated_inputs.load(),

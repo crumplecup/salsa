@@ -295,13 +295,11 @@ where
                     // What runs it cannot be given a value, so it is taken as changed: whoever asked for it runs, and is told.
                     Err(_) => return Some(VerifyResult::changed()),
                 };
-                let header = fetched.header();
-                let changed_at = header.revisions.changed_at;
                 // What the run came to is not a read of the query that asked, and the facts that it made are the frame's: how each head
                 // it depends on completed is what the frame is told by the run that it started.
-                if fetched.is_unsettled() {
-                    zalsa_local.report_known(header.revisions.cycle_heads(zalsa.reading()));
-                }
+                let fetched = fetched.learn(&mut zalsa_local, zalsa.reading());
+                let header = fetched.header();
+                let changed_at = header.revisions.changed_at;
 
                 // Always assume that a provisional value has changed.
                 //

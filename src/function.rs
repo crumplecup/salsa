@@ -43,7 +43,7 @@ mod backdate;
 mod claim;
 pub(crate) mod custody;
 pub(crate) use claim::{Carried, MayPublish, MayPut, Published};
-pub(crate) use fetched::{Current, Fetched, Head, Old, Settled};
+pub(crate) use fetched::{Current, Fetched, Head, Old, Settled, Told};
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
 mod cycle_strategy;
@@ -1074,11 +1074,16 @@ where
         key_index: Id<Self::Key>,
     ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>>, crate::Stopped> {
         let view = db;
-        Ok(Some(
-            &Self::refresh_accumulated_memo(Bound::of_own(db, self), view, zalsa_local, key_index)?
-                .header()
-                .revisions,
-        ))
+        let mut zalsa_local = zalsa_local;
+        // What is looked at of the memo is what the frame is told of it, whether the query depends on it or not.
+        let told = Self::refresh_accumulated_memo(
+            Bound::of_own(db, self),
+            view,
+            zalsa_local.reborrow(),
+            key_index,
+        )?
+        .learn(&mut zalsa_local, db.zalsa().reading());
+        Ok(Some(&told.header().revisions))
     }
 
     fn mark_validated_output(
@@ -1123,17 +1128,11 @@ where
     ) -> Result<(), crate::Stopped> {
         let depth = zalsa_local.claims().depth();
         let bound = Bound::of_own(db, self);
-        let fetched = bound.refresh_memo_cold::<true>(db, zalsa_local.reborrow(), key, depth)?;
         // What the run came to is not a read of the query that entered it, and the facts that it made are the frame's: how each head it
         // depends on completed is what the frame is told by the run that it started.
-        if fetched.is_unsettled() {
-            zalsa_local.report_known(
-                fetched
-                    .header()
-                    .revisions
-                    .cycle_heads(bound.zalsa().reading()),
-            );
-        }
+        bound
+            .refresh_memo_cold::<true>(db, zalsa_local.reborrow(), key, depth)?
+            .learn(&mut zalsa_local, bound.zalsa().reading());
         Ok(())
     }
 
