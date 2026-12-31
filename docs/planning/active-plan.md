@@ -645,6 +645,23 @@ claim's proof carries the position, so that "the head is on my path" and "here i
 and the generative brand (`prototypes/brand`, which is for the database and has not been made for a round) is where that comes from.
 No design yet.
 
+**Explored (2026-12-31, reading `custody.rs`):**
+
+- `Claims<K>` is a per-handle `Vec<Held<K>>`, the handle's claims in the order taken: the stack of its path. `Held` has `key`, `taking`
+  and `kept` (`No | Member | ...`), and `take_up` already tells three states (`No` is `OnPath`, `Member` is `Kept`, none is `Elsewhere`).
+  The rounds are the subsequence of that stack whose claims iterate, in the same order. They are one chain seen twice.
+- What `Held` lacks is whether a round is open under the claim. It is written by the same exclusive right that writes the rest, so the
+  head's guard can do it in the one call that makes the round (`open_round`), and `take_up` can say `Iterating` and `Claimed`
+  (on the path, with no round: it does not recover, or has not begun a lap) apart. That removes the conflation of `OnPath`, and
+  `Taking` equality as the way to tell "has a round" from "has none".
+- The round cannot live in `Held`: it is borrowed by the body while later puts go on (`&Output` into a round memo), so it cannot sit in
+  a `Vec` in the `DbLocal` that `Local` borrows `&mut`. The round stays outside the handle's state, lent down.
+- **Totality of finding the round is not given by a position.** Positions among rounds are stable (they are the depth at the round's
+  birth, and a loss unwinds the head with everything under it), but a bounded masked index still has an `Option` per ancestor to walk
+  or a sentinel for an unused place, and a sentinel is an invalid state held as a value. The principled form is that the reader is
+  *handed* the round with the proof, and not looking for it: what the reader holds at the moment it meets the claim is its `Local`,
+  so the question is what a `Local` must hold for `Iterating` to be a door that gives the round. Open.
+
 Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
 doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
 answers for 4.F are written when the design is chosen, not before.
