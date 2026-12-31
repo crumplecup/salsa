@@ -509,6 +509,10 @@ the order is by what each guarantee stands on, and not by what is nearest to han
    known to have completed was a head when the memo was made and ran in this lap as a member, so there is nothing more to learn of
    it. `extra.cycle_converged`, `at_slot::memo_in` and `Found`'s use in the closure are gone.
 
+6. **That a head was read in its own cycle is a fact that came up** (`c7fd324a`): `Round::hit` takes the head's own entry among its
+   heads and finds only the memo of the lap. `Read`, its atomic and `mark_hit` are gone. The cycle's code now holds no cell, atomic
+   or `RefCell` but the arena (`Unfinished`, `Round.cells`), which is 4.0.
+
 Left, in the order of what stands on what:
 
 Still named alarms: `Failed::defect` in `try_complete_query` (a participant with no outer head), and `Hit`'s two sources.
