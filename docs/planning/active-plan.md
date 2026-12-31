@@ -703,6 +703,30 @@ it** (priority), which today is `min_by_key` over the *names* of the candidate h
 list already guarantees (claims by age: the elder is outer). So the one that takes the signal is the outermost recovering head on the
 path, which is a fact of the head's `Local` being made from none (the role `Owns` made from `Free`), not of a key compared.
 
+**The design on its own terms (2026-12-31, after reading `execute_maybe_iterate`; the user: "the way we were doing it wasn't working"):**
+
+- **The reader of a claimed head asks one question, of what it already holds: is there a memo for this key in the rounds I run
+  under?** (`round.chain().find_map(newest::<C>(tag))`, which `fetch` already does after finding the head's round.) Yes: it reads it
+  (`Reusable`, or `Earlier` for an earlier lap), and the frame is told (`Mine` or `Driven`, by the role). No: that is a valid state
+  and not a miss, and the reader's result is the signal **`Met`**, a ZST, passed up by `?`. There is no `Iterating`, no `round_under`,
+  no `made_under`, no `Taking` on a round, no `OnPath(Taking)`: the claim layer says only that the key is claimed on the path, which
+  it knows, and the round never has to be found *by* a claim.
+- **The outermost recovering head takes `Met`** (priority by age, a type: the role `Owns` made from `Free`). It runs the kind's
+  `cycle_initial` for the key that was met, puts that memo in **its own round** through `MayPut`, and runs the lap again. Every other
+  frame passes it up. A nested head's provisional memo already lives in the round that drives it between laps (`first_provisional`,
+  `driver_of`, `Earlier`), so this is the same place for the first one.
+- **What goes**: `Iterating`, `InCycle::iterating`, `Local::round_under`, `Round::made_under`, `Round.claim`/`Taking` on rounds,
+  `put_initial` from a reader, `Round::hit`'s second source, the participant `Defect`, `Depends`/`Driven` with a key in it, the
+  `Option<&Round>` argument through `Ingredient`, the `Option` of `Local`'s round (the three roles).
+- **What a re-run costs**: the first lap's work up to the first met cycle is run again, once per head. The current code does not
+  re-run and uses the first lap's value (`hit.unsettled()`); the signal version must reach the same fixpoint, which is what the
+  `cycle_*` suite says, and the cost is `cycle_*` benches in instructions. Not decided by this paragraph.
+
+The three answers: (1) what must never happen: a reader puts or reads in a round that is not the one that drives it, or is told it
+is the cycle's own when it is another's; (2) the value: a ZST role from the head's own run (`Owns`, outermost or nested) and the ZST
+signal `Met`, which only a read that found no memo makes, and which only the outermost `Owns` can spend; (3) who makes it: the
+reader makes `Met` from its own `Local` (nothing from `&db`), and a head makes `Owns` only where it makes its round.
+
 To read and measure before building (nothing here is decided): that a recovering cycle then unwinds to its head instead of the reader
 putting an initial memo in the round and carrying on, which costs a re-entry on every cycle and not only on a cycle that nothing
 recovers; the number is `cycle_*` benches in instructions. Whether an inner head that is entered first, with the outer one's lap
