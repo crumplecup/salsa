@@ -693,6 +693,21 @@ the node's owner is the claim guard (on the stack of the head, lent down as the 
   recovering kind the node exists by construction, and what the types do not yet say is *which* of the iterating heads on the path
   a claim is, when several are of one kind (the same query, other keys, nested). A walk by key among them is an `Option`.
 
+**Direction (user, 2026-12-31: "the type knows what you need to know, just enclose the message in a ZST, it's a signal"; "we can control
+priority or ordering through a second ZST, an independent signal"):** the reader does not look for the head's round. It sends a signal
+up the path as the result of its read, and what has a round to put into handles it. The fork has the mechanism for a cycle that
+nothing recovers (`Learnt(())`, kept in `DbLocal` with the `lessons`, handled only by the read at depth 0 by `start_again`, and
+`enter_first` for the order); it is a ZST message and not a lookup. What is new is to give the recovering case the same shape, with
+two independent signals: **that a cycle was met** (the reader's, passed up with `?` by every frame that has no round) and **who takes
+it** (priority), which today is `min_by_key` over the *names* of the candidate heads (`lesson.rs`) and should be *age*, which the claim
+list already guarantees (claims by age: the elder is outer). So the one that takes the signal is the outermost recovering head on the
+path, which is a fact of the head's `Local` being made from none (the role `Owns` made from `Free`), not of a key compared.
+
+To read and measure before building (nothing here is decided): that a recovering cycle then unwinds to its head instead of the reader
+putting an initial memo in the round and carrying on, which costs a re-entry on every cycle and not only on a cycle that nothing
+recovers; the number is `cycle_*` benches in instructions. Whether an inner head that is entered first, with the outer one's lap
+running, keeps its work (the head that another drives does not decide convergence).
+
 Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
 doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
 answers for 4.F are written when the design is chosen, not before.
