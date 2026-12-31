@@ -718,13 +718,13 @@ fn side_output_producer<'db, 'b>(
     };
     let bits = State::bits_in(State::get_in(query).unwrap(), query);
     let scratch = Scratch::new_in(query, base + n);
-    specified_output::specify_in(query, scratch, bits + n);
+    let scratch = specified_output::specify_in(query, scratch, bits + n);
     if bits & (1 << n) != 0 {
         Diagnostic(base + n).accumulate_in(query);
         TransientDiagnostic(base + n).accumulate_in(query);
     }
     transient::in_query(query)?;
-    Ok(query.detach(scratch.slotted().key()))
+    Ok(query.detach(scratch.key()))
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -810,13 +810,14 @@ fn output_owner<'db, 'b>(
         // it must reject reuse even when the returned output is unchanged.
         OwnedOutput::new_in(query, 99, 7);
     }
+    let output_slot = output.slotted();
     if mode == 3 {
         owned_specified::specify_in(query, output, u32::from(reversed));
     }
     if matches!(mode, 0 | 1) {
-        observe_output::in_query(query, output.slotted().key())?;
+        observe_output::in_query(query, output_slot.key())?;
     }
-    Ok((reversed, query.detach(output.slotted().key())))
+    Ok((reversed, query.detach(output_slot.key())))
 }
 
 #[salsa::tracked(persist, returns(copy))]

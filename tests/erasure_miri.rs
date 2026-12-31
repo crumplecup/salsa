@@ -194,13 +194,14 @@ fn maker<'db, 'b>(
         let arg = Input::text_in(slotted, query).clone();
         Made::new_in(query, arg)
     };
+    let made_slot = made.slotted();
     if *Input::n_in(slotted, query) != 0 {
         {
             let arg = format!("specified {}", Input::text_in(slotted, query));
             specified::specify_in(query, made, arg)
         };
     }
-    Ok(query.detach(made.slotted().key()))
+    Ok(query.detach(made_slot.key()))
 }
 
 #[salsa::tracked(specify, returns(ref))]

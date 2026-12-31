@@ -731,8 +731,8 @@ fn assigned_cell<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<Cell<'static>, Db>, salsa::Stopped> {
     let cell = Cell::new_in(query, 1, 0);
-    assigned_value::specify_in(query, cell, 17);
-    Ok(query.detach(cell.slotted().key()))
+    let cell = assigned_value::specify_in(query, cell, 17);
+    Ok(query.detach(cell.key()))
 }
 
 fn assigned_of(

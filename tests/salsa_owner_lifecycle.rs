@@ -755,14 +755,14 @@ fn assign<'db, 'b>(
 ) -> Result<salsa::Detached<Assigned<'static>, Db>, salsa::Stopped> {
     let plain = query.detach(source);
     let key = Assigned::new_in(query, plain);
-    {
+    let key = {
         let arg = Payload {
             bytes: vec![Source::value_in(query.slotted(source), query); 128],
             alive: Arc::new(()),
         };
         assigned::specify_in(query, key, arg)
     };
-    Ok(query.detach(key.slotted().key()))
+    Ok(query.detach(key.key()))
 }
 
 fn assigned_owners(session: &mut salsa::Session<'_, '_, '_, Db>, id: Id) -> QueryOwnership {

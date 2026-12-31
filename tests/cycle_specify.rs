@@ -49,7 +49,7 @@ fn cycle<'db, 'b>(
 ) -> Result<Option<u32>, salsa::Stopped> {
     let _ = cycle::in_query(query)?;
     let item = Item::new_in(query, ());
-    specified::specify_in(query, item, 42);
+    let item = specified::specify_in(query, item, 42);
     Ok(Some(*read_specified::in_query(query, item.key())?))
 }
 

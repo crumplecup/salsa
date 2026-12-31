@@ -50,10 +50,11 @@ fn tracked_fn<'db, 'b>(
 ) -> Result<Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
     let made = MyTracked::new_in(query, field * 2);
+    let slotted = made.slotted();
     if field != 0 {
         extra::specify_in(query, made, 2222);
     }
-    Ok(query.detach(made.key()))
+    Ok(query.detach(slotted.key()))
 }
 
 #[salsa::tracked(returns(copy), specify)]

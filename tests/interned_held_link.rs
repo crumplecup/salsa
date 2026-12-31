@@ -60,7 +60,7 @@ fn producer<'db, 'b>(
     let value = Input::value_in(query.slotted(input), query);
     Ok({
         let made = Value::new_made(query, SameShard(value));
-        query.detach_made(made)
+        query.detach_made(&made)
     })
 }
 

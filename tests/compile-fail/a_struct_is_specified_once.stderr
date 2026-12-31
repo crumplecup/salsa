@@ -1,0 +1,19 @@
+error[E0382]: use of moved value: `made`
+  --> tests/compile-fail/a_struct_is_specified_once.rs:44:30
+   |
+42 |     let made = Node::new_in(query, 1);
+   |         ---- move occurs because `made` has type `Made<'_, '_, Node<'_>>`, which does not implement the `Copy` trait
+43 |     extra::specify_in(query, made, 1);
+   |                              ---- value moved here
+44 |     extra::specify_in(query, made, 2);
+   |                              ^^^^ value used here after move
+   |
+note: consider changing this parameter type in method `specify_in` to borrow instead if owning the value isn't necessary
+  --> tests/compile-fail/a_struct_is_specified_once.rs:32:1
+   |
+32 | #[salsa::tracked(specify)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | |
+   | this parameter takes ownership of the value
+   | in this method
+   = note: this error originates in the macro `salsa::plumbing::setup_tracked_fn` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)

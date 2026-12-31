@@ -594,11 +594,13 @@ macro_rules! setup_tracked_fn {
                         query: &mut $zalsa::Query<$db_lt, '__salsa_b, '_, $DB, __M, __P>,
                         $($input_id: $zalsa::Made<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         value: <$output_ty as $zalsa::Returns>::Value,
-                    )
+                    ) -> ($($zalsa::Slotted<$db_lt, '__salsa_b, $interned_input_ty>),*)
                     where
                         $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                     {
-                        $fn_name::fn_ingredient_(query.db(), query.zalsa()).specify_made(query, $($input_id),*, value)
+                        let slotted = ($($input_id.slotted()),*);
+                        $fn_name::fn_ingredient_(query.db(), query.zalsa()).specify_made(query, $($input_id),*, value);
+                        slotted
                     }
                 }
 

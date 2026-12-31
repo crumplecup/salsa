@@ -638,7 +638,7 @@ impl<'s, 'b, 'q, Db: Database, F, P: Role> Query<'s, 'b, 'q, Db, By<F>, P> {
     #[inline]
     pub fn detach_made<S: Detachable + SlotStruct + ResolveIn<Db>>(
         &self,
-        made: Made<'s, 'b, S>,
+        made: &Made<'s, 'b, S>,
     ) -> Detached<S::Static, <Db as crate::Identity>::Is, By<F>> {
         Detached {
             id: made.key().id,
@@ -1266,39 +1266,35 @@ impl<'s, 'b, 'q, Db: Database, P: Role> Session<'s, 'b, 'q, Db, P> {
 ///
 /// What `specify` is allowed on is exactly this: a struct that the running query made. The key of a struct from anywhere else (read from
 /// a query, or adopted) is not a `Made`, so `specify_in` takes this and looks nowhere.
+///
+/// It is the right to specify the value of the struct, and the right is spent in specifying: it is not `Copy` and not `Clone`, and
+/// `specify_in` takes it by value and gives back the [`Slotted`] of the struct, which is what is read of it from then on. So a struct
+/// is specified once by the query that made it, and a second `specify` is not a thing that can be written.
 pub struct Made<'s, 'b, S: SlotStruct>(Slotted<'s, 'b, S>);
-
-impl<S: SlotStruct> Clone for Made<'_, '_, S> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<S: SlotStruct> Copy for Made<'_, '_, S> {}
 
 impl<'s, 'b, S: SlotStruct> Made<'s, 'b, S> {
     /// The struct as a slot that the query read-locked, for the getters of it that read in a session.
     #[inline(always)]
-    pub fn slotted(self) -> Slotted<'s, 'b, S> {
+    pub fn slotted(&self) -> Slotted<'s, 'b, S> {
         self.0
     }
 
     /// The key, for the queries that take one.
     #[inline(always)]
-    pub fn key(self) -> Branded<'s, 'b, S> {
+    pub fn key(&self) -> Branded<'s, 'b, S> {
         self.0.key()
     }
 
     /// The id of the struct.
     #[inline(always)]
-    pub fn id(self) -> Id {
+    pub fn id(&self) -> Id {
         self.0.id()
     }
 
     /// The id of the struct as the tag of its slot, for the code that the macros write.
     #[doc(hidden)]
     #[inline(always)]
-    pub fn tag(self) -> Id<S::Shape> {
+    pub fn tag(&self) -> Id<S::Shape> {
         self.0.key().tag()
     }
 
@@ -1306,7 +1302,7 @@ impl<'s, 'b, S: SlotStruct> Made<'s, 'b, S> {
     /// made in, for what is kept in the slot of the struct.
     #[doc(hidden)]
     #[inline(always)]
-    pub fn guard(self) -> crate::table::column::SlotGuard<'s, S::Shape> {
+    pub fn guard(&self) -> crate::table::column::SlotGuard<'s, S::Shape> {
         self.0.key().guard()
     }
 }

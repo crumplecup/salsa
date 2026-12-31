@@ -139,18 +139,11 @@ where
             };
             debug_assert_eq!(owner, active_query_key);
 
-            let first_assignment_in_execution = claim
+            // The struct was specified by the query that made it, once: the right to is spent in specifying.
+            claim
                 .guard_mut()
                 .zalsa_local()
                 .add_output(database_key_index);
-            // Outputs from a prior provisional iteration are seeded into the active query,
-            // so they don't count as duplicate calls in this execution.
-            if cycle_heads.is_empty()
-                && !old_header.was_cycle_participant(zalsa.reading())
-                && !first_assignment_in_execution
-            {
-                panic!("cannot call `specify` twice for the same key in one query execution");
-            }
         }
 
         let is_provisional = !cycle_heads.is_empty();

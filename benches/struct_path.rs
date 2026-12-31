@@ -109,7 +109,7 @@ fn make_names<'db, 'b>(
     Ok((0..COUNT)
         .map(|i| {
             let made = Name::new_made(query, i);
-            query.detach_made(made)
+            query.detach_made(&made)
         })
         .collect())
 }

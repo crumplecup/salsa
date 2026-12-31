@@ -126,7 +126,7 @@ fn initial_item<'db, 'b>(
 ) -> Result<salsa::Detached<Item<'static>, TestDb>, salsa::Stopped> {
     let revision = Input::revision_in(query.slotted(input), query);
     let item = Item::new_in(query, 42);
-    specified::specify_in(query, item, revision);
+    let item = specified::specify_in(query, item, revision);
     Ok(query.detach(item.key()))
 }
 

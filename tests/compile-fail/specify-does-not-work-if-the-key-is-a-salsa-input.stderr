@@ -19,7 +19,7 @@ note: required by a bound in `salsa::function::specify::<impl salsa::plumbing::B
    |
    | impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 ...
-   |     pub fn specify_made<M, P: crate::session::Role>(
+   |     pub fn specify_made<'b, M, P: crate::session::Role, S>(
 ...
    |         C::Input<'db>: TrackedStructInDb<C::DbView>,
    |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `salsa::function::specify::<impl Bound<'db, IngredientImpl<C>, <C as Configuration>::DbView>>::specify_made`

@@ -72,7 +72,7 @@ fn make_node<'db, 'b>(
     let node = Node::new_in(query, value + 100);
     // It is read in the query that made it, from the slot that was kept.
     assert_eq!(*Node::weight_in(node.slotted(), query), value + 100);
-    Ok(query.detach_made(node))
+    Ok(query.detach_made(&node))
 }
 
 /// A query that finds it again, for the database it is running with, and reads it.
@@ -106,7 +106,7 @@ fn make_node_if_even<'db, 'b>(
     let value = *Cell::value_in(query.slotted(cell), query);
     Ok(value.is_multiple_of(2).then(|| {
         let node = Node::new_in(query, value);
-        query.detach_made(node)
+        query.detach_made(&node)
     }))
 }
 

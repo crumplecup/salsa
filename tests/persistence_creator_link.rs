@@ -75,7 +75,7 @@ fn make<'db, 'b>(
     let value = Number::value_in(query.slotted(number), query);
     Ok((value != 0).then(|| {
         let made = Child::new_in(query, value);
-        query.detach_made(made)
+        query.detach_made(&made)
     }))
 }
 
@@ -102,7 +102,7 @@ fn make_holder<'db, 'b>(
     let value = Number::value_in(query.slotted(number), query);
     Ok((value != 0).then(|| {
         let made = Child::new_in(query, value);
-        let link = query.detach_made(made);
+        let link = query.detach_made(&made);
         {
             let made = Holder::new_in(query, link).key();
             query.detach(made)

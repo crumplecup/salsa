@@ -56,7 +56,7 @@ fn make<'db, 'b>(
     }
     Ok(Some({
         let made = Child::new_in(query, value);
-        query.detach_made(made)
+        query.detach_made(&made)
     }))
 }
 
@@ -87,7 +87,7 @@ impl Input {
         let value = Input::value_in(query.slotted(this), query);
         Ok((value != 0).then(|| {
             let made = Child::new_in(query, value);
-            query.detach_made(made)
+            query.detach_made(&made)
         }))
     }
 }

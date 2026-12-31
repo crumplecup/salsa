@@ -140,8 +140,8 @@ fn output<'db, 'b>(
 ) -> Result<salsa::Detached<Output<'static>, DiscardLoggerDatabase>, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
     let output = Output::new_in(query, value);
-    specified::specify_in(query, output, value + 1);
-    Ok(query.detach(output.slotted().key()))
+    let output = specified::specify_in(query, output, value + 1);
+    Ok(query.detach(output.key()))
 }
 
 #[salsa::tracked(returns(copy), lru = 1)]
@@ -151,8 +151,8 @@ fn output_with_lru<'db, 'b>(
 ) -> Result<salsa::Detached<Output<'static>, DiscardLoggerDatabase>, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
     let output = Output::new_in(query, value);
-    specified::specify_in(query, output, value + 1);
-    Ok(query.detach(output.slotted().key()))
+    let output = specified::specify_in(query, output, value + 1);
+    Ok(query.detach(output.key()))
 }
 
 #[salsa::tracked(returns(copy), specify)]

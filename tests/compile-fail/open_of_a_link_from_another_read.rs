@@ -45,7 +45,7 @@ fn make<'db, 'b>(
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
 ) -> Result<Detached<Child<'static>, TestDb, By<make>>, salsa::Stopped> {
     let _ = holder;
-    Ok({ let made = Child::new_in(query, 1); query.detach_made(made) })
+    Ok({ let made = Child::new_in(query, 1); query.detach_made(&made) })
 }
 
 /// Gives back a link to a child that `make` made, which it read from the field of an interned struct and not from `make`.

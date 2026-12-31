@@ -82,10 +82,11 @@ fn specify_over_derived_memo<'db, 'b>(
     let derived = *overridable::in_query(query, owner.slotted().key())?;
     Ok(if Input::specify_in(query.slotted(input), query) {
         let replacement = Child::new_in(query, 99);
-        overridable::specify_in(query, owner, query.detach(replacement.slotted().key()));
+        let owner =
+            overridable::specify_in(query, owner, query.detach(replacement.slotted().key()));
         (
             query.detach(replacement.slotted().key()),
-            *overridable::in_query(query, owner.slotted().key())?,
+            *overridable::in_query(query, owner.key())?,
         )
     } else {
         (derived, derived)
@@ -106,9 +107,9 @@ fn assign_before_later_input<'db, 'b>(
     let owner = Owner::new_in(query, 2);
     let made = Child::new_in(query, 77).slotted().key();
     let child = query.detach(made);
-    overridable::specify_in(query, owner, child);
+    let owner = overridable::specify_in(query, owner, child);
     AssignInput::later_in(query.slotted(input), query);
-    Ok((query.detach(owner.slotted().key()), child))
+    Ok((query.detach(owner.key()), child))
 }
 
 /// The value of a child that a query kept.

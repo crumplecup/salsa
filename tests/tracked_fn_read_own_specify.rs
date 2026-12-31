@@ -9,14 +9,11 @@ trait Needs:
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
     + salsa::Has<tracked_fn>
-    + salsa::Has<tracked_fn_specify_twice>
     + salsa::Has<tracked_fn_extra>
 {
 }
 
-common::logger_database!(
-    jars(MyInput, MyTracked<'static>, tracked_fn, tracked_fn_specify_twice, tracked_fn_extra)
-);
+common::logger_database!(jars(MyInput, MyTracked<'static>, tracked_fn, tracked_fn_extra));
 
 impl Needs for LoggerDatabase {}
 
@@ -43,22 +40,8 @@ fn tracked_fn<'db, 'b>(
         let arg = MyInput::field_in(slot, query) * 2;
         MyTracked::new_in(query, arg)
     };
-    tracked_fn_extra::specify_in(query, t, 2222);
-    Ok(*tracked_fn_extra::in_query(query, t.slotted().key())?)
-}
-
-#[salsa::tracked(returns(copy))]
-fn tracked_fn_specify_twice<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
-    input: salsa::Branded<'db, 'b, MyInput>,
-) -> Result<(), salsa::Stopped> {
-    let t = {
-        let arg = MyInput::field_in(query.slotted(input), query) * 2;
-        MyTracked::new_in(query, arg)
-    };
-    tracked_fn_extra::specify_in(query, t, 1111);
-    tracked_fn_extra::specify_in(query, t, 2222);
-    Ok(())
+    let t = tracked_fn_extra::specify_in(query, t, 2222);
+    Ok(*tracked_fn_extra::in_query(query, t.key())?)
 }
 
 #[salsa::tracked(returns(copy), specify)]
@@ -114,20 +97,4 @@ fn execute() {
     // Re-run the query on the original input. Nothing re-executes!
     assert_eq!(run(&mut outside, &db), 2222);
     db.assert_logs(expect!["[]"]);
-}
-
-#[test]
-#[should_panic(expected = "cannot call `specify` twice for the same key in one query execution")]
-fn specify_twice_panics() {
-    let (db, mut outside) = LoggerDatabase::open();
-    let input = new_input(&mut outside, &db, 22);
-    outside
-        .session(&db, |session| {
-            {
-                let arg = session.attach(input).unwrap();
-                tracked_fn_specify_twice::in_session(session, arg)
-            }
-            .unwrap();
-        })
-        .unwrap();
 }
