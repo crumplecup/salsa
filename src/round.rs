@@ -175,6 +175,30 @@ impl<'a, V> Provisional<'a, V> {
     }
 }
 
+/// What the lap `last` of an iteration reached, of the query of `C`: the newest memo of each key, if it was put in that lap, in the order
+/// the keys were first put. What an earlier lap put and the last did not was not reached by what the iteration ran in, and is gone with
+/// the rest that `cells` held. It is the one place that says what an iteration came to, for the round that takes it up and for the
+/// slots that it is settled in.
+pub(crate) fn reached<C>(
+    cells: &mut Cells<C::DbView>,
+    last: Lap,
+) -> Vec<(Id<C::StructShape>, Valued<C>)>
+where
+    C: crate::function::Inputs,
+{
+    let mut seen = crate::hash::FxHashSet::default();
+    let made: Vec<_> = C::unfinished_mut(cells).drain().collect();
+    let mut newest: Vec<_> = made
+        .into_iter()
+        .rev()
+        .filter(|(tag, _, _)| seen.insert(*tag))
+        .filter(|(_, lap, _)| *lap == last)
+        .map(|(tag, _, memo)| (tag, memo))
+        .collect();
+    newest.reverse();
+    newest
+}
+
 /// The round of a query that can recover from a cycle: what it, and what runs under it, have made and not settled. The query that
 /// iterates owns it, in its frame, and lends it to what runs under it (see [`Local`](crate::zalsa_local::Local)). Nothing is made of
 /// it until something is put in it, which only a cycle does.
@@ -282,11 +306,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         C: crate::function::Inputs<DbView = Db>,
     {
         let cells = self.cells.get_or_init(Default::default);
-        for (tag, lap, memo) in C::unfinished_mut(from).drain() {
-            // What the lap that ended it did not put was not reached by what it ran in, and is gone.
-            if lap != from_lap {
-                continue;
-            }
+        for (tag, memo) in reached::<C>(from, from_lap) {
             self.note::<C>();
             C::unfinished(cells).push((tag, self.lap.get(), memo));
         }
@@ -329,12 +349,6 @@ impl<'p, Db: HasJars> Round<'p, Db> {
                     Held::Earlier(unsettled)
                 }
             })
-    }
-
-    /// What was put in it, if anything was.
-    #[inline]
-    pub(crate) fn cells(&self) -> Option<&Cells<Db>> {
-        self.cells.get().map(|cells| &**cells)
     }
 
     /// Where each query that put something in it is, once, in the order it first put something.

@@ -706,36 +706,15 @@ pub(super) fn settle_unfinished<'z, C: crate::function::Inputs>(
     published: &mut Published<'_, '_, C::DbView>,
 ) {
     let ingredient = this.ingredient();
-    // Which of the keys the last lap reached: those whose newest memo was put in the lap that the cycle converged in.
-    let mut passing: Vec<Id<C::StructShape>> = Vec::new();
-    {
-        let round = published.round();
-        let Some(cells) = round.cells() else {
-            return;
-        };
-        let mut newest: crate::hash::FxIndexMap<Id<C::StructShape>, crate::round::Lap> =
-            Default::default();
-        for (tag, lap, _) in C::unfinished(cells).iter() {
-            newest.insert(*tag, *lap);
-        }
-        passing.extend(
-            newest
-                .into_iter()
-                .filter(|(_, lap)| *lap == round.lap())
-                .map(|(tag, _)| tag),
-        );
-    }
-    let mut rights: Vec<_> = passing.iter().map(|_| published.right()).collect();
-    let Some(cells) = published.round_mut().cells_mut() else {
+    let round = published.round_mut();
+    let last = round.lap();
+    let Some(cells) = round.cells_mut() else {
         return;
     };
-    let entries: Vec<_> = C::unfinished_mut(cells).drain().collect();
-    let mut seen = crate::hash::FxHashSet::default();
-    // The latest of a key is the one that counts.
-    for (tag, _, memo) in entries.into_iter().rev() {
-        if !seen.insert(tag) || !passing.contains(&tag) {
-            continue;
-        }
+    // What the last lap reached: the newest memo of each key, if it was put in the lap that the cycle converged in.
+    let reached = crate::round::reached::<C>(cells, last);
+    let mut rights: Vec<_> = reached.iter().map(|_| published.right()).collect();
+    for (tag, memo) in reached {
         let Some(right) = rights.pop() else {
             return;
         };
