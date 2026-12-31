@@ -427,15 +427,17 @@ impl<Db: crate::Database> MemoHeader<Db> {
         zalsa_local.report_settled_read(key, &self.revisions, reading);
     }
 
-    /// Records that the running query read this memo, which a round holds: the reader is the cycle's.
+    /// Records that the running query read this memo, which a round holds: the reader is the cycle's, and is driven by what that round
+    /// says of its owner.
     #[inline(always)]
     pub(super) fn record_unsettled_read(
         &self,
         zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         key: DatabaseKeyIndex,
+        driver: Option<crate::round::Driven>,
         reading: crate::reading::Reading<'_, Db>,
     ) {
-        zalsa_local.report_unsettled_read(key, &self.revisions, reading);
+        zalsa_local.report_unsettled_read(key, &self.revisions, driver, reading);
     }
 
     /// Records that the running query read this memo, which a round holds, of a head that is running: the reader is the cycle's, and
@@ -446,9 +448,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
         zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         key: DatabaseKeyIndex,
         head: crate::cycle::HeadKey<Db>,
+        driven: crate::round::Driven,
         reading: crate::reading::Reading<'_, Db>,
     ) {
-        zalsa_local.report_head_read(key, &self.revisions, head, reading);
+        zalsa_local.report_head_read(key, &self.revisions, head, driven, reading);
     }
 }
 

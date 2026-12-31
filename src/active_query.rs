@@ -253,6 +253,9 @@ pub(crate) struct Waiting<Db: crate::storage_layout::HasJars> {
     /// it depends on completed, and the query reads it to say how the heads that it depends on did. It is not part of what the query
     /// made, and goes when it completes.
     pub(crate) known: CycleHeads<Db>,
+    /// What the query has read of what rounds hold: what a round said of its owner when it read a memo that the round holds, which is
+    /// that something iterating drives the query, if it read one that was not put by its own head.
+    pub(crate) depends: crate::round::Depends,
 }
 
 impl<Db: crate::storage_layout::HasJars> Default for Waiting<Db> {
@@ -262,7 +265,19 @@ impl<Db: crate::storage_layout::HasJars> Default for Waiting<Db> {
             accumulated: AccumulatedMap::default(),
             cycle_heads: CycleHeads::default(),
             known: CycleHeads::default(),
+            depends: crate::round::Depends::Nothing,
         }
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> Frame<Db> {
+    /// That the query read from a round that says its owner drives it: a read of what the query's own round holds is the head reading
+    /// itself, which nothing drives.
+    pub(crate) fn note_driven(&mut self, driver: Option<crate::round::Driven>) {
+        self.waiting.depends = self
+            .waiting
+            .depends
+            .after(driver, self.query.database_key_index);
     }
 }
 
@@ -381,6 +396,7 @@ impl ActiveQuery {
             mut accumulated,
             mut cycle_heads,
             known: _,
+            depends: _,
         } = waiting;
         let &mut Self {
             #[cfg(feature = "persistence")]

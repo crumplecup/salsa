@@ -52,7 +52,7 @@ impl<C: Inputs> Carried<C> {
         self,
         round: &'r crate::round::Round<'_, C::DbView>,
     ) -> Reusable<'r, C> {
-        round.put::<C>(self.right, self.memo)
+        round.put::<C>(self.right, None, self.memo)
     }
 }
 
@@ -115,6 +115,8 @@ pub trait Ending<'db, C: Configuration> {
 /// cycle heads of its memo makes one.
 pub struct Unfinished<'db, Db: crate::Database> {
     round: &'db crate::round::Round<'db, Db>,
+    /// What drove the run, which goes in the round with what it made: what reads it is driven by that.
+    driver: Option<crate::round::Driven>,
 }
 
 /// Where a run is placed, which is established once, as it starts, and is what its end is made from: under a round, which is where
@@ -141,34 +143,32 @@ impl<'db, Db: crate::Database> Placed<'db, Db> {
         round.map_or(Self::Outside, Self::Under)
     }
 
-    /// What a run that heads no cycle made, given whether it read what is unsettled.
+    /// What a run that heads no cycle made, given what it read of what rounds hold.
     #[inline(always)]
-    pub(super) fn alone(self, read_unsettled: bool) -> Alone<'db, Db> {
+    pub(super) fn alone(self, depends: crate::round::Depends) -> Alone<'db, Db> {
         match self {
-            Self::Under(round) if read_unsettled => Alone::Unfinished(Unfinished { round }),
+            Self::Under(round) if depends.read_unsettled() => Alone::Unfinished(Unfinished {
+                round,
+                driver: depends.driver(),
+            }),
             Self::Under(_) | Self::Outside => Alone::Final,
         }
     }
 
-    /// The head that drives the cycle a run is in, if one is iterating below the run: the outermost round the run is under whose query
-    /// is one of `heads`, other than the query of the run itself. A run that is under none, or under only the rounds of queries that it
-    /// does not depend on, has no outer head, and what it makes is its cycle's to settle.
-    pub(super) fn outer(
-        self,
-        heads: &crate::cycle::CycleHeads<Db>,
-        me: crate::cycle::FunctionKey,
-    ) -> Option<Outer<'db, Db>> {
+    /// The head that drives the cycle a run is in, if one is iterating below the run: the round that a read of the run said its owner
+    /// drives it, which is the proof, and no round is looked for by what its query is called. A run that read from no round but its own has
+    /// no outer head, and what it makes is its cycle's to settle.
+    pub(super) fn outer(self, depends: crate::round::Depends) -> Option<Outer<'db, Db>> {
         let Self::Under(round) = self else {
             return None;
         };
-        round
-            .chain()
-            .filter(|above| above.owner() != me && heads.contains(&above.owner()))
-            .last()
-            .map(|head| Outer {
-                head: head.owner(),
-                member: Unfinished { round },
-            })
+        depends.driven().map(|driven| Outer {
+            head: driven.head(),
+            member: Unfinished {
+                round,
+                driver: Some(driven),
+            },
+        })
     }
 }
 
@@ -308,7 +308,12 @@ impl<'db, C: Inputs> InCycle<'db, C> {
         iterating: Iterating<'r, C>,
         memo: Valued<C>,
     ) -> Reusable<'r, C> {
-        iterating.round.put::<C>(MayPut { tag: self.at.tag }, memo)
+        // What reads the head's initial value is driven by the head's round.
+        iterating.round.put::<C>(
+            MayPut { tag: self.at.tag },
+            Some(iterating.round.drives()),
+            memo,
+        )
     }
 
     /// The round of the key, if it is computed further down this handle's path and recovers from cycles: the round that was made under
@@ -419,9 +424,10 @@ impl<'db, C: Inputs> Keyed<'db, C> {
         &self,
         unlost: Unlost,
         round: &'r crate::round::Round<'_, C::DbView>,
+        driver: Option<crate::round::Driven>,
         memo: Valued<C>,
     ) -> Reusable<'r, C> {
-        round.put::<C>(unlost.into_put(self.tag), memo)
+        round.put::<C>(unlost.into_put(self.tag), driver, memo)
     }
 
     /// Claims the query of this key if it can be had without waiting: `None` if another task has it.
@@ -555,7 +561,7 @@ impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
         unfinished: Unfinished<'db, C::DbView>,
         memo: Valued<C>,
     ) -> Reusable<'db, C> {
-        let put = self.put(unlost, unfinished.round, memo);
+        let put = self.put(unlost, unfinished.round, unfinished.driver, memo);
         self.guard.leave_for_head();
         put
     }
@@ -567,12 +573,13 @@ impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
         &self,
         unlost: Unlost,
         round: &'r crate::round::Round<'_, C::DbView>,
+        driver: Option<crate::round::Driven>,
         memo: Valued<C>,
     ) -> Reusable<'r, C>
     where
         C: Inputs,
     {
-        self.at.put(unlost, round, memo)
+        self.at.put(unlost, round, driver, memo)
     }
 
     /// Publishes a memo and keeps the claim: a kept result, whose claim its holder drops.

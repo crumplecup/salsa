@@ -144,6 +144,9 @@ impl<'db, C: Inputs> Old<'db, C> {
 pub struct Head<'db, C: Inputs> {
     unsettled: Unsettled<'db, C>,
     head: crate::cycle::HeadKey<C::DbView>,
+    /// What the round of the head says of its owner: it is the round that was found claimed, which is not always the one that holds the
+    /// memo, which a round that the head runs under may hold of an earlier lap.
+    driven: crate::round::Driven,
 }
 
 impl<C: Inputs> Clone for Head<'_, C> {
@@ -161,15 +164,20 @@ impl<'db, C: Inputs> Head<'db, C> {
     pub(super) fn read(
         unsettled: Unsettled<'db, C>,
         head: crate::cycle::HeadKey<C::DbView>,
+        iterating: &super::claim::Iterating<'_, C>,
     ) -> Self {
-        Self { unsettled, head }
+        Self {
+            unsettled,
+            head,
+            driven: iterating.round().drives(),
+        }
     }
 }
 
 /// A memo that a read is given, and where it was found.
 pub enum Fetched<'db, C: Inputs> {
     Current(Current<'db, C>),
-    Unsettled(Unsettled<'db, C>),
+    Unsettled(Reusable<'db, C>),
     /// The memo of a head that is running, read in its own cycle.
     Head(Head<'db, C>),
 }
@@ -188,7 +196,7 @@ impl<'db, C: Inputs> Fetched<'db, C> {
     pub(crate) fn header(self) -> &'db MemoHeader<C::DbView> {
         match self {
             Self::Current(current) => &current.memo().header,
-            Self::Unsettled(unsettled) => unsettled.header(),
+            Self::Unsettled(reusable) => reusable.header(),
             Self::Head(head) => head.unsettled.header(),
         }
     }
@@ -204,7 +212,7 @@ impl<'db, C: Inputs> Fetched<'db, C> {
     pub(crate) fn value(self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&'db C::Output> {
         match self {
             Self::Current(current) => current.memo().value(zalsa),
-            Self::Unsettled(unsettled) => Some(unsettled.provisional().value()),
+            Self::Unsettled(reusable) => Some(reusable.provisional().value()),
             Self::Head(head) => Some(head.unsettled.provisional().value()),
         }
     }
@@ -220,14 +228,7 @@ impl<'db, C: Inputs> From<Current<'db, C>> for Fetched<'db, C> {
 impl<'db, C: Inputs> From<Reusable<'db, C>> for Fetched<'db, C> {
     #[inline(always)]
     fn from(reusable: Reusable<'db, C>) -> Self {
-        Self::Unsettled(reusable.unsettled())
-    }
-}
-
-impl<'db, C: Inputs> From<Unsettled<'db, C>> for Fetched<'db, C> {
-    #[inline(always)]
-    fn from(unsettled: Unsettled<'db, C>) -> Self {
-        Self::Unsettled(unsettled)
+        Self::Unsettled(reusable)
     }
 }
 
@@ -247,16 +248,19 @@ impl<C: Inputs> Fetched<'_, C> {
                     .header
                     .record_settled_read(zalsa_local, key, reading)
             }
-            Self::Unsettled(unsettled) => {
-                unsettled
-                    .header()
-                    .record_unsettled_read(zalsa_local, key, reading)
-            }
-            Self::Head(head) => {
-                head.unsettled
-                    .header()
-                    .record_head_read(zalsa_local, key, head.head, reading)
-            }
+            Self::Unsettled(reusable) => reusable.header().record_unsettled_read(
+                zalsa_local,
+                key,
+                reusable.driver(),
+                reading,
+            ),
+            Self::Head(head) => head.unsettled.header().record_head_read(
+                zalsa_local,
+                key,
+                head.head,
+                head.driven,
+                reading,
+            ),
         }
     }
 }

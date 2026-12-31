@@ -815,7 +815,7 @@ where
         let (new_value, unlost) = Unlost::after_run(new_value, active_query.local())?;
 
         // What it read says whether what it made is final or a cycle's.
-        let ended = placed.alone(active_query.has_cycle_heads());
+        let ended = placed.alone(active_query.take_depends());
 
         // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
         // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
@@ -1558,7 +1558,7 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
         iteration,
     );
 
-    let outer = placed.outer(&cycle_heads, database_key_index);
+    let outer = placed.outer(active_query.take_depends());
 
     // Did what the body read, in this lap, include our own provisional value, in a cycle?
     // If not, return because this query is not a cycle head.

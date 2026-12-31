@@ -719,7 +719,8 @@ pub(super) fn settle_unfinished<'z, C: crate::function::Inputs>(
     // What the last lap reached: the newest memo of each key, if it was put in the lap that the cycle converged in.
     let reached = crate::round::reached::<C>(cells, last);
     let mut rights: Vec<_> = reached.iter().map(|_| published.right()).collect();
-    for (tag, memo) in reached {
+    for entry in reached {
+        let (tag, memo) = (entry.tag(), entry.into_memo());
         let Some(right) = rights.pop() else {
             return;
         };

@@ -16,7 +16,28 @@ use crate::storage_layout::{HasJars, Jars};
 pub type Cells<Db> = <<Db as HasJars>::Jars as Jars<Db>>::Unfinished;
 
 /// What a round keeps of the query of `C`: the memos it made, each with the key it is of.
-pub type Made<C> = Unfinished<(Id<<C as Configuration>::StructShape>, Lap, Valued<C>)>;
+pub type Made<C> = Unfinished<Entry<C>>;
+
+/// A memo that a round holds, with the key it is of, the lap it was put in, and what drove the query that made it: the proof that came
+/// with it when it was put, which whatever reads it is given. A memo of the head of the round itself has none.
+pub struct Entry<C: Configuration> {
+    tag: Id<C::StructShape>,
+    lap: Lap,
+    driver: Option<Driven>,
+    memo: Valued<C>,
+}
+
+impl<C: Configuration> Entry<C> {
+    /// The struct that the memo is of.
+    pub(crate) fn tag(&self) -> Id<C::StructShape> {
+        self.tag
+    }
+
+    /// The memo, taken out of the round.
+    pub(crate) fn into_memo(self) -> Valued<C> {
+        self.memo
+    }
+}
 
 /// Which of the head's iterations a round is at: what was put in it is of the lap it was put in. The head's round goes round again when
 /// the head does, and what was not put in the lap that the cycle converged in was not reached by it.
@@ -28,7 +49,64 @@ pub struct Lap(u32);
 /// itself the cycle's until the cycle settles.
 pub struct Unsettled<'a, C: crate::function::Inputs> {
     memo: &'a Valued<C>,
-    round: std::marker::PhantomData<&'a Round<'a, C::DbView>>,
+    /// What drove the query that made it, as it was put: what reads it is driven by that. The memo of the round's own head has none.
+    driver: Option<Driven>,
+}
+
+/// The proof that what read a memo of a round runs under a round that is iterating, and is driven by it: what it makes is the cycle's
+/// and not final. Only a round makes one, of itself, so holding one is holding what a round said of its owner.
+#[derive(Clone, Copy, Debug)]
+pub struct Driven {
+    head: crate::cycle::FunctionKey,
+}
+
+impl Driven {
+    /// The query that iterates, and that the reader depends on.
+    pub(crate) fn head(self) -> crate::cycle::FunctionKey {
+        self.head
+    }
+}
+
+/// What a running query has read of what rounds hold, so far: nothing, only what its own round holds (it is a head that read itself,
+/// which nothing drives), or something that a round says its owner drives. Reading more can only add to it, so it is joined and not set.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Depends {
+    #[default]
+    Nothing,
+    OnItself,
+    OnDriven(Driven),
+}
+
+impl Depends {
+    /// Joined with a read of a memo that was put with `driver`, by the query `me`: a memo of its round's own head, or one that the
+    /// query's own owner drives, is the query reading itself.
+    pub(crate) fn after(self, driver: Option<Driven>, me: crate::cycle::FunctionKey) -> Self {
+        match driver {
+            Some(driven) if driven.head != me => Self::OnDriven(driven),
+            Some(_) | None => match self {
+                Self::Nothing => Self::OnItself,
+                already => already,
+            },
+        }
+    }
+
+    /// What drives the query, if a round does.
+    pub(crate) fn driven(self) -> Option<Driven> {
+        match self {
+            Self::OnDriven(driven) => Some(driven),
+            Self::Nothing | Self::OnItself => None,
+        }
+    }
+
+    /// What the memo of a query that read this is put with: what drives it, if anything does.
+    pub(crate) fn driver(self) -> Option<Driven> {
+        self.driven()
+    }
+
+    /// Whether it read anything that a round holds.
+    pub(crate) fn read_unsettled(self) -> bool {
+        !matches!(self, Self::Nothing)
+    }
 }
 
 /// An unsettled memo that was put in the lap that its round is at: it read what the head's memo holds now, and is the only kind that a
@@ -62,6 +140,12 @@ impl<C: crate::function::Inputs> Clone for Held<'_, C> {
 impl<C: crate::function::Inputs> Copy for Held<'_, C> {}
 
 impl<'a, C: crate::function::Inputs> Reusable<'a, C> {
+    /// What drove the query that made the memo, which reads of it are driven by: it was kept with the memo when the memo was put.
+    #[inline(always)]
+    pub(crate) fn driver(self) -> Option<Driven> {
+        self.0.driver
+    }
+
     /// The memo, which is the round's, as what holds it says and not as of which lap.
     #[inline(always)]
     pub(crate) fn unsettled(self) -> Unsettled<'a, C> {
@@ -160,10 +244,7 @@ impl<'a, V> Provisional<'a, V> {
 /// the keys were first put. What an earlier lap put and the last did not was not reached by what the iteration ran in, and is gone with
 /// the rest that `cells` held. It is the one place that says what an iteration came to, for the round that takes it up and for the
 /// slots that it is settled in.
-pub(crate) fn reached<C>(
-    cells: &mut Cells<C::DbView>,
-    last: Lap,
-) -> Vec<(Id<C::StructShape>, Valued<C>)>
+pub(crate) fn reached<C>(cells: &mut Cells<C::DbView>, last: Lap) -> Vec<Entry<C>>
 where
     C: crate::function::Inputs,
 {
@@ -172,9 +253,8 @@ where
     let mut newest: Vec<_> = made
         .into_iter()
         .rev()
-        .filter(|(tag, _, _)| seen.insert(*tag))
-        .filter(|(_, lap, _)| *lap == last)
-        .map(|(tag, _, memo)| (tag, memo))
+        .filter(|entry| seen.insert(entry.tag))
+        .filter(|entry| entry.lap == last)
         .collect();
     newest.reverse();
     newest
@@ -257,6 +337,11 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         self.driving = driving;
     }
 
+    /// What this round says of its owner to what reads a memo that it holds: the owner is iterating, and drives the reader.
+    pub(crate) fn drives(&self) -> Driven {
+        Driven { head: self.owner }
+    }
+
     /// The query whose iteration this is.
     pub(crate) fn owner(&self) -> crate::cycle::FunctionKey {
         self.owner
@@ -296,26 +381,39 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     pub(crate) fn put<C>(
         &self,
         right: crate::function::MayPut<C>,
+        driver: Option<Driven>,
         memo: Valued<C>,
     ) -> Reusable<'_, C>
     where
         C: crate::function::Inputs<DbView = Db>,
     {
         Reusable(Unsettled {
-            memo: self.push::<C>(right.tag(), memo),
-            round: std::marker::PhantomData,
+            memo: self.push::<C>(right.tag(), driver, memo),
+            driver,
         })
     }
 
     /// Writes `memo` of the struct `tag` at the end of what the query of `C` has made here, in this lap, and registers the query for
     /// settling: the one place either is done, so a memo is never in the round without its query being known to have put one.
-    fn push<C>(&self, tag: Id<C::StructShape>, memo: Valued<C>) -> &Valued<C>
+    fn push<C>(
+        &self,
+        tag: Id<C::StructShape>,
+        driver: Option<Driven>,
+        memo: Valued<C>,
+    ) -> &Valued<C>
     where
         C: crate::function::Inputs<DbView = Db>,
     {
         self.note::<C>();
         let cells = self.cells.get_or_init(Default::default);
-        &C::unfinished(cells).push((tag, self.lap, memo)).2
+        &C::unfinished(cells)
+            .push(Entry {
+                tag,
+                lap: self.lap,
+                driver,
+                memo,
+            })
+            .memo
     }
 
     /// The memo of the struct `tag` that was read in this lap, which the query that iterates here was if it names itself among the heads
@@ -342,8 +440,8 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     where
         C: crate::function::Inputs<DbView = Db>,
     {
-        for (tag, memo) in reached::<C>(from, from_lap) {
-            self.push::<C>(tag, memo);
+        for entry in reached::<C>(from, from_lap) {
+            self.push::<C>(entry.tag, entry.driver, entry.memo);
         }
     }
 
@@ -357,7 +455,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
             return;
         };
         let made = C::unfinished_mut(cells);
-        let kept: Vec<_> = made.drain().filter(|(at, _, _)| *at != tag).collect();
+        let kept: Vec<_> = made.drain().filter(|entry| entry.tag != tag).collect();
         for entry in kept {
             made.push(entry);
         }
@@ -371,14 +469,14 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         let cells = self.cells.get()?;
         C::unfinished(cells)
             .iter()
-            .filter(|(at, _, _)| *at == tag)
+            .filter(|entry| entry.tag == tag)
             .last()
-            .map(|(_, lap, memo)| {
+            .map(|entry| {
                 let unsettled = Unsettled {
-                    memo,
-                    round: std::marker::PhantomData,
+                    memo: &entry.memo,
+                    driver: entry.driver,
                 };
-                if *lap == self.lap {
+                if entry.lap == self.lap {
                     Held::Reusable(Reusable(unsettled))
                 } else {
                     Held::Earlier(unsettled)

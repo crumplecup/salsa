@@ -652,6 +652,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         &mut self,
         input: DatabaseKeyIndex,
         revisions: &QueryRevisions<Db>,
+        driver: Option<crate::round::Driven>,
         reading: crate::reading::Reading<'_, Db>,
     ) {
         self.note_tracked_read(input, revisions);
@@ -661,6 +662,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             return;
         };
         frame.query.add_read(input, revisions, in_cycle, reading);
+        frame.note_driven(driver);
         if in_cycle {
             frame.waiting.cycle_heads.extend(heads);
         }
@@ -674,6 +676,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         input: DatabaseKeyIndex,
         revisions: &QueryRevisions<Db>,
         head: crate::cycle::HeadKey<Db>,
+        driven: crate::round::Driven,
         reading: crate::reading::Reading<'_, Db>,
     ) {
         self.note_tracked_read(input, revisions);
@@ -681,6 +684,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             return;
         };
         frame.query.add_read(input, revisions, true, reading);
+        frame.note_driven(Some(driven));
         frame.waiting.cycle_heads.insert(head);
     }
 
@@ -708,12 +712,18 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         &self,
         running: DatabaseKeyIndex,
         revision: Revision,
-    ) -> (DatabaseKeyIndex, Stamp, CycleHeads<Db>) {
+    ) -> (
+        DatabaseKeyIndex,
+        Stamp,
+        CycleHeads<Db>,
+        crate::round::Depends,
+    ) {
         match self.top.as_deref() {
             Some(frame) => (
                 running,
                 frame.query.stamp(),
                 frame.waiting.cycle_heads.clone(),
+                frame.waiting.depends,
             ),
             None => {
                 debug_assert!(
@@ -727,6 +737,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
                         changed_at: revision,
                     },
                     CycleHeads::default(),
+                    crate::round::Depends::Nothing,
                 )
             }
         }
@@ -3618,6 +3629,11 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     /// The heads that the query depends on, which it no longer does: they are the cycle's to hand on.
     pub(crate) fn take_cycle_heads(&mut self) -> CycleHeads<Db> {
         std::mem::take(&mut self.frame.waiting.cycle_heads)
+    }
+
+    /// What the query has read of what rounds hold, which says whether what it made is final and what drives it if it is not.
+    pub(crate) fn take_depends(&mut self) -> crate::round::Depends {
+        std::mem::take(&mut self.frame.waiting.depends)
     }
 
     pub(crate) fn detach(mut self) -> DetachedQuery<'me, Db> {

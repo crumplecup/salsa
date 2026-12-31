@@ -62,10 +62,11 @@ where
         mut zalsa_local: crate::zalsa_local::Local<'_, 'db, C::DbView>,
         key: Id<C::StructShape>,
         value: C::Output,
-        (active_query_key, current_deps, cycle_heads): (
+        (active_query_key, current_deps, cycle_heads, depends): (
             DatabaseKeyIndex,
             Stamp,
             CycleHeads<C::DbView>,
+            crate::round::Depends,
         ),
         #[cfg(feature = "persistence")] ownership: Option<Box<crate::ownership::MemoOwnership>>,
     ) {
@@ -210,9 +211,7 @@ where
         // settled is the cycle's, as what any run makes is, and goes where the run's result goes.
         match claim.unlost() {
             Some(unlost) => {
-                placed
-                    .alone(is_provisional)
-                    .publish(claim, unlost, this, memo);
+                placed.alone(depends).publish(claim, unlost, this, memo);
             }
             None => drop(claim),
         }
