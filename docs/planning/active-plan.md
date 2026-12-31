@@ -908,6 +908,13 @@ it depends on" (two writes that must agree). Order from here, each standing on n
 
 1. The small sites of the table above (a thread's number is `NonZeroU32` all the way: done; `specify`'s two; `Spare`'s assert).
 2. Heads and `Depends` become one value, written by one function that takes the token of the door a read went through.
+   **Done (2026-12-31, `dba493e6`):** `Reach` (`Clear | Itself(heads) | Driven(driver, heads) | Both(driver, heads)`) is the frame's one
+   state; only the rows of the standing write it, and a row that writes a fact writes the heads it implies (`Driven` and `Round` hold a
+   `HeadKey`). Completion takes the fact and the heads together (`into_caught`). One transition is not a read: when a nested head completes
+   and its fact says it depends on the query, `Caught::resolved` makes a participant a head too (found by two tests of
+   `cycle_recovery_previous_result`, which the first version of `Reach` broke). What is left of the two `Defect`s: (a) a head (`Itself`,
+   `Both`, or resolved) whose round holds no memo of it this lap (`Round::hit` is an `Option`); (b) a participant whose placement is
+   `Outside` (`Placed`, made from the same `Option<&Round>` that the lookups used, so the two agree by construction and not by type).
 3. The three roles (`Free`, `Under`, `Owns`) and the doors, with `Driven` a unit.
 4. Then the defects have nothing left to be, and `Provenance` (4.5).
 
