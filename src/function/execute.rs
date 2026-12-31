@@ -845,8 +845,6 @@ where
         // Where it is placed is established as it starts: a member of an outer cycle, or a head that one drives, hands what it made to
         // the round it runs under.
         let placed = Placed::of(outer);
-        // What this iteration makes and does not settle is its own, in no slot: it is lent to what runs under it.
-        let mut round = crate::round::Round::of(function_key, outer);
         let mut cancelled = DisableLocalCancellationGuard::new(guard.zalsa_local());
 
         // Our provisional value from before the first iteration, which an iteration of a cycle left in a round that this one runs under.
@@ -888,6 +886,17 @@ where
                 None => opt_old_memo = None,
             }
         }
+
+        // A head that the round it runs under drove in the lap before runs at the iteration that round is at, whatever it was at when it
+        // ran last: the round says so, and nothing is written into the memos of what it drove.
+        if let Some(driver) = outer.and_then(|round| round.driver_of(function_key))
+            && driver.iteration().cancellation_count() == cancellation_count
+        {
+            iteration = driver.iteration();
+        }
+
+        // What this iteration makes and does not settle is its own, in no slot: it is lent to what runs under it.
+        let mut round = crate::round::Round::of(function_key, outer, iteration);
 
         let outcome = loop {
             // The last of what the cycle was at, if it went round before: it is put in the round for the lap that reads it, and is the
@@ -1087,8 +1096,11 @@ where
                 Err(failed) => break Err(Halt::Refused(failed)),
             };
             // It iterates again, from the stamp it says, or it is done.
-            match turn {
-                Turn::Again(new_iteration) => iteration = new_iteration,
+            let driving = match turn {
+                Turn::Again(new_iteration) => {
+                    iteration = new_iteration;
+                    anchored.keys()
+                }
                 Turn::Converged(agreed) => {
                     break Ok((new_value, completed_query, unlost, Finish::Agreed(agreed)));
                 }
@@ -1100,7 +1112,7 @@ where
                         Finish::Unfinished(unfinished),
                     ));
                 }
-            }
+            };
 
             last_stale_tracked_ids = std::mem::take(&mut completed_query.stale_tracked_structs);
             let memo = Valued::new(
@@ -1111,7 +1123,7 @@ where
             );
             carried = Some(at.carry(unlost, memo));
             // What the next iteration puts is of the lap that follows: what it does not put again was not reached by it.
-            round.next_lap();
+            round.next_lap(iteration, driving);
 
             continue;
         };
@@ -1655,7 +1667,7 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
     round: &'r crate::round::Round<'r, Db>,
     active_query: ActiveQueryGuard<'_, Db>,
     zalsa: &'db Zalsa<Db>,
-    mut cycle_heads: CycleHeads<Db>,
+    cycle_heads: CycleHeads<Db>,
     anchored: &Anchored<'_, Db>,
     last_provisional_revisions: &QueryRevisions<Db>,
     outer: Option<Outer<'db, Db>>,
@@ -1732,12 +1744,8 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
         iteration = iteration.iteration()
     );
 
-    // Update the iteration count of nested cycles.
-    anchored.set_iteration(iteration, zalsa);
-
     debug_assert!(completed_query.revisions.cycle_heads().is_empty());
 
-    cycle_heads.update_iteration_count_mut(me, iteration);
     completed_query
         .revisions
         .set_cycle_heads(cycle_heads, iteration);

@@ -255,22 +255,6 @@ impl AtomicIterationStamp {
     pub(crate) fn load_mut(&mut self) -> IterationStamp {
         IterationStamp(*self.0.get_mut())
     }
-
-    pub(crate) fn store_iteration(&self, iteration: IterationStamp) {
-        debug_assert_eq!(
-            self.load().cancellation_count(),
-            iteration.cancellation_count()
-        );
-        self.0.store(iteration.0, Ordering::Release);
-    }
-
-    pub(crate) fn set_iteration(&mut self, iteration: IterationStamp) {
-        debug_assert_eq!(
-            self.load_mut().cancellation_count(),
-            iteration.cancellation_count()
-        );
-        *self.0.get_mut() = iteration.0;
-    }
 }
 
 impl From<IterationStamp> for AtomicIterationStamp {
@@ -363,35 +347,6 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
     ) -> impl Iterator<Item = &'a CycleHead<Db>> {
         self.left_join(other)
             .filter_map(|(head, matched)| matched.is_none().then_some(head))
-    }
-
-    /// Updates the iteration count for the head `cycle_head_index` to `new_iteration`.
-    ///
-    /// Unlike [`update_iteration_count`], this method takes a `&mut self` reference. It should
-    /// be preferred if possible, as it avoids atomic operations.
-    pub(crate) fn update_iteration_count_mut(
-        &mut self,
-        cycle_head_index: FunctionKey,
-        new_iteration: IterationStamp,
-    ) {
-        if let Ok(i) = self.position(cycle_head_index) {
-            let cycle_head = &mut self.0[i];
-            cycle_head.iteration.set_iteration(new_iteration);
-        }
-    }
-
-    /// Updates the iteration for the head `cycle_head_index` to `new_iteration`.
-    ///
-    /// Unlike [`update_iteration_count_mut`], this method takes a `&self` reference.
-    pub(crate) fn update_iteration_count(
-        &self,
-        cycle_head_index: FunctionKey,
-        new_iteration: IterationStamp,
-    ) {
-        if let Ok(i) = self.position(cycle_head_index) {
-            let cycle_head = &self.0[i];
-            cycle_head.iteration.store_iteration(new_iteration);
-        }
     }
 
     #[inline]

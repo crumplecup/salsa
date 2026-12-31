@@ -199,6 +199,20 @@ where
     newest
 }
 
+/// A round that drove a head in the lap before, which is lent for as long as the head runs under it. The head is at the iteration that
+/// the owner is at, and it cannot be at another: the owner changes it only where it has the round to itself, which is not while anything
+/// holds a `Driver`.
+pub struct Driver<'a, 'p, Db: HasJars> {
+    round: &'a Round<'p, Db>,
+}
+
+impl<Db: HasJars> Driver<'_, '_, Db> {
+    /// The iteration the owner is at.
+    pub(crate) fn iteration(&self) -> crate::cycle::IterationStamp {
+        self.round.iteration
+    }
+}
+
 /// The round of a query that can recover from a cycle: what it, and what runs under it, have made and not settled. The query that
 /// iterates owns it, in its frame, and lends it to what runs under it (see [`Local`](crate::zalsa_local::Local)). Nothing is made of
 /// it until something is put in it, which only a cycle does.
@@ -210,6 +224,11 @@ pub struct Round<'p, Db: HasJars> {
     cells: OnceCell<Box<Cells<Db>>>,
     /// The lap the head's iteration is at.
     lap: Lap,
+    /// The iteration that the owner is at in this lap, which the heads that it drove in the lap before run at: see [`Driver`].
+    iteration: crate::cycle::IterationStamp,
+    /// The heads that the owner found it drives, when it went round again: they depended on it, and they are at its iteration in the
+    /// lap that follows. Written only by the owner, between two laps.
+    driving: Vec<crate::cycle::FunctionKey>,
     /// The lap the query that iterates here was last read in, by one that found it claimed.
     read: Read,
     /// Where in the database each query that put a memo is, once, in the order it first put one: what settling goes through. It is what
@@ -219,12 +238,18 @@ pub struct Round<'p, Db: HasJars> {
 
 impl<'p, Db: HasJars> Round<'p, Db> {
     /// The round of `owner`, which runs under `parent`.
-    pub(crate) fn of(owner: crate::cycle::FunctionKey, parent: Option<&'p Round<'p, Db>>) -> Self {
+    pub(crate) fn of(
+        owner: crate::cycle::FunctionKey,
+        parent: Option<&'p Round<'p, Db>>,
+        iteration: crate::cycle::IterationStamp,
+    ) -> Self {
         Self {
             owner,
             parent,
             cells: OnceCell::new(),
             lap: Lap(0),
+            iteration,
+            driving: Vec::new(),
             read: Read::never(),
             slots: Unfinished::default(),
         }
@@ -236,13 +261,30 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     }
 
     /// The head goes round again: what was put so far is not of the lap that follows.
-    pub(crate) fn next_lap(&mut self) {
+    ///
+    /// The owner has the round to itself here, and says what iteration the lap that follows is at and which heads it found that it drives:
+    /// that is the one place either is written, so what a head is lent is what the owner said at the turn, and no later.
+    pub(crate) fn next_lap(
+        &mut self,
+        iteration: crate::cycle::IterationStamp,
+        driving: Vec<crate::cycle::FunctionKey>,
+    ) {
         self.lap = Lap(self.lap.0 + 1);
+        self.iteration = iteration;
+        self.driving = driving;
     }
 
     /// The query whose iteration this is.
     pub(crate) fn owner(&self) -> crate::cycle::FunctionKey {
         self.owner
+    }
+
+    /// The round that drove `head` in the lap before, if one did: the innermost of this round and those it runs under that found it
+    /// depends on its owner when it went round again. What a head runs at is what that round is at.
+    pub(crate) fn driver_of(&self, head: crate::cycle::FunctionKey) -> Option<Driver<'_, 'p, Db>> {
+        self.chain()
+            .find(|round| round.driving.contains(&head))
+            .map(|round| Driver { round })
     }
 
     /// The round of `owner`, if its query is iterating: this round, or one it runs under. A query that is the owner of a round is a head

@@ -131,12 +131,11 @@ impl<'r, Db: Database> Anchored<'r, Db> {
         })
     }
 
-    /// Tells each of them that the cycle is at `iteration`.
-    pub(crate) fn set_iteration(&self, iteration: IterationStamp, zalsa: &Zalsa<Db>) {
-        for anchor in &self.anchors {
-            anchor
-                .memo
-                .set_cycle_iteration_count(anchor.head.key(), iteration, zalsa.reading());
-        }
+    /// The heads that the query depends on but itself: what the round of the head that drives them lends the iteration to.
+    pub(crate) fn keys(&self) -> Vec<FunctionKey> {
+        self.anchors
+            .iter()
+            .map(|anchor| anchor.head.key())
+            .collect()
     }
 }

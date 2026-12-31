@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 #[cfg(feature = "persistence")]
 use std::sync::atomic::Ordering;
 
-use crate::cycle::{CycleRecoveryStrategy, IterationStamp};
+use crate::cycle::CycleRecoveryStrategy;
 #[cfg(feature = "persistence")]
 use crate::flatten::EdgeFlattener;
 use crate::function::delete::DeletedEntries;
@@ -2087,16 +2087,6 @@ fn flatten_cycle_head_dependencies<Db: Database>(
 }
 
 impl<Db: crate::Database> memo::MemoHeader<Db> {
-    fn set_cycle_iteration_count(
-        &self,
-        database_key_index: crate::cycle::FunctionKey,
-        iteration: IterationStamp,
-        reading: crate::reading::Reading<'_, Db>,
-    ) {
-        self.revisions
-            .set_iteration_count(database_key_index, iteration, reading);
-    }
-
     fn cycle_converged(&self, reading: crate::reading::Reading<'_, Db>) -> bool {
         self.revisions.cycle_converged(reading)
     }

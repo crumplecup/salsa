@@ -963,24 +963,6 @@ pub struct QueryRevisions<Db: Database> {
 }
 
 impl<Db: Database> QueryRevisions<Db> {
-    pub(crate) fn set_iteration_count(
-        &self,
-        database_key_index: crate::cycle::FunctionKey,
-        iteration: IterationStamp,
-        reading: crate::reading::Reading<'_, Db>,
-    ) {
-        let Some(extra) = self.extra(reading) else {
-            return;
-        };
-        debug_assert!(extra.iteration.load() <= iteration);
-
-        extra.iteration.store_iteration(iteration);
-
-        extra
-            .cycle_heads
-            .update_iteration_count(database_key_index, iteration);
-    }
-
     /// Verification can change side-output summaries without replacing a memo
     /// or changing its return value. Such a change invalidates both ingredient
     /// reuse and reuse of this memo's original encoded bytes.
