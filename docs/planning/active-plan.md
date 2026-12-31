@@ -486,6 +486,28 @@ after them.
 | 4.6 | One derivation of "reached by the last lap" for `absorb` and `settle` | 7 | the two filters | `cycle*` |
 | 4.0 | The round's arena by tags: a put is the use of a slot's tag, granted down the run; the owner's `take`, `forget`, `absorb` and `settle` need a `Quiescent`. Independent of the others, so it can go whenever the cycle's code is quiet | the put right that names no slot | `Unfinished<T>`, `Round.cells` (`OnceCell`), the chain walk in `push` | `--lib`, `cycle*`, `fallible`, `dataflow`, `persistence`, `salsa_flatten`, and `parallel` (cycle tests); shuttle if the arena is shared across threads |
 
+**Status 2026-12-31 (after `d47351ca`).** Done: the running head is a view by role (`Fetched::Head`, `Round::iterating`; `removed` and
+`remove_all_except` gone, `8be6d347`) and `round::reached` is the one derivation of what a lap came to (4.6, `d47351ca`). What was
+read while doing them, and changes the order of what is left:
+
+- `Anchored::resolve` cannot become plain facts while `Anchored::set_iteration` exists, because `Anchored` holds the memos of the
+  anchored heads for that one write: the iteration of the driving head, written through `&` into the memo of each nested head, which
+  reads it back as its own start (`previous_iteration`) and as `max_iteration` (`resolve`). So the lend of the iteration (4.3) comes
+  before the facts that drop the lookup, and not after.
+- The lend cannot be a field of `Round` while `Round.lap` is a `Cell`: the owner has no `&mut Round` at the lap boundary because
+  `Anchored<'r>`, `Hit<'r>` and `last_provisional_memo_opt` hold references into it. `Anchored` holds them for `set_iteration`
+  (above), `Hit` holds one because the memo that a reader put is found again by a search of the round (4.2), and
+  `last_provisional_memo_opt` holds one because the head's previous memo is lent and not owned. The three come out together, in this
+  order: the iteration is carried by value into the round that a head opens (`Round::of(owner, parent)` takes what the parent's lap
+  is at, which does not change while the body runs), then `Anchored` holds no memo, then `&mut Round` at the boundary.
+- What a nested head reports as its iteration is `max` over the memos of its closure, which `set_iteration` made all the driver's.
+  So lending the driver's iteration reproduces what a test can see (`Cycle::iteration`) for a head that is driven, and a head that is
+  not driven (`Placed::Outside`) keeps its own. The head's own start iteration, which is known before its heads are, is the one thing
+  that differs: it was the driver's after the first lap, and is now its own stamp from the last time it ran. Nothing reads it but the
+  stamps that the body's reads record, and `max` with the lent iteration at completion makes them agree. A test is what says so.
+- 4.5 (`Provenance`) written over the heads that are stored is a rename of an emptiness test. It waits for the heads to leave
+  `QueryRevisions`, which is the facts.
+
 **Open, to be settled inside the step by reading and by a test, not by a guess:**
 
 - *`Hit` has two sources until 4.3:* the head's anchor in its frame, and the memo of its lap in its round. They agree because a read
