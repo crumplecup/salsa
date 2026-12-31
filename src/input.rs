@@ -185,7 +185,7 @@ impl<C: Configuration> IngredientImpl<C> {
     pub(crate) fn new_input_slot<'db, Db: Database>(
         &'db self,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: &ZalsaLocal,
+        zalsa_local: &mut ZalsaLocal,
         fields: C::Fields,
         revisions: C::Revisions,
         durabilities: C::Durabilities,

@@ -59,7 +59,8 @@ fn execute() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 22, 33).key())
+            let made = MyInput::new_in(session, 22, 33).key();
+            session.detach(made)
         })
         .unwrap();
     let x = |outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase| {

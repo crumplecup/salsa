@@ -56,7 +56,8 @@ fn event_panic_does_not_leave_database_cancelled() {
     let (mut db, mut outside) = TestDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 1).key())
+            let made = Input::new_in(session, 1).key();
+            session.detach(made)
         })
         .unwrap();
 

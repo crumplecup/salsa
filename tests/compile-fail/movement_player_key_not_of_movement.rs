@@ -35,7 +35,7 @@ fn main() {
     let mut player_outside = outside.another();
     let cell = outside
         .session(&db, |session| {
-            session.detach(Cell::new_in(session, 1).key())
+            { let made = Cell::new_in(session, 1).key(); session.detach(made) }
         })
         .unwrap();
     // A key admitted by a plain session is of that session, and a player of a movement does not take it.

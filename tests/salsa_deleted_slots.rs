@@ -62,7 +62,10 @@ fn modules<'db, 'b>(
     };
     Ok(names
         .iter()
-        .map(|name| query.detach(Module::new_in(query, *name).slotted().key()))
+        .map(|name| {
+            let made = Module::new_in(query, *name).slotted().key();
+            query.detach(made)
+        })
         .collect())
 }
 
@@ -86,7 +89,8 @@ fn new_source(
 ) -> salsa::Detached<Source, Db> {
     outside
         .session(db, |session| {
-            session.detach(Source::new_in(session, value).key())
+            let made = Source::new_in(session, value).key();
+            session.detach(made)
         })
         .unwrap()
 }

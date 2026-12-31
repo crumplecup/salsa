@@ -28,7 +28,10 @@ fn interned<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     value: u32,
 ) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
-    query.detach(Interned::new_in(query, value).key())
+    {
+        let made = Interned::new_in(query, value).key();
+        query.detach(made)
+    }
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
@@ -81,7 +84,10 @@ fn cycle_initial<D: Needs>(
     // reexecution, so the test still covers validation ordering in the next revision.
     {
         stable(query);
-        query.detach(Interned::new_in(query, 0).key())
+        {
+            let made = Interned::new_in(query, 0).key();
+            query.detach(made)
+        }
     }
 }
 

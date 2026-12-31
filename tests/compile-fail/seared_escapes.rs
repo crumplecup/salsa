@@ -16,7 +16,7 @@ fn double<'db, 'b>(
 fn leak<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>, cell: Cell) {
     // What the query read is held for the length of the query, and is not kept past it: the
     // reading is of this query, and what is kept out of it would be used by one that did not read it.
-    let read = double::in_query(query, query.adopt(cell).unwrap()).unwrap();
+    let read = { let arg = query.adopt(cell).unwrap(); double::in_query(query, arg) }.unwrap();
     let kept: Box<dyn std::any::Any> = Box::new(read);
     let _ = kept;
 }

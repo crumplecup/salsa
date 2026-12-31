@@ -91,7 +91,10 @@ fn overridable<'db, 'b>(
     owner: salsa::Branded<'db, 'b, Owner<'db>>,
 ) -> Result<salsa::Detached<Child<'static>, EventDatabase>, salsa::Stopped> {
     let value = Owner::value_in(query.slotted(owner), query);
-    Ok(query.detach(Child::new_in(query, value + 10).slotted().key()))
+    Ok({
+        let made = Child::new_in(query, value + 10).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]
@@ -115,7 +118,8 @@ fn specify_discards_tracked_outputs_of_derived_memo() {
     let (mut db, mut outside) = EventDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, false).key())
+            let made = Input::new_in(session, false).key();
+            session.detach(made)
         })
         .unwrap();
     let value = |outside: &mut salsa::Outside<EventDatabase>, db: &EventDatabase| {

@@ -77,7 +77,10 @@ fn modules<'db, 'b>(
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok((0..MODULES)
-        .map(|n| query.detach(Module::new_in(query, n, source + n).slotted().key()))
+        .map(|n| {
+            let made = Module::new_in(query, n, source + n).slotted().key();
+            query.detach(made)
+        })
         .collect())
 }
 
@@ -88,7 +91,10 @@ fn the_same_modules<'db, 'b>(
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok((0..MODULES)
-        .map(|n| query.detach(Module::new_in(query, n, source + n).slotted().key()))
+        .map(|n| {
+            let made = Module::new_in(query, n, source + n).slotted().key();
+            query.detach(made)
+        })
         .collect())
 }
 
@@ -99,7 +105,10 @@ fn renamed_modules<'db, 'b>(
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok((0..MODULES)
-        .map(|n| query.detach(Module::new_in(query, n + 1000, source + n).slotted().key()))
+        .map(|n| {
+            let made = Module::new_in(query, n + 1000, source + n).slotted().key();
+            query.detach(made)
+        })
         .collect())
 }
 

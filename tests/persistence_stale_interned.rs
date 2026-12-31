@@ -57,7 +57,8 @@ fn new_input(
 ) -> salsa::Detached<Input, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Input::new_in(session, value).key())
+            let made = Input::new_in(session, value).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -89,7 +90,11 @@ macro_rules! ask {
         let input = $input;
         $outside
             .session($db, |session| {
-                $query::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    $query::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     }};
@@ -231,7 +236,10 @@ fn create<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Value<'static>, TestDb>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
-    Ok(query.detach(Value::new_in(query, value).key()))
+    Ok({
+        let made = Value::new_in(query, value).key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -254,10 +262,10 @@ fn outer<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
-    Ok(*inner::in_query(
-        query,
-        TransientValue::new_in(query, value).key(),
-    )?)
+    Ok(*{
+        let arg = TransientValue::new_in(query, value).key();
+        inner::in_query(query, arg)
+    }?)
 }
 
 #[salsa::tracked(returns(copy))]
@@ -282,10 +290,10 @@ fn forwarding_value<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
-    Ok(*persisted_value::in_query(
-        query,
-        Value::new_in(query, value).key(),
-    )?)
+    Ok(*{
+        let arg = Value::new_in(query, value).key();
+        persisted_value::in_query(query, arg)
+    }?)
 }
 
 #[salsa::tracked(persist, returns(copy))]

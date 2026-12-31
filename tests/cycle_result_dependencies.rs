@@ -46,7 +46,8 @@ fn cycle_result_dependencies_are_recorded() {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 123).key())
+            let made = Input::new_in(session, 123).key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {

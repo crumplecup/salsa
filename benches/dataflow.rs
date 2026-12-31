@@ -123,7 +123,8 @@ fn new_definition(
 ) -> salsa::Detached<Definition, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Definition::new_in(session, base, increment).key())
+            let made = Definition::new_in(session, base, increment).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -136,7 +137,8 @@ fn new_use(
 ) -> salsa::Detached<Use, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Use::new_in(session, definitions).key())
+            let made = Use::new_in(session, definitions).key();
+            session.detach(made)
         })
         .unwrap()
 }

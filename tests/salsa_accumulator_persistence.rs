@@ -187,7 +187,11 @@ macro_rules! ask {
         let a = $a;
         $outside
             .session($db, |session| {
-                $query::in_session(session, session.attach(a).unwrap()).unwrap()
+                {
+                    let arg = session.attach(a).unwrap();
+                    $query::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     }};
@@ -241,7 +245,10 @@ macro_rules! try_accumulated {
 /// The interned key of a number, as the database holds it.
 fn new_key(outside: &mut salsa::Outside<Db>, db: &Db, n: u32) -> salsa::Detached<Key<'static>, Db> {
     outside
-        .session(db, |session| session.detach(Key::new_in(session, n).key()))
+        .session(db, |session| {
+            let made = Key::new_in(session, n).key();
+            session.detach(made)
+        })
         .unwrap()
 }
 
@@ -276,8 +283,13 @@ fn branch<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().record("branch");
-    Ok(*leaf::in_query(query, Key::new_in(query, 0).key())?
-        + *leaf::in_query(query, Key::new_in(query, 1).key())?)
+    Ok(*{
+        let arg = Key::new_in(query, 0).key();
+        leaf::in_query(query, arg)
+    }? + *{
+        let arg = Key::new_in(query, 1).key();
+        leaf::in_query(query, arg)
+    }?)
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -291,9 +303,10 @@ fn keyed_leaf<'db, 'b>(
     } else {
         "keyed_leaf_1"
     });
-    let (bits, durability) = salsa::keyed::unrecorded(query, || {
-        State::bits_in(State::get_in(query).unwrap(), query)
-    });
+    let (bits, durability) = {
+        let arg = || State::bits_in(State::get_in(query).unwrap(), query);
+        salsa::keyed::unrecorded(query, arg)
+    };
     let scope = if n == 0 {
         State::get_in(query).unwrap().id()
     } else {
@@ -311,8 +324,13 @@ fn keyed_branch<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().record("keyed_branch");
-    Ok(*keyed_leaf::in_query(query, Key::new_in(query, 0).key())?
-        + *keyed_leaf::in_query(query, Key::new_in(query, 1).key())?)
+    Ok(*{
+        let arg = Key::new_in(query, 0).key();
+        keyed_leaf::in_query(query, arg)
+    }? + *{
+        let arg = Key::new_in(query, 1).key();
+        keyed_leaf::in_query(query, arg)
+    }?)
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -322,11 +340,18 @@ fn root<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u3
     // Call order decides contribution order.
     Ok(
         if Order::reversed_in(Order::get_in(query).unwrap(), query) {
-            let leaf = *leaf::in_query(query, Key::new_in(query, 1).key())?;
+            let leaf = *{
+                let arg = Key::new_in(query, 1).key();
+                leaf::in_query(query, arg)
+            }?;
             leaf + *branch::in_query(query)?
         } else {
             let branch = *branch::in_query(query)?;
-            branch + *leaf::in_query(query, Key::new_in(query, 1).key())?
+            branch
+                + *{
+                    let arg = Key::new_in(query, 1).key();
+                    leaf::in_query(query, arg)
+                }?
         },
     )
 }
@@ -363,11 +388,18 @@ fn forwarding<'db, 'b>(
     // Call order decides contribution order.
     Ok(
         if Order::reversed_in(Order::get_in(query).unwrap(), query) {
-            let leaf = *leaf::in_query(query, Key::new_in(query, 1).key())?;
+            let leaf = *{
+                let arg = Key::new_in(query, 1).key();
+                leaf::in_query(query, arg)
+            }?;
             leaf + *transient::in_query(query)?
         } else {
             let transient = *transient::in_query(query)?;
-            transient + *leaf::in_query(query, Key::new_in(query, 1).key())?
+            transient
+                + *{
+                    let arg = Key::new_in(query, 1).key();
+                    leaf::in_query(query, arg)
+                }?
         },
     )
 }
@@ -406,11 +438,17 @@ fn summary_forwarding<'db, 'b>(
 ) -> Result<bool, salsa::Stopped> {
     let reversed = *variant_order::in_query(query)?;
     if reversed {
-        leaf::in_query(query, Key::new_in(query, 1).key())?;
+        {
+            let arg = Key::new_in(query, 1).key();
+            leaf::in_query(query, arg)
+        }?;
         branch::in_query(query)?;
     } else {
         branch::in_query(query)?;
-        leaf::in_query(query, Key::new_in(query, 1).key())?;
+        {
+            let arg = Key::new_in(query, 1).key();
+            leaf::in_query(query, arg)
+        }?;
     }
     Ok(reversed)
 }
@@ -480,8 +518,20 @@ fn native_producer<'db, 'b>(
 fn native_forwarding<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
-    native_producer::in_query(query, query.detach(Key::new_in(query, 0).key()), 0)?;
-    native_producer::in_query(query, query.detach(Key::new_in(query, 1).key()), 0)?;
+    {
+        let arg = {
+            let made = Key::new_in(query, 0).key();
+            query.detach(made)
+        };
+        native_producer::in_query(query, arg, 0)
+    }?;
+    {
+        let arg = {
+            let made = Key::new_in(query, 1).key();
+            query.detach(made)
+        };
+        native_producer::in_query(query, arg, 0)
+    }?;
     Ok(0)
 }
 
@@ -493,11 +543,23 @@ fn native_variant<'db, 'b>(
     Diagnostic(90).accumulate_in(query);
     let reversed = Order::reversed_in(Order::get_in(query).unwrap(), query);
     if reversed {
-        native_producer::in_query(query, query.detach(Key::new_in(query, 1).key()), 0)?;
+        {
+            let arg = {
+                let made = Key::new_in(query, 1).key();
+                query.detach(made)
+            };
+            native_producer::in_query(query, arg, 0)
+        }?;
         native_forwarding::in_query(query)?;
     } else {
         native_forwarding::in_query(query)?;
-        native_producer::in_query(query, query.detach(Key::new_in(query, 1).key()), 0)?;
+        {
+            let arg = {
+                let made = Key::new_in(query, 1).key();
+                query.detach(made)
+            };
+            native_producer::in_query(query, arg, 0)
+        }?;
     }
     Ok(reversed)
 }
@@ -512,7 +574,10 @@ fn guarded_variant<'db, 'b>(
         0 => *unsaved_producer::in_query(query)?,
         1 => *untracked_forwarding::in_query(query)?,
         2 => *forwarding_with_outputs::in_query(query)?,
-        3 => *cutoff_producer::in_query(query, State::get_in(query).unwrap().key())?,
+        3 => *{
+            let arg = State::get_in(query).unwrap().key();
+            cutoff_producer::in_query(query, arg)
+        }?,
         4 => {
             TransientDiagnostic(80).accumulate_in(query);
             *forwarding::in_query(query)?
@@ -538,7 +603,10 @@ fn native_guarded_variant<'db, 'b>(
         }
         1 => *untracked_forwarding::in_query(query)?,
         2 => *forwarding_with_outputs::in_query(query)?,
-        3 => *cutoff_producer::in_query(query, State::get_in(query).unwrap().key())?,
+        3 => *{
+            let arg = State::get_in(query).unwrap().key();
+            cutoff_producer::in_query(query, arg)
+        }?,
         _ => unreachable!(),
     };
     Ok(Order::reversed_in(Order::get_in(query).unwrap(), query))
@@ -588,10 +656,10 @@ fn cutoff_parent<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().record("cutoff_parent");
-    Ok(*cutoff_producer::in_query(
-        query,
-        State::get_in(query).unwrap().key(),
-    )?)
+    Ok(*{
+        let arg = State::get_in(query).unwrap().key();
+        cutoff_producer::in_query(query, arg)
+    }?)
 }
 
 #[salsa::tracked(returns(copy))]
@@ -667,7 +735,13 @@ fn side_output_variant<'db, 'b>(
     Diagnostic(90).accumulate_in(query);
     let reversed = Order::reversed_in(Order::get_in(query).unwrap(), query);
     for n in if reversed { [1, 0] } else { [0, 1] } {
-        side_output_producer::in_query(query, query.detach(Key::new_in(query, n).key()), 0)?;
+        {
+            let arg = {
+                let made = Key::new_in(query, n).key();
+                query.detach(made)
+            };
+            side_output_producer::in_query(query, arg, 0)
+        }?;
     }
     Ok(reversed)
 }
@@ -714,11 +788,17 @@ fn output_owner<'db, 'b>(
         TransientDiagnostic(91).accumulate_in(query);
     }
     if reversed {
-        leaf::in_query(query, Key::new_in(query, 1).key())?;
+        {
+            let arg = Key::new_in(query, 1).key();
+            leaf::in_query(query, arg)
+        }?;
         transient::in_query(query)?;
     } else {
         transient::in_query(query)?;
-        leaf::in_query(query, Key::new_in(query, 1).key())?;
+        {
+            let arg = Key::new_in(query, 1).key();
+            leaf::in_query(query, arg)
+        }?;
     }
     let output = OwnedOutput::new_in(
         query,
@@ -759,7 +839,10 @@ fn keyed_forwarding<'db, 'b>(
 ) -> Result<u32, salsa::Stopped> {
     query.db().record("keyed_forwarding");
     let n = *TransientKey::n_in(query.slotted(key), query);
-    Ok(*leaf::in_query(query, Key::new_in(query, n).key())?)
+    Ok(*{
+        let arg = Key::new_in(query, n).key();
+        leaf::in_query(query, arg)
+    }?)
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -767,10 +850,10 @@ fn keyed_forwarded<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().record("keyed_forwarded");
-    Ok(*keyed_forwarding::in_query(
-        query,
-        TransientKey::new_in(query, 0).key(),
-    )?)
+    Ok(*{
+        let arg = TransientKey::new_in(query, 0).key();
+        keyed_forwarding::in_query(query, arg)
+    }?)
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -1420,7 +1503,10 @@ fn interruptible<'db, 'b>(
 ) -> Result<u32, salsa::Stopped> {
     query.db().record("interruptible");
     let bits = State::bits_in(State::get_in(query).unwrap(), query);
-    leaf::in_query(query, Key::new_in(query, 0).key())?;
+    {
+        let arg = Key::new_in(query, 0).key();
+        leaf::in_query(query, arg)
+    }?;
     Diagnostic(bits).accumulate_in(query);
     Opaque(bits).accumulate_in(query);
     Ok(match bits {
@@ -3240,7 +3326,8 @@ fn check_side_output_variant(outside: &mut salsa::Outside<Db>, db: &Db, bits: u3
     for n in 0..2 {
         let (scratch_n, specified) = outside
             .session(db, |session| {
-                let key = session.detach(Key::new_in(session, n).key());
+                let made = Key::new_in(session, n).key();
+                let key = session.detach(made);
                 let scratch = side_output_producer::in_session(session, key, 0).unwrap();
                 let scratch = session.attach::<Scratch<'static>>(scratch).unwrap();
                 (
@@ -4439,13 +4526,15 @@ fn native_variant_reuse_reattaches_ownership_after_retirement() {
             );
             outside
                 .session(&db, |session| {
-                    let key = session.detach(Key::new_in(session, 0).key());
+                    let made = Key::new_in(session, 0).key();
+                    let key = session.detach(made);
                     native_producer::in_session(session, key, 0).unwrap();
                 })
                 .unwrap();
             outside
                 .session(&db, |session| {
-                    let key = session.detach(Key::new_in(session, 1).key());
+                    let made = Key::new_in(session, 1).key();
+                    let key = session.detach(made);
                     native_producer::in_session(session, key, 0).unwrap();
                 })
                 .unwrap();
@@ -4533,7 +4622,10 @@ fn cyclic<'db, 'b>(
             0
         } else {
             let n = *Key::n_in(query.slotted(key), query);
-            *cyclic::in_query(query, Key::new_in(query, 1 - n).key())?
+            *{
+                let arg = Key::new_in(query, 1 - n).key();
+                cyclic::in_query(query, arg)
+            }?
         },
     )
 }
@@ -5281,7 +5373,11 @@ fn keyed_invalidations_refresh_diagnostics_without_executing_equal_valued_parent
                 // Its return value backdates, but the diagnostic summary must not.
                 outside
                     .session(db, |session| {
-                        keyed_leaf::in_session(session, Key::new_in(session, n).key()).unwrap()
+                        {
+                            let arg = Key::new_in(session, n).key();
+                            keyed_leaf::in_session(session, arg)
+                        }
+                        .unwrap()
                     })
                     .unwrap();
                 if certify {

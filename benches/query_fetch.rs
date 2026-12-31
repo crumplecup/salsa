@@ -86,15 +86,19 @@ fn cached_same_revision_supertype() {
                 outside
                     .session(&db, |session| {
                         if value % 2 == 0 {
-                            session
-                                .detach(QueryInput::new_in(session, value).key())
-                                .widen::<SupertypeInput>()
-                                .any()
+                            {
+                                let made = QueryInput::new_in(session, value).key();
+                                session.detach(made)
+                            }
+                            .widen::<SupertypeInput>()
+                            .any()
                         } else {
-                            session
-                                .detach(OtherQueryInput::new_in(session, value).key())
-                                .widen::<SupertypeInput>()
-                                .any()
+                            {
+                                let made = OtherQueryInput::new_in(session, value).key();
+                                session.detach(made)
+                            }
+                            .widen::<SupertypeInput>()
+                            .any()
                         }
                     })
                     .unwrap()
@@ -196,12 +200,11 @@ fn inputs(
         .session(db, |session| {
             (0..ROOTS)
                 .map(|value| {
-                    session.detach(
-                        QueryInput::builder(value)
-                            .durability(durability)
-                            .new_in(session)
-                            .key(),
-                    )
+                    let made = QueryInput::builder(value)
+                        .durability(durability)
+                        .new_in(session)
+                        .key();
+                    session.detach(made)
                 })
                 .collect()
         })

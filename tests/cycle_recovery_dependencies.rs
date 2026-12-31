@@ -65,7 +65,8 @@ fn the_test() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 1).key())
+            let made = Input::new_in(session, 1).key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &EventLoggerDatabase| {

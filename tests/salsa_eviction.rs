@@ -111,7 +111,11 @@ fn new_source(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) {
 fn described_of(outside: &mut salsa::Outside<Db>, db: &Db, n: usize) {
     outside
         .session(db, |session| {
-            let _ = described::in_session(session, Key::new_in(session, n).key()).unwrap();
+            let _ = {
+                let arg = Key::new_in(session, n).key();
+                described::in_session(session, arg)
+            }
+            .unwrap();
         })
         .unwrap();
 }
@@ -120,7 +124,11 @@ fn described_of(outside: &mut salsa::Outside<Db>, db: &Db, n: usize) {
 fn plain_of(outside: &mut salsa::Outside<Db>, db: &Db, n: usize) {
     outside
         .session(db, |session| {
-            let _ = plain::in_session(session, Key::new_in(session, n).key()).unwrap();
+            let _ = {
+                let arg = Key::new_in(session, n).key();
+                plain::in_session(session, arg)
+            }
+            .unwrap();
         })
         .unwrap();
 }

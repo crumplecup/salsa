@@ -46,7 +46,8 @@ fn cell(
 ) -> salsa::Detached<Cell, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Cell::new_in(session, value).key())
+            let made = Cell::new_in(session, value).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -70,7 +71,10 @@ fn node_of<'db, 'b>(
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let value = Cell::value_in(query.slotted(cell), query);
-    Ok(query.detach(Node::new_in(query, value + 100).key()))
+    Ok({
+        let made = Node::new_in(query, value + 100).key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]

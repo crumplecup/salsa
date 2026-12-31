@@ -70,9 +70,12 @@ fn described<'db, 'b>(
 fn described_of(outside: &mut salsa::Outside<Db>, db: &Db, n: usize) -> String {
     outside
         .session(db, |session| {
-            described::in_session(session, Key::new_in(session, n).key())
-                .unwrap()
-                .clone()
+            {
+                let arg = Key::new_in(session, n).key();
+                described::in_session(session, arg)
+            }
+            .unwrap()
+            .clone()
         })
         .unwrap()
 }

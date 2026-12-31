@@ -103,12 +103,11 @@ fn first_iteration_input_only() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(
-                Input::builder(4, 5)
-                    .durability(Durability::MEDIUM)
-                    .new_in(session)
-                    .key(),
-            )
+            let made = Input::builder(4, 5)
+                .durability(Durability::MEDIUM)
+                .new_in(session)
+                .key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &EventLoggerDatabase| {
@@ -204,7 +203,10 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
         scope: salsa::Branded<'db, 'b, Scope<'db>>,
     ) -> Result<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>, salsa::Stopped> {
         let scope = query.detach(scope);
-        Ok(query.detach(ClassLiteral::new_in(query, scope).key()))
+        Ok({
+            let made = ClassLiteral::new_in(query, scope).key();
+            query.detach(made)
+        })
     }
 
     #[derive(Eq, PartialEq, Debug)]
@@ -311,13 +313,12 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(
-                Input::builder(3, 5)
-                    .max_durability(Durability::HIGH)
-                    .value_durability(Durability::LOW)
-                    .new_in(session)
-                    .key(),
-            )
+            let made = Input::builder(3, 5)
+                .max_durability(Durability::HIGH)
+                .value_durability(Durability::LOW)
+                .new_in(session)
+                .key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &EventLoggerDatabase| {

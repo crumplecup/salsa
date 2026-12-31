@@ -112,7 +112,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key())
+            { let made = $input::new_in(session $(, $arg)*).key(); session.detach(made) }
         })
         .unwrap()
     }};

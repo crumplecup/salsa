@@ -56,7 +56,8 @@ fn execute() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 22).key())
+            let made = MyInput::new_in(session, 22).key();
+            session.detach(made)
         })
         .unwrap();
     assert_eq!(run(&mut outside, &db, input), 44);

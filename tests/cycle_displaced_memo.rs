@@ -92,7 +92,8 @@ fn displaced_memo() -> (
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, false).key())
+            let made = Input::new_in(session, false).key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {

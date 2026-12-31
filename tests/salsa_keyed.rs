@@ -66,13 +66,16 @@ fn lookup<'db, 'b>(
     name: salsa::Branded<'db, 'b, Name<'db>>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let text = Name::text_in(query.slotted(name), query);
-    salsa::keyed::read(query, scope_of(query, text), name.id(), Durability::LOW);
+    {
+        let arg = scope_of(query, text);
+        salsa::keyed::read(query, arg, name.id(), Durability::LOW)
+    };
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
     Ok(SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied()))
 }
 
 /// The scope of a name: those that begin with `b.` are of one, as the names of one crate are, and the rest of another.
-fn scope_of(query: &salsa::Query<'_, '_, '_, impl Needs>, text: &str) -> salsa::Id {
+fn scope_of(query: &mut salsa::Query<'_, '_, '_, impl Needs>, text: &str) -> salsa::Id {
     Name::new_in(
         query,
         if text.starts_with("b.") { "<b>" } else { "<a>" }.to_owned(),
@@ -222,9 +225,14 @@ fn contains<'db, 'b>(
     if whole {
         return Ok(Held::names_in(held, query).contains(text));
     }
-    let (found, durability) =
-        salsa::keyed::unrecorded(query, || Held::names_in(held, query).contains(text));
-    salsa::keyed::read(query, scope_of(query, text), name.key().id(), durability);
+    let (found, durability) = {
+        let arg = || Held::names_in(held, query).contains(text);
+        salsa::keyed::unrecorded(query, arg)
+    };
+    {
+        let arg = scope_of(query, text);
+        salsa::keyed::read(query, arg, name.key().id(), durability)
+    };
     Ok(found)
 }
 
@@ -235,7 +243,11 @@ fn unrecorded_durability<'db, 'b>(
     held: salsa::Branded<'db, 'b, Held>,
 ) -> Result<Durability, salsa::Stopped> {
     let held = query.slotted(held);
-    Ok(salsa::keyed::unrecorded(query, || Held::names_in(held, query)).1)
+    Ok({
+        let arg = || Held::names_in(held, query);
+        salsa::keyed::unrecorded(query, arg)
+    }
+    .1)
 }
 
 /// A new input of the names.
@@ -246,7 +258,8 @@ fn new_held(
 ) -> salsa::Detached<Held, Db> {
     outside
         .session(db, |session| {
-            session.detach(Held::new_in(session, names).key())
+            let made = Held::new_in(session, names).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -261,8 +274,13 @@ fn contains_of(
 ) -> bool {
     outside
         .session(db, |session| {
-            let name = session.detach(Name::new_in(session, text.to_owned()).key());
-            *contains::in_session(session, session.attach(held).unwrap(), name, whole).unwrap()
+            let made = Name::new_in(session, text.to_owned()).key();
+            let name = session.detach(made);
+            *{
+                let arg = session.attach(held).unwrap();
+                contains::in_session(session, arg, name, whole)
+            }
+            .unwrap()
         })
         .unwrap()
 }
@@ -341,15 +359,18 @@ fn what_is_read_without_a_dependency_says_the_durability_of_what_it_read() {
     Held::set_names(&mut outside, held, &mut db)
         .with_durability(Durability::HIGH)
         .to(vec!["a".to_owned()]);
-    let durability_of = |outside: &mut salsa::Outside<Db>,
-                         db: &Db,
-                         held: salsa::Detached<Held, Db>| {
-        outside
-            .session(db, |session| {
-                unrecorded_durability::in_session(session, session.attach(held).unwrap()).unwrap()
-            })
-            .unwrap()
-    };
+    let durability_of =
+        |outside: &mut salsa::Outside<Db>, db: &Db, held: salsa::Detached<Held, Db>| {
+            outside
+                .session(db, |session| {
+                    {
+                        let arg = session.attach(held).unwrap();
+                        unrecorded_durability::in_session(session, arg)
+                    }
+                    .unwrap()
+                })
+                .unwrap()
+        };
     assert_eq!(durability_of(&mut outside, &db, held), Durability::HIGH);
 
     let low = new_held(&mut outside, &db, vec![]);
@@ -369,7 +390,10 @@ fn saved_lookup<'db, 'b>(
     name: salsa::Branded<'db, 'b, SavedName<'db>>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let text = SavedName::text_in(query.slotted(name), query);
-    salsa::keyed::read(query, scope_of(query, text), name.id(), Durability::LOW);
+    {
+        let arg = scope_of(query, text);
+        salsa::keyed::read(query, arg, name.id(), Durability::LOW)
+    };
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
     Ok(SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied()))
 }
@@ -522,7 +546,10 @@ fn unsaved_far_lookup<'db, 'b>(
     name: salsa::Branded<'db, 'b, SavedName<'db>>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let text = SavedName::text_in(query.slotted(name), query);
-    salsa::keyed::read(query, scope_of(query, text), far_key(0), Durability::LOW);
+    {
+        let arg = scope_of(query, text);
+        salsa::keyed::read(query, arg, far_key(0), Durability::LOW)
+    };
     Ok(SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied()))
 }
 

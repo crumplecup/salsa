@@ -16,7 +16,7 @@ use crate::{Database, Failed, Stopped};
 #[inline(never)]
 pub(super) fn found<Db: Database>(
     zalsa: &Zalsa<Db>,
-    zalsa_local: Local<'_, '_, Db>,
+    mut zalsa_local: Local<'_, '_, Db>,
     closing: FunctionKey,
 ) -> Stopped {
     crate::tracing::info!(

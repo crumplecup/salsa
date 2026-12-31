@@ -76,7 +76,10 @@ fn make<'db, 'b>(
 ) -> Result<Vec<salsa::Detached<Made<'static>, TestDb>>, salsa::Stopped> {
     let value = Seed::value_in(query.slotted(seed), query);
     Ok((0..COUNT)
-        .map(|i| query.detach(Made::new_in(query, value + i).key()))
+        .map(|i| {
+            let made = Made::new_in(query, value + i).key();
+            query.detach(made)
+        })
         .collect())
 }
 
@@ -88,7 +91,10 @@ fn make_some<'db, 'b>(
     seed: salsa::Branded<'db, 'b, Seed>,
 ) -> Result<Vec<salsa::Detached<Made<'static>, TestDb>>, salsa::Stopped> {
     Ok((0..Seed::value_in(query.slotted(seed), query))
-        .map(|i| query.detach(Made::new_in(query, i).key()))
+        .map(|i| {
+            let made = Made::new_in(query, i).key();
+            query.detach(made)
+        })
         .collect())
 }
 
@@ -101,7 +107,10 @@ fn make_names<'db, 'b>(
 ) -> Result<Vec<salsa::Detached<Name<'static>, TestDb, salsa::By<make_names>>>, salsa::Stopped> {
     let _ = Seed::value_in(query.slotted(seed), query);
     Ok((0..COUNT)
-        .map(|i| query.detach_made(Name::new_made(query, i)))
+        .map(|i| {
+            let made = Name::new_made(query, i);
+            query.detach_made(made)
+        })
         .collect())
 }
 
@@ -157,7 +166,8 @@ fn plain_seed(
 ) -> salsa::Detached<Seed, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Seed::new_in(session, value).key())
+            let made = Seed::new_in(session, value).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -318,7 +328,11 @@ fn lru_bump(
         sum += outside
             .session(&*db, |session| {
                 let mut sum = 0;
-                for name in make_names::in_session(session, session.attach(seed).unwrap()).unwrap()
+                for name in {
+                    let arg = session.attach(seed).unwrap();
+                    make_names::in_session(session, arg)
+                }
+                .unwrap()
                 {
                     let name = session.attach::<Name<'static>>(name).unwrap();
                     sum += Name::value_in(session.slotted(name), session) + 1;
@@ -346,12 +360,11 @@ fn held_rounds(
         Seed::set_value(outside, trigger, db).to(round + 1);
         sum += outside
             .session(&*db, |session| {
-                read_links::in_session(
-                    session,
-                    session.attach(trigger).unwrap(),
-                    session.attach(seed).unwrap(),
-                    held,
-                )
+                {
+                    let arg0 = session.attach(trigger).unwrap();
+                    let arg1 = session.attach(seed).unwrap();
+                    read_links::in_session(session, arg0, arg1, held)
+                }
                 .unwrap()
             })
             .unwrap();
@@ -373,20 +386,28 @@ fn discard(
         Seed::set_value(outside, seed, db).to(0);
         sum += outside
             .session(&*db, |session| {
-                make_some::in_session(session, session.attach(seed).unwrap())
-                    .unwrap()
-                    .len()
+                {
+                    let arg = session.attach(seed).unwrap();
+                    make_some::in_session(session, arg)
+                }
+                .unwrap()
+                .len()
             })
             .unwrap();
         Seed::set_value(outside, seed, db).to(COUNT);
         sum += outside
             .session(&*db, |session| {
                 let mut sum = 0;
-                for made in make_some::in_session(session, session.attach(seed).unwrap()).unwrap() {
-                    sum += read_made::in_session(
-                        session,
-                        session.attach::<Made<'static>>(made).unwrap(),
-                    )
+                for made in {
+                    let arg = session.attach(seed).unwrap();
+                    make_some::in_session(session, arg)
+                }
+                .unwrap()
+                {
+                    sum += {
+                        let arg = session.attach::<Made<'static>>(made).unwrap();
+                        read_made::in_session(session, arg)
+                    }
                     .unwrap();
                 }
                 sum
@@ -411,11 +432,16 @@ fn rerun(
         sum += outside
             .session(&*db, |session| {
                 let mut sum = 0;
-                for made in make::in_session(session, session.attach(seed).unwrap()).unwrap() {
-                    sum += read_made::in_session(
-                        session,
-                        session.attach::<Made<'static>>(made).unwrap(),
-                    )
+                for made in {
+                    let arg = session.attach(seed).unwrap();
+                    make::in_session(session, arg)
+                }
+                .unwrap()
+                {
+                    sum += {
+                        let arg = session.attach::<Made<'static>>(made).unwrap();
+                        read_made::in_session(session, arg)
+                    }
                     .unwrap();
                 }
                 sum
@@ -455,18 +481,37 @@ fn main() {
     let seed = plain_seed(&mut outside, &db, 0);
     let (made, names, warm, warm_names): (Vec<MadeKey>, Vec<NameKey>, usize, usize) = outside
         .session(&db, |session| {
-            let made = make::in_session(session, session.attach(seed).unwrap()).unwrap();
+            let made = {
+                let arg = session.attach(seed).unwrap();
+                make::in_session(session, arg)
+            }
+            .unwrap();
             let names: Vec<NameKey> = (0..COUNT)
-                .map(|i| session.detach(Name::new_in(session, i).key()))
+                .map(|i| {
+                    let made = Name::new_in(session, i).key();
+                    session.detach(made)
+                })
                 .collect();
             // The memos are made once, so that every fetch that is counted is of a memo.
             let warm: usize = made
                 .iter()
-                .map(|&m| read_made::in_session(session, session.attach(m).unwrap()).unwrap())
+                .map(|&m| {
+                    {
+                        let arg = session.attach(m).unwrap();
+                        read_made::in_session(session, arg)
+                    }
+                    .unwrap()
+                })
                 .sum();
             let warm_names: usize = names
                 .iter()
-                .map(|&n| read_name::in_session(session, session.attach(n).unwrap()).unwrap())
+                .map(|&n| {
+                    {
+                        let arg = session.attach(n).unwrap();
+                        read_name::in_session(session, arg)
+                    }
+                    .unwrap()
+                })
                 .sum();
             (made, names, warm, warm_names)
         })
@@ -491,13 +536,20 @@ fn main() {
             // The memos are made once, so that every round displaces some.
             let _ = outside
                 .session(&db, |session| {
-                    make::in_session(session, session.attach(seed).unwrap())
+                    {
+                        let arg = session.attach(seed).unwrap();
+                        make::in_session(session, arg)
+                    }
+                    .unwrap()
+                    .iter()
+                    .map(|&m| {
+                        {
+                            let arg = session.attach(m).unwrap();
+                            read_made::in_session(session, arg)
+                        }
                         .unwrap()
-                        .iter()
-                        .map(|&m| {
-                            read_made::in_session(session, session.attach(m).unwrap()).unwrap()
-                        })
-                        .sum::<usize>()
+                    })
+                    .sum::<usize>()
                 })
                 .unwrap();
             let once: usize = (0..COUNT).map(|i| i + 1).sum();
@@ -517,9 +569,12 @@ fn main() {
             // The links are made once, so that what a round runs again is the query that opens them.
             outside
                 .session(&db, |session| {
-                    make_names::in_session(session, session.attach(seed).unwrap())
-                        .unwrap()
-                        .len()
+                    {
+                        let arg = session.attach(seed).unwrap();
+                        make_names::in_session(session, arg)
+                    }
+                    .unwrap()
+                    .len()
                 })
                 .unwrap();
             expected_sum = Some(rounds * (0..COUNT).sum::<usize>());
@@ -534,7 +589,10 @@ fn main() {
             let far: Vec<NameKey> = outside
                 .session(&db, |session| {
                     (0..BIG)
-                        .map(|i| session.detach(Name::new_in(session, i).key()))
+                        .map(|i| {
+                            let made = Name::new_in(session, i).key();
+                            session.detach(made)
+                        })
                         .collect()
                 })
                 .unwrap();

@@ -82,7 +82,8 @@ fn test_leaked_inputs_ignored() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 10, 20).key())
+            let made = MyInput::new_in(session, 10, 20).key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &EventLoggerDatabase| {

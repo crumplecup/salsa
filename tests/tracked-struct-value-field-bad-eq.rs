@@ -71,7 +71,10 @@ fn make_tracked_struct<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, ExecuteValidateLoggerDatabase>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
-    Ok(query.detach(MyTracked::new_in(query, BadEq::from(field)).slotted().key()))
+    Ok({
+        let made = MyTracked::new_in(query, BadEq::from(field)).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]
@@ -88,7 +91,8 @@ fn execute() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, true).key())
+            let made = MyInput::new_in(session, true).key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &ExecuteValidateLoggerDatabase| {

@@ -47,7 +47,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key())
+            { let made = $input::new_in(session $(, $arg)*).key(); session.detach(made) }
         })
         .unwrap()
     }};
@@ -59,9 +59,11 @@ macro_rules! seen {
         let db: &Db = &*$db;
         $outside
             .session(db, |session| {
-                let payload =
-                    $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap())
-                        .unwrap();
+                let payload = {
+                    let arg = session.adopt_id::<Arguments>($key).unwrap();
+                    $query::in_session(session, arg)
+                }
+                .unwrap();
                 Seen {
                     alive: Arc::downgrade(&payload.alive),
                     bytes: payload.bytes.clone(),
@@ -77,7 +79,11 @@ macro_rules! value {
         let db: &Db = &*$db;
         $outside
             .session(db, |session| {
-                $query::in_session(session, session.adopt_id::<Arguments>($key).unwrap()).unwrap()
+                {
+                    let arg = session.adopt_id::<Arguments>($key).unwrap();
+                    $query::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     }};
@@ -552,8 +558,11 @@ fn cycles_lru_panics_and_cancellation_leave_only_current_resident_links() {
     for offset in 0..10 {
         outside
             .session(&db, |session| {
-                limited::in_session(session, Arguments::new_in(session, source, offset).key())
-                    .unwrap();
+                {
+                    let arg = Arguments::new_in(session, source, offset).key();
+                    limited::in_session(session, arg)
+                }
+                .unwrap();
             })
             .unwrap();
     }
@@ -582,10 +591,10 @@ fn parallel_publication_has_one_link_per_exact_memo() {
                 for offset in 0..16 {
                     outside
                         .session(&handle, |session| {
-                            transient::in_session(
-                                session,
-                                Arguments::new_in(session, source, offset).key(),
-                            )
+                            {
+                                let arg = Arguments::new_in(session, source, offset).key();
+                                transient::in_session(session, arg)
+                            }
                             .unwrap();
                         })
                         .unwrap();
@@ -654,7 +663,10 @@ fn keys<'db, 'b>(
     let revision = u32::from(Source::value_in(query.slotted(source), query));
     let plain = query.detach(source);
     Ok((0..1024)
-        .map(|number| query.detach(Reusable::new_in(query, plain, revision * 1024 + number).key()))
+        .map(|number| {
+            let made = Reusable::new_in(query, plain, revision * 1024 + number).key();
+            query.detach(made)
+        })
         .collect())
 }
 
@@ -743,14 +755,13 @@ fn assign<'db, 'b>(
 ) -> Result<salsa::Detached<Assigned<'static>, Db>, salsa::Stopped> {
     let plain = query.detach(source);
     let key = Assigned::new_in(query, plain);
-    assigned::specify_in(
-        query,
-        key,
-        Payload {
+    {
+        let arg = Payload {
             bytes: vec![Source::value_in(query.slotted(source), query); 128],
             alive: Arc::new(()),
-        },
-    );
+        };
+        assigned::specify_in(query, key, arg)
+    };
     Ok(query.detach(key.slotted().key()))
 }
 
@@ -773,7 +784,11 @@ fn assigned_values_refuse_retirement_without_changing_revision() {
         .unwrap();
     let alive = outside
         .session(&db, |session| {
-            let key = assign::in_session(session, session.attach(source).unwrap()).unwrap();
+            let key = {
+                let arg = session.attach(source).unwrap();
+                assign::in_session(session, arg)
+            }
+            .unwrap();
             let key = session.attach::<Assigned<'static>>(key).unwrap();
             Arc::downgrade(&assigned::in_session(session, key).unwrap().alive)
         })
@@ -848,8 +863,11 @@ fn retirement_cancels_an_inflight_query_before_mutating_storage() {
     let mut worker_outside = outside.another();
     let worker = std::thread::spawn(move || {
         worker_outside.session(&other, |session| {
-            cancellable::in_session(session, session.adopt_id::<Arguments>(key).unwrap())
-                .map(|_| ())
+            {
+                let arg = session.adopt_id::<Arguments>(key).unwrap();
+                cancellable::in_session(session, arg)
+            }
+            .map(|_| ())
         })
     });
     wait.recv_timeout(std::time::Duration::from_secs(10))

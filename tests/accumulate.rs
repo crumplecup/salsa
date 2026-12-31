@@ -94,7 +94,8 @@ fn input(
 ) -> salsa::Detached<MyInput, LoggerDatabase> {
     outside
         .session(db, |session| {
-            session.detach(MyInput::new_in(session, a, b).key())
+            let made = MyInput::new_in(session, a, b).key();
+            session.detach(made)
         })
         .unwrap()
 }

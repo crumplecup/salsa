@@ -184,7 +184,10 @@ fn identity_parameter_does_not_prevent_reclamation() {
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Value<'static, _>, _>, salsa::Stopped> {
         let value = Input::value_in(query.slotted(input), query);
-        Ok(query.detach(Value::new_in(query, SameShard(value), PhantomData).key()))
+        Ok({
+            let made = Value::new_in(query, SameShard(value), PhantomData).key();
+            query.detach(made)
+        })
     }
 
     #[salsa::db(jars(Input, Value<'static, GcDb>, intern_value))]
@@ -204,7 +207,8 @@ fn identity_parameter_does_not_prevent_reclamation() {
     let (mut db, mut outside) = GcDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 0).key())
+            let made = Input::new_in(session, 0).key();
+            session.detach(made)
         })
         .unwrap();
     let first = outside

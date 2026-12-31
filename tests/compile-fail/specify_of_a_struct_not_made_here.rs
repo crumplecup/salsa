@@ -41,7 +41,7 @@ fn made_elsewhere<'db, 'b>(
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let weight = *Cell::value_in(query.slotted(cell), query);
-    Ok(query.detach(Node::new_in(query, weight).key()))
+    Ok({ let made = Node::new_in(query, weight).key(); query.detach(made) })
 }
 
 fn specifies<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, TestDb>, node: Node<'db>) {

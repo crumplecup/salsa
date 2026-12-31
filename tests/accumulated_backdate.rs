@@ -78,7 +78,8 @@ fn file(
 ) -> salsa::Detached<File, LoggerDatabase> {
     outside
         .session(db, |session| {
-            session.detach(File::new_in(session, content.to_string()).key())
+            let made = File::new_in(session, content.to_string()).key();
+            session.detach(made)
         })
         .unwrap()
 }

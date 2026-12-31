@@ -33,10 +33,10 @@ fn memoized<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
-    Ok(*memoized_a::in_query(
-        query,
-        MyTracked::new_in(query, field).key(),
-    )?)
+    Ok(*{
+        let arg = MyTracked::new_in(query, field).key();
+        memoized_a::in_query(query, arg)
+    }?)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
@@ -83,13 +83,18 @@ fn cycle_memoized() {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 2).key())
+            let made = MyInput::new_in(session, 2).key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
-                memoized::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    memoized::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };

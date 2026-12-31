@@ -36,7 +36,10 @@ fn new_inputs(
 ) -> [salsa::Detached<MyInput, LoggerDatabase>; 3] {
     outside
         .session(db, |session| {
-            [0, 1, 2].map(|field| session.detach(MyInput::new_in(session, field).key()))
+            [0, 1, 2].map(|field| {
+                let made = MyInput::new_in(session, field).key();
+                session.detach(made)
+            })
         })
         .unwrap()
 }

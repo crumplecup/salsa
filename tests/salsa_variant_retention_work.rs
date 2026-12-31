@@ -113,7 +113,8 @@ fn keeping(count: usize, chain: bool) -> (usize, salsa::plumbing::KeepWork) {
         inputs.push(
             outside
                 .session(&db, |session| {
-                    session.detach(Input::new_in(session, Value(1), previous).key())
+                    let made = Input::new_in(session, Value(1), previous).key();
+                    session.detach(made)
                 })
                 .unwrap(),
         );

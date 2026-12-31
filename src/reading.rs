@@ -159,12 +159,12 @@ impl<Db: crate::storage_layout::HasJars> Pools<Db> {
     /// (a restore, a kept result that is adopted), which has no slots of its own.
     #[cfg(any(test, feature = "persistence"))]
     pub(crate) fn publishing_once<R>(&self, f: impl FnOnce(Publishing<'_, Db>) -> R) -> R {
-        let lanes = std::cell::RefCell::new(ExtraLanes::default());
+        let mut lanes = ExtraLanes::default();
         let out = f(Publishing {
             pools: self,
-            lanes: &lanes,
+            lanes: &mut lanes,
         });
-        lanes.into_inner().release(self);
+        lanes.release(self);
         out
     }
 
@@ -182,7 +182,7 @@ impl<Db: crate::storage_layout::HasJars> Pools<Db> {
 /// runs queries of, so the slot that is dealt is of the pool that a reader of the published revisions reads.
 pub(crate) struct Publishing<'a, Db: crate::storage_layout::HasJars> {
     pub(crate) pools: &'a Pools<Db>,
-    pub(crate) lanes: &'a std::cell::RefCell<ExtraLanes<Db>>,
+    pub(crate) lanes: &'a mut ExtraLanes<Db>,
 }
 
 /// The slots a thread has been dealt from each pool.

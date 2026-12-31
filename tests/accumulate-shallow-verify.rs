@@ -57,7 +57,8 @@ fn shallow_verification_preserves_accumulated_values() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let (tail, head) = outside
         .session(&db, |session| {
-            let tail = session.detach(List::new_in(session, 1, None).key());
+            let made = List::new_in(session, 1, None).key();
+            let tail = session.detach(made);
             let head = List::new_in(session, 10, Some(tail));
             (tail, session.detach(head.key()))
         })

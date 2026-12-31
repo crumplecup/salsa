@@ -73,7 +73,10 @@ fn make<'db, 'b>(
     number: salsa::Branded<'db, 'b, Number>,
 ) -> Result<Option<Detached<Child<'static>, Db, By<make>>>, salsa::Stopped> {
     let value = Number::value_in(query.slotted(number), query);
-    Ok((value != 0).then(|| query.detach_made(Child::new_in(query, value))))
+    Ok((value != 0).then(|| {
+        let made = Child::new_in(query, value);
+        query.detach_made(made)
+    }))
 }
 
 /// Opens the link in what it read from `make`.
@@ -98,8 +101,12 @@ fn make_holder<'db, 'b>(
 ) -> Result<Option<Detached<Holder<'static>, Db>>, salsa::Stopped> {
     let value = Number::value_in(query.slotted(number), query);
     Ok((value != 0).then(|| {
-        let link = query.detach_made(Child::new_in(query, value));
-        query.detach(Holder::new_in(query, link).key())
+        let made = Child::new_in(query, value);
+        let link = query.detach_made(made);
+        {
+            let made = Holder::new_in(query, link).key();
+            query.detach(made)
+        }
     }))
 }
 
@@ -142,7 +149,8 @@ fn new_number(
 ) -> salsa::Detached<Number, Db> {
     outside
         .session(db, |session| {
-            session.detach(Number::new_in(session, value).key())
+            let made = Number::new_in(session, value).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -152,7 +160,11 @@ macro_rules! ask {
         let number = $number;
         $outside
             .session($db, |session| {
-                $query::in_session(session, session.attach(number).unwrap()).unwrap()
+                {
+                    let arg = session.attach(number).unwrap();
+                    $query::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     }};

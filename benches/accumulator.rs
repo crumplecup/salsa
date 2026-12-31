@@ -60,8 +60,11 @@ fn root<'db, 'b>(
 ) -> Result<Vec<usize>, salsa::Stopped> {
     (0..Input::expressions_in(query.slotted(input), query))
         .map(|i| {
-            infer_expression::in_query(query, Expression::new_in(query, i).key())
-                .map(|value| *value)
+            {
+                let arg = Expression::new_in(query, i).key();
+                infer_expression::in_query(query, arg)
+            }
+            .map(|value| *value)
         })
         .collect::<Result<Vec<_>, salsa::Stopped>>()
 }
@@ -98,7 +101,8 @@ fn accumulator(bencher: divan::Bencher) {
                 .session(&db, |session| {
                     (0..INPUTS)
                         .map(|_| {
-                            session.detach(Input::new_in(session, black_box(expressions)).key())
+                            let made = Input::new_in(session, black_box(expressions)).key();
+                            session.detach(made)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -108,9 +112,11 @@ fn accumulator(bencher: divan::Bencher) {
             for input in inputs.iter().copied() {
                 outside
                     .session(black_box(&db), |session| {
-                        let result =
-                            root::in_session(session, session.attach(black_box(input)).unwrap())
-                                .unwrap();
+                        let result = {
+                            let arg = session.attach(black_box(input)).unwrap();
+                            root::in_session(session, arg)
+                        }
+                        .unwrap();
                         assert!(!black_box(result).is_empty());
                     })
                     .unwrap();

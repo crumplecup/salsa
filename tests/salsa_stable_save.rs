@@ -108,7 +108,10 @@ fn parts<'db, 'b>(
 ) -> Result<Vec<salsa::Detached<Part<'static>, Db>>, salsa::Stopped> {
     let left = Left::value_in(Left::get_in(query).unwrap(), query);
     Ok((0..4)
-        .map(|n| query.detach(Part::new_in(query, n, left + n).slotted().key()))
+        .map(|n| {
+            let made = Part::new_in(query, n, left + n).slotted().key();
+            query.detach(made)
+        })
         .collect())
 }
 
@@ -136,7 +139,10 @@ fn keys<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Key<'static>, Db>>, salsa::Stopped> {
     Ok((0..KEYS)
-        .map(|n| query.detach(Key::new_in(query, n).key()))
+        .map(|n| {
+            let made = Key::new_in(query, n).key();
+            query.detach(made)
+        })
         .collect())
 }
 

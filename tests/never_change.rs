@@ -173,7 +173,8 @@ where
 {
     outside
         .session(db, |session| {
-            session.detach(MyInput::new_in(session, value).key())
+            let made = MyInput::new_in(session, value).key();
+            session.detach(made)
         })
         .unwrap()
 }

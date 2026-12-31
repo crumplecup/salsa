@@ -62,7 +62,10 @@ fn input_to_interned<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyInterned<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
-    Ok(query.detach(MyInterned::new_in(query, field).key()))
+    Ok({
+        let made = MyInterned::new_in(query, field).key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]
@@ -71,7 +74,10 @@ fn input_to_tracked<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
-    Ok(query.detach(MyTracked::new_in(query, field).slotted().key()))
+    Ok({
+        let made = MyTracked::new_in(query, field).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]
@@ -80,7 +86,10 @@ fn maybe_input_to_tracked<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<Option<salsa::Detached<MyTracked<'static>, TestDb>>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
-    Ok((!field.is_empty()).then(|| query.detach(MyTracked::new_in(query, field).slotted().key())))
+    Ok((!field.is_empty()).then(|| {
+        let made = MyTracked::new_in(query, field).slotted().key();
+        query.detach(made)
+    }))
 }
 
 #[salsa::tracked(returns(copy))]
@@ -188,7 +197,8 @@ macro_rules! make_input {
         let db = &*$db;
         $outside
             .session(db, |session| {
-                session.detach(MyInput::new_in(session, $field).key())
+                let made = MyInput::new_in(session, $field).key();
+                session.detach(made)
             })
             .unwrap()
     }};
@@ -634,12 +644,11 @@ fn never_change_query_discards_edges() {
     let (mut db, mut outside) = TestDb::open();
     let never_change = outside
         .session(&db, |session| {
-            session.detach(
-                MyInput::builder("a".repeat(50))
-                    .durability(salsa::Durability::NEVER_CHANGE)
-                    .new_in(session)
-                    .key(),
-            )
+            let made = MyInput::builder("a".repeat(50))
+                .durability(salsa::Durability::NEVER_CHANGE)
+                .new_in(session)
+                .key();
+            session.detach(made)
         })
         .unwrap();
     let mutable = make_input!(outside, &db, "a".repeat(150));
@@ -662,12 +671,11 @@ fn never_change_cycle_query_discards_edges_after_converging() {
     let (mut db, mut outside) = TestDb::open();
     let never_change = outside
         .session(&db, |session| {
-            session.detach(
-                MyInput::builder("a".repeat(50))
-                    .durability(salsa::Durability::NEVER_CHANGE)
-                    .new_in(session)
-                    .key(),
-            )
+            let made = MyInput::builder("a".repeat(50))
+                .durability(salsa::Durability::NEVER_CHANGE)
+                .new_in(session)
+                .key();
+            session.detach(made)
         })
         .unwrap();
     let mutable = make_input!(outside, &db, "a".repeat(150));

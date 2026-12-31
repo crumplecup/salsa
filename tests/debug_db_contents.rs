@@ -49,7 +49,10 @@ fn tracked_fn<'db, 'b>(
     input: salsa::Branded<'db, 'b, InputStruct>,
 ) -> Result<salsa::Detached<TrackedStruct<'static>, TestDb>, salsa::Stopped> {
     let field = InputStruct::field_in(query.slotted(input), query);
-    Ok(query.detach(TrackedStruct::new_in(query, field * 2).slotted().key()))
+    Ok({
+        let made = TrackedStruct::new_in(query, field * 2).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[test]
@@ -88,7 +91,8 @@ fn execute() {
     // test input structs
     let input1 = outside
         .session(&db, |session| {
-            session.detach(InputStruct::new_in(session, 22).key())
+            let made = InputStruct::new_in(session, 22).key();
+            session.detach(made)
         })
         .unwrap();
     let inputs = InputStruct::ingredient(&db).entries().collect::<Vec<_>>();

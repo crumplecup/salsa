@@ -223,7 +223,7 @@ where
     #[inline(never)]
     fn refuse_cancelled(
         self,
-        zalsa_local: Local<'_, '_, C::DbView>,
+        mut zalsa_local: Local<'_, '_, C::DbView>,
         cancelled: Cancelled,
     ) -> Stopped {
         zalsa_local.mark_stopped();
@@ -379,7 +379,7 @@ where
     fn refresh<const NEEDS_VALUE: bool>(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, 'db, C::DbView>,
+        mut zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<Fetched<'db, C>, Stopped> {
         let depth = zalsa_local.claims().depth();

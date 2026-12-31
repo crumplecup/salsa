@@ -99,10 +99,13 @@ fn read(outside: &mut salsa::Outside<Db>, db: &Db, count: usize) -> Vec<String> 
         .map(|n| {
             outside
                 .session(db, |session| {
-                    described::in_session(session, Key::new_in(session, n).key())
-                        .unwrap()
-                        .0
-                        .clone()
+                    {
+                        let arg = Key::new_in(session, n).key();
+                        described::in_session(session, arg)
+                    }
+                    .unwrap()
+                    .0
+                    .clone()
                 })
                 .unwrap()
         })

@@ -122,7 +122,8 @@ fn new_input(
 ) -> salsa::Detached<Input, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Input::new_in(session, initial, payload).key())
+            let made = Input::new_in(session, initial, payload).key();
+            session.detach(made)
         })
         .unwrap()
 }

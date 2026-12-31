@@ -106,7 +106,8 @@ macro_rules! make_entry {
         let db = &*$db;
         $outside
             .session(db, |session| {
-                session.detach(Entry::new_in(session, $value).key())
+                let made = Entry::new_in(session, $value).key();
+                session.detach(made)
             })
             .unwrap()
     }};
@@ -1207,9 +1208,11 @@ fn node<'db, 'b>(
     entry: salsa::Branded<'db, 'b, Entry>,
 ) -> Result<salsa::Id, salsa::Stopped> {
     let value = Entry::value_in(query.slotted(entry), query);
-    Ok(query
-        .detach(Node::new_in(query, value).slotted().key())
-        .id())
+    Ok({
+        let made = Node::new_in(query, value).slotted().key();
+        query.detach(made)
+    }
+    .id())
 }
 #[derive(Default)]
 struct LruCalls(std::sync::atomic::AtomicUsize);

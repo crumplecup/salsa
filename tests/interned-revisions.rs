@@ -38,7 +38,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key())
+            { let made = $input::new_in(session $(, $arg)*).key(); session.detach(made) }
         })
         .unwrap()
     }};
@@ -50,12 +50,11 @@ macro_rules! make_durable {
         let db = &*$db;
         $outside
             .session(db, |session| {
-                session.detach(
-                    Input::builder($value)
-                        .durability($durability)
-                        .new_in(session)
-                        .key(),
-                )
+                let made = Input::builder($value)
+                    .durability($durability)
+                    .new_in(session)
+                    .key();
+                session.detach(made)
             })
             .unwrap()
     }};
@@ -67,7 +66,7 @@ macro_rules! ask {
         let db = &*$db;
         let input = $input;
         $outside.session(db, |session| {
-            $query::in_session(session, session.attach(input).unwrap() $(, $arg)*).unwrap()
+            { let arg = session.attach(input).unwrap(); $query::in_session(session, arg $(, $arg)*) }.unwrap()
         })
         .unwrap()
     }};
@@ -79,7 +78,7 @@ macro_rules! ask_keyed {
         let db = &*$db;
         let input = $input;
         $outside.session(db, |session| {
-            $query::in_session(session, session.attach(input).unwrap() $(, $arg)*).unwrap()
+            { let arg = session.attach(input).unwrap(); $query::in_session(session, arg $(, $arg)*) }.unwrap()
         })
         .unwrap()
     }};
@@ -92,8 +91,11 @@ macro_rules! ask_kept {
         let kept = $kept;
         $outside
             .session(db, |session| {
-                $query::in_session(session, session.attach::<$struct<'static>>(kept).unwrap())
-                    .unwrap()
+                {
+                    let arg = session.attach::<$struct<'static>>(kept).unwrap();
+                    $query::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     }};
@@ -222,13 +224,16 @@ fn test_intern_new() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            Interned::new_in(
-                query,
-                BadHash(Input::field1_in(query.slotted(input), query)),
-            )
-            .key()
-        }))
+        Ok({
+            let made = {
+                {
+                    let arg = BadHash(Input::field1_in(query.slotted(input), query));
+                    Interned::new_in(query, arg)
+                }
+                .key()
+            };
+            query.detach(made)
+        })
     }
 
     let (mut db, mut outside) = EventLoggerDatabase::open();
@@ -278,10 +283,13 @@ fn test_reintern() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            let _ = Input::field1_in(query.slotted(input), query);
-            Interned::new_in(query, BadHash(0)).key()
-        }))
+        Ok({
+            let made = {
+                let _ = Input::field1_in(query.slotted(input), query);
+                Interned::new_in(query, BadHash(0)).key()
+            };
+            query.detach(made)
+        })
     }
 
     let (mut db, mut outside) = EventLoggerDatabase::open();
@@ -335,7 +343,10 @@ fn test_durability() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         _input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({ Interned::new_in(query, BadHash(0)).key() }))
+        Ok({
+            let made = { Interned::new_in(query, BadHash(0)).key() };
+            query.detach(made)
+        })
     }
 
     let (mut db, mut outside) = EventLoggerDatabase::open();
@@ -385,10 +396,13 @@ fn test_non_reusable_new_value_does_not_record_dependency() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            let _ = Input::field1_in(query.slotted(input), query);
-            Interned::new_in(query, BadHash(0)).key()
-        }))
+        Ok({
+            let made = {
+                let _ = Input::field1_in(query.slotted(input), query);
+                Interned::new_in(query, BadHash(0)).key()
+            };
+            query.detach(made)
+        })
     }
 
     process::each(
@@ -437,10 +451,13 @@ fn test_non_reusable_existing_value_does_not_record_dependency() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            let _ = Input::field1_in(query.slotted(input), query);
-            Interned::new_in(query, BadHash(0)).key()
-        }))
+        Ok({
+            let made = {
+                let _ = Input::field1_in(query.slotted(input), query);
+                Interned::new_in(query, BadHash(0)).key()
+            };
+            query.detach(made)
+        })
     }
 
     process::each(
@@ -508,13 +525,16 @@ fn test_non_reusable_value_still_updates_query_stamp() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            Interned::new_in(
-                query,
-                BadHash(Input::field1_in(query.slotted(input), query)),
-            )
-            .key()
-        }))
+        Ok({
+            let made = {
+                {
+                    let arg = BadHash(Input::field1_in(query.slotted(input), query));
+                    Interned::new_in(query, arg)
+                }
+                .key()
+            };
+            query.detach(made)
+        })
     }
 
     let (mut db, mut outside) = EventLoggerDatabase::open();
@@ -584,13 +604,16 @@ fn test_revisions_above_inline_capacity() {
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<SpilledInterned<'static>, EventLoggerDatabase>, salsa::Stopped>
     {
-        Ok(query.detach({
-            SpilledInterned::new_in(
-                query,
-                BadHash(Input::field1_in(query.slotted(input), query)),
-            )
-            .key()
-        }))
+        Ok({
+            let made = {
+                {
+                    let arg = BadHash(Input::field1_in(query.slotted(input), query));
+                    SpilledInterned::new_in(query, arg)
+                }
+                .key()
+            };
+            query.detach(made)
+        })
     }
 
     let (mut db, mut outside) = EventLoggerDatabase::open();
@@ -637,13 +660,16 @@ fn test_immortal() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Immortal<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            Immortal::new_in(
-                query,
-                BadHash(Input::field1_in(query.slotted(input), query)),
-            )
-            .key()
-        }))
+        Ok({
+            let made = {
+                {
+                    let arg = BadHash(Input::field1_in(query.slotted(input), query));
+                    Immortal::new_in(query, arg)
+                }
+                .key()
+            };
+            query.detach(made)
+        })
     }
 
     let (mut db, mut outside) = EventLoggerDatabase::open();
@@ -686,13 +712,16 @@ fn test_reuse() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            Interned::new_in(
-                query,
-                BadHash(Input::field1_in(query.slotted(input), query)),
-            )
-            .key()
-        }))
+        Ok({
+            let made = {
+                {
+                    let arg = BadHash(Input::field1_in(query.slotted(input), query));
+                    Interned::new_in(query, arg)
+                }
+                .key()
+            };
+            query.detach(made)
+        })
     }
 
     let (mut db, mut outside) = EventLoggerDatabase::open();
@@ -815,13 +844,16 @@ fn reuse_discards_memos_for_old_generation() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, DiscardLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            Interned::new_in(
-                query,
-                BadHash(Input::field1_in(query.slotted(input), query)),
-            )
-            .key()
-        }))
+        Ok({
+            let made = {
+                {
+                    let arg = BadHash(Input::field1_in(query.slotted(input), query));
+                    Interned::new_in(query, arg)
+                }
+                .key()
+            };
+            query.detach(made)
+        })
     }
 
     #[salsa::tracked(returns(copy))]
@@ -880,13 +912,16 @@ fn enumerated_entries_remain_live_during_interning() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, LoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            Interned::new_in(
-                query,
-                BadHash(Input::field1_in(query.slotted(input), query)),
-            )
-            .key()
-        }))
+        Ok({
+            let made = {
+                {
+                    let arg = BadHash(Input::field1_in(query.slotted(input), query));
+                    Interned::new_in(query, arg)
+                }
+                .key()
+            };
+            query.detach(made)
+        })
     }
 
     let (mut db, mut outside) = LoggerDatabase::open();
@@ -952,10 +987,13 @@ fn test_reuse_indirect() {
         input: salsa::Branded<'db, 'b, Input>,
         value: usize,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            let _i = Input::field1_in(query.slotted(input), query); // Only low durability interned values are garbage collected.
-            Interned::new_in(query, BadHash(value)).key()
-        }))
+        Ok({
+            let made = {
+                let _i = Input::field1_in(query.slotted(input), query); // Only low durability interned values are garbage collected.
+                Interned::new_in(query, BadHash(value)).key()
+            };
+            query.detach(made)
+        })
     }
 
     let (mut db, mut outside) = EventLoggerDatabase::open();
@@ -1021,13 +1059,16 @@ fn test_reuse_interned_input() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            Interned::new_in(
-                query,
-                BadHash(Input::field1_in(query.slotted(input), query)),
-            )
-            .key()
-        }))
+        Ok({
+            let made = {
+                {
+                    let arg = BadHash(Input::field1_in(query.slotted(input), query));
+                    Interned::new_in(query, arg)
+                }
+                .key()
+            };
+            query.detach(made)
+        })
     }
 
     #[salsa::tracked(returns(copy))]
@@ -1111,13 +1152,16 @@ fn test_reuse_multiple_interned_input() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            Interned::new_in(
-                query,
-                BadHash(Input::field1_in(query.slotted(input), query)),
-            )
-            .key()
-        }))
+        Ok({
+            let made = {
+                {
+                    let arg = BadHash(Input::field1_in(query.slotted(input), query));
+                    Interned::new_in(query, arg)
+                }
+                .key()
+            };
+            query.detach(made)
+        })
     }
 
     // A query that creates an interned value.
@@ -1126,7 +1170,16 @@ fn test_reuse_multiple_interned_input() {
         query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         interned: salsa::Branded<'db, 'b, Interned<'db>>,
     ) -> Result<salsa::Detached<NestedInterned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({ NestedInterned::new_in(query, query.detach(interned)).key() }))
+        Ok({
+            let made = {
+                {
+                    let arg = query.detach(interned);
+                    NestedInterned::new_in(query, arg)
+                }
+                .key()
+            };
+            query.detach(made)
+        })
     }
 
     #[salsa::tracked(returns(copy))]
@@ -1224,10 +1277,13 @@ fn test_durability_increase() {
         input: salsa::Branded<'db, 'b, Input>,
         value: usize,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
-        Ok(query.detach({
-            let _f = Input::field1_in(query.slotted(input), query);
-            Interned::new_in(query, BadHash(value)).key()
-        }))
+        Ok({
+            let made = {
+                let _f = Input::field1_in(query.slotted(input), query);
+                Interned::new_in(query, BadHash(value)).key()
+            };
+            query.detach(made)
+        })
     }
 
     let (mut db, mut outside) = EventLoggerDatabase::open();

@@ -83,11 +83,10 @@ fn reader<'db, 'b>(
     // Start a subcycle before reading the head's initial value.
     reader::in_query(query, input)?;
     let head = *head::in_query(query, input)?;
-    Ok(*consume::in_query(
-        query,
-        input,
-        query.attach::<Interned<'static>>(head).unwrap(),
-    )?)
+    Ok(*{
+        let arg = query.attach::<Interned<'static>>(head).unwrap();
+        consume::in_query(query, input, arg)
+    }?)
 }
 
 #[salsa::tracked(returns(copy))]
@@ -111,14 +110,22 @@ fn initial<D: Needs>(
 ) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
     {
         let input = query.slotted(query.adopt(input).unwrap());
-        query.detach(Interned::new_in(query, Input::value_in(input, query)).key())
+        {
+            let made = {
+                let arg = Input::value_in(input, query);
+                Interned::new_in(query, arg)
+            }
+            .key();
+            query.detach(made)
+        }
     }
 }
 
 fn new_input(outside: &mut salsa::Outside<TestDb>, db: &TestDb) -> salsa::Detached<Input, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Input::new_in(session, 0, 0).key())
+            let made = Input::new_in(session, 0, 0).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -129,7 +136,11 @@ fn initial_value_is_validated_before_its_consumer() {
     let input = new_input(&mut outside, &db);
     outside
         .session(&db, |session| {
-            head::in_session(session, session.attach(input).unwrap()).unwrap();
+            {
+                let arg = session.attach(input).unwrap();
+                head::in_session(session, arg)
+            }
+            .unwrap();
         })
         .unwrap();
 
@@ -138,7 +149,11 @@ fn initial_value_is_validated_before_its_consumer() {
     assert_eq!(
         outside
             .session(&db, |session| {
-                reader::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    reader::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap(),
         0
@@ -151,7 +166,11 @@ fn initial_value_changes_invalidate_other_cycle_heads() {
     let input = new_input(&mut outside, &db);
     outside
         .session(&db, |session| {
-            head::in_session(session, session.attach(input).unwrap()).unwrap();
+            {
+                let arg = session.attach(input).unwrap();
+                head::in_session(session, arg)
+            }
+            .unwrap();
         })
         .unwrap();
 
@@ -159,7 +178,11 @@ fn initial_value_changes_invalidate_other_cycle_heads() {
     assert_eq!(
         outside
             .session(&db, |session| {
-                reader::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    reader::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap(),
         9

@@ -79,7 +79,8 @@ macro_rules! make_input {
         let db = &*$db;
         $outside
             .session(db, |session| {
-                session.detach(Input::new_in(session, $n, $text).key())
+                let made = Input::new_in(session, $n, $text).key();
+                session.detach(made)
             })
             .unwrap()
     }};
@@ -95,7 +96,10 @@ fn names<'db, 'b>(
     Ok((0..*Input::n_in(input, query))
         .map(|i| {
             let text = format!("{}{i}", Input::text_in(input, query));
-            query.detach(Name::new_in(query, text, vec![i.to_string(); i]).key())
+            {
+                let made = Name::new_in(query, text, vec![i.to_string(); i]).key();
+                query.detach(made)
+            }
         })
         .collect())
 }
@@ -107,13 +111,18 @@ fn node<'db, 'b>(
 ) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let slotted = query.slotted(input);
     let name = names::in_query(query, input)?.first().copied();
-    let name =
-        name.unwrap_or_else(|| query.detach(Name::new_in(query, String::new(), Vec::new()).key()));
+    let name = name.unwrap_or_else(|| {
+        let made = Name::new_in(query, String::new(), Vec::new()).key();
+        query.detach(made)
+    });
     let items = (0..*Input::n_in(slotted, query))
         .map(|i| format!("item {i}"))
         .collect();
     let label = Input::text_in(slotted, query).clone();
-    Ok(query.detach(Node::new_in(query, name, items, label).slotted().key()))
+    Ok({
+        let made = Node::new_in(query, name, items, label).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(ref))]

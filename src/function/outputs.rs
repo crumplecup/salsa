@@ -158,7 +158,10 @@ mod tests {
         source: salsa::Branded<'db, 'b, Source>,
     ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Stopped> {
         let value = Source::value_in(query.slotted(source), query).clone();
-        Ok(query.detach(Output::new_in(query, "output".into(), value).key()))
+        Ok({
+            let made = Output::new_in(query, "output".into(), value).key();
+            query.detach(made)
+        })
     }
 
     /// A source with `value`.
@@ -169,7 +172,8 @@ mod tests {
     ) -> salsa::Detached<Source, TestDb> {
         outside
             .session(db, |session| {
-                session.detach(Source::new_in(session, value.into()).key())
+                let made = Source::new_in(session, value.into()).key();
+                session.detach(made)
             })
             .unwrap()
     }

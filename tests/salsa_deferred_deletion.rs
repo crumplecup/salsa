@@ -91,7 +91,8 @@ fn modules_after_a_change(read: Read) -> (usize, usize) {
     let (mut db, mut outside) = Db::open();
     let source = outside
         .session(&db, |session| {
-            session.detach(Source::new_in(session, 1).key())
+            let made = Source::new_in(session, 1).key();
+            session.detach(made)
         })
         .unwrap();
     let doomed = outside

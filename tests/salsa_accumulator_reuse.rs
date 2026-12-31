@@ -159,7 +159,10 @@ fn transient_key<'db, 'b>(
     n: u32,
 ) -> Result<salsa::Detached<TransientKey<'static>, Db>, salsa::Stopped> {
     let _ = State::bits_in(query.slotted(state), query);
-    Ok(query.detach(TransientKey::new_in(query, SameShard(n)).key()))
+    Ok({
+        let made = TransientKey::new_in(query, SameShard(n)).key();
+        query.detach(made)
+    })
 }
 
 #[cfg(feature = "accumulator")]
@@ -232,7 +235,11 @@ macro_rules! ask {
         let a = $a;
         $outside
             .session($db, |session| {
-                $query::in_session(session, session.attach(a).unwrap()).unwrap()
+                {
+                    let arg = session.attach(a).unwrap();
+                    $query::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     }};
@@ -270,7 +277,10 @@ macro_rules! accumulated {
 fn new_key(outside: &mut salsa::Outside<Db>, db: &Db, n: u32) -> salsa::Detached<Key<'static>, Db> {
     let _db_ref = db;
     outside
-        .session(db, |session| session.detach(Key::new_in(session, n).key()))
+        .session(db, |session| {
+            let made = Key::new_in(session, n).key();
+            session.detach(made)
+        })
         .unwrap()
 }
 
@@ -366,8 +376,15 @@ fn forwarding<'db, 'b>(
     } else {
         (0, 1)
     };
-    let first = *leaf::in_query(query, Key::new_in(query, first).key())?;
-    Ok(first + *leaf::in_query(query, Key::new_in(query, second).key())?)
+    let first = *{
+        let arg = Key::new_in(query, first).key();
+        leaf::in_query(query, arg)
+    }?;
+    Ok(first
+        + *{
+            let arg = Key::new_in(query, second).key();
+            leaf::in_query(query, arg)
+        }?)
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -377,7 +394,11 @@ fn root<'db, 'b>(
 ) -> Result<u32, salsa::Stopped> {
     query.db().record("root");
     // The repeated leaf also checks DAG deduplication in the observed build.
-    Ok(*forwarding::in_query(query, key)? + *leaf::in_query(query, Key::new_in(query, 1).key())?)
+    Ok(*forwarding::in_query(query, key)?
+        + *{
+            let arg = Key::new_in(query, 1).key();
+            leaf::in_query(query, arg)
+        }?)
 }
 
 /// The ways a database is saved and restored: two monolithic encodings, and every segmented or typed restore entry. A format at or
@@ -668,10 +689,11 @@ fn native_left<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().record("native_left");
-    Ok(
-        native_producer::in_query(query, Key::new_in(query, 0).key())?.0
-            + native_constant::in_query(query)?.0,
-    )
+    Ok({
+        let arg = Key::new_in(query, 0).key();
+        native_producer::in_query(query, arg)
+    }?
+    .0 + native_constant::in_query(query)?.0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -679,7 +701,11 @@ fn native_right<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().record("native_right");
-    Ok(native_producer::in_query(query, Key::new_in(query, 0).key())?.0)
+    Ok({
+        let arg = Key::new_in(query, 0).key();
+        native_producer::in_query(query, arg)
+    }?
+    .0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -840,7 +866,11 @@ fn native_changing_root<'db, 'b>(
 ) -> Result<u32, salsa::Stopped> {
     query.db().record("native_changing_root");
     Ok(*State::bits_in(State::get_in(query).unwrap(), query)
-        + native_producer::in_query(query, Key::new_in(query, 0).key())?.0
+        + {
+            let arg = Key::new_in(query, 0).key();
+            native_producer::in_query(query, arg)
+        }?
+        .0
         + native_constant::in_query(query)?.0)
 }
 

@@ -69,7 +69,10 @@ fn maker<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<Cell<'static>, Db>, salsa::Stopped> {
     let setting = Setting::value_in(Setting::get_in(query).unwrap(), query);
-    Ok(query.detach(Cell::new_in(query, 0, setting / 10).slotted().key()))
+    Ok({
+        let made = Cell::new_in(query, 0, setting / 10).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -141,7 +144,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key())
+            { let made = $input::new_in(session $(, $arg)*).key(); session.detach(made) }
         })
         .unwrap()
     }};
@@ -412,7 +415,10 @@ fn reusable_key<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<ReusableKey<'static>, Db>, salsa::Stopped> {
     let setting = Setting::value_in(Setting::get_in(query).unwrap(), query);
-    Ok(query.detach(ReusableKey::new_in(query, ReusableNumber(setting)).key()))
+    Ok({
+        let made = ReusableKey::new_in(query, ReusableNumber(setting)).key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]

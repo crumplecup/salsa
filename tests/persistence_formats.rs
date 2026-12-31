@@ -77,7 +77,8 @@ fn shouted(
 ) -> String {
     outside
         .session(db, |session| {
-            let key = session.detach(Key::new_in(session, n).key());
+            let made = Key::new_in(session, n).key();
+            let key = session.detach(made);
             shout::in_session(session, session.attach(source).unwrap(), key)
                 .unwrap()
                 .clone()
@@ -90,7 +91,8 @@ fn populated() -> (Db, salsa::Outside<Db>) {
     let (db, mut outside) = Db::open();
     let source = outside
         .session(&db, |session| {
-            session.detach(Source::new_in(session, "hi".to_owned()).key())
+            let made = Source::new_in(session, "hi".to_owned()).key();
+            session.detach(made)
         })
         .unwrap();
     for n in 0..3 {

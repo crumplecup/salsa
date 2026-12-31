@@ -30,7 +30,7 @@ struct Other {
 fn main() {
     let (db, mut outside) = TestDb::open();
     let kept = outside.session(&db, |session| {
-        session.detach(Cell::new_in(session, 1).key())
+        { let made = Cell::new_in(session, 1).key(); session.detach(made) }
     })
     .unwrap();
     outside.session(&db, |session| {

@@ -155,7 +155,10 @@ fn reusable<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Reusable<'static>, Db>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
-    Ok(query.detach(Reusable::new_in(query, ReusableNumber(value)).key()))
+    Ok({
+        let made = Reusable::new_in(query, ReusableNumber(value)).key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(persist, returns(ref))]
@@ -182,7 +185,10 @@ fn produced<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Produced<'static>, Db>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
-    Ok(query.detach(Produced::new_in(query, value).slotted().key()))
+    Ok({
+        let made = Produced::new_in(query, value).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(persist, returns(ref))]
@@ -202,7 +208,7 @@ macro_rules! make {
     ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key())
+            { let made = $input::new_in(session $(, $arg)*).key(); session.detach(made) }
         })
         .unwrap()
     }};

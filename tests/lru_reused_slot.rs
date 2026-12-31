@@ -42,7 +42,10 @@ fn make<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<Node<'static>, LoggerDatabase>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
-    Ok(query.detach(Node::new_in(query, field).slotted().key()))
+    Ok({
+        let made = Node::new_in(query, field).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy), lru = 2)]
@@ -74,7 +77,8 @@ fn lru_does_not_evict_live_value_through_stale_generation() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 1).key())
+            let made = MyInput::new_in(session, 1).key();
+            session.detach(made)
         })
         .unwrap();
 

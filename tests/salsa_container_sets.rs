@@ -38,7 +38,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key())
+            { let made = $input::new_in(session $(, $arg)*).key(); session.detach(made) }
         })
         .unwrap()
     }};
@@ -108,7 +108,10 @@ fn nodes_of(
         .session(db, |session| {
             numbers
                 .into_iter()
-                .map(|n| session.detach(Node::new_in(session, n).key()))
+                .map(|n| {
+                    let made = Node::new_in(session, n).key();
+                    session.detach(made)
+                })
                 .collect()
         })
         .unwrap()
@@ -492,12 +495,11 @@ fn unread_memos_are_not_written_again(test: &str, high: bool) {
         };
         outside
             .session(db, |session| {
-                session.detach(
-                    Node::builder(n)
-                        .durability(durability)
-                        .new_in(session)
-                        .key(),
-                )
+                let made = Node::builder(n)
+                    .durability(durability)
+                    .new_in(session)
+                    .key();
+                session.detach(made)
             })
             .unwrap()
     };

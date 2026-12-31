@@ -239,11 +239,17 @@ fn build(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) {
                     let children = (0..WIDTH)
                         .map(|_| {
                             next += 1;
-                            session.detach(Node::new_in(session, next, Vec::new()).key())
+                            {
+                                let made = Node::new_in(session, next, Vec::new()).key();
+                                session.detach(made)
+                            }
                         })
                         .collect();
                     next += 1;
-                    session.detach(Node::new_in(session, next, children).key())
+                    {
+                        let made = Node::new_in(session, next, children).key();
+                        session.detach(made)
+                    }
                 })
                 .collect();
             Forest::new_in(session, roots);

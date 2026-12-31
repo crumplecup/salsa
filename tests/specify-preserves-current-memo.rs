@@ -61,7 +61,10 @@ fn overridable<'db, 'b>(
     owner: salsa::Branded<'db, 'b, Owner<'db>>,
 ) -> Result<salsa::Detached<Child<'static>, DiscardLoggerDatabase>, salsa::Stopped> {
     let value = Owner::value_in(query.slotted(owner), query);
-    Ok(query.detach(Child::new_in(query, value + 10).slotted().key()))
+    Ok({
+        let made = Child::new_in(query, value + 10).slotted().key();
+        query.detach(made)
+    })
 }
 
 /// The child that was derived and the one that was specified.
@@ -101,7 +104,8 @@ fn assign_before_later_input<'db, 'b>(
     input: salsa::Branded<'db, 'b, AssignInput>,
 ) -> Result<OwnerAndChild, salsa::Stopped> {
     let owner = Owner::new_in(query, 2);
-    let child = query.detach(Child::new_in(query, 77).slotted().key());
+    let made = Child::new_in(query, 77).slotted().key();
+    let child = query.detach(made);
     overridable::specify_in(query, owner, child);
     AssignInput::later_in(query.slotted(input), query);
     Ok((query.detach(owner.slotted().key()), child))
@@ -123,7 +127,8 @@ fn specify_preserves_current_derived_memo() {
     let (mut db, mut outside) = DiscardLoggerDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, false).key())
+            let made = Input::new_in(session, false).key();
+            session.detach(made)
         })
         .unwrap();
     // The values of what the query returned and what it stored.
@@ -157,7 +162,8 @@ fn unconditional_specify_retains_output_ownership() {
     let (mut db, mut outside) = DiscardLoggerDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(AssignInput::new_in(session, 0).key())
+            let made = AssignInput::new_in(session, 0).key();
+            session.detach(made)
         })
         .unwrap();
     // Whether what `overridable` reads for the owner is the child that was specified.

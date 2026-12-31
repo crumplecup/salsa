@@ -40,7 +40,8 @@ fn the_test() {
     let (db, mut outside) = TestDb::open();
     outside
         .session(&db, |session| {
-            let i = session.detach(Interned::new_in(session, 123).key());
+            let made = Interned::new_in(session, 123).key();
+            let i = session.detach(made);
             foo::in_session(session, i, i).unwrap();
         })
         .unwrap();

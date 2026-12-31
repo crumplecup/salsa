@@ -53,7 +53,8 @@ fn execute() {
     let (mut db, mut outside) = TestDb::open();
     let input_high = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 0).key())
+            let made = MyInput::new_in(session, 0).key();
+            session.detach(made)
         })
         .unwrap();
     MyInput::set_field(&mut outside, input_high, &mut db)

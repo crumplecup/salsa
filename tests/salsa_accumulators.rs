@@ -79,7 +79,11 @@ struct Key<'db> {
 }
 
 fn leaf<'db, 'b>(query: &mut Query<'db, 'b, '_, impl Needs>, n: u32) -> u32 {
-    *leaf_query::in_query(query, Key::new_in(query, n).key()).unwrap()
+    *{
+        let arg = Key::new_in(query, n).key();
+        leaf_query::in_query(query, arg)
+    }
+    .unwrap()
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -163,7 +167,11 @@ fn optional<'db, 'b>(query: &mut Query<'db, 'b, '_, impl Needs>) -> Result<u32, 
 fn run_leaf(outside: &mut salsa::Outside<Db>, db: &Db, n: u32) -> u32 {
     outside
         .session(db, |session| {
-            leaf_query::in_session(session, Key::new_in(session, n).key()).unwrap()
+            {
+                let arg = Key::new_in(session, n).key();
+                leaf_query::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }

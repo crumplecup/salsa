@@ -549,7 +549,7 @@ impl<'s, 'b, 'q, Db: Database, M> Query<'s, 'b, 'q, Db, M> {
     /// (`Made`), which interning in a session is not.
     #[inline]
     pub fn intern_made<C, Key>(
-        &self,
+        &mut self,
         ingredient: fn(&'s Zalsa<Db>) -> &'s crate::interned::IngredientImpl<C>,
         key: Key,
     ) -> Made<'s, 'b, C::Struct<'s>>
@@ -1295,7 +1295,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
     /// adopted: the interner is the one that was found in the session's own storage.
     #[inline]
     pub fn intern<C, Key>(
-        &self,
+        &mut self,
         ingredient: fn(&'s Zalsa<Db>) -> &'s crate::interned::IngredientImpl<C>,
         key: Key,
     ) -> Branded<'s, 'b, C::Struct<'s>>
@@ -1308,7 +1308,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
         C::Fields: crate::interned::HashEqLike<Key>,
     {
         let ingredient = ingredient(self.zalsa);
-        let id = ingredient.intern_id(self.zalsa, &self.zalsa_local, key);
+        let id = ingredient.intern_id(self.zalsa, &mut self.zalsa_local, key);
         // The slot is of the ingredient that made it, in the storage it was found in.
         let guard = ingredient.guard(self.zalsa, id);
         Branded {
@@ -1337,7 +1337,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
     /// [`Self::intern`], which keeps the slot of what was interned too.
     #[inline]
     pub fn intern_slotted<C, Key>(
-        &self,
+        &mut self,
         ingredient: fn(&'s Zalsa<Db>) -> &'s crate::interned::IngredientImpl<C>,
         key: Key,
     ) -> Slotted<'s, 'b, C::Struct<'s>>
@@ -1349,7 +1349,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
         Key: std::hash::Hash + crate::interned::Lookup<C::Fields>,
         C::Fields: crate::interned::HashEqLike<Key>,
     {
-        let id = ingredient(self.zalsa).intern_id(self.zalsa, &self.zalsa_local, key);
+        let id = ingredient(self.zalsa).intern_id(self.zalsa, &mut self.zalsa_local, key);
         Slotted {
             key: self.adopt_known(id),
             resolved: <C::Struct<'s> as ResolveIn<Db>>::resolve(self.zalsa, id),
@@ -1368,7 +1368,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
     /// `registered` is the proof of this session's storage that the input's jar is in it, and holds its ingredient.
     #[inline]
     pub fn create_input<C>(
-        &self,
+        &mut self,
         registered: Registered<'s, 'b, input::JarImpl<C>, Db>,
         fields: C::Fields,
         revisions: C::Revisions,
@@ -1386,7 +1386,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
         let ingredient = registered.first();
         let (key, value) = ingredient.new_input_slot(
             self.zalsa,
-            &self.zalsa_local,
+            &mut self.zalsa_local,
             fields,
             revisions,
             durabilities,
@@ -1578,6 +1578,14 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
         &self.zalsa_local
     }
 
+    /// The thread's state, as it is written: what makes something in the storage (an entity, a slot of a page) writes the pages that
+    /// this thread has been dealt, which are the thread's alone, so it needs the right to run on it.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn state_mut(&mut self) -> &mut Local<'q, 'q, Db> {
+        &mut self.zalsa_local
+    }
+
     /// The access to the thread's state, for what is read in the session: lent for as long as it is held, which is the right to run on it.
     #[inline(always)]
     pub fn zalsa_local(&mut self) -> Local<'_, 'q, Db> {
@@ -1617,7 +1625,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
     /// return.
     ///
     /// Every read checks for this by itself. A `salsa_event` is emitted when it is checked.
-    pub fn check_cancelled(&self) -> Result<(), crate::Stopped> {
+    pub fn check_cancelled(&mut self) -> Result<(), crate::Stopped> {
         match self.zalsa.check_cancellation(&self.zalsa_local) {
             None => Ok(()),
             Some(cancelled) => {

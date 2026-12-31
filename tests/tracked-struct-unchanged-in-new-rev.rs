@@ -46,7 +46,10 @@ fn tracked_fn<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
-    Ok(query.detach(MyTracked::new_in(query, field / 2).key()))
+    Ok({
+        let made = MyTracked::new_in(query, field / 2).key();
+        query.detach(made)
+    })
 }
 
 #[test]
@@ -55,7 +58,10 @@ fn execute() {
 
     let [input1, input2] = outside
         .session(&db, |session| {
-            [22, 44].map(|field| session.detach(MyInput::new_in(session, field).key()))
+            [22, 44].map(|field| {
+                let made = MyInput::new_in(session, field).key();
+                session.detach(made)
+            })
         })
         .unwrap()
         .map(|input| input);

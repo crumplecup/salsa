@@ -37,7 +37,7 @@ fn tracked_fn<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let doubled = *MyInput::field_in(query.slotted(input), query) * 2;
-    Ok(query.detach(MyTracked::new_in(query, doubled).key()))
+    Ok({ let made = MyTracked::new_in(query, doubled).key(); query.detach(made) })
 }
 
 fn main() {}

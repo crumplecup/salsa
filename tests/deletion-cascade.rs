@@ -104,7 +104,8 @@ fn basic() {
     // Creates 3 tracked structs
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 3).key())
+            let made = MyInput::new_in(session, 3).key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &DiscardLoggerDatabase| {

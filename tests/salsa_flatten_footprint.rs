@@ -124,7 +124,11 @@ fn a_save_says_what_its_flattening_holds() {
     outside
         .session(&db, |session| {
             for value in 0..CELLS {
-                total::in_session(session, Cell::new_in(session, value as usize).key()).unwrap();
+                {
+                    let arg = Cell::new_in(session, value as usize).key();
+                    total::in_session(session, arg)
+                }
+                .unwrap();
             }
         })
         .unwrap();

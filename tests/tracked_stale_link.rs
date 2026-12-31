@@ -64,7 +64,10 @@ fn make<'db, 'b>(
         return Ok(None);
     }
     let child = Child::new_in(query, value, value);
-    let holder = Holder::new_in(query, query.detach(child.key()));
+    let holder = {
+        let arg = query.detach(child.key());
+        Holder::new_in(query, arg)
+    };
     Ok(Some(query.detach(holder.key())))
 }
 
@@ -107,12 +110,17 @@ macro_rules! after_the_child_is_gone {
             let (mut db, mut $outside) = TestDb::open();
             let input = $outside
                 .session(&db, |session| {
-                    session.detach(Input::new_in(session, 5).key())
+                    let made = Input::new_in(session, 5).key();
+                    session.detach(made)
                 })
                 .unwrap();
             let holder = $outside
                 .session(&db, |session| {
-                    make::in_session(session, session.attach(input).unwrap()).unwrap()
+                    {
+                        let arg = session.attach(input).unwrap();
+                        make::in_session(session, arg)
+                    }
+                    .unwrap()
                 })
                 .unwrap()
                 .unwrap();
@@ -131,7 +139,11 @@ macro_rules! after_the_child_is_gone {
             $outside
                 .session(&db, |session| {
                     assert_eq!(
-                        make::in_session(session, session.attach(input).unwrap()).unwrap(),
+                        {
+                            let arg = session.attach(input).unwrap();
+                            make::in_session(session, arg)
+                        }
+                        .unwrap(),
                         None
                     );
                 })

@@ -26,7 +26,7 @@ fn main() {
     let (db, mut outside) = TestDb::open();
     let cell = outside
         .session(&db, |session| {
-            session.detach(Cell::new_in(session, 1).key())
+            { let made = Cell::new_in(session, 1).key(); session.detach(made) }
         })
         .unwrap();
     // A key of a movement does not outlast it, so it cannot be used in a later movement.

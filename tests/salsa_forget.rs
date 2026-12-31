@@ -29,7 +29,7 @@ macro_rules! make {
     ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key())
+            { let made = $input::new_in(session $(, $arg)*).key(); session.detach(made) }
         })
         .unwrap()
     }};
@@ -74,9 +74,15 @@ fn modules<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     switch: salsa::Branded<'db, 'b, Switch>,
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
-    let mut found = vec![query.detach(Module::new_in(query, "a".to_owned()).slotted().key())];
+    let mut found = vec![{
+        let made = Module::new_in(query, "a".to_owned()).slotted().key();
+        query.detach(made)
+    }];
     if Switch::on_in(query.slotted(switch), query) {
-        found.push(query.detach(Module::new_in(query, "b".to_owned()).slotted().key()));
+        found.push({
+            let made = Module::new_in(query, "b".to_owned()).slotted().key();
+            query.detach(made)
+        });
     }
     Ok(found)
 }

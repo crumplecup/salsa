@@ -158,7 +158,10 @@ fn main() {
     let list: Vec<salsa::Detached<Cell, TestDb>> = outside
         .session(&db, |session| {
             (0..count)
-                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .map(|value| {
+                    let made = Cell::new_in(session, value).key();
+                    session.detach(made)
+                })
                 .collect()
         })
         .unwrap();
@@ -174,7 +177,8 @@ fn main() {
         .unwrap();
     let cells = outside
         .session(&db, |session| {
-            session.detach(Cells::new_in(session, list, 0, kept).key())
+            let made = Cells::new_in(session, list, 0, kept).key();
+            session.detach(made)
         })
         .unwrap();
     assert_eq!(

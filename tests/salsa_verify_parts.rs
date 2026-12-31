@@ -75,9 +75,12 @@ fn saved_of<'db, 'b>(
 fn saved(outside: &mut salsa::Outside<Db>, db: &Db, n: usize) -> String {
     outside
         .session(db, |session| {
-            saved_of::in_session(session, Key::new_in(session, n).key())
-                .unwrap()
-                .clone()
+            {
+                let arg = Key::new_in(session, n).key();
+                saved_of::in_session(session, arg)
+            }
+            .unwrap()
+            .clone()
         })
         .unwrap()
 }
@@ -103,7 +106,8 @@ fn executions_after_a_restore(
             let (mut db, mut outside) = Db::open();
             let source = outside
                 .session(&db, |session| {
-                    session.detach(Source::new_in(session, 1).key())
+                    let made = Source::new_in(session, 1).key();
+                    session.detach(made)
                 })
                 .unwrap();
             // The first of the three keys has a memo when the first part runs, or only when the second does.

@@ -694,7 +694,10 @@ where
 
         // A query that was cancelled is not started. Its claim is dropped, and whoever waits for it claims it.
         if let Some(cancelled) = zalsa.cancellation(claim.guard().state()) {
-            return Err(claim.guard().state().refused(Failed::cancelled(cancelled)));
+            return Err(claim
+                .guard_mut()
+                .zalsa_local()
+                .refused(Failed::cancelled(cancelled)));
         }
 
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.

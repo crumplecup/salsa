@@ -46,10 +46,16 @@ fn main() {
     let (cells, names) = outside
         .session(&db, |session| {
             let cells: Vec<salsa::Detached<Cell, TestDb>> = (0..COUNT)
-                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .map(|value| {
+                    let made = Cell::new_in(session, value).key();
+                    session.detach(made)
+                })
                 .collect();
             let names: Vec<salsa::Detached<Name<'static>, TestDb>> = (0..COUNT)
-                .map(|value| session.detach(Name::new_in(session, value).key()))
+                .map(|value| {
+                    let made = Name::new_in(session, value).key();
+                    session.detach(made)
+                })
                 .collect();
             (cells, names)
         })

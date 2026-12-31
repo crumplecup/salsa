@@ -448,7 +448,7 @@ macro_rules! setup_interned_struct {
                 /// says, so it is not adopted before it is read.
                 #[allow(non_snake_case)]
                 pub fn $new_fn_in<'b, $Db, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
-                    session: &$zalsa::Session<$db_lt, 'b, '_, $Db>,
+                    session: &mut $zalsa::Session<$db_lt, 'b, '_, $Db>,
                     $($field_id: $indexed_ty),*
                 ) -> $zalsa::Slotted<$db_lt, 'b, Self>
                 where
@@ -468,7 +468,7 @@ macro_rules! setup_interned_struct {
                 /// ([`salsa::Made`]), which is also its key and its slot: what a link that says which function interned it is made from.
                 #[allow(non_snake_case)]
                 pub fn $new_fn_made<'b, $Db, __M, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
-                    query: &$zalsa::Query<$db_lt, 'b, '_, $Db, __M>,
+                    query: &mut $zalsa::Query<$db_lt, 'b, '_, $Db, __M>,
                     $($field_id: $indexed_ty),*
                 ) -> $zalsa::Made<$db_lt, 'b, Self>
                 where

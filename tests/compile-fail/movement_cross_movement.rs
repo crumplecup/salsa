@@ -35,7 +35,7 @@ fn main() {
     let (b, mut outside_b) = TestDb::open();
     let cell = outside_a
         .session(&a, |session| {
-            session.detach(Cell::new_in(session, 1).key())
+            { let made = Cell::new_in(session, 1).key(); session.detach(made) }
         })
         .unwrap();
     salsa::with_movement(&a, |movement_a| {

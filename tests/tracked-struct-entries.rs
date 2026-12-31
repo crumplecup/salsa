@@ -46,8 +46,10 @@ mod deleted {
         query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<Option<salsa::Detached<Entity<'static>, TestDb>>, salsa::Stopped> {
-        Ok(Input::enabled_in(query.slotted(input), query)
-            .then(|| query.detach(Entity::new_in(query, 22).slotted().key())))
+        Ok(Input::enabled_in(query.slotted(input), query).then(|| {
+            let made = Entity::new_in(query, 22).slotted().key();
+            query.detach(made)
+        }))
     }
 
     #[test]
@@ -55,7 +57,8 @@ mod deleted {
         let (mut db, mut outside) = TestDb::open();
         let input = outside
             .session(&db, |session| {
-                session.detach(Input::new_in(session, true).key())
+                let made = Input::new_in(session, true).key();
+                session.detach(made)
             })
             .unwrap();
         let maybe_entity_of = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
@@ -127,7 +130,10 @@ mod stale {
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Entity<'static>, TestDb>, salsa::Stopped> {
         let value = Input::value_in(query.slotted(input), query);
-        Ok(query.detach(Entity::new_in(query, value).slotted().key()))
+        Ok({
+            let made = Entity::new_in(query, value).slotted().key();
+            query.detach(made)
+        })
     }
 
     #[test]
@@ -135,7 +141,8 @@ mod stale {
         let (mut db, mut outside) = TestDb::open();
         let input = outside
             .session(&db, |session| {
-                session.detach(Input::new_in(session, 1).key())
+                let made = Input::new_in(session, 1).key();
+                session.detach(made)
             })
             .unwrap();
         let made = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {

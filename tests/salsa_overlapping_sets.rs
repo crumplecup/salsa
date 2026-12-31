@@ -104,7 +104,8 @@ struct Fixture {
 fn cell(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) -> salsa::Detached<Cell, Db> {
     outside
         .session(db, |session| {
-            session.detach(Cell::new_in(session, value).key())
+            let made = Cell::new_in(session, value).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -128,7 +129,8 @@ impl Fixture {
                 let cells = common.iter().copied().chain(own).collect();
                 outside
                     .session(db, |session| {
-                        session.detach(Group::new_in(session, cells).key())
+                        let made = Group::new_in(session, cells).key();
+                        session.detach(made)
                     })
                     .unwrap()
             })
@@ -144,7 +146,8 @@ impl Fixture {
             .session(db, |session| {
                 for (group, handle) in self.groups.iter().enumerate() {
                     for n in 0..2 {
-                        let key = session.detach(Key::new_in(session, group * 2 + n).key());
+                        let made = Key::new_in(session, group * 2 + n).key();
+                        let key = session.detach(made);
                         member::in_session(session, session.attach(*handle).unwrap(), key).unwrap();
                     }
                 }

@@ -98,7 +98,10 @@ impl Item for NoEviction {
         session: &mut salsa::Session<'db, 'b, '_, Db>,
         value: u64,
     ) -> salsa::Detached<Self, Db> {
-        session.detach(NoEviction::new_in(session, value).key())
+        {
+            let made = NoEviction::new_in(session, value).key();
+            session.detach(made)
+        }
     }
 
     fn set_capacity(_outside: &mut salsa::Outside<Db>, _db: &mut Db, _capacity: usize) {}
@@ -117,7 +120,10 @@ impl Item for Lru {
         session: &mut salsa::Session<'db, 'b, '_, Db>,
         value: u64,
     ) -> salsa::Detached<Self, Db> {
-        session.detach(Lru::new_in(session, value).key())
+        {
+            let made = Lru::new_in(session, value).key();
+            session.detach(made)
+        }
     }
 
     fn set_capacity(outside: &mut salsa::Outside<Db>, db: &mut Db, capacity: usize) {
@@ -156,7 +162,10 @@ impl Item for Sieve {
         session: &mut salsa::Session<'db, 'b, '_, Db>,
         value: u64,
     ) -> salsa::Detached<Self, Db> {
-        session.detach(Sieve::new_in(session, value).key())
+        {
+            let made = Sieve::new_in(session, value).key();
+            session.detach(made)
+        }
     }
 
     fn set_capacity(outside: &mut salsa::Outside<Db>, db: &mut Db, capacity: usize) {

@@ -114,7 +114,10 @@ fn a<'db, 'b>(
     Ok(if *choose::in_query(query, input)? == 0 {
         a::in_query(query, input)?;
         let payload = Input::payload_in(query.slotted(input), query);
-        Some(query.detach(Literal::new_in(query, payload).key()))
+        Some({
+            let made = Literal::new_in(query, payload).key();
+            query.detach(made)
+        })
     } else {
         // w's old dependencies validate c, but its fresh execution omits c.
         // b then adds a as a cycle head without carrying a's previous inputs.
@@ -187,7 +190,8 @@ fn check_recovery_retains_inputs(read_previous_in_recovery: bool) {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 1, 666, read_previous_in_recovery).key())
+            let made = Input::new_in(session, 1, 666, read_previous_in_recovery).key();
+            session.detach(made)
         })
         .unwrap();
 

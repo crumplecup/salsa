@@ -80,7 +80,8 @@ fn new_input(
 ) -> salsa::Detached<MyInput, LoggerDatabase> {
     outside
         .session(db, |session| {
-            session.detach(MyInput::new_in(session, field).key())
+            let made = MyInput::new_in(session, field).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -220,7 +221,10 @@ fn eviction_defaults_to_lru() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let [a, b, c] = outside
         .session(&db, |session| {
-            [0, 1, 2].map(|field| session.detach(MyInput::new_in(session, field).key()))
+            [0, 1, 2].map(|field| {
+                let made = MyInput::new_in(session, field).key();
+                session.detach(made)
+            })
         })
         .unwrap();
     let read_of = |outside: &mut salsa::Outside<_>,

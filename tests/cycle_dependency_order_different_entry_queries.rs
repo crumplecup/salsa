@@ -57,7 +57,10 @@ fn interned<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     value: u32,
 ) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
-    query.detach(Interned::new_in(query, value).key())
+    {
+        let made = Interned::new_in(query, value).key();
+        query.detach(made)
+    }
 }
 
 fn b_cycle_initial<D: Needs>(

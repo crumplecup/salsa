@@ -76,7 +76,10 @@ fn keys<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Key<'static>, Db>>, salsa::Stopped> {
     Ok((0..KEYS)
-        .map(|n| query.detach(Key::new_in(query, n).key()))
+        .map(|n| {
+            let made = Key::new_in(query, n).key();
+            query.detach(made)
+        })
         .collect())
 }
 

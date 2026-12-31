@@ -196,7 +196,7 @@ where
             value,
             revision,
             completed_query.into_revisions(),
-            claim.guard().state().publishing(zalsa),
+            claim.guard_mut().zalsa_local().publishing(zalsa),
         );
 
         crate::tracing::debug!(

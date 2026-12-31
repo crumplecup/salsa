@@ -60,7 +60,10 @@ fn make<'db, 'b>(
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let weight = *Cell::value_in(query.slotted(cell), query) + 100;
-    Ok(query.detach(Node::new_in(query, weight).slotted().key()))
+    Ok({
+        let made = Node::new_in(query, weight).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]

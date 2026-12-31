@@ -152,7 +152,10 @@ fn cost_to_start<'db, 'b>(
     let node = query.slotted(node);
     let mut min_cost = usize::MAX;
     let graph_input = Node::graph_in(node, query);
-    let graph = create_graph::in_query(query, query.attach(graph_input).unwrap())?;
+    let graph = {
+        let arg = query.attach(graph_input).unwrap();
+        create_graph::in_query(query, arg)
+    }?;
 
     for edge in Node::edges_in(node, query) {
         if edge.to == 0 {
@@ -191,7 +194,8 @@ fn main() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(GraphInput::new_in(session, false, 0).key())
+            let made = GraphInput::new_in(session, false, 0).key();
+            session.detach(made)
         })
         .unwrap();
 
@@ -200,11 +204,17 @@ fn main() {
                      db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
-                let graph =
-                    create_graph::in_session(session, session.attach(input).unwrap()).unwrap();
+                let graph = {
+                    let arg = session.attach(input).unwrap();
+                    create_graph::in_session(session, arg)
+                }
+                .unwrap();
                 let c = graph.find_node(session, "c").unwrap();
-                cost_to_start::in_session(session, session.attach::<Node<'static>>(c).unwrap())
-                    .unwrap()
+                {
+                    let arg = session.attach::<Node<'static>>(c).unwrap();
+                    cost_to_start::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };
@@ -276,11 +286,14 @@ struct IterationNode<'db> {
 
 /// A node, made by the running query.
 fn make_node<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     name: String,
     iteration: usize,
 ) -> salsa::Detached<IterationNode<'static>, EventLoggerDatabase> {
-    query.detach(IterationNode::new_in(query, name, iteration).key())
+    {
+        let made = IterationNode::new_in(query, name, iteration).key();
+        query.detach(made)
+    }
 }
 
 /// A cyclic query that creates more tracked structs in later fixpoint iterations.
@@ -352,7 +365,8 @@ fn test_cycle_with_fixpoint_structs() {
     // Create an input that will trigger the cyclic behavior.
     let input = outside
         .session(&db, |session| {
-            session.detach(GraphInput::new_in(session, false, 1).key())
+            let made = GraphInput::new_in(session, false, 1).key();
+            session.detach(made)
         })
         .unwrap();
 
@@ -360,15 +374,18 @@ fn test_cycle_with_fixpoint_structs() {
     let names = |outside: &mut salsa::Outside<EventLoggerDatabase>, db: &EventLoggerDatabase| {
         outside
             .session(db, |session| {
-                create_tracked_in_cycle::in_session(session, session.attach(input).unwrap())
-                    .unwrap()
-                    .into_iter()
-                    .map(|node| {
-                        let node = session
-                            .slotted(session.attach::<IterationNode<'static>>(node).unwrap());
-                        IterationNode::name_in(node, session).clone()
-                    })
-                    .collect::<Vec<_>>()
+                {
+                    let arg = session.attach(input).unwrap();
+                    create_tracked_in_cycle::in_session(session, arg)
+                }
+                .unwrap()
+                .into_iter()
+                .map(|node| {
+                    let node =
+                        session.slotted(session.attach::<IterationNode<'static>>(node).unwrap());
+                    IterationNode::name_in(node, session).clone()
+                })
+                .collect::<Vec<_>>()
             })
             .unwrap()
     };

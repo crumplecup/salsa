@@ -60,11 +60,14 @@ fn interleaved_query_and_field_reads_same_revision(bencher: divan::Bencher) {
             let files = modules
                 .iter()
                 .map(|module| {
-                    session
-                        .detach(File::new_in(session, format!("{module}.py"), source.clone()).key())
+                    let made = File::new_in(session, format!("{module}.py"), source.clone()).key();
+                    session.detach(made)
                 })
                 .collect();
-            session.detach(Project::new_in(session, files).key())
+            {
+                let made = Project::new_in(session, files).key();
+                session.detach(made)
+            }
         })
         .map(|project| (project, db))
         .unwrap();
@@ -88,14 +91,16 @@ fn inspect_symbols(
         .session(db, |session| {
             let project = session.attach(project).unwrap();
             for module in modules {
-                let module = session.detach(ModuleName::new_in(session, module.as_str()).key());
+                let made = ModuleName::new_in(session, module.as_str()).key();
+                let module = session.detach(made);
                 let file = resolve_module::in_session(session, project, module).unwrap();
                 let scope =
                     module_scope::in_session(session, session.attach::<File>(file).unwrap())
                         .unwrap();
 
                 for name in names {
-                    let name = session.detach(Name::new_in(session, name.as_str()).key());
+                    let made = Name::new_in(session, name.as_str()).key();
+                    let name = session.detach(made);
                     let symbol = Symbol::new_in(session, scope, name).key();
                     let definition = resolve_symbol::in_session(session, symbol).unwrap();
                     let definition =
@@ -191,11 +196,18 @@ fn module_scope<'db, 'b>(
         .enumerate()
         .map(|(line, assignment)| {
             let (name, literal) = assignment.split_once(" = ").unwrap();
-            let name = query.detach(Name::new_in(query, name).key());
-            query.detach(Definition::new_in(query, name, line + 1, literal.to_owned()).key())
+            let made = Name::new_in(query, name).key();
+            let name = query.detach(made);
+            {
+                let made = Definition::new_in(query, name, line + 1, literal.to_owned()).key();
+                query.detach(made)
+            }
         })
         .collect();
-    Ok(query.detach(Scope::new_in(query, query.detach(file), definitions).key()))
+    Ok({
+        let made = Scope::new_in(query, query.detach(file), definitions).key();
+        query.detach(made)
+    })
 }
 
 #[salsa::interned]
@@ -230,5 +242,8 @@ fn inferred_type<'db, 'b>(
     } else {
         "int"
     };
-    Ok(query.detach(Name::new_in(query, ty).key()))
+    Ok({
+        let made = Name::new_in(query, ty).key();
+        query.detach(made)
+    })
 }

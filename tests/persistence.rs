@@ -138,9 +138,11 @@ struct MyTracked<'db> {
 fn unit_to_interned<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Id, salsa::Stopped> {
-    Ok(query
-        .detach(MyInterned::new_in(query, "a".repeat(50)).key())
-        .id())
+    Ok({
+        let made = MyInterned::new_in(query, "a".repeat(50)).key();
+        query.detach(made)
+    }
+    .id())
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -149,9 +151,11 @@ fn input_to_tracked<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Id, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
-    Ok(query
-        .detach(MyTracked::new_in(query, "a".repeat(field)).slotted().key())
-        .id())
+    Ok({
+        let made = MyTracked::new_in(query, "a".repeat(field)).slotted().key();
+        query.detach(made)
+    }
+    .id())
 }
 
 #[salsa::tracked(returns(clone), persist)]
@@ -171,7 +175,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key())
+            { let made = $input::new_in(session $(, $arg)*).key(); session.detach(made) }
         })
         .unwrap()
     }};
@@ -756,9 +760,11 @@ fn partial_query_interned() {
         value: usize,
     ) -> Result<salsa::Id, salsa::Stopped> {
         let _i = MyInput::field_in(query.slotted(input), query); // Only low durability interned values are garbage collected.
-        Ok(query
-            .detach(MyInterned::new_in(query, value.to_string()).key())
-            .id())
+        Ok({
+            let made = MyInterned::new_in(query, value.to_string()).key();
+            query.detach(made)
+        }
+        .id())
     }
 
     macro_rules! ask_intern {
@@ -780,12 +786,11 @@ fn partial_query_interned() {
             let (mut db, mut outside) = EventLoggerDatabase::open();
             let input = outside
                 .session(&db, |session| {
-                    session.detach(
-                        MyInput::builder(0)
-                            .durability(Durability::LOW)
-                            .new_in(session)
-                            .key(),
-                    )
+                    let made = MyInput::builder(0)
+                        .durability(Durability::LOW)
+                        .new_in(session)
+                        .key();
+                    session.detach(made)
                 })
                 .unwrap();
 

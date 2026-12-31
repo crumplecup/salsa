@@ -67,7 +67,10 @@ fn producer<'db, 'b>(
 ) -> Result<Wrapper, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     Ok(Wrapper {
-        value: query.detach(Value::new_in(query, value).key()),
+        value: {
+            let made = Value::new_in(query, value).key();
+            query.detach(made)
+        },
     })
 }
 
@@ -76,7 +79,8 @@ fn bad_equality_cannot_expose_unvalidated_interned_data() {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 0).key())
+            let made = Input::new_in(session, 0).key();
+            session.detach(made)
         })
         .unwrap();
     let consumed = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {

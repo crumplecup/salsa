@@ -305,7 +305,10 @@ fn computed(cells: usize) -> (TestDb, salsa::Outside<TestDb>) {
         .session(&db, |session| {
             Style::new_in(session, 32);
             let cells = (0..cells)
-                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .map(|value| {
+                    let made = Cell::new_in(session, value).key();
+                    session.detach(made)
+                })
                 .collect();
             Sheet::new_in(session, cells);
         })

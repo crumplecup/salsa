@@ -287,7 +287,8 @@ fn build(
             let mut nodes: Vec<Vec<salsa::Detached<Node, TestDb>>> = vec![Vec::new(); TREES];
             for (value, (tree, node)) in order.into_iter().enumerate() {
                 let children = plan[node].iter().map(|&child| nodes[tree][child]).collect();
-                let made = session.detach(Node::new_in(session, value, children).key());
+                let made = Node::new_in(session, value, children).key();
+                let made = session.detach(made);
                 nodes[tree].push(made);
             }
             let roots = nodes.iter().map(|tree| tree[plan.len() - 1]).collect();

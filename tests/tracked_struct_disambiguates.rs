@@ -121,7 +121,10 @@ fn execute() {
     let (inputs, inner) = outside
         .session(&db, |session| {
             let inner: Vec<salsa::Detached<MyInput, TestDb>> = (0..64)
-                .map(|i| session.detach(MyInput::new_in(session, i).key()))
+                .map(|i| {
+                    let made = MyInput::new_in(session, i).key();
+                    session.detach(made)
+                })
                 .collect();
             let inputs = MyInputs::new_in(session, inner.clone()).key();
             (session.detach(inputs), inner)

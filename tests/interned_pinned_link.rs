@@ -63,7 +63,14 @@ fn make<'db, 'b>(
 ) -> Result<salsa::Detached<Parent<'static>, TestDb>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     let child = Child::new_in(query, SameShard(value));
-    Ok(query.detach(Parent::new_in(query, query.pinning(child)).key()))
+    Ok({
+        let made = {
+            let arg = query.pinning(child);
+            Parent::new_in(query, arg)
+        }
+        .key();
+        query.detach(made)
+    })
 }
 
 /// Interns children that nothing reads, so that slots are reused.
@@ -92,15 +99,25 @@ fn a_link_in_a_field_names_a_slot_that_is_not_reused() {
     let (input, other) = outside
         .session(&db, |session| {
             (
-                session.detach(Input::new_in(session, 7).key()),
-                session.detach(Input::new_in(session, 0).key()),
+                {
+                    let made = Input::new_in(session, 7).key();
+                    session.detach(made)
+                },
+                {
+                    let made = Input::new_in(session, 0).key();
+                    session.detach(made)
+                },
             )
         })
         .unwrap();
     // The parent is made once; what keeps it is this handle, and nothing verifies `make` again.
     let parent = outside
         .session(&db, |session| {
-            make::in_session(session, session.attach(input).unwrap()).unwrap()
+            {
+                let arg = session.attach(input).unwrap();
+                make::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap();
 
@@ -108,7 +125,11 @@ fn a_link_in_a_field_names_a_slot_that_is_not_reused() {
         Input::set_value(&mut outside, other, &mut db).to(step);
         outside
             .session(&db, |session| {
-                churn::in_session(session, session.attach(other).unwrap()).unwrap();
+                {
+                    let arg = session.attach(other).unwrap();
+                    churn::in_session(session, arg)
+                }
+                .unwrap();
             })
             .unwrap();
         if step % 4 != 0 {

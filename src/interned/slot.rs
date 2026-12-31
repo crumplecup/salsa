@@ -139,7 +139,10 @@ mod tests {
         source: salsa::Branded<'db, 'b, Source>,
     ) -> Result<salsa::Detached<Symbol<'static>, TestDb>, salsa::Stopped> {
         let text = Source::text_in(query.slotted(source), query).clone();
-        Ok(query.detach(Symbol::new_in(query, SameShard(text)).key()))
+        Ok({
+            let made = Symbol::new_in(query, SameShard(text)).key();
+            query.detach(made)
+        })
     }
 
     /// A source with `text`.
@@ -150,7 +153,8 @@ mod tests {
     ) -> salsa::Detached<Source, TestDb> {
         outside
             .session(db, |session| {
-                session.detach(Source::new_in(session, text.into()).key())
+                let made = Source::new_in(session, text.into()).key();
+                session.detach(made)
             })
             .unwrap()
     }
@@ -235,8 +239,8 @@ mod tests {
             let (db, mut outside) = TestDb::open();
             let symbol = outside
                 .session(&db, |session| {
-                    session
-                        .detach(Symbol::new_in(session, SameShard("outside a query".into())).key())
+                    let made = Symbol::new_in(session, SameShard("outside a query".into())).key();
+                    session.detach(made)
                 })
                 .unwrap();
             let slot =

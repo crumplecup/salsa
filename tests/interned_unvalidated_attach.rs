@@ -30,7 +30,10 @@ fn intern_value<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
-    Ok(query.detach(Value::new_in(query, value).key()))
+    Ok({
+        let made = Value::new_in(query, value).key();
+        query.detach(made)
+    })
 }
 
 #[salsa::db(jars(Input, Value<'static>, intern_value))]
@@ -53,7 +56,8 @@ fn an_unretained_interned_handle_is_refused_until_what_made_it_is_read() {
     let (mut db, mut outside) = GcDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 0).key())
+            let made = Input::new_in(session, 0).key();
+            session.detach(made)
         })
         .unwrap();
     let make = |outside: &mut salsa::Outside<GcDb>, db: &GcDb| {

@@ -63,9 +63,10 @@ fn owner<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let value = Source::value_in(Source::get_in(query).unwrap(), query);
-    Ok(vec![
-        query.detach(Module::new_in(query, 1, value).slotted().key()),
-    ])
+    Ok(vec![{
+        let made = Module::new_in(query, 1, value).slotted().key();
+        query.detach(made)
+    }])
 }
 
 /// Not saved. Makes the module `1` while the source is 1: the first to make it in the restored process takes what the
@@ -76,7 +77,10 @@ fn thief<'db, 'b>(
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     Ok(
         if Source::value_in(Source::get_in(query).unwrap(), query) == 1 {
-            vec![query.detach(Module::new_in(query, 1, 0).slotted().key())]
+            vec![{
+                let made = Module::new_in(query, 1, 0).slotted().key();
+                query.detach(made)
+            }]
         } else {
             Vec::new()
         },
@@ -89,9 +93,10 @@ fn other<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let _ = Source::value_in(Source::get_in(query).unwrap(), query);
-    Ok(vec![
-        query.detach(Module::new_in(query, 99, 7).slotted().key()),
-    ])
+    Ok(vec![{
+        let made = Module::new_in(query, 99, 7).slotted().key();
+        query.detach(made)
+    }])
 }
 
 /// What one of these queries gives, asked of the database.

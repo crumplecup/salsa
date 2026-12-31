@@ -93,11 +93,16 @@ fn execute() {
     let (db, mut outside) = TestDb::open();
     outside
         .session(&db, |session| {
-            let name = session.detach(Name::new_in(session, "Salsa".to_string()).key());
-            let name_and_age =
-                session.detach(NameAndAge::new_in(session, "Salsa 3".to_string()).key());
-            let age = session.detach(Age::new_in(session, 123).key());
-            let input = session.detach(Input::new_in(session, "Hello world!".to_string()).key());
+            let made = Name::new_in(session, "Salsa".to_string()).key();
+            let name = session.detach(made);
+            let name_and_age = {
+                let made = NameAndAge::new_in(session, "Salsa 3".to_string()).key();
+                session.detach(made)
+            };
+            let made = Age::new_in(session, 123).key();
+            let age = session.detach(made);
+            let made = Input::new_in(session, "Hello world!".to_string()).key();
+            let input = session.detach(made);
 
             let ask = |session: &mut salsa::Session<'_, '_, '_, TestDb>,
                        key: salsa::Detached<Enum<'static>, TestDb>| {

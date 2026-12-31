@@ -66,7 +66,10 @@ fn cells<'db, 'b>(
     Ok((0..STRUCTS)
         .map(|name| {
             let size = if name == CHANGING { source } else { 0 };
-            query.detach(Cell::new_in(query, name, size).slotted().key())
+            {
+                let made = Cell::new_in(query, name, size).slotted().key();
+                query.detach(made)
+            }
         })
         .collect())
 }

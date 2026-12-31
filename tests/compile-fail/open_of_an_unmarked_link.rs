@@ -29,7 +29,7 @@ struct Child<'db> {
 fn give<'db, 'b>(
     query: &mut Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Detached<Child<'static>, TestDb>, salsa::Stopped> {
-    Ok(query.detach(Child::new_in(query, 1).key()))
+    Ok({ let made = Child::new_in(query, 1).key(); query.detach(made) })
 }
 
 /// A tracked struct is deleted when the query that made it stops making it, so a link that does not say which function made it is not

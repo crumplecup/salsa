@@ -43,10 +43,16 @@ const PAGE_LEN: usize = 128;
 fn populate(outside: &mut salsa::Outside<Db>, db: &Db) -> Vec<u64> {
     outside
         .session(db, |session| {
-            let mut numbers = vec![session.detach(Number::new_in(session, 0).key())];
+            let mut numbers = vec![{
+                let made = Number::new_in(session, 0).key();
+                session.detach(made)
+            }];
             let _ = Name::new_in(session, 0);
             for i in 1..=PAGE_LEN {
-                numbers.push(session.detach(Number::new_in(session, i).key()));
+                numbers.push({
+                    let made = Number::new_in(session, i).key();
+                    session.detach(made)
+                });
             }
             let _ = Name::new_in(session, 1);
             numbers.iter().map(|number| number.id().as_bits()).collect()

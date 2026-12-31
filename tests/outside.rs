@@ -38,14 +38,19 @@ fn a_handle_of_a_struct_is_held_across_sessions() {
     let (db, mut outside) = Db::open();
     let name = outside
         .session(&db, |session| {
-            session.detach(Name::new_in(session, "salsa").key())
+            let made = Name::new_in(session, "salsa").key();
+            session.detach(made)
         })
         .unwrap();
     // `name` borrows the database, and the next session only borrows it too.
     let asked = |outside: &mut salsa::Outside<Db>| {
         outside
             .session(&db, |session| {
-                length::in_session(session, session.attach(name).unwrap()).unwrap()
+                {
+                    let arg = session.attach(name).unwrap();
+                    length::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };
@@ -78,7 +83,11 @@ fn sessions_nested_on_one_handle_each_run_on_the_state_of_their_own_outside() {
     for outside in [&mut outer, &mut inner] {
         let asked = outside
             .session(&db, |session| {
-                length::in_session(session, Name::new_in(session, "again").key()).unwrap()
+                {
+                    let arg = Name::new_in(session, "again").key();
+                    length::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap();
         assert_eq!(asked, 5);

@@ -65,7 +65,8 @@ fn debug() {
     db.attach(|db| {
         let input = outside
             .session(db, |session| {
-                session.detach(MyInput::new_in(session, 3, 4).key())
+                let made = MyInput::new_in(session, 3, 4).key();
+                session.detach(made)
             })
             .unwrap();
         let actual = format!("{input:?}");

@@ -30,7 +30,8 @@ fn execute() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, "Hello".to_string()).key())
+            let made = MyInput::new_in(session, "Hello".to_string()).key();
+            session.detach(made)
         })
         .unwrap();
 

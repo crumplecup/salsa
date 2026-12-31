@@ -60,7 +60,8 @@ fn a_function_written_for_a_query_is_called_as_any_is_and_is_run_with_the_proof(
     let (mut db, mut outside) = TestDb::open();
     let cell = outside
         .session(&db, |session| {
-            session.detach(Cell::new_in(session, 4).key())
+            let made = Cell::new_in(session, 4).key();
+            session.detach(made)
         })
         .unwrap();
     let many_doubles_of = |outside: &mut salsa::Outside<_>, db: &TestDb| {

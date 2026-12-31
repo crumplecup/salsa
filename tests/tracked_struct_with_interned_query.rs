@@ -46,7 +46,10 @@ fn query_tracked<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<Tracked<'static>, TestDb>, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
-    Ok(query.detach(Tracked::new_in(query, format!("{value}")).slotted().key()))
+    Ok({
+        let made = Tracked::new_in(query, format!("{value}")).slotted().key();
+        query.detach(made)
+    })
 }
 
 /// A query with a tracked struct among several arguments takes the struct as the handle that was kept: a tracked struct can be gone
@@ -71,7 +74,8 @@ fn execute() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 1).key())
+            let made = MyInput::new_in(session, 1).key();
+            session.detach(made)
         })
         .unwrap();
     let joined = |outside: &mut salsa::Outside<_>, db: &TestDb| {

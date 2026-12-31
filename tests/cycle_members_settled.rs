@@ -41,7 +41,8 @@ fn a_member_that_nothing_read_again_is_verified_and_not_run() {
     let (mut db, mut outside) = ExecuteValidateLoggerDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 2).key())
+            let made = Input::new_in(session, 2).key();
+            session.detach(made)
         })
         .unwrap();
 

@@ -48,11 +48,10 @@ fn maybe_entity<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Option<salsa::Detached<Entity<'static>, TestDb>>, salsa::Stopped> {
     Ok(Input::enabled_in(query.slotted(input), query).then(|| {
-        query.detach(
-            Entity::new_in(query, DELETED_VALUE.to_owned())
-                .slotted()
-                .key(),
-        )
+        let made = Entity::new_in(query, DELETED_VALUE.to_owned())
+            .slotted()
+            .key();
+        query.detach(made)
     }))
 }
 
@@ -70,7 +69,8 @@ fn deleted_tracked_structs_are_not_persisted() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, true).key())
+            let made = Input::new_in(session, true).key();
+            session.detach(made)
         })
         .unwrap();
     let is_some = |outside: &mut salsa::Outside<_>, db: &TestDb| {

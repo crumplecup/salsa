@@ -218,7 +218,10 @@ fn build(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, shape: Shape) {
                 .collect()
         };
         *next += 1;
-        session.detach(Node::new_in(session, *next, children).key())
+        {
+            let made = Node::new_in(session, *next, children).key();
+            session.detach(made)
+        }
     }
     outside
         .session(&*db, |session| {

@@ -110,7 +110,11 @@ macro_rules! ask {
         let a = $a;
         $outside
             .session($db, |session| {
-                $query::in_session(session, session.attach(a).unwrap()).unwrap()
+                {
+                    let arg = session.attach(a).unwrap();
+                    $query::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     }};
@@ -121,7 +125,7 @@ macro_rules! make_handle {
     ($outside:ident, $db:expr, $Struct:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         $outside.session(db, |session| {
-            session.detach($Struct::new_in(session $(, $arg)*).key())
+            { let made = $Struct::new_in(session $(, $arg)*).key(); session.detach(made) }
         })
         .unwrap()
     }};
@@ -164,7 +168,10 @@ fn new_key(
     n: usize,
 ) -> salsa::Detached<Key<'static>, Db> {
     outside
-        .session(db, |session| session.detach(Key::new_in(session, n).key()))
+        .session(db, |session| {
+            let made = Key::new_in(session, n).key();
+            session.detach(made)
+        })
         .unwrap()
 }
 
@@ -202,7 +209,12 @@ fn layer<'db, 'b>(
     let source = single!(query, Source, value_in);
     Ok(match *Key::n_in(query.slotted(depth), query) {
         0 => source,
-        n => *layer::in_query(query, Key::new_in(query, n - 1).key())? + source,
+        n => {
+            *{
+                let arg = Key::new_in(query, n - 1).key();
+                layer::in_query(query, arg)
+            }? + source
+        }
     })
 }
 
@@ -253,7 +265,13 @@ fn cluster<'db, 'b>(
     let me = *Key::n_in(query.slotted(key), query);
     let others = (0..CLUSTER)
         .filter(|other| *other != me)
-        .map(|other| cluster::in_query(query, Key::new_in(query, other).key()).map(|value| *value))
+        .map(|other| {
+            {
+                let arg = Key::new_in(query, other).key();
+                cluster::in_query(query, arg)
+            }
+            .map(|value| *value)
+        })
         .try_fold(0, |max, value| value.map(|value: usize| value.max(max)))?;
     Ok(others.min(single!(query, Source, value_in)))
 }
@@ -276,10 +294,16 @@ fn persisted<'db, 'b>(
     k: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    Ok(*layer::in_query(query, Key::new_in(query, DEPTH).key())?
-        + *ping::in_query(query, Key::new_in(query, 0).key())?
-        + *cluster::in_query(query, Key::new_in(query, 0).key())?
-        + *Key::n_in(query.slotted(k), query))
+    Ok(*{
+        let arg = Key::new_in(query, DEPTH).key();
+        layer::in_query(query, arg)
+    }? + *{
+        let arg = Key::new_in(query, 0).key();
+        ping::in_query(query, arg)
+    }? + *{
+        let arg = Key::new_in(query, 0).key();
+        cluster::in_query(query, arg)
+    }? + *Key::n_in(query.slotted(k), query))
 }
 
 const DEPTH: usize = 60;
@@ -583,10 +607,10 @@ fn reads_keyed_by_plain<'db, 'b>(
     if single!(query, Mode, read_before_interning_in) {
         let _ = single!(query, Unrelated, value_in);
     }
-    Ok(*keyed_by_plain::in_query(
-        query,
-        Plain::new_in(query, 7).key(),
-    )?)
+    Ok(*{
+        let arg = Plain::new_in(query, 7).key();
+        keyed_by_plain::in_query(query, arg)
+    }?)
 }
 
 /// Compute the query, let revisions pass that neither read it nor intern its key again, save,
@@ -933,7 +957,11 @@ fn member_of(
 ) -> usize {
     outside
         .session(db, |session| {
-            member::in_session(session, session.attach(group).unwrap(), key).unwrap()
+            {
+                let arg = session.attach(group).unwrap();
+                member::in_session(session, arg, key)
+            }
+            .unwrap()
         })
         .unwrap()
 }
@@ -1811,7 +1839,11 @@ fn ask_sizes(outside: &mut salsa::Outside<Db>, db: &Db, fixture: &Fixture) {
         let group = fixture.groups[n % 2];
         outside
             .session(db, |session| {
-                sized::in_session(session, session.attach(group).unwrap(), key).unwrap()
+                {
+                    let arg = session.attach(group).unwrap();
+                    sized::in_session(session, arg, key)
+                }
+                .unwrap()
             })
             .unwrap();
     }
@@ -1992,7 +2024,10 @@ fn shaped<'db, 'b>(
     group: salsa::Branded<'db, 'b, Group>,
 ) -> Result<salsa::Detached<Shaped<'static>, Db>, salsa::Stopped> {
     let count = *shape::in_query(query, group)?;
-    Ok(query.detach(Shaped::new_in(query, count).slotted().key()))
+    Ok({
+        let made = Shaped::new_in(query, count).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -2030,8 +2065,11 @@ fn read_through_a_struct_after(test: &str, cutoff: Cutoff, format: Format, edit:
             let group = fixture.groups[n % 2];
             outside
                 .session(db, |session| {
-                    sized_through_a_struct::in_session(session, session.attach(group).unwrap(), key)
-                        .unwrap()
+                    {
+                        let arg = session.attach(group).unwrap();
+                        sized_through_a_struct::in_session(session, arg, key)
+                    }
+                    .unwrap()
                 })
                 .unwrap();
         }

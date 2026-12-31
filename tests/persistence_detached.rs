@@ -41,7 +41,8 @@ fn kept<'db, 'b>(
 fn number(outside: &mut salsa::Outside<Db>, db: &Db, value: usize) -> salsa::Detached<Number, Db> {
     outside
         .session(db, |session| {
-            session.detach(Number::new_in(session, value).key())
+            let made = Number::new_in(session, value).key();
+            session.detach(made)
         })
         .unwrap()
 }

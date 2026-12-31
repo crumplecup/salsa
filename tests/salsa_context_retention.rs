@@ -102,11 +102,12 @@ fn pair<'db, 'b>(
     context: salsa::Branded<'db, 'b, Context>,
 ) -> Result<salsa::Detached<Pair<'static>, Db>, salsa::Stopped> {
     let value = Context::value_in(query.slotted(context), query);
-    Ok(query.detach(
-        Pair::new_in(query, value, Payload::new(value))
+    Ok({
+        let made = Pair::new_in(query, value, Payload::new(value))
             .slotted()
-            .key(),
-    ))
+            .key();
+        query.detach(made)
+    })
 }
 
 /// A direct memo payload serves as the control: spilling it does release the original.
@@ -222,11 +223,12 @@ fn maps<'db, 'b>(
     Ok(Maps {
         external: Arc::new(Payload::new(MapInputs::external_in(slotted, query))),
         local: Arc::new(Payload::new(MapInputs::local_in(slotted, query))),
-        module: query.detach(
-            Module::new_in(query, MapInputs::name_in(slotted, query))
+        module: {
+            let made = Module::new_in(query, MapInputs::name_in(slotted, query))
                 .slotted()
-                .key(),
-        ),
+                .key();
+            query.detach(made)
+        },
     })
 }
 
@@ -312,7 +314,10 @@ fn context_module<'db, 'b>(
     let shared = query.attach::<Module<'static>>(shared).unwrap();
     module_payload::in_query(query, shared)?;
     let name = ModuleContext::name_in(query.slotted(context), query);
-    Ok(query.detach(Module::new_in(query, name).slotted().key()))
+    Ok({
+        let made = Module::new_in(query, name).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -322,7 +327,10 @@ fn child_module<'db, 'b>(
 ) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
     let name = *Module::name_in(query.slotted(module), query) + 1;
-    Ok(query.detach(Module::new_in(query, name).slotted().key()))
+    Ok({
+        let made = Module::new_in(query, name).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(ref))]
@@ -350,7 +358,8 @@ fn new_context(
     value: usize,
 ) -> salsa::Detached<Context, Db> {
     run(outside, db, |session| {
-        session.detach(Context::new_in(session, value).key())
+        let made = Context::new_in(session, value).key();
+        session.detach(made)
     })
 }
 
@@ -362,7 +371,8 @@ fn new_inputs(
     local: usize,
 ) -> salsa::Detached<MapInputs, Db> {
     run(outside, db, |session| {
-        session.detach(MapInputs::new_in(session, name, external, local).key())
+        let made = MapInputs::new_in(session, name, external, local).key();
+        session.detach(made)
     })
 }
 
@@ -373,7 +383,8 @@ fn new_module_context(
     dependency: salsa::Detached<MapInputs, Db>,
 ) -> salsa::Detached<ModuleContext, Db> {
     run(outside, db, |session| {
-        session.detach(ModuleContext::new_in(session, name, dependency).key())
+        let made = ModuleContext::new_in(session, name, dependency).key();
+        session.detach(made)
     })
 }
 

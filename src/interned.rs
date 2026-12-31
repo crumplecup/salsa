@@ -499,7 +499,7 @@ where
     pub fn intern_id<'db, Key, Db: Database>(
         &'db self,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &mut ZalsaLocal,
         key: Key,
     ) -> Id<crate::table::column::One<Value<C>>>
     where
@@ -619,7 +619,7 @@ where
         &'db self,
         key: Key,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &mut ZalsaLocal,
         locked: &mut Locked<'_, 'db, C>,
         hash: u64,
         current_revision: Revision,
@@ -722,7 +722,7 @@ where
         &'db self,
         key: Key,
         zalsa: &Zalsa<Db>,
-        zalsa_local: &ZalsaLocal,
+        zalsa_local: &mut ZalsaLocal,
         locked: &mut Locked<'_, 'db, C>,
         hash: u64,
     ) -> Id<crate::table::column::One<Value<C>>>

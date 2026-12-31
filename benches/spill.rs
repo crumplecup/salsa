@@ -167,7 +167,10 @@ fn computed(
     let items: Vec<_> = outside
         .session(&db, |session| {
             (0..keys)
-                .map(|value| session.detach(Item::new_in(session, value).key()))
+                .map(|value| {
+                    let made = Item::new_in(session, value).key();
+                    session.detach(made)
+                })
                 .collect()
         })
         .unwrap();

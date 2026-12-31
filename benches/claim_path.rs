@@ -94,9 +94,13 @@ fn main() {
     let (mut db, mut outside) = TestDb::open();
     let (round, cells) = outside
         .session(&db, |session| {
-            let round = session.detach(Round::new_in(session, 0).key());
+            let made = Round::new_in(session, 0).key();
+            let round = session.detach(made);
             let cells: Vec<salsa::Detached<Cell, TestDb>> = (0..ROOTS)
-                .map(|i| session.detach(Cell::new_in(session, i).key()))
+                .map(|i| {
+                    let made = Cell::new_in(session, i).key();
+                    session.detach(made)
+                })
                 .collect();
             (round, cells)
         })

@@ -217,10 +217,16 @@ fn build_and_read_rows(
         .session(&*db, |session| {
             Settings::new_in(session, work);
             let cells = (0..total * WIDTH)
-                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .map(|value| {
+                    let made = Cell::new_in(session, value).key();
+                    session.detach(made)
+                })
                 .collect();
             let row_inputs = (0..total)
-                .map(|row| session.detach(Row::new_in(session, row * WIDTH).key()))
+                .map(|row| {
+                    let made = Row::new_in(session, row * WIDTH).key();
+                    session.detach(made)
+                })
                 .collect();
             Sheet::new_in(session, cells, row_inputs);
         })

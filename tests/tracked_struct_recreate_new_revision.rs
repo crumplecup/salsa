@@ -48,7 +48,10 @@ fn tracked_fn<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<Option<salsa::Detached<TrackedStruct<'static>, TestDb>>, salsa::Stopped> {
     Ok(if MyInput::field_in(query.slotted(input), query) == 1 {
-        Some(query.detach(TrackedStruct::new_in(query, 1).slotted().key()))
+        Some({
+            let made = TrackedStruct::new_in(query, 1).slotted().key();
+            query.detach(made)
+        })
     } else {
         None
     })
@@ -60,7 +63,8 @@ fn execute() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 1).key())
+            let made = MyInput::new_in(session, 1).key();
+            session.detach(made)
         })
         .unwrap();
     let mut run = |outside: &mut salsa::Outside<_>, db: &TestDb| {

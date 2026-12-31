@@ -50,7 +50,8 @@ macro_rules! make_inputs {
         let db = &*$db;
         $outside
             .session(db, |session| {
-                session.detach(Inputs::new_in(session, $inputs).key())
+                let made = Inputs::new_in(session, $inputs).key();
+                session.detach(made)
             })
             .unwrap()
     }};

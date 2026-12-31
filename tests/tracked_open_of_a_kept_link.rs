@@ -54,7 +54,10 @@ fn make<'db, 'b>(
     if value == 0 {
         return Ok(None);
     }
-    Ok(Some(query.detach_made(Child::new_in(query, value))))
+    Ok(Some({
+        let made = Child::new_in(query, value);
+        query.detach_made(made)
+    }))
 }
 
 /// Opens the link in what it read from `make`, with no check, whenever there is one.
@@ -82,7 +85,10 @@ impl Input {
         salsa::Stopped,
     > {
         let value = Input::value_in(query.slotted(this), query);
-        Ok((value != 0).then(|| query.detach_made(Child::new_in(query, value))))
+        Ok((value != 0).then(|| {
+            let made = Child::new_in(query, value);
+            query.detach_made(made)
+        }))
     }
 }
 
@@ -104,13 +110,18 @@ fn a_link_made_by_a_tracked_method_is_opened_from_a_read_of_the_method() {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 3).key())
+            let made = Input::new_in(session, 3).key();
+            session.detach(made)
         })
         .unwrap();
     let ask = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
-                use_the_method::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    use_the_method::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };
@@ -126,13 +137,18 @@ fn a_link_opened_from_a_read_of_its_maker_follows_the_maker() {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 5).key())
+            let made = Input::new_in(session, 5).key();
+            session.detach(made)
         })
         .unwrap();
     let ask = |outside: &mut salsa::Outside<_>, db: &TestDb| {
         outside
             .session(db, |session| {
-                use_it::in_session(session, session.attach(input).unwrap()).unwrap()
+                {
+                    let arg = session.attach(input).unwrap();
+                    use_it::in_session(session, arg)
+                }
+                .unwrap()
             })
             .unwrap()
     };

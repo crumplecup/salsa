@@ -58,12 +58,11 @@ fn retain_dependency_edge_to_never_change_query_with_accumulated_values() {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(
-                MyInput::builder(10)
-                    .durability(Durability::NEVER_CHANGE)
-                    .new_in(session)
-                    .key(),
-            )
+            let made = MyInput::builder(10)
+                .durability(Durability::NEVER_CHANGE)
+                .new_in(session)
+                .key();
+            session.detach(made)
         })
         .unwrap();
     let accumulated = |outside: &mut salsa::Outside<_>, db: &TestDb| {

@@ -80,11 +80,12 @@ fn intermediate_result<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, LoggerDatabase>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
-    Ok(query.detach(
-        MyTracked::new_in(query, field.div_ceil(2), field / 2)
+    Ok({
+        let made = MyTracked::new_in(query, field.div_ceil(2), field / 2)
             .slotted()
-            .key(),
-    ))
+            .key();
+        query.detach(made)
+    })
 }
 
 #[test]
@@ -101,7 +102,8 @@ fn execute() {
     // y = 22 / 2 = 11
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 22).key())
+            let made = MyInput::new_in(session, 22).key();
+            session.detach(made)
         })
         .unwrap();
     let x = |outside: &mut salsa::Outside<LoggerDatabase>, db: &LoggerDatabase| {

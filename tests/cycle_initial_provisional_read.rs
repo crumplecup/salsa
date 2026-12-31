@@ -61,7 +61,8 @@ fn initializer_can_read_an_existing_provisional_value() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 42).key())
+            let made = Input::new_in(session, 42).key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &LoggerDatabase| {

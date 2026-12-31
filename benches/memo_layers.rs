@@ -168,10 +168,14 @@ fn computed(keys: usize) -> Computed {
     let (db, mut outside) = TestDb::open();
     let (setting, items) = outside
         .session(&db, |session| {
-            let setting = session.detach(Setting::new_in(session, BASE).key());
+            let made = Setting::new_in(session, BASE).key();
+            let setting = session.detach(made);
             // Start at one: an item scaled to zero by either setting would be reused anyway.
             let items: Vec<_> = (1..=keys)
-                .map(|value| session.detach(Item::new_in(session, value).key()))
+                .map(|value| {
+                    let made = Item::new_in(session, value).key();
+                    session.detach(made)
+                })
                 .collect();
             (setting, items)
         })

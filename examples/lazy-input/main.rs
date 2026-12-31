@@ -307,7 +307,10 @@ fn parse<'db, 'b>(
             }
         })
         .collect::<Result<_, salsa::Stopped>>()?;
-    Ok(query.detach(ParsedFile::new_in(query, value, links).key()))
+    Ok({
+        let made = ParsedFile::new_in(query, value, links).key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]

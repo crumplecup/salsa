@@ -11,7 +11,7 @@ macro_rules! make {
     ($outside:expr, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key())
+            { let made = $input::new_in(session $(, $arg)*).key(); session.detach(made) }
         })
         .unwrap()
     }};
@@ -61,7 +61,10 @@ fn node_of<'db, 'b>(
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<Option<salsa::Detached<Node<'static>, TestDb>>, salsa::Stopped> {
     let value = *Cell::value_in(query.slotted(cell), query);
-    Ok((value > 0).then(|| query.detach(Node::new_in(query, value + 100).slotted().key())))
+    Ok((value > 0).then(|| {
+        let made = Node::new_in(query, value + 100).slotted().key();
+        query.detach(made)
+    }))
 }
 
 #[salsa::tracked(returns(copy))]

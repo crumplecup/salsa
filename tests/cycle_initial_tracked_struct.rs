@@ -47,7 +47,10 @@ fn initial<D: Needs>(
     query: &mut salsa::Query<'_, '_, '_, D>,
     _id: salsa::Id,
 ) -> salsa::Detached<Item<'static>, <D as salsa::Identity>::Is> {
-    query.detach(Item::new_in(query, 42).key())
+    {
+        let made = Item::new_in(query, 42).key();
+        query.detach(made)
+    }
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |query, id, _| initial(query, id))]
@@ -148,7 +151,8 @@ fn initializer_can_return_tracked_structs_from_a_query() {
     let (mut db, mut outside) = TestDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 0).key())
+            let made = Input::new_in(session, 0).key();
+            session.detach(made)
         })
         .unwrap();
     // The item and what is specified of it, as of the revision the query ran in.

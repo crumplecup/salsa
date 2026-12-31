@@ -96,7 +96,8 @@ fn execute() {
 
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 1, 1).key())
+            let made = MyInput::new_in(session, 1, 1).key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {

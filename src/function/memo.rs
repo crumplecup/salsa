@@ -1695,7 +1695,10 @@ mod publication_tests {
     fn publication_retires_displaced_allocations_on_unwinding_and_normal_drop() {
         let (db, mut outside) = TestDb::open();
         let key = outside
-            .session(&db, |session| session.detach(Key::new_in(session).key()))
+            .session(&db, |session| {
+                let made = Key::new_in(session).key();
+                session.detach(made)
+            })
             .unwrap();
         outside
             .session(&db, |session| {

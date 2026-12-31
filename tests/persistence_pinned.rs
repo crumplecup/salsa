@@ -53,7 +53,14 @@ fn make<'db, 'b>(
 ) -> Result<salsa::Detached<Parent<'static>, Db>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
     let child = Child::new_in(query, SameShard(value));
-    Ok(query.detach(Parent::new_in(query, query.pinning(child)).key()))
+    Ok({
+        let made = {
+            let arg = query.pinning(child);
+            Parent::new_in(query, arg)
+        }
+        .key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]
@@ -103,7 +110,11 @@ fn churn_and_read(outside: &mut salsa::Outside<Db>, db: &mut Db, parent: u64, ot
         Input::set_value(outside, other, db).to(step);
         outside
             .session(db, |session| {
-                churn::in_session(session, session.attach(other).unwrap()).unwrap();
+                {
+                    let arg = session.attach(other).unwrap();
+                    churn::in_session(session, arg)
+                }
+                .unwrap();
             })
             .unwrap();
         if step % 4 != 0 {
@@ -127,14 +138,24 @@ fn made() -> (Db, salsa::Outside<Db>, u64, u64) {
     let (input, other) = outside
         .session(&db, |session| {
             (
-                session.detach(Input::new_in(session, 7).key()),
-                session.detach(Input::new_in(session, 0).key()),
+                {
+                    let made = Input::new_in(session, 7).key();
+                    session.detach(made)
+                },
+                {
+                    let made = Input::new_in(session, 0).key();
+                    session.detach(made)
+                },
             )
         })
         .unwrap();
     let parent = outside
         .session(&db, |session| {
-            make::in_session(session, session.attach(input).unwrap()).unwrap()
+            {
+                let arg = session.attach(input).unwrap();
+                make::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap();
     (db, outside, parent.id().as_bits(), other.id().as_bits())

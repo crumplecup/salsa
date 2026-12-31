@@ -17,7 +17,7 @@ pub fn parse_statements<'db, 'b>(
 
     // Create the parser
     let mut parser = Parser {
-        query,
+        query: &mut *query,
         source_text,
         position: 0,
     };
@@ -62,13 +62,13 @@ pub fn parse_statements<'db, 'b>(
 /// or [`Parser::word`]). These methods guarantee that, when they return `None`, the position
 /// is not changed apart from consuming whitespace. This allows them to be used to probe ahead
 /// and test the next token.
-struct Parser<'source, 'q, 'db, 'b, Db: crate::Db> {
-    query: &'q salsa::Query<'db, 'b, 'q, Db>,
+struct Parser<'source, 'a, 'q, 'db, 'b, Db: crate::Db> {
+    query: &'a mut salsa::Query<'db, 'b, 'q, Db>,
     source_text: &'source str,
     position: usize,
 }
 
-impl<Db: crate::Db> Parser<'_, '_, '_, '_, Db> {
+impl<Db: crate::Db> Parser<'_, '_, '_, '_, '_, Db> {
     // Invoke `f` and, if it returns `None`, then restore the parsing position.
     fn probe<T: std::fmt::Debug>(&mut self, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
         let p = self.position;
@@ -93,7 +93,7 @@ impl<Db: crate::Db> Parser<'_, '_, '_, '_, Db> {
             end: next_position,
             message: "unexpected character".to_string(),
         }
-        .accumulate_in(self.query);
+        .accumulate_in(&*self.query);
     }
     // ANCHOR_END: report_error
 
@@ -102,7 +102,7 @@ impl<Db: crate::Db> Parser<'_, '_, '_, '_, Db> {
     }
 
     // Returns a span ranging from `start_position` until the current position (exclusive)
-    fn span_from(&self, start_position: usize) -> Kept<Span<'static>> {
+    fn span_from(&mut self, start_position: usize) -> Kept<Span<'static>> {
         keep!(
             self.query,
             Span::new_in(self.query, start_position, self.position)

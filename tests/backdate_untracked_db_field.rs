@@ -109,7 +109,10 @@ fn db_field_branch_can_trip_backdate_assertion() {
 
     let [a, b] = outside
         .session(&db, |session| {
-            [0, 0].map(|field| session.detach(MyInput::new_in(session, field).key()))
+            [0, 0].map(|field| {
+                let made = MyInput::new_in(session, field).key();
+                session.detach(made)
+            })
         })
         .unwrap()
         .map(|input| input);

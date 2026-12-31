@@ -57,7 +57,10 @@ fn a_query_with_several_keys_is_given_them_branded_and_depends_on_what_it_reads(
     let (mut db, mut outside) = TestDb::open();
     let [a, b, c] = outside
         .session(&db, |session| {
-            [1, 2, 3].map(|value| session.detach(N::new_in(session, value).key()))
+            [1, 2, 3].map(|value| {
+                let made = N::new_in(session, value).key();
+                session.detach(made)
+            })
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {

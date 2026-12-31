@@ -109,10 +109,15 @@ fn main() {
     let (cells, tick) = outside
         .session(&db, |session| {
             let list = (0..MIDDLE)
-                .map(|value| session.detach(Cell::new_in(session, value).key()))
+                .map(|value| {
+                    let made = Cell::new_in(session, value).key();
+                    session.detach(made)
+                })
                 .collect();
-            let cells = session.detach(Cells::new_in(session, list).key());
-            let tick = session.detach(Tick::new_in(session, 0).key());
+            let made = Cells::new_in(session, list).key();
+            let cells = session.detach(made);
+            let made = Tick::new_in(session, 0).key();
+            let tick = session.detach(made);
             (cells, tick)
         })
         .unwrap();

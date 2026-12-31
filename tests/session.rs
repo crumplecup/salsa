@@ -69,7 +69,8 @@ fn new_cell(
 ) -> salsa::Detached<Cell, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Cell::new_in(session, value, label.to_string()).key())
+            let made = Cell::new_in(session, value, label.to_string()).key();
+            session.detach(made)
         })
         .unwrap()
 }

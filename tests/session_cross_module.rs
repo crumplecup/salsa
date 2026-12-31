@@ -46,7 +46,10 @@ mod producer {
         cell: salsa::Branded<'db, 'b, Cell>,
     ) -> Result<salsa::Detached<Item<'static>, crate::TestDb>, salsa::Stopped> {
         let value = Cell::value_in(query.slotted(cell), query);
-        Ok(query.detach(Item::new_in(query, value + 100).slotted().key()))
+        Ok({
+            let made = Item::new_in(query, value + 100).slotted().key();
+            query.detach(made)
+        })
     }
 
     #[salsa::tracked(returns(copy))]
@@ -134,7 +137,8 @@ fn new_cell(
 ) -> salsa::Detached<Cell, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Cell::new_in(session, value).key())
+            let made = Cell::new_in(session, value).key();
+            session.detach(made)
         })
         .unwrap()
 }

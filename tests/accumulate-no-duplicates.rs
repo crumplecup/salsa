@@ -72,7 +72,10 @@ struct MyInput {
 
 #[salsa::tracked(returns(copy))]
 fn push_logs<'db, 'b>(query: &mut Query<'db, 'b, '_, impl Needs>) -> Result<(), salsa::Stopped> {
-    push_a_logs::in_query(query, MyInput::new_in(query, 1).key())?;
+    {
+        let arg = MyInput::new_in(query, 1).key();
+        push_a_logs::in_query(query, arg)
+    }?;
     Ok(())
 }
 
@@ -110,7 +113,11 @@ fn push_c_logs<'db, 'b>(query: &mut Query<'db, 'b, '_, impl Needs>) -> Result<()
 // Note this isn't tracked
 fn push_d_logs<'db, 'b>(query: &mut Query<'db, 'b, '_, impl Needs>) {
     Log("log d".to_string()).accumulate_in(query);
-    push_a_logs::in_query(query, MyInput::new_in(query, 2).key()).unwrap();
+    {
+        let arg = MyInput::new_in(query, 2).key();
+        push_a_logs::in_query(query, arg)
+    }
+    .unwrap();
     push_b_logs::in_query(query).unwrap();
 }
 

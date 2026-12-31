@@ -822,7 +822,7 @@ where
     /// retirement rely on it.
     fn make_struct<'db, Db: Database>(
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
-        zalsa_local: &ZalsaLocal,
+        zalsa_local: &mut ZalsaLocal,
         mut fields: C::Fields,
     ) -> C::Struct<'db> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
@@ -894,7 +894,7 @@ where
 
     fn allocate<'db, Db: Database>(
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &mut ZalsaLocal,
         current_deps: &Stamp,
         identity: Identity,
         fields: C::Fields,
@@ -1390,7 +1390,7 @@ where
 {
     /// Makes a tracked struct with these fields in the running query. The ingredient is shown to be of the storage by
     /// being `Bound` to it.
-    pub fn new_struct(self, zalsa_local: &ZalsaLocal, fields: C::Fields) -> C::Struct<'db> {
+    pub fn new_struct(self, zalsa_local: &mut ZalsaLocal, fields: C::Fields) -> C::Struct<'db> {
         IngredientImpl::make_struct(self, zalsa_local, fields)
     }
 }
@@ -2142,7 +2142,8 @@ mod slot_lifecycle_tests {
     ) -> salsa::Detached<Source, TestDb> {
         outside
             .session(db, |session| {
-                session.detach(Source::new_in(session, present).key())
+                let made = Source::new_in(session, present).key();
+                session.detach(made)
             })
             .unwrap()
     }

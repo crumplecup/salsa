@@ -79,7 +79,8 @@ fn accumulated_values_not_lost_after_partial_reuse() {
 
     let l1 = outside
         .session(&db, |session| {
-            let l0 = session.detach(List::new_in(session, 1, None).key());
+            let made = List::new_in(session, 1, None).key();
+            let l0 = session.detach(made);
             let l1 = List::new_in(session, 10, Some(l0));
             session.detach(l1.key())
         })

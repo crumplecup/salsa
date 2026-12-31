@@ -44,7 +44,10 @@ fn make_link<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
-    Ok(query.detach(Value::new_in(query, SameShard(value)).key()))
+    Ok({
+        let made = Value::new_in(query, SameShard(value)).key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]
@@ -85,8 +88,14 @@ fn a_result_made_from_an_attached_link_is_made_again_when_its_slot_is_reused() {
     let (made, other) = outside
         .session(&db, |session| {
             (
-                session.detach(Input::new_in(session, 7).key()),
-                session.detach(Input::new_in(session, 0).key()),
+                {
+                    let made = Input::new_in(session, 7).key();
+                    session.detach(made)
+                },
+                {
+                    let made = Input::new_in(session, 0).key();
+                    session.detach(made)
+                },
             )
         })
         .unwrap();

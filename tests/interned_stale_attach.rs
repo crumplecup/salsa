@@ -37,7 +37,10 @@ fn reclaimed_interned_handle_is_rejected() {
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Stopped> {
         let value = Input::value_in(query.slotted(input), query);
-        Ok(query.detach(Value::new_in(query, SameShard(value)).key()))
+        Ok({
+            let made = Value::new_in(query, SameShard(value)).key();
+            query.detach(made)
+        })
     }
 
     #[salsa::db(jars(Input, Value<'static>, intern_value))]
@@ -58,7 +61,8 @@ fn reclaimed_interned_handle_is_rejected() {
     let (mut db, mut outside) = GcDb::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 0).key())
+            let made = Input::new_in(session, 0).key();
+            session.detach(made)
         })
         .unwrap();
     let first = outside

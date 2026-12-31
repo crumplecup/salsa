@@ -56,7 +56,8 @@ fn invoke() {
     let (mut db, mut outside) = LoggerDatabase::open();
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 5).key())
+            let made = Input::new_in(session, 5).key();
+            session.detach(made)
         })
         .unwrap();
     let x = run(&mut outside, &db, input);

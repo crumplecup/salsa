@@ -132,7 +132,10 @@ fn make_out<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Out<'static>, TestDb>, salsa::Stopped> {
     let doubled = *double::in_query(query, input)?;
-    Ok(query.detach(Out::new_in(query, doubled + 1).slotted().key()))
+    Ok({
+        let made = Out::new_in(query, doubled + 1).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[test]
@@ -140,7 +143,8 @@ fn tracked_structs_are_made_in_queries() {
     let (mut db, mut outside) = TestDb::open();
     let a = outside
         .session(&db, |session| {
-            session.detach(Input::new_in(session, 5).key())
+            let made = Input::new_in(session, 5).key();
+            session.detach(made)
         })
         .unwrap();
     let run = |outside: &mut salsa::Outside<_>, db: &TestDb| {

@@ -128,7 +128,8 @@ fn thing(
 ) -> salsa::Detached<Thing, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Thing::new_in(session, detailed).key())
+            let made = Thing::new_in(session, detailed).key();
+            session.detach(made)
         })
         .unwrap()
 }

@@ -107,7 +107,10 @@ fn infer_type_param<'db, 'b>(
         node: salsa::Slotted<'db, 'b, TypeParamNode>,
     ) -> salsa::Detached<TypeParam<'static>, EventLoggerDatabase> {
         let name = TypeParamNode::name_in(node, query).clone();
-        query.detach(TypeParam::new_in(query, name, Some(Type::Unknown)).key())
+        {
+            let made = TypeParam::new_in(query, name, Some(Type::Unknown)).key();
+            query.detach(made)
+        }
     }
 
     let node = query.slotted(node);
@@ -131,7 +134,10 @@ fn infer_type_param<'db, 'b>(
             }
         } else {
             let name = TypeParamNode::name_in(node, query).clone();
-            query.detach(TypeParam::new_in(query, name, None).key())
+            {
+                let made = TypeParam::new_in(query, name, None).key();
+                query.detach(made)
+            }
         },
     )
 }
@@ -153,10 +159,12 @@ fn main() {
     // class Test[T: Test]: ...
     let (class_node, type_param_node) = outside
         .session(&db, |session| {
-            let class_node =
-                session.detach(ClassNode::new_in(session, "Test".to_string(), None).key());
-            let type_param_node = session
-                .detach(TypeParamNode::new_in(session, "T".to_string(), Some(class_node)).key());
+            let class_node = {
+                let made = ClassNode::new_in(session, "Test".to_string(), None).key();
+                session.detach(made)
+            };
+            let made = TypeParamNode::new_in(session, "T".to_string(), Some(class_node)).key();
+            let type_param_node = session.detach(made);
             (class_node, type_param_node)
         })
         .unwrap();

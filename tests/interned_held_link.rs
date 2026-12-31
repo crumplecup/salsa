@@ -58,7 +58,10 @@ fn producer<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Value<'static>, TestDb, salsa::By<producer>>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
-    Ok(query.detach_made(Value::new_made(query, SameShard(value))))
+    Ok({
+        let made = Value::new_made(query, SameShard(value));
+        query.detach_made(made)
+    })
 }
 
 /// Interns values that nothing reads, so that slots are reused.
@@ -109,8 +112,14 @@ fn held_links_are_retained_whatever_is_reused_around_them() {
     let (input, other) = outside
         .session(&db, |session| {
             (
-                session.detach(Input::new_in(session, 0).key()),
-                session.detach(Input::new_in(session, 0).key()),
+                {
+                    let made = Input::new_in(session, 0).key();
+                    session.detach(made)
+                },
+                {
+                    let made = Input::new_in(session, 0).key();
+                    session.detach(made)
+                },
             )
         })
         .unwrap();
@@ -128,7 +137,11 @@ fn held_links_are_retained_whatever_is_reused_around_them() {
     let churn = |outside: &mut salsa::Outside<TestDb>, db: &TestDb| {
         outside
             .session(db, |session| {
-                churn::in_session(session, session.attach(other).unwrap()).unwrap();
+                {
+                    let arg = session.attach(other).unwrap();
+                    churn::in_session(session, arg)
+                }
+                .unwrap();
             })
             .unwrap();
     };

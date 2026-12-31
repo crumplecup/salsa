@@ -64,7 +64,8 @@ fn made(count: usize) -> (Db, salsa::Outside<Db>) {
     let (db, mut outside) = Db::open();
     let seed = outside
         .session(&db, |session| {
-            session.detach(Seed::new_in(session, count).key())
+            let made = Seed::new_in(session, count).key();
+            session.detach(made)
         })
         .unwrap();
     outside

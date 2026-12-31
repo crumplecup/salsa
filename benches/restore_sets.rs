@@ -139,9 +139,15 @@ fn new_nodes(
     outside
         .session(db, |session| {
             let all: Vec<salsa::Detached<Node, Db>> = (0..count)
-                .map(|n| session.detach(Node::new_in(session, n).key()))
+                .map(|n| {
+                    let made = Node::new_in(session, n).key();
+                    session.detach(made)
+                })
                 .collect();
-            session.detach(Nodes::new_in(session, all).key())
+            {
+                let made = Nodes::new_in(session, all).key();
+                session.detach(made)
+            }
         })
         .unwrap()
 }

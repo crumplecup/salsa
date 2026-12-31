@@ -164,9 +164,9 @@ macro_rules! database_and_subject {
                 total += match read {
                     Read::Cell(n) => cell(query, n),
                     Read::Library => Library::value_in(Library::get_in(query).unwrap(), query),
-                    Read::Node(n, true) => *kept::in_query(query, Slot::new_in(query, n).key()).unwrap(),
+                    Read::Node(n, true) => *{ let arg = Slot::new_in(query, n).key(); kept::in_query(query, arg) }.unwrap(),
                     Read::Node(n, false) => {
-                        *transient::in_query(query, Slot::new_in(query, n).key()).unwrap()
+                        *{ let arg = Slot::new_in(query, n).key(); transient::in_query(query, arg) }.unwrap()
                     }
                     Read::Keyed(k) => {
                         let scope = Slot::new_in(query, usize::MAX).key().id();
@@ -183,7 +183,7 @@ macro_rules! database_and_subject {
                         })
                         .sum(),
                     Read::Made(k) => {
-                        let made = *made::in_query(query, Slot::new_in(query, k).key()).unwrap();
+                        let made = *{ let arg = Slot::new_in(query, k).key(); made::in_query(query, arg) }.unwrap();
                         let made = query.slotted(query.attach::<Made<'static>>(made).unwrap());
                         Made::weight_in(made, query)
                     }
@@ -197,7 +197,7 @@ macro_rules! database_and_subject {
             query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
             node: salsa::Branded<'db, 'b, Slot<'db>>,
         ) -> Result<usize, salsa::Stopped> {
-            Ok(run(query, *Slot::n_in(query.slotted(node), query)))
+            Ok({ let arg = *Slot::n_in(query.slotted(node), query); run(query, arg) })
         }
 
         #[salsa::tracked(returns(copy), persist)]
@@ -205,7 +205,7 @@ macro_rules! database_and_subject {
             query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
             node: salsa::Branded<'db, 'b, Slot<'db>>,
         ) -> Result<usize, salsa::Stopped> {
-            Ok(run(query, *Slot::n_in(query.slotted(node), query)))
+            Ok({ let arg = *Slot::n_in(query.slotted(node), query); run(query, arg) })
         }
 
         #[salsa::tracked]
@@ -215,7 +215,7 @@ macro_rules! database_and_subject {
         ) -> Result<salsa::Detached<Made<'static>, $Db>, salsa::Stopped> {
             let n = *Slot::n_in(query.slotted(slot), query);
             let weight = cell(query, n);
-            Ok(query.detach(Made::new_in(query, n, weight).slotted().key()))
+            Ok({ let made = Made::new_in(query, n, weight).slotted().key(); query.detach(made) })
         }
     }
 
@@ -256,8 +256,7 @@ macro_rules! database_and_subject {
             let cells: Vec<salsa::Detached<Cell, $Db>> = outside.session(&db, |session| {
                 let cells: Vec<salsa::Detached<Cell, $Db>> = (0..CELLS)
                     .map(|n| {
-                        session
-                            .detach(Cell::new_in(session, n % MODULUS).key())
+                        { let made = Cell::new_in(session, n % MODULUS).key(); session.detach(made) }
 
                     })
                     .collect();

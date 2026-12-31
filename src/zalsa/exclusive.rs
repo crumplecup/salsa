@@ -1431,7 +1431,10 @@ mod field_inspection_tests {
         setting: salsa::Branded<'db, 'b, Setting>,
     ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Stopped> {
         let value = *Setting::value_in(query.slotted(setting), query);
-        Ok(query.detach(Output::new_in(query, value).key()))
+        Ok({
+            let made = Output::new_in(query, value).key();
+            query.detach(made)
+        })
     }
 
     /// A setting holding `value`.
@@ -1442,7 +1445,8 @@ mod field_inspection_tests {
     ) -> salsa::Detached<Setting, TestDb> {
         outside
             .session(db, |session| {
-                session.detach(Setting::new_in(session, value).key())
+                let made = Setting::new_in(session, value).key();
+                session.detach(made)
             })
             .unwrap()
     }

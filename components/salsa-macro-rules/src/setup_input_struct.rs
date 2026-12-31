@@ -308,7 +308,7 @@ macro_rules! setup_input_struct {
                 /// says, so it is not adopted before it is read.
                 #[inline]
                 #[allow(non_snake_case)]
-                pub fn $new_fn_in<'s, 'b, $Db>(session: &$zalsa::Session<'s, 'b, '_, $Db>, $($required_field_id: $required_field_ty),*) -> $zalsa::Slotted<'s, 'b, Self>
+                pub fn $new_fn_in<'s, 'b, $Db>(session: &mut $zalsa::Session<'s, 'b, '_, $Db>, $($required_field_id: $required_field_ty),*) -> $zalsa::Slotted<'s, 'b, Self>
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {
@@ -434,7 +434,7 @@ macro_rules! setup_input_struct {
             impl builder::$Builder {
                 /// Makes the input in a session: what is made is of the session's storage, which its type
                 /// says, so it is not adopted before it is read.
-                pub fn new_in<'s, 'b, $Db>(self, session: &$zalsa::Session<'s, 'b, '_, $Db>) -> $zalsa::Slotted<'s, 'b, $Struct>
+                pub fn new_in<'s, 'b, $Db>(self, session: &mut $zalsa::Session<'s, 'b, '_, $Db>) -> $zalsa::Slotted<'s, 'b, $Struct>
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {

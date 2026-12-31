@@ -50,7 +50,8 @@ fn input_field_read_many() {
             .session(&db, |session| {
                 (0..MANY)
                     .map(|value| {
-                        session.detach(InputValue::new_in(session, black_box(value)).key())
+                        let made = InputValue::new_in(session, black_box(value)).key();
+                        session.detach(made)
                     })
                     .collect::<Vec<_>>()
             })
@@ -83,7 +84,8 @@ fn interned_field_read_many() {
             .session(&db, |session| {
                 (0..MANY)
                     .map(|value| {
-                        session.detach(InternedValue::new_in(session, black_box(value)).key())
+                        let made = InternedValue::new_in(session, black_box(value)).key();
+                        session.detach(made)
                     })
                     .collect::<Vec<_>>()
             })
@@ -259,7 +261,10 @@ fn make_tracked_values<'db, 'b>(
     let count = TrackedInput::count_in(query.slotted(input), query);
 
     Ok((0..count)
-        .map(|value| query.detach(TrackedValue::new_in(query, value, value).key()))
+        .map(|value| {
+            let made = TrackedValue::new_in(query, value, value).key();
+            query.detach(made)
+        })
         .collect())
 }
 

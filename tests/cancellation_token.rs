@@ -144,7 +144,8 @@ fn cancellation_token() {
     let token = db.cancellation_token();
     let input = outside
         .session(&db, |session| {
-            session.detach(MyInput::new_in(session, 22).key())
+            let made = MyInput::new_in(session, 22).key();
+            session.detach(made)
         })
         .unwrap();
     let res = thread::scope(|s| {

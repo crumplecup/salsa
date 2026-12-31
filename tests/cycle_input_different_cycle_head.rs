@@ -23,7 +23,8 @@ fn low_durability_cycle_enter_from_different_head() {
     // Start with 0, the same as returned by cycle initial
     let input = outside
         .session(&db, |session| {
-            session.detach(Input::builder(0).new_in(session).key())
+            let made = Input::builder(0).new_in(session).key();
+            session.detach(made)
         })
         .unwrap();
     db.input = Some(input);

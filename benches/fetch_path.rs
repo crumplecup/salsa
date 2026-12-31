@@ -90,7 +90,8 @@ fn new_cell(
 ) -> salsa::Detached<Cell, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Cell::new_in(session, value).key())
+            let made = Cell::new_in(session, value).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -184,12 +185,14 @@ fn main() {
         warm(&mut outside, &db, &list);
         let (round, cells) = outside
             .session(&db, |session| {
-                let round = session.detach(Round::new_in(session, 0).key());
+                let made = Round::new_in(session, 0).key();
+                let round = session.detach(made);
                 let list = list
                     .iter()
                     .map(|&cell| session.detach(session.attach::<Cell>(cell).unwrap()))
                     .collect();
-                let cells = session.detach(Cells::new_in(session, list).key());
+                let made = Cells::new_in(session, list).key();
+                let cells = session.detach(made);
                 (round, cells)
             })
             .unwrap();

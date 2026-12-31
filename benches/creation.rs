@@ -187,7 +187,8 @@ fn new_intern_input(
 ) -> salsa::Detached<InternInput, TestDb> {
     outside
         .session(black_box(db), |session| {
-            session.detach(InternInput::new_in(session, black_box(MANY), black_box(1)).key())
+            let made = InternInput::new_in(session, black_box(MANY), black_box(1)).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -199,7 +200,8 @@ fn new_tracked_input(
 ) -> salsa::Detached<TrackedInput, TestDb> {
     outside
         .session(black_box(db), |session| {
-            session.detach(TrackedInput::new_in(session, black_box(MANY), black_box(1)).key())
+            let made = TrackedInput::new_in(session, black_box(MANY), black_box(1)).key();
+            session.detach(made)
         })
         .unwrap()
 }

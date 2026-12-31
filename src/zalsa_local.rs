@@ -44,31 +44,31 @@ pub struct ZalsaLocal {
     query_stack: RefCell<QueryStack>,
 
     /// Why a read last gave no value. It is written only where one does, which is cold.
-    why: std::cell::Cell<Option<crate::Failed>>,
+    why: Option<crate::Failed>,
 
     /// The queries that this handle has claimed. Empty between reads.
     claims: RefCell<crate::function::HandleClaims>,
 
     /// Whether that read has learnt anything about its cycles, which all but none ever do.
-    taught: std::cell::Cell<bool>,
+    taught: bool,
 
     /// What it has learnt: for each pair, the second is to be entered before the first.
-    lessons: RefCell<Vec<(crate::cycle::FunctionKey, crate::cycle::FunctionKey)>>,
+    lessons: Vec<(crate::cycle::FunctionKey, crate::cycle::FunctionKey)>,
 
     /// That it has just learnt something, and can go back to the start.
-    learnt: std::cell::Cell<Option<Learnt>>,
+    learnt: Option<Learnt>,
 
     /// Stores the most recent page for a given ingredient.
     /// This is thread-local to avoid contention.
     ///
     /// What it holds is the right to write a page, which no other thread has.
-    most_recent_pages: RefCell<FxHashMap<IngredientIndex, PageWriter>>,
+    most_recent_pages: FxHashMap<IngredientIndex, PageWriter>,
 
     /// The token of the handle that the session runs on, which is the session's from the moment it is lent.
-    cancelled: RefCell<CancellationToken>,
+    cancelled: CancellationToken,
 
     /// The slots of the pools of edges that this thread has been dealt.
-    lanes: RefCell<crate::reading::Lanes>,
+    lanes: crate::reading::Lanes,
 
     /// How many scopes are reading without recording what they read (see `keyed::unrecorded`).
     #[cfg(feature = "persistence")]
@@ -148,14 +148,14 @@ impl ZalsaLocal {
     pub(crate) fn new() -> Self {
         ZalsaLocal {
             query_stack: RefCell::new(QueryStack::default()),
-            why: std::cell::Cell::new(None),
+            why: None,
             claims: RefCell::default(),
-            taught: Default::default(),
-            lessons: RefCell::default(),
-            learnt: Default::default(),
-            most_recent_pages: RefCell::new(FxHashMap::default()),
-            cancelled: RefCell::new(CancellationToken::default()),
-            lanes: RefCell::new(crate::reading::Lanes::default()),
+            taught: false,
+            lessons: Vec::new(),
+            learnt: None,
+            most_recent_pages: FxHashMap::default(),
+            cancelled: CancellationToken::default(),
+            lanes: crate::reading::Lanes::default(),
             #[cfg(feature = "persistence")]
             unrecorded: std::cell::Cell::new(0),
             #[cfg(feature = "persistence")]
@@ -219,7 +219,7 @@ impl ZalsaLocal {
     /// storing `value`. Remembers the most recent page from this
     /// thread and attempts to reuse it.
     pub(crate) fn allocate<'db, T: Slot, Db: Database>(
-        &self,
+        &mut self,
         zalsa: &'db Zalsa<Db>,
         ingredient: IngredientIndex,
         columns: &StructColumns,
@@ -227,7 +227,7 @@ impl ZalsaLocal {
         mut value: impl FnOnce(Id<crate::table::column::One<T>>) -> T,
     ) -> (Id<crate::table::column::One<T>>, &'db T) {
         // Fast-path, we already have an unfilled page available.
-        if let Some(writer) = self.most_recent_pages.borrow_mut().get_mut(&ingredient) {
+        if let Some(writer) = self.most_recent_pages.get_mut(&ingredient) {
             match zalsa.table().allocate_owned(pages, writer, value) {
                 Ok((id, value)) => return (id, value),
                 Err(v) => value = v,
@@ -240,17 +240,15 @@ impl ZalsaLocal {
     #[cold]
     #[inline(never)]
     pub(crate) fn allocate_cold<'db, T: Slot, Db: Database>(
-        &self,
+        &mut self,
         zalsa: &'db Zalsa<Db>,
         ingredient: IngredientIndex,
         columns: &StructColumns,
         pages: &'db crate::table::owned::OwnedPages<T>,
         mut value: impl FnOnce(Id<crate::table::column::One<T>>) -> T,
     ) -> (Id<crate::table::column::One<T>>, &'db T) {
-        let mut most_recent_pages = self.most_recent_pages.borrow_mut();
-
         // Find the most recent page, pushing a page if needed
-        let writer = most_recent_pages.entry(ingredient).or_insert_with(|| {
+        let writer = self.most_recent_pages.entry(ingredient).or_insert_with(|| {
             zalsa
                 .table()
                 .fetch_or_push_owned_writer::<T>(ingredient, || columns.shared())
@@ -338,49 +336,20 @@ impl ZalsaLocal {
             .unwrap_or(false)
     }
 
-    /// A read from outside every query sets out to compute: what an earlier one left that is not final is nobody's.
-    #[inline]
-    pub(crate) fn begin_attempt(&self) {
-        if self.taught.replace(false) {
-            self.lessons.borrow_mut().clear();
-            self.learnt.set(None);
-        }
-    }
-
     #[inline]
     pub(crate) fn is_taught(&self) -> bool {
-        self.taught.get()
+        self.taught
     }
 
     /// The same read sets out again, knowing what it has learnt. Only having learnt something is a reason to.
     pub(crate) fn begin_again(&self, _learnt: Learnt) {}
-
-    /// A cycle closed on `closing`, which cannot start, and `head` on the path to here can: it is to be entered first. Nothing is
-    /// learnt if that was known already, and going back would find the same.
-    pub(crate) fn learn(
-        &self,
-        closing: crate::cycle::FunctionKey,
-        head: crate::cycle::FunctionKey,
-    ) {
-        let mut lessons = self.lessons.borrow_mut();
-        if !lessons.contains(&(closing, head)) {
-            lessons.push((closing, head));
-            self.taught.set(true);
-            self.learnt.set(Some(Learnt(())));
-        }
-    }
-
-    pub(crate) fn take_learnt(&self) -> Option<Learnt> {
-        self.learnt.take()
-    }
 
     /// The queries to be entered before `key`.
     pub(crate) fn enter_before(
         &self,
         key: crate::cycle::FunctionKey,
     ) -> Vec<crate::cycle::FunctionKey> {
-        let lessons = self.lessons.borrow();
-        lessons
+        self.lessons
             .iter()
             .filter(|(closing, _)| *closing == key)
             .map(|&(_, head)| head)
@@ -406,18 +375,6 @@ impl ZalsaLocal {
         self.claims.borrow_mut()
     }
 
-    /// Keeps why a read gives no value, and says that it does not. A walk that only verifies, and meets the same, has given no
-    /// query anything: the frame is marked by the read ([`Self::mark_stopped`]).
-    #[cold]
-    pub(crate) fn refused(&self, failed: crate::Failed) -> crate::Stopped {
-        // A session that a read was cancelled in is given back as cancelled, whatever its job makes of it.
-        if let crate::Reason::Cancelled(cancelled) = failed.reason() {
-            cancelled.note();
-        }
-        self.why.set(Some(failed));
-        crate::Stopped::new()
-    }
-
     /// Marks the running query, if there is one, as given no value by a read of it: what it computes is not published.
     #[cold]
     pub(crate) fn mark_stopped(&self) {
@@ -433,9 +390,7 @@ impl ZalsaLocal {
 
     /// Why this handle was last stopped.
     pub(crate) fn why(&self) -> Option<crate::Failed> {
-        let why = self.why.take();
-        self.why.set(why.clone());
-        why
+        self.why.clone()
     }
 
     /// Runs `f` on the active query, if there is one.
@@ -553,14 +508,12 @@ impl ZalsaLocal {
 
     #[inline]
     pub fn should_trigger_local_cancellation(&self) -> bool {
-        self.cancelled.borrow().should_trigger_local_cancellation()
+        self.cancelled.should_trigger_local_cancellation()
     }
 
     #[inline]
     pub(crate) fn set_cancellation_disabled(&self, was_disabled: bool) -> bool {
-        self.cancelled
-            .borrow()
-            .set_cancellation_disabled(was_disabled)
+        self.cancelled.set_cancellation_disabled(was_disabled)
     }
 }
 
@@ -581,7 +534,7 @@ pub struct DbLocal<Db: crate::storage_layout::HasJars> {
     #[cfg(feature = "accumulator")]
     staged: RefCell<Vec<(usize, AccumulatedMap<Db>)>>,
     /// The slots of the pools of extras that this thread has been dealt (the pools of extras are of the database, so the lanes are).
-    extra_lanes: RefCell<crate::reading::ExtraLanes<Db>>,
+    extra_lanes: crate::reading::ExtraLanes<Db>,
     /// The cycle heads that each running query depends on, which wait here, outside its frame, keyed by the frame's depth, as what it has
     /// accumulated does: a head names where its query is in this database, which the stack, the same for every database, cannot say. A
     /// frame that depends on no head has no entry.
@@ -602,6 +555,58 @@ pub struct Local<'s, 'r, Db: crate::storage_layout::HasJars> {
 }
 
 impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
+    /// What publishes revisions into the pools of `zalsa`, with the slots that this thread has been dealt: lent for as long as it is held,
+    /// since the slots are the thread's alone.
+    #[inline(always)]
+    pub(crate) fn publishing<'a>(
+        &'a mut self,
+        zalsa: &'a crate::zalsa::Zalsa<Db>,
+    ) -> crate::reading::Publishing<'a, Db> {
+        crate::reading::Publishing {
+            pools: &zalsa.store.pools,
+            lanes: &mut self.local.extra_lanes,
+        }
+    }
+
+    /// A read from outside every query sets out to compute: what an earlier one left that is not final is nobody's.
+    #[inline]
+    pub(crate) fn begin_attempt(&mut self) {
+        if std::mem::take(&mut self.local.taught) {
+            self.local.lessons.clear();
+            self.local.learnt = None;
+        }
+    }
+
+    /// A cycle closed on `closing`, which cannot start, and `head` on the path to here can: it is to be entered first. Nothing is
+    /// learnt if that was known already, and going back would find the same.
+    pub(crate) fn learn(
+        &mut self,
+        closing: crate::cycle::FunctionKey,
+        head: crate::cycle::FunctionKey,
+    ) {
+        if !self.local.lessons.contains(&(closing, head)) {
+            self.local.lessons.push((closing, head));
+            self.local.taught = true;
+            self.local.learnt = Some(Learnt(()));
+        }
+    }
+
+    pub(crate) fn take_learnt(&mut self) -> Option<Learnt> {
+        self.local.learnt.take()
+    }
+
+    /// Keeps why a read gives no value, and says that it does not. A walk that only verifies, and meets the same, has given no
+    /// query anything: the frame is marked by the read ([`DbLocal::mark_stopped`]).
+    #[cold]
+    pub(crate) fn refused(&mut self, failed: crate::Failed) -> crate::Stopped {
+        // A session that a read was cancelled in is given back as cancelled, whatever its job makes of it.
+        if let crate::Reason::Cancelled(cancelled) = failed.reason() {
+            cancelled.note();
+        }
+        self.local.why = Some(failed);
+        crate::Stopped::new()
+    }
+
     /// Reads the stack of the running queries, if it is not being written at this moment.
     #[inline]
     pub(crate) fn try_with_query_stack<R>(
@@ -693,6 +698,13 @@ impl<Db: Database> std::ops::Deref for Local<'_, '_, Db> {
     }
 }
 
+impl<Db: Database> std::ops::DerefMut for Local<'_, '_, Db> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut DbLocal<Db> {
+        &mut *self.local
+    }
+}
+
 impl<Db: Database> std::ops::Deref for DbLocal<Db> {
     type Target = ZalsaLocal;
 
@@ -717,39 +729,27 @@ impl<Db: crate::storage_layout::HasJars> DbLocal<Db> {
             core: ZalsaLocal::new(),
             #[cfg(feature = "accumulator")]
             staged: RefCell::new(Vec::new()),
-            extra_lanes: RefCell::new(crate::reading::ExtraLanes::default()),
+            extra_lanes: crate::reading::ExtraLanes::default(),
             heads: RefCell::new(Vec::new()),
             _db: PhantomData,
         }
     }
 
-    /// What publishes revisions into the pools of `zalsa`, with the slots that this thread has been dealt.
-    #[inline(always)]
-    pub(crate) fn publishing<'a>(
-        &'a self,
-        zalsa: &'a crate::zalsa::Zalsa<Db>,
-    ) -> crate::reading::Publishing<'a, Db> {
-        crate::reading::Publishing {
-            pools: &zalsa.store.pools,
-            lanes: &self.extra_lanes,
-        }
-    }
-
     /// Takes what a handle has of the pools into this state, for a session that runs on it, and the token that cancels it. What the
     /// handle had is the handle's no longer, which is why nothing else can read it while the session runs.
-    pub(crate) fn lend(&self, from: Pooled<Db>, cancelled: &CancellationToken) {
-        *self.core.most_recent_pages.borrow_mut() = from.pages;
-        *self.core.lanes.borrow_mut() = from.lanes;
-        *self.extra_lanes.borrow_mut() = from.extra_lanes;
-        *self.core.cancelled.borrow_mut() = cancelled.clone();
+    pub(crate) fn lend(&mut self, from: Pooled<Db>, cancelled: &CancellationToken) {
+        self.core.most_recent_pages = from.pages;
+        self.core.lanes = from.lanes;
+        self.extra_lanes = from.extra_lanes;
+        self.core.cancelled = cancelled.clone();
     }
 
     /// Gives back what the session was dealt of the pools, for the handle to keep until the next one.
-    pub(crate) fn give_back(&self) -> Pooled<Db> {
+    pub(crate) fn give_back(&mut self) -> Pooled<Db> {
         Pooled {
-            pages: std::mem::take(&mut *self.core.most_recent_pages.borrow_mut()),
-            lanes: std::mem::take(&mut *self.core.lanes.borrow_mut()),
-            extra_lanes: std::mem::take(&mut *self.extra_lanes.borrow_mut()),
+            pages: std::mem::take(&mut self.core.most_recent_pages),
+            lanes: std::mem::take(&mut self.core.lanes),
+            extra_lanes: std::mem::take(&mut self.extra_lanes),
         }
     }
 }
@@ -2765,7 +2765,6 @@ impl<Db: Database> OriginAndExtra<Db> {
         publishing: crate::reading::Publishing<'_, Db>,
     ) {
         let crate::reading::Publishing { pools, lanes } = publishing;
-        let lanes = &mut *lanes.borrow_mut();
         let held = match self.decode() {
             Decoded::Direct(id) => {
                 let key = DatabaseKeyIndex::new(IngredientIndex::from_stored(self.metadata), id);
@@ -3768,26 +3767,28 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
 
     /// Invoked when the query has successfully completed execution.
     fn complete<'p>(
-        self,
+        mut self,
         iteration: IterationStamp,
         pools: &'p crate::reading::Pools<Db>,
     ) -> CompletedQuery<'p, Db> {
-        let local: &DbLocal<Db> = &self.local_state;
         let database_key_index = self.database_key_index;
         #[cfg(debug_assertions)]
         let push_len = self.push_len;
-        let query = local.with_query_stack_mut(|stack| {
-            let waiting = local.take_waiting(stack.len());
-            let mut lanes = local.lanes.borrow_mut();
+        let local: &mut DbLocal<Db> = &mut self.local_state;
+        let waiting = local.take_waiting(local.query_stack.borrow().len());
+        let DbLocal { core, .. } = local;
+        let query = {
+            let mut stack = core.query_stack.borrow_mut();
+            let lanes = &mut core.lanes;
             stack.pop_into_revisions::<Db>(
                 database_key_index,
                 iteration,
-                (pools, &mut lanes),
+                (pools, lanes),
                 #[cfg(debug_assertions)]
                 push_len,
                 waiting,
             )
-        });
+        };
         std::mem::forget(self);
         query
     }
@@ -3854,8 +3855,7 @@ impl<'me, Db: Database> DetachedQuery<'me, Db> {
             input_outputs,
         } = self;
         let completion = guard.pop_detached_completion(iteration, input_outputs, force_extra);
-        let completed =
-            completion.finish(edges, (pools, &mut guard.local_state.lanes.borrow_mut()));
+        let completed = completion.finish(edges, (pools, &mut guard.local_state.local.core.lanes));
         std::mem::forget(guard);
         completed
     }
@@ -4808,12 +4808,12 @@ mod tests {
                 &mut lanes,
             );
             if with_extra {
-                let lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
+                let mut lanes = crate::reading::ExtraLanes::default();
                 origin.put_extra(
                     converged_extra(),
                     crate::reading::Publishing {
                         pools: &pools,
-                        lanes: &lanes,
+                        lanes: &mut lanes,
                     },
                 );
             }
@@ -4845,12 +4845,12 @@ mod tests {
             let pools = crate::reading::Pools::<TestDb>::default();
             let mut origin = OriginAndExtra::<TestDb>::assigned(assigning);
             if with_extra {
-                let lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
+                let mut lanes = crate::reading::ExtraLanes::default();
                 origin.put_extra(
                     converged_extra(),
                     crate::reading::Publishing {
                         pools: &pools,
-                        lanes: &lanes,
+                        lanes: &mut lanes,
                     },
                 );
             }
@@ -4884,14 +4884,14 @@ mod tests {
     fn an_extra_put_on_a_pooled_origin_is_a_slot_of_the_pool_of_extras_and_both_are_given_back() {
         let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
-        let extra_lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
+        let mut extra_lanes = crate::reading::ExtraLanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let mut origin = pooled_in(&pools, &mut lanes, &[input, input]);
         origin.put_extra(
             converged_extra(),
             crate::reading::Publishing {
                 pools: &pools,
-                lanes: &extra_lanes,
+                lanes: &mut extra_lanes,
             },
         );
         // The edges and the extra data are both in the pools: nothing of the origin is an allocation.
@@ -4908,13 +4908,13 @@ mod tests {
     #[test]
     fn an_extra_put_on_an_origin_of_no_edges_is_a_slot_of_the_pool_of_extras() {
         let pools = crate::reading::Pools::<TestDb>::default();
-        let lanes = std::cell::RefCell::new(crate::reading::ExtraLanes::default());
+        let mut lanes = crate::reading::ExtraLanes::default();
         let mut origin = made(&pools, std::iter::empty(), false);
         origin.put_extra(
             converged_extra(),
             crate::reading::Publishing {
                 pools: &pools,
-                lanes: &lanes,
+                lanes: &mut lanes,
             },
         );
         assert!(!origin.tag.in_pool());

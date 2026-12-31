@@ -97,7 +97,8 @@ fn new_input(
 ) -> salsa::Detached<MyInput, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(MyInput::new_in(session, field).key())
+            let made = MyInput::new_in(session, field).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -116,11 +117,12 @@ fn create_tracked<'db, 'b>(
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
-    Ok(query.detach(
-        MyTracked::new_in(query, BadHash::from(field))
+    Ok({
+        let made = MyTracked::new_in(query, BadHash::from(field))
             .slotted()
-            .key(),
-    ))
+            .key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]

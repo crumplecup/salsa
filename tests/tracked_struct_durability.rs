@@ -81,9 +81,14 @@ fn index<'db, 'b>(
 ) -> Result<salsa::Detached<Index<'static>, Database>, salsa::Stopped> {
     let _ = File::field_in(query.slotted(file), query);
     let plain = query.detach(file);
-    let definition = query.detach(Definition::new_in(query, plain).slotted().key());
-    let definitions = query.detach(Definitions::new_in(query, definition).slotted().key());
-    Ok(query.detach(Index::new_in(query, definitions).slotted().key()))
+    let made = Definition::new_in(query, plain).slotted().key();
+    let definition = query.detach(made);
+    let made = Definitions::new_in(query, definition).slotted().key();
+    let definitions = query.detach(made);
+    Ok({
+        let made = Index::new_in(query, definitions).slotted().key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(copy))]
@@ -120,7 +125,10 @@ fn infer<'db, 'b>(
         );
         index::in_query(query, file)?;
         let kept = query.detach(definition);
-        query.detach(Inference::new_in(query, kept).slotted().key())
+        {
+            let made = Inference::new_in(query, kept).slotted().key();
+            query.detach(made)
+        }
     })
 }
 
@@ -197,14 +205,16 @@ fn execute() {
     // Create a file 0 with low durability, and a file 1 with high durability.
     let file0 = outside
         .session(&db, |session| {
-            session.detach(File::new_in(session, 0).key())
+            let made = File::new_in(session, 0).key();
+            session.detach(made)
         })
         .unwrap();
     db.files.push(file0);
 
     let file1 = outside
         .session(&db, |session| {
-            session.detach(File::new_in(session, 1).key())
+            let made = File::new_in(session, 1).key();
+            session.detach(made)
         })
         .unwrap();
     File::set_field(&mut outside, file1, &mut db)

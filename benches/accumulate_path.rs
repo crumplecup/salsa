@@ -91,7 +91,8 @@ fn main() {
     let (mut db, mut outside) = TestDb::open();
     let seed = outside
         .session(&db, |session| {
-            session.detach(Seed::new_in(session, 0).key())
+            let made = Seed::new_in(session, 0).key();
+            session.detach(made)
         })
         .unwrap();
     // Every `noting` is run once first, so that the rounds that are counted run again a memo that holds values.

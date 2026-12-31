@@ -56,7 +56,10 @@ fn intermediate_result<'db, 'b>(
         .db()
         .push_log(format!("intermediate_result({:?})", input.id()));
     let field = MyInput::field_in(query.slotted(input), query);
-    Ok(query.detach(MyTracked::new_in(query, field / 2).slotted().key()))
+    Ok({
+        let made = MyTracked::new_in(query, field / 2).slotted().key();
+        query.detach(made)
+    })
 }
 
 fn new_input(
@@ -66,7 +69,8 @@ fn new_input(
 ) -> salsa::Detached<MyInput, LoggerDatabase> {
     outside
         .session(db, |session| {
-            session.detach(MyInput::new_in(session, field).key())
+            let made = MyInput::new_in(session, field).key();
+            session.detach(made)
         })
         .unwrap()
 }

@@ -78,7 +78,8 @@ fn test1() {
 
     let [l1, l2] = outside
         .session(&db, |session| {
-            let l1 = session.detach(List::new_in(session, 1, None).key());
+            let made = List::new_in(session, 1, None).key();
+            let l1 = session.detach(made);
             let l2 = List::new_in(session, 2, Some(l1));
             [l1, session.detach(l2.key())]
         })

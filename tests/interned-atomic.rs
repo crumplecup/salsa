@@ -71,7 +71,8 @@ fn new_input(
 ) -> salsa::Detached<Input, TestDb> {
     outside
         .session(db, |session| {
-            session.detach(Input::new_in(session, value).key())
+            let made = Input::new_in(session, value).key();
+            session.detach(made)
         })
         .unwrap()
 }
@@ -169,7 +170,8 @@ fn assert_unpublished_during_cleanup(non_reusable: bool) {
             // Values interned outside queries are non-reusable.
             writer_outside
                 .session(&writer_db, |session| {
-                    session.detach(Value::new_in(session, SameShard(1)).key())
+                    let made = Value::new_in(session, SameShard(1)).key();
+                    session.detach(made)
                 })
                 .unwrap()
         } else {
@@ -259,7 +261,10 @@ fn intern<'db, 'b>(
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Value<'static>, TestDb>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
-    Ok(query.detach(Value::new_in(query, SameShard(value)).key()))
+    Ok({
+        let made = Value::new_in(query, SameShard(value)).key();
+        query.detach(made)
+    })
 }
 
 #[salsa::tracked(returns(ref))]

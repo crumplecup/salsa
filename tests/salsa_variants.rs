@@ -86,7 +86,7 @@ macro_rules! make {
     ($outside:ident, $db:expr, $input:ident $(, $arg:expr)*) => {{
         let db: &Db = &*$db;
         $outside.session(db, |session| {
-            session.detach($input::new_in(session $(, $arg)*).key())
+            { let made = $input::new_in(session $(, $arg)*).key(); session.detach(made) }
         })
         .unwrap()
     }};
@@ -431,12 +431,15 @@ fn looked_up<'db, 'b>(
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     let names = Names::get_in(query).unwrap();
     let wanted = *Name::n_in(query.slotted(name), query);
-    let (found, durability) = salsa::keyed::unrecorded(query, || {
-        Names::held_in(names, query)
-            .iter()
-            .find(|(n, _)| *n == wanted)
-            .map_or(0, |(_, value)| *value)
-    });
+    let (found, durability) = {
+        let arg = || {
+            Names::held_in(names, query)
+                .iter()
+                .find(|(n, _)| *n == wanted)
+                .map_or(0, |(_, value)| *value)
+        };
+        salsa::keyed::unrecorded(query, arg)
+    };
     salsa::keyed::read_of(query, NAMES, names.id(), name.id(), durability);
     Ok(found)
 }
@@ -445,7 +448,11 @@ fn looked_up<'db, 'b>(
 fn looked_up_of_one(outside: &mut salsa::Outside<Db>, db: &Db) -> usize {
     outside
         .session(db, |session| {
-            looked_up::in_session(session, Name::new_in(session, 1).key()).unwrap()
+            {
+                let arg = Name::new_in(session, 1).key();
+                looked_up::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }
@@ -463,9 +470,12 @@ fn name_holds(
         )
     };
     Some(
-        salsa::keyed::unrecorded(session, || held_value(session, wanted))
-            .0
-            .map_or(u64::MAX, |value| value as u64),
+        {
+            let arg = || held_value(session, wanted);
+            salsa::keyed::unrecorded(session, arg)
+        }
+        .0
+        .map_or(u64::MAX, |value| value as u64),
     )
 }
 
@@ -585,12 +595,15 @@ fn looked_up_by_number<'db, 'b>(
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     let names = Names::get_in(query).unwrap();
     let wanted = *Name::n_in(query.slotted(name), query);
-    let (found, durability) = salsa::keyed::unrecorded(query, || {
-        Names::held_in(names, query)
-            .iter()
-            .find(|(n, _)| *n == wanted)
-            .map_or(0, |(_, value)| *value)
-    });
+    let (found, durability) = {
+        let arg = || {
+            Names::held_in(names, query)
+                .iter()
+                .find(|(n, _)| *n == wanted)
+                .map_or(0, |(_, value)| *value)
+        };
+        salsa::keyed::unrecorded(query, arg)
+    };
     salsa::keyed::read_of(query, NUMBERS, names.id(), number_key(wanted), durability);
     Ok(found)
 }
@@ -603,9 +616,12 @@ fn number_holds(
 ) -> Option<u64> {
     let n = (key.as_bits() - 1_500_000_001) as usize;
     Some(
-        salsa::keyed::unrecorded(session, || held_value(session, n))
-            .0
-            .map_or(u64::MAX, |value| value as u64),
+        {
+            let arg = || held_value(session, n);
+            salsa::keyed::unrecorded(session, arg)
+        }
+        .0
+        .map_or(u64::MAX, |value| value as u64),
     )
 }
 
@@ -613,7 +629,11 @@ fn number_holds(
 fn looked_up_by_number_of_one(outside: &mut salsa::Outside<Db>, db: &Db) -> usize {
     outside
         .session(db, |session| {
-            looked_up_by_number::in_session(session, Name::new_in(session, 1).key()).unwrap()
+            {
+                let arg = Name::new_in(session, 1).key();
+                looked_up_by_number::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }
@@ -762,8 +782,17 @@ struct Holder<'db> {
 fn holder<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<Holder<'static>, Db>, salsa::Stopped> {
-    let held = query.detach(Held::new_in(query, setting_value(query)).slotted().key());
-    Ok(query.detach(Holder::new_in(query, held).slotted().key()))
+    let made = {
+        let arg = setting_value(query);
+        Held::new_in(query, arg)
+    }
+    .slotted()
+    .key();
+    let held = query.detach(made);
+    Ok({
+        let made = Holder::new_in(query, held).slotted().key();
+        query.detach(made)
+    })
 }
 
 static HELD_RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -779,7 +808,10 @@ fn the_held<'db, 'b>(
     HELD_RUNS.fetch_add(1, Ordering::Relaxed);
     let holder = *holder::in_query(query)?;
     let slot = query.slotted(query.attach::<Holder<'static>>(holder).unwrap());
-    let (held, durability) = salsa::keyed::unrecorded(query, || Holder::held_in(slot, query));
+    let (held, durability) = {
+        let arg = || Holder::held_in(slot, query);
+        salsa::keyed::unrecorded(query, arg)
+    };
     salsa::keyed::read_of(query, HELD, holder.id(), holder.id(), durability);
     Ok(held)
 }
@@ -1576,9 +1608,15 @@ struct Made<'db> {
 fn made<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Made<'static>, Db>>, salsa::Stopped> {
-    let mut made = vec![query.detach(Made::new_in(query, 10).slotted().key())];
+    let mut made = vec![{
+        let made = Made::new_in(query, 10).slotted().key();
+        query.detach(made)
+    }];
     if setting_value(query) == 2 {
-        made.push(query.detach(Made::new_in(query, 20).slotted().key()));
+        made.push({
+            let made = Made::new_in(query, 20).slotted().key();
+            query.detach(made)
+        });
     }
     Ok(made)
 }
@@ -1706,7 +1744,14 @@ fn of_the_asked<'db, 'b>(
 fn asked_key<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<Asked<'static>, Db>, salsa::Stopped> {
-    Ok(query.detach(Asked::new_in(query, setting_value(query)).key()))
+    Ok({
+        let made = {
+            let arg = setting_value(query);
+            Asked::new_in(query, arg)
+        }
+        .key();
+        query.detach(made)
+    })
 }
 
 #[test]
@@ -1718,10 +1763,10 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
     let key = ask!(outside, &db, asked_key);
     assert_eq!(
         outside
-            .session(&db, |session| of_the_asked::in_session(
-                session,
-                session.attach::<Asked<'static>>(key).unwrap()
-            )
+            .session(&db, |session| {
+                let arg = session.attach::<Asked<'static>>(key).unwrap();
+                of_the_asked::in_session(session, arg)
+            }
             .unwrap())
             .unwrap(),
         7
@@ -1750,7 +1795,10 @@ fn asks_in_one_context<'db, 'b>(
     query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(match setting_value(query) {
-        2 => *of_the_asked::in_query(query, Asked::new_in(query, 7).key())?,
+        2 => *{
+            let arg = Asked::new_in(query, 7).key();
+            of_the_asked::in_query(query, arg)
+        }?,
         _ => 0,
     })
 }
@@ -1797,7 +1845,11 @@ fn of_the_input_of(
 ) -> usize {
     outside
         .session(db, |session| {
-            of_the_input::in_session(session, session.attach(of).unwrap()).unwrap()
+            {
+                let arg = session.attach(of).unwrap();
+                of_the_input::in_session(session, arg)
+            }
+            .unwrap()
         })
         .unwrap()
 }
