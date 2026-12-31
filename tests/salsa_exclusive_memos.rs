@@ -793,7 +793,7 @@ fn closure_verification_retains_idle_dependency_keys_like_ordinary_verification(
         let first_id = ask!(outside, &db, reusable_key).id();
         db.synthetic_write(&mut outside, salsa::Durability::LOW);
         if by_closure {
-            salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
+            salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, &mut outside, 0, 1);
         } else {
             assert_eq!(ask!(outside, &db, persisted_reusable_number), 0);
         }
@@ -827,12 +827,18 @@ fn closure_verification_can_overlap_query_replacement() {
         let verifier = db.clone();
         let reader = db.clone();
         let mut reader_outside = outside.another();
+        let mut verifier_outside = outside.another();
         let start = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
             let start = &start;
             scope.spawn(move || {
                 start.wait();
-                salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&verifier, 0, 1);
+                salsa::PersistenceExt::verify_persisted_memos_by_closure_part(
+                    &verifier,
+                    &mut verifier_outside,
+                    0,
+                    1,
+                );
             });
             scope.spawn(move || {
                 start.wait();
@@ -870,7 +876,7 @@ fn closure_verification_does_not_freeze_unverified_tracked_fields() {
     let setting = make!(outside, &db, Setting, 1);
     assert_eq!(ask!(outside, &db, persisted_cell_value), 0);
     Setting::set_value(&mut outside, setting, &mut db).to(20);
-    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, &mut outside, 0, 1);
     assert_eq!(ask!(outside, &db, persisted_cell_value), 2);
 }
 
@@ -911,7 +917,7 @@ fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reus
     );
     let executions = db.execution_count();
     Setting::set_value(&mut outside, setting, &mut db).to(2);
-    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, &mut outside, 0, 1);
     assert_eq!(
         db.execution_count(),
         executions,
@@ -930,7 +936,7 @@ fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reus
         "only the creator reruns"
     );
     Setting::set_value(&mut outside, setting, &mut db).to(20);
-    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, &mut outside, 0, 1);
     assert_eq!(
         {
             let arg = ask!(outside, &db, maker);

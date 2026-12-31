@@ -53,3 +53,34 @@ fn a_handle_of_a_struct_is_held_across_sessions() {
     let mut other = outside.another();
     assert_eq!(asked(&mut other), 5);
 }
+
+#[test]
+fn sessions_nested_on_one_handle_each_run_on_the_state_of_their_own_outside() {
+    // What a thread is dealt of the pools is lent to a session and given back when it ends. A session inside another on the same handle is
+    // dealt what is new, and what both are given back is kept once and released once: the second is no more than the first.
+    let (db, mut outer) = Db::open();
+    let mut inner = outer.another();
+    let total = outer
+        .session(&db, |outer_session| {
+            let before = Name::new_in(outer_session, "outer").key();
+            let nested = inner
+                .session(&db, |session| {
+                    let name = Name::new_in(session, "inner").key();
+                    length::in_session(session, name).unwrap()
+                })
+                .unwrap();
+            nested + length::in_session(outer_session, before).unwrap()
+        })
+        .unwrap();
+    assert_eq!(total, 5 + 5);
+
+    // Both are usable again afterwards, on the same handle, and the pools were not damaged.
+    for outside in [&mut outer, &mut inner] {
+        let asked = outside
+            .session(&db, |session| {
+                length::in_session(session, Name::new_in(session, "again").key()).unwrap()
+            })
+            .unwrap();
+        assert_eq!(asked, 5);
+    }
+}

@@ -2301,11 +2301,9 @@ mod slot_lifecycle_tests {
         );
 
         let key = key_of(&db, "text_of", id);
-        let result = key.maybe_changed_after(
-            &db,
-            crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(&db)),
-            verified,
-        );
+        let result = outside.root(&db, |zalsa_local| {
+            key.maybe_changed_after(&db, zalsa_local, verified)
+        });
         assert!(
             matches!(result, crate::function::VerifyResult::Changed),
             "{result:?}"
@@ -2324,11 +2322,9 @@ mod slot_lifecycle_tests {
         assert!(original_of(&mut outside, &db, source).is_none());
 
         let key = key_of(&db, "text_of_either", id);
-        let result = key.maybe_changed_after(
-            &db,
-            crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(&db)),
-            verified,
-        );
+        let result = outside.root(&db, |zalsa_local| {
+            key.maybe_changed_after(&db, zalsa_local, verified)
+        });
         assert!(
             matches!(result, crate::function::VerifyResult::Changed),
             "{result:?}"
@@ -2356,11 +2352,9 @@ mod slot_lifecycle_tests {
         );
 
         let key = key_of(&db, "text_of", id);
-        let result = key.maybe_changed_after(
-            &db,
-            crate::zalsa_local::Local::of(crate::zalsa::ZalsaDatabase::zalsa_local(&db)),
-            verified,
-        );
+        let result = outside.root(&db, |zalsa_local| {
+            key.maybe_changed_after(&db, zalsa_local, verified)
+        });
         assert!(
             matches!(result, crate::function::VerifyResult::Changed),
             "{result:?}"

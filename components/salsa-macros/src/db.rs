@@ -229,6 +229,10 @@ impl DbMacro {
 
                 impl salsa::Identity for #db {
                     type Is = #db;
+
+                    fn of_is(local: &#zalsa::DbLocal<#db>) -> &#zalsa::DbLocal<#db> {
+                        local
+                    }
                 }
 
                 impl #zalsa::HasStorage for #db {

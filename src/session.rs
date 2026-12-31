@@ -392,12 +392,13 @@ pub(crate) fn engine_session<'s, Db: Database, R>(
 
 /// What [`Outside::session`](crate::Outside::session) does, whatever it is asked to show first.
 pub(crate) fn open_session<'s, R, Db: Database>(
-    db: &'s Db,
+    lent: crate::outside::Lent<'s, Db>,
     job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
 ) -> Result<R, Cancelled> {
+    let db = lent.db();
     let mark = Cancelled::mark();
     let ran = Cancelled::catch(AssertUnwindSafe(|| {
-        crate::attach::attach_query(db, |zalsa, zalsa_local| {
+        crate::attach::attach_query(db, lent.local(), |zalsa, zalsa_local| {
             job(&Session {
                 db,
                 zalsa,
@@ -1056,13 +1057,14 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     /// movement, which is given back as cancelled too.
     pub fn player<'h, R>(
         &self,
-        _outside: &mut crate::Outside<<Db as crate::Identity>::Is>,
+        outside: &'h mut crate::Outside<<Db as crate::Identity>::Is>,
         handle: &'h Db,
         player: impl FnOnce(&Session<'h, 'b, Db>) -> R,
     ) -> Result<R, Cancelled> {
+        let lent = outside.lend(handle);
         let mark = Cancelled::mark();
         let ran = Cancelled::catch(AssertUnwindSafe(|| {
-            crate::attach::attach_query(handle, |zalsa, zalsa_local| {
+            crate::attach::attach_query(handle, lent.local(), |zalsa, zalsa_local| {
                 player(&Session {
                     db: handle,
                     zalsa,

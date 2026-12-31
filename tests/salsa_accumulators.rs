@@ -240,7 +240,7 @@ fn after_a_restore(
         test,
         || {
             let (mut db, mut outside) = make();
-            salsa::PersistenceExt::verify_persisted_memos(&db);
+            salsa::PersistenceExt::verify_persisted_memos(&db, &mut outside);
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
                 .unwrap()
         },
@@ -367,7 +367,7 @@ fn closure_verification_refreshes_diagnostics_without_executing_callers() {
     run_leaf(&mut outside, &db, 0);
     run_leaf(&mut outside, &db, 1);
     db.executed.lock().unwrap().clear();
-    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, &mut outside, 0, 1);
     assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
     assert!(db.executed.lock().unwrap().is_empty());
 }
@@ -380,7 +380,7 @@ fn empty_variant_cannot_hide_later_contributions_behind_an_equal_child_value() {
     let hoisted0 = state_of(&mut outside, &db);
     State::set_diagnostics(&mut outside, hoisted0, &mut db).to(0);
     assert!(direct_diagnostics(&mut outside, &db).is_empty());
-    salsa::PersistenceExt::keep_variants(&db);
+    salsa::PersistenceExt::keep_variants(&db, &mut outside);
     let hoisted0 = state_of(&mut outside, &db);
     State::set_diagnostics(&mut outside, hoisted0, &mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db, &mut outside);
@@ -403,7 +403,7 @@ fn saving_again_before_reading_restored_memos_retains_the_replay_requirement() {
         0 => {
             let (mut db, mut outside) = new_db(3);
             assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
-            salsa::PersistenceExt::verify_persisted_memos(&db);
+            salsa::PersistenceExt::verify_persisted_memos(&db, &mut outside);
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
                 .unwrap()
         }
@@ -417,7 +417,7 @@ fn saving_again_before_reading_restored_memos_retains_the_replay_requirement() {
         _ => {
             let text = text.unwrap();
             let (mut db, mut outside) = restored_from(&text);
-            salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
+            salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, &mut outside, 0, 1);
             db.certify_unchanged_memos(&mut outside);
             assert_eq!(diagnostics(&mut outside, &db), [0, 1]);
             text
@@ -436,7 +436,7 @@ fn bulk_verification_reconstructs_diagnostics_before_reporting_memos_current() {
         },
         |db, mut outside| {
             assert!(!salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
-            salsa::PersistenceExt::verify_persisted_memos(&db);
+            salsa::PersistenceExt::verify_persisted_memos(&db, &mut outside);
             assert!(salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
             assert!(!db.executed.lock().unwrap().is_empty());
             db.executed.lock().unwrap().clear();

@@ -121,13 +121,15 @@ fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
 fn a_key_goes_from_one_player_of_the_movement_to_the_next() {
     let (db, mut outside) = TestDb::open();
     let cell = cell(&mut outside, &db, 21);
+    let mut first = outside.another();
+    let mut second = outside.another();
     let got = salsa::with_movement(&db, |movement| {
-        // What a player gives back may be a key of the movement, and another player takes it.
+        // What a player gives back may be a key of the movement, and another player takes it: each is of a thread of its own.
         let key = movement
-            .player(&mut outside, &db, |session| session.attach(cell).unwrap())
+            .player(&mut first, &db, |session| session.attach(cell).unwrap())
             .unwrap();
         movement
-            .player(&mut outside, &db, |session| {
+            .player(&mut second, &db, |session| {
                 double::in_session(session, key).unwrap()
             })
             .unwrap()

@@ -40,7 +40,7 @@ use crate::runtime::Runtime;
 use crate::storage_layout::Jars;
 use crate::table::Table;
 use crate::table::column::SlotGuard;
-use crate::zalsa_local::{DbLocal, ZalsaLocal};
+use crate::zalsa_local::ZalsaLocal;
 use crate::{Database, Durability, Id, Revision};
 
 /// Internal plumbing trait.
@@ -52,19 +52,6 @@ use crate::{Database, Durability, Id, Revision};
 /// It is implemented for every [`HasStorage`](crate::storage::HasStorage), which the [`#[salsa::db]`](`crate::db`) macro implements
 /// for your database: do not implement this yourself.
 pub trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
-    /// Plumbing method: access both zalsa and zalsa-local at once.
-    /// More efficient if you need both as it does only a single vtable dispatch.
-    #[doc(hidden)]
-    fn zalsas(&self) -> (&Zalsa<Self>, crate::zalsa_local::Local<'_, Self>)
-    where
-        Self: Database,
-    {
-        (
-            self.zalsa(),
-            crate::zalsa_local::Local::of(self.zalsa_local()),
-        )
-    }
-
     /// Plumbing method: Access the internal salsa methods.
     #[doc(hidden)]
     fn zalsa(&self) -> &Zalsa<Self>;
@@ -96,11 +83,9 @@ pub trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
     #[doc(hidden)]
     fn zalsa_commit_restore(&mut self, outside: &mut crate::Outside<Self>, staged: Zalsa<Self>);
 
-    /// Access the thread-local state associated with this database
+    /// What this handle of the database keeps of its thread's state between sessions.
     #[doc(hidden)]
-    fn zalsa_local(&self) -> &DbLocal<Self>
-    where
-        Self: Database;
+    fn parked(&self) -> &crate::zalsa_local::Parked<Self>;
 }
 
 /// What each ingredient has pending of what its memos read, for a layer that is being taken.

@@ -206,10 +206,10 @@ fn first_read_after_restore(saved: &[u8]) {
 /// timed: verify every persisted memo (none runs)
 /// ```
 fn verify_after_restore(saved: &[u8]) {
-    let (db, _outside) = restore_whole(saved);
+    let (db, mut outside) = restore_whole(saved);
     timed(|| {
         let rendered = RENDERED.load(Ordering::Relaxed);
-        salsa::PersistenceExt::verify_persisted_memos(black_box(&db));
+        salsa::PersistenceExt::verify_persisted_memos(black_box(&db), &mut outside);
         assert_eq!(RENDERED.load(Ordering::Relaxed), rendered);
     });
 }
@@ -222,10 +222,10 @@ fn verify_after_restore(saved: &[u8]) {
 /// timed: verify every persisted memo (render(0) and the summary run again)
 /// ```
 fn verify_after_edit(saved: &[u8]) {
-    let (db, _outside) = restored_with_edit(saved);
+    let (db, mut outside) = restored_with_edit(saved);
     timed(|| {
         let rendered = RENDERED.load(Ordering::Relaxed);
-        salsa::PersistenceExt::verify_persisted_memos(black_box(&db));
+        salsa::PersistenceExt::verify_persisted_memos(black_box(&db), &mut outside);
         assert_eq!(RENDERED.load(Ordering::Relaxed), rendered + 1);
     });
 }
@@ -241,12 +241,12 @@ fn verify_after_edit(saved: &[u8]) {
 /// Flattened verification compares each memo against the inputs it reads,
 /// without walking the queries in between.
 fn verify_by_closure_after_edit(saved: &[u8]) {
-    let (db, _outside) = restored_with_edit(saved);
+    let (db, mut outside) = restored_with_edit(saved);
     timed(|| {
         let rendered = RENDERED.load(Ordering::Relaxed);
         let db = black_box(&db);
-        db.verify_persisted_memos_by_closure_part(0, 1);
-        db.verify_persisted_memos();
+        db.verify_persisted_memos_by_closure_part(&mut outside, 0, 1);
+        db.verify_persisted_memos(&mut outside);
         assert_eq!(RENDERED.load(Ordering::Relaxed), rendered + 1);
     });
 }
@@ -342,7 +342,7 @@ fn restored_with_edit(saved: &[u8]) -> (TestDb, salsa::Outside<TestDb>) {
 }
 
 fn save_whole(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) -> Vec<u8> {
-    db.verify_persisted_memos();
+    db.verify_persisted_memos(&mut *outside);
     rmp_serde::to_vec(&db.as_serialize(outside)).expect("the database saves")
 }
 
@@ -364,7 +364,7 @@ struct Segments {
 }
 
 fn save_segmented(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) -> Segments {
-    db.verify_persisted_memos();
+    db.verify_persisted_memos(&mut *outside);
     let mut header = Vec::new();
     let mut segments = Vec::new();
     db.save_segments(

@@ -64,7 +64,8 @@ pub struct ZalsaLocal {
     /// What it holds is the right to write a page, which no other thread has.
     most_recent_pages: RefCell<FxHashMap<IngredientIndex, PageWriter>>,
 
-    cancelled: CancellationToken,
+    /// The token of the handle that the session runs on, which is the session's from the moment it is lent.
+    cancelled: RefCell<CancellationToken>,
 
     /// The slots of the pools of edges that this thread has been dealt.
     lanes: RefCell<crate::reading::Lanes>,
@@ -153,7 +154,7 @@ impl ZalsaLocal {
             lessons: RefCell::default(),
             learnt: Default::default(),
             most_recent_pages: RefCell::new(FxHashMap::default()),
-            cancelled: CancellationToken::default(),
+            cancelled: RefCell::new(CancellationToken::default()),
             lanes: RefCell::new(crate::reading::Lanes::default()),
             #[cfg(feature = "persistence")]
             unrecorded: std::cell::Cell::new(0),
@@ -162,11 +163,6 @@ impl ZalsaLocal {
             #[cfg(feature = "persistence")]
             unrecorded_durability: std::cell::Cell::new(Durability::NEVER_CHANGE),
         }
-    }
-
-    /// Gives back the slots of the pools this thread has been dealt, for the handle that is done.
-    fn release_lanes(&self, pools: &crate::reading::Lists) {
-        self.lanes.borrow_mut().release(pools);
     }
 
     #[cfg(feature = "persistence")]
@@ -217,13 +213,6 @@ impl ZalsaLocal {
     /// The lowest durability of what was read in the scopes that did not record it, since the outermost began.
     pub(crate) fn unrecorded_durability(&self) -> Durability {
         self.unrecorded_durability.get()
-    }
-
-    pub(crate) fn record_unfilled_pages(&mut self, table: &Table) {
-        let most_recent_pages = self.most_recent_pages.get_mut();
-        most_recent_pages
-            .drain()
-            .for_each(|(ingredient, page)| table.record_unfilled_page(ingredient, page));
     }
 
     /// Allocate a new id in `table` for the given ingredient
@@ -563,18 +552,15 @@ impl ZalsaLocal {
     }
 
     #[inline]
-    pub(crate) fn cancelled(&self) -> &CancellationToken {
-        &self.cancelled
-    }
-
-    #[inline]
     pub fn should_trigger_local_cancellation(&self) -> bool {
-        self.cancelled.should_trigger_local_cancellation()
+        self.cancelled.borrow().should_trigger_local_cancellation()
     }
 
     #[inline]
     pub(crate) fn set_cancellation_disabled(&self, was_disabled: bool) -> bool {
-        self.cancelled.set_cancellation_disabled(was_disabled)
+        self.cancelled
+            .borrow()
+            .set_cancellation_disabled(was_disabled)
     }
 }
 
@@ -704,7 +690,7 @@ impl<Db: Database> std::ops::DerefMut for DbLocal<Db> {
 
 impl<Db: Database> std::panic::RefUnwindSafe for DbLocal<Db> {}
 
-impl<Db: Database> DbLocal<Db> {
+impl<Db: crate::storage_layout::HasJars> DbLocal<Db> {
     pub(crate) fn new() -> Self {
         Self {
             core: ZalsaLocal::new(),
@@ -728,10 +714,106 @@ impl<Db: Database> DbLocal<Db> {
         }
     }
 
-    /// Gives back the slots of the pools this thread has been dealt, for the handle that is done.
-    pub(crate) fn release_all_lanes(&self, pools: &crate::reading::Pools<Db>) {
-        self.core.release_lanes(pools);
-        self.extra_lanes.borrow_mut().release(pools);
+    /// Takes what a handle has of the pools into this state, for a session that runs on it, and the token that cancels it. What the
+    /// handle had is the handle's no longer, which is why nothing else can read it while the session runs.
+    pub(crate) fn lend(&self, from: Pooled<Db>, cancelled: &CancellationToken) {
+        *self.core.most_recent_pages.borrow_mut() = from.pages;
+        *self.core.lanes.borrow_mut() = from.lanes;
+        *self.extra_lanes.borrow_mut() = from.extra_lanes;
+        *self.core.cancelled.borrow_mut() = cancelled.clone();
+    }
+
+    /// Gives back what the session was dealt of the pools, for the handle to keep until the next one.
+    pub(crate) fn give_back(&self) -> Pooled<Db> {
+        Pooled {
+            pages: std::mem::take(&mut *self.core.most_recent_pages.borrow_mut()),
+            lanes: std::mem::take(&mut *self.core.lanes.borrow_mut()),
+            extra_lanes: std::mem::take(&mut *self.extra_lanes.borrow_mut()),
+        }
+    }
+}
+
+/// What a thread has been dealt of the pools of a storage: the pages it writes to, and the slots of the pools of edges and of extras.
+/// It is the thread's alone, and is held by whatever runs on the thread: the handle between sessions, and the state of a session while it runs.
+pub struct Pooled<Db: crate::storage_layout::HasJars> {
+    pages: FxHashMap<IngredientIndex, PageWriter>,
+    lanes: crate::reading::Lanes,
+    extra_lanes: crate::reading::ExtraLanes<Db>,
+}
+
+impl<Db: crate::storage_layout::HasJars> Default for Pooled<Db> {
+    fn default() -> Self {
+        Self {
+            pages: FxHashMap::default(),
+            lanes: crate::reading::Lanes::default(),
+            extra_lanes: crate::reading::ExtraLanes::default(),
+        }
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> Pooled<Db> {
+    /// Gives back what was dealt: the unfilled pages to the table and the slots to the pools, for a handle that is done.
+    pub(crate) fn release(mut self, table: &Table, pools: &crate::reading::Pools<Db>) {
+        self.pages
+            .drain()
+            .for_each(|(ingredient, page)| table.record_unfilled_page(ingredient, page));
+        self.lanes.release(pools);
+        self.extra_lanes.release(pools);
+    }
+}
+
+/// What a database handle keeps of its thread's state: the token that cancels what runs on it, and what the thread has been dealt of the
+/// pools while no session runs, which is lent to a session and given back when it ends. Of the state of a query nothing is kept here: that
+/// is the session's, and lives in the [`Outside`](crate::Outside) that runs it.
+pub struct Parked<Db: crate::storage_layout::HasJars> {
+    /// `None` while a session has it.
+    pooled: RefCell<Option<Pooled<Db>>>,
+    cancelled: CancellationToken,
+}
+
+impl<Db: crate::storage_layout::HasJars> Parked<Db> {
+    pub(crate) fn new() -> Self {
+        Self {
+            pooled: RefCell::new(Some(Pooled::default())),
+            cancelled: CancellationToken::default(),
+        }
+    }
+
+    pub(crate) fn cancelled(&self) -> &CancellationToken {
+        &self.cancelled
+    }
+
+    /// What the handle has of the pools, for a session to run with: nothing but what is new if another session of this handle runs.
+    pub(crate) fn lend(&self) -> Pooled<Db> {
+        self.pooled.borrow_mut().take().unwrap_or_default()
+    }
+
+    /// What a session was dealt of the pools, kept for the next, or given back to the pools if the handle already has what another
+    /// session gave.
+    pub(crate) fn take_back(
+        &self,
+        back: Pooled<Db>,
+        table: &Table,
+        pools: &crate::reading::Pools<Db>,
+    ) {
+        let mut parked = self.pooled.borrow_mut();
+        match &*parked {
+            None => *parked = Some(back),
+            Some(_) => back.release(table, pools),
+        }
+    }
+
+    /// Forgets what was dealt, for a runtime that is replaced: the pages belong to the table that is going away.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn forget_pools(&mut self) {
+        *self.pooled.get_mut() = Some(Pooled::default());
+    }
+
+    /// Gives back what is kept, for a handle that is done.
+    pub(crate) fn release(&mut self, table: &Table, pools: &crate::reading::Pools<Db>) {
+        if let Some(pooled) = self.pooled.get_mut().take() {
+            pooled.release(table, pools);
+        }
     }
 }
 

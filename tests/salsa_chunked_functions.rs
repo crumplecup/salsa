@@ -141,7 +141,7 @@ struct Part {
 
 fn save(outside: &mut salsa::Outside<Db>, mut db: Db) -> Saved {
     let db = &mut db;
-    salsa::PersistenceExt::verify_persisted_memos(db);
+    salsa::PersistenceExt::verify_persisted_memos(db, outside);
     let mut header = String::new();
     let mut segments = Vec::new();
     salsa::PersistenceExt::save_segments(

@@ -217,12 +217,16 @@ mod tests {
 
     impl salsa::Database for TestDb {}
 
-    fn claim(db: &TestDb, source: salsa::Detached<Source, TestDb>) -> ClaimGuard<'_, TestDb> {
+    fn claim<'a>(
+        db: &'a TestDb,
+        zalsa_local: crate::zalsa_local::Local<'a, TestDb>,
+        source: salsa::Detached<Source, TestDb>,
+    ) -> ClaimGuard<'a, TestDb> {
         let function = make::fn_ingredient_(db, db.zalsa()).ingredient();
         let (tag, slot) = function.memo_slot_tagged(db.zalsa(), source.id()).unwrap();
         let Some(ClaimResult::Claimed(claim)) = function.sync_table.try_claim(
             db.zalsa(),
-            crate::zalsa_local::Local::of(db.zalsa_local()),
+            zalsa_local,
             tag.many(),
             slot.claim_cell(),
             Reentrancy::Deny,
@@ -240,12 +244,14 @@ mod tests {
             let source = new_source(&mut outside, &db, "first");
             made(&mut outside, &db, source);
 
-            let claim = claim(&db, source);
-            let outputs = ClaimedOutputs::new(&claim).unwrap();
-            assert!(outputs.get(1).is_none());
-            let output = outputs.get(0).unwrap();
-            let fingerprint = output.fingerprint().unwrap();
-            assert_eq!(output.fingerprint(), Some(fingerprint));
+            outside.root(&db, |zalsa_local| {
+                let claim = claim(&db, zalsa_local, source);
+                let outputs = ClaimedOutputs::new(&claim).unwrap();
+                assert!(outputs.get(1).is_none());
+                let output = outputs.get(0).unwrap();
+                let fingerprint = output.fingerprint().unwrap();
+                assert_eq!(output.fingerprint(), Some(fingerprint));
+            });
         });
     }
 
@@ -256,12 +262,12 @@ mod tests {
             let source = new_source(&mut outside, &db, "first");
             let old = made(&mut outside, &db, source).id();
             Source::set_value(&mut outside, source, &mut db).to("second".into());
-            {
-                let claim = claim(&db, source);
+            outside.root(&db, |zalsa_local| {
+                let claim = claim(&db, zalsa_local, source);
                 let outputs = ClaimedOutputs::new(&claim).unwrap();
                 assert!(!outputs.is_current());
                 assert!(outputs.get(0).unwrap().fingerprint().is_some());
-            }
+            });
             let updated = made(&mut outside, &db, source);
             assert_eq!(updated.id(), old);
             assert_eq!(value_of(&mut outside, &db, updated), "second");

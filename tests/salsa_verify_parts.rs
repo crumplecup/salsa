@@ -124,11 +124,11 @@ fn executions_after_a_restore(
                 saved(&mut outside, &db, *n);
             }
             Source::set_value(&mut outside, source, &mut db).to(2);
-            salsa::PersistenceExt::verify_persisted_memos_part(&db, 1, 2);
+            salsa::PersistenceExt::verify_persisted_memos_part(&db, &mut outside, 1, 2);
             for n in late {
                 saved(&mut outside, &db, *n);
             }
-            salsa::PersistenceExt::verify_persisted_memos_part(&db, 0, 2);
+            salsa::PersistenceExt::verify_persisted_memos_part(&db, &mut outside, 0, 2);
 
             let mut header = String::new();
             let mut parts = Vec::new();

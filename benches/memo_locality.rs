@@ -220,6 +220,6 @@ fn passes(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, rows: usize) {
 }
 
 fn save(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb) -> Vec<u8> {
-    db.verify_persisted_memos();
+    db.verify_persisted_memos(outside);
     rmp_serde::to_vec(&db.as_serialize(outside)).expect("the database saves")
 }

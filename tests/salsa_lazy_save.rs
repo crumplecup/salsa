@@ -105,8 +105,8 @@ struct Saved {
 
 /// Save as cordial does: what can be shown current by revisions is marked so, and nothing is run for the rest.
 fn save(outside: &mut salsa::Outside<Db>, db: &mut Db) -> Saved {
-    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(db, 0, 1);
-    salsa::PersistenceExt::verify_persisted_memos_without_running_part(db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(db, outside, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_without_running_part(db, outside, 0, 1);
     let mut header = Vec::new();
     let mut segments = Vec::new();
     let mut unchanged = Vec::new();

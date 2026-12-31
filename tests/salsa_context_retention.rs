@@ -338,7 +338,7 @@ fn scratch_module_payload<'db, 'b>(
 // handles the test keeps admitted by it, and gives back what outlives the session.
 
 fn run<'s, R>(
-    outside: &mut salsa::Outside<Db>,
+    outside: &'s mut salsa::Outside<Db>,
     db: &'s Db,
     job: impl for<'b> FnOnce(&salsa::Session<'s, 'b, Db>) -> R,
 ) -> R {

@@ -11,7 +11,14 @@ use crate::{Durability, Revision};
 /// handle that the function reads from a field of a struct (`Detached<Cell, MyDb>`) is then the handle it returns (`Detached<Cell, _>`).
 pub trait Identity {
     /// The database whose storage this is.
-    type Is: 'static;
+    type Is: 'static + crate::storage_layout::HasJars;
+
+    /// The proof that the database is the one it names: what the [`Outside`](crate::Outside) of a storage keeps for it, is kept for this
+    /// type. It is written by `#[salsa::db]`, and compiles only where `Is` is `Self`.
+    #[doc(hidden)]
+    fn of_is(local: &crate::zalsa_local::DbLocal<Self::Is>) -> &crate::zalsa_local::DbLocal<Self>
+    where
+        Self: crate::storage_layout::HasJars;
 }
 
 /// The trait implemented by all Salsa databases.
@@ -492,25 +499,30 @@ mod persistence {
         /// written back. A kept result is given back in place of running its query when everything it read holds what it held.
         ///
         /// Runs nothing: a result that read something not current is not kept. Serializing a value may need the database attached, which is the caller's to do.
-        fn keep_variants(&self) {
-            self.keep_variants_in(&crate::variants::KeepPass::begin());
+        fn keep_variants(&self, outside: &mut crate::Outside<<Self as crate::Identity>::Is>) {
+            self.keep_variants_in(outside, &crate::variants::KeepPass::begin());
         }
 
         /// As [`Self::keep_variants`], in a pass that the caller keeps, to say afterwards what the pass did.
         #[doc(hidden)]
-        fn keep_variants_in(&self, pass: &crate::variants::KeepPass<Self>) {
+        fn keep_variants_in(
+            &self,
+            outside: &mut crate::Outside<<Self as crate::Identity>::Is>,
+            pass: &crate::variants::KeepPass<Self>,
+        ) {
             let started = std::time::Instant::now();
             let (mut kept, mut not_kept) = (0_u64, 0_u64);
-            let zalsa_local = crate::zalsa_local::Local::of(self.zalsa_local());
-            crate::function::maybe_changed_after::running_nothing(|| {
-                for (said, not) in self
-                    .zalsa()
-                    .ingredients()
-                    .map(|ingredient| ingredient.keep_variants(self, zalsa_local, pass))
-                {
-                    kept += said;
-                    not_kept += not;
-                }
+            outside.root(self, |zalsa_local| {
+                crate::function::maybe_changed_after::running_nothing(|| {
+                    for (said, not) in self
+                        .zalsa()
+                        .ingredients()
+                        .map(|ingredient| ingredient.keep_variants(self, zalsa_local, pass))
+                    {
+                        kept += said;
+                        not_kept += not;
+                    }
+                });
             });
             crate::tracing::diag!(INFO, target: "salsa::variants", variants_kept = kept, variants_not_kept = not_kept, micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), "the results of a flip are kept by what they read");
         }
@@ -545,8 +557,11 @@ mod persistence {
         /// Verify every persisted memo at the current revision, running again the queries whose
         /// dependencies changed. Call it before [`Self::as_serialize`](crate::Database#method.as_serialize): a memo is saved with the
         /// dependencies of the queries it reads as they are now, and so must be valid as of now.
-        fn verify_persisted_memos(&self) {
-            self.verify_persisted_memos_part(0, 1);
+        fn verify_persisted_memos(
+            &self,
+            outside: &mut crate::Outside<<Self as crate::Identity>::Is>,
+        ) {
+            self.verify_persisted_memos_part(outside, 0, 1);
         }
 
         /// Verify the persisted memos that flattening what they read is enough to verify, for the
@@ -559,41 +574,58 @@ mod persistence {
         /// preserves diagnostic changes that are independent of return values.
         /// Queries keyed by tracked structs are left to the ordinary query walk,
         /// which reaches these keys after their creators have been validated.
-        fn verify_persisted_memos_by_closure_part(&self, part: usize, parts: usize) {
-            let zalsa_local = crate::zalsa_local::Local::of(self.zalsa_local());
-            for (index, ingredient) in self
-                .zalsa()
-                .ingredients()
-                .filter(|ingredient| ingredient.is_persistable())
-                .enumerate()
-            {
-                if index % parts.max(1) != part {
-                    continue;
+        fn verify_persisted_memos_by_closure_part(
+            &self,
+            outside: &mut crate::Outside<<Self as crate::Identity>::Is>,
+            part: usize,
+            parts: usize,
+        ) {
+            outside.root(self, |zalsa_local| {
+                for (index, ingredient) in self
+                    .zalsa()
+                    .ingredients()
+                    .filter(|ingredient| ingredient.is_persistable())
+                    .enumerate()
+                {
+                    if index % parts.max(1) != part {
+                        continue;
+                    }
+                    ingredient.verify_persisted_by_closure(self, zalsa_local);
                 }
-                ingredient.verify_persisted_by_closure(self, zalsa_local);
-            }
+            });
         }
 
         /// The memos of one part of `parts` of every persisted ingredient: part `part` takes the memos whose
         /// key, as a number, is `part` modulo `parts`: a part does not depend on which memos exist when it looks. Calling it for each part, each from a handle of its own on its own
         /// thread, verifies every memo as [`Self::verify_persisted_memos`](crate::Database#method.verify_persisted_memos) does, with the walks
         /// through what the memos read shared between the threads as queries are.
-        fn verify_persisted_memos_part(&self, part: usize, parts: usize) {
-            let zalsa_local = crate::zalsa_local::Local::of(self.zalsa_local());
-            for ingredient in self
-                .zalsa()
-                .ingredients()
-                .filter(|ingredient| ingredient.is_persistable())
-            {
-                ingredient.verify_persisted(self, zalsa_local, part, parts);
-            }
+        fn verify_persisted_memos_part(
+            &self,
+            outside: &mut crate::Outside<<Self as crate::Identity>::Is>,
+            part: usize,
+            parts: usize,
+        ) {
+            outside.root(self, |zalsa_local| {
+                for ingredient in self
+                    .zalsa()
+                    .ingredients()
+                    .filter(|ingredient| ingredient.is_persistable())
+                {
+                    ingredient.verify_persisted(self, zalsa_local, part, parts);
+                }
+            });
         }
 
         /// [`Self::verify_persisted_memos_part`](crate::Database#method.verify_persisted_memos_part) running no query: what each memo read is walked and compared by revision, and a memo that could only be shown
         /// current by running something is left as it is, unverified. A save stores what the run has and calculates nothing.
-        fn verify_persisted_memos_without_running_part(&self, part: usize, parts: usize) {
+        fn verify_persisted_memos_without_running_part(
+            &self,
+            outside: &mut crate::Outside<<Self as crate::Identity>::Is>,
+            part: usize,
+            parts: usize,
+        ) {
             crate::function::maybe_changed_after::running_nothing(|| {
-                self.verify_persisted_memos_part(part, parts)
+                self.verify_persisted_memos_part(outside, part, parts)
             });
         }
 
@@ -612,14 +644,19 @@ mod persistence {
         }
 
         /// [`Self::verify_persisted_memos_without_running_part`](crate::Database#method.verify_persisted_memos_without_running_part) for the memos given, which any share of [`Self::unverified_persisted_memos`](crate::Database#method.unverified_persisted_memos) is.
-        fn verify_memos_without_running(&self, memos: &[crate::DatabaseKeyIndex]) {
-            let zalsa_local = crate::zalsa_local::Local::of(self.zalsa_local());
-            crate::function::maybe_changed_after::running_nothing(|| {
-                for memo in memos {
-                    self.zalsa()
-                        .ingredient_at(memo.ingredient_index())
-                        .verify_persisted_key(self, zalsa_local, memo.key_index());
-                }
+        fn verify_memos_without_running(
+            &self,
+            outside: &mut crate::Outside<<Self as crate::Identity>::Is>,
+            memos: &[crate::DatabaseKeyIndex],
+        ) {
+            outside.root(self, |zalsa_local| {
+                crate::function::maybe_changed_after::running_nothing(|| {
+                    for memo in memos {
+                        self.zalsa()
+                            .ingredient_at(memo.ingredient_index())
+                            .verify_persisted_key(self, zalsa_local, memo.key_index());
+                    }
+                });
             });
         }
 

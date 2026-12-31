@@ -133,11 +133,11 @@ pub fn attach<R, Db: Database>(db: &Db, op: impl FnOnce() -> R) -> R {
 #[inline(always)]
 pub fn attach_query<'db, R, Db: Database>(
     db: &'db Db,
+    local: Local<'db, Db>,
     op: impl FnOnce(&'db Zalsa<Db>, Local<'db, Db>) -> R,
 ) -> R {
-    let (zalsa, local) = db.zalsas();
     let _guard = ATTACHED.with(|a| a.attach(db.cancellation()));
-    op(zalsa, local)
+    op(db.zalsa(), local)
 }
 
 /// Attach a tracked function using the storage references needed by the query.
@@ -148,9 +148,9 @@ pub fn attach_query<'db, R, Db: Database>(
 #[inline(always)]
 pub fn attach_query<'db, R, Db: Database>(
     db: &'db Db,
+    local: Local<'db, Db>,
     op: impl FnOnce(&'db Zalsa<Db>, Local<'db, Db>) -> R,
 ) -> R {
-    let (zalsa, local) = db.zalsas();
     // The thread-local is read once: `attach_root` is given what was read.
     let _guard = ATTACHED.with(|a| {
         if a.is_attached_to(db.cancellation()) {
@@ -159,7 +159,7 @@ pub fn attach_query<'db, R, Db: Database>(
             attach_root(a, db.cancellation())
         }
     });
-    op(zalsa, local)
+    op(db.zalsa(), local)
 }
 
 /// Attaches a thread that has no database.

@@ -382,7 +382,7 @@ impl Saved {
             .collect();
         black_box(read_trees(outside, &db, TREES));
         let db = &mut db;
-        db.verify_persisted_memos();
+        db.verify_persisted_memos(outside);
         let mut header = Vec::new();
         let mut segments = Vec::new();
         let mut memos = None;

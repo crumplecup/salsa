@@ -171,7 +171,7 @@ fn a_memo_of_an_item_of_a_module_that_is_gone_is_forgotten_and_not_run_again() {
     assert_eq!(forgotten, 1);
 
     // Verifying every persisted memo, as a save does, does not run the memo of the item that is gone.
-    salsa::PersistenceExt::verify_persisted_memos(&db);
+    salsa::PersistenceExt::verify_persisted_memos(&db, &mut outside);
     assert_eq!(describe_of(&mut outside, &db, kept), "a:1");
 }
 

@@ -741,7 +741,9 @@ fn outer_is_saved(before: BeforeSaving) -> String {
     match before {
         BeforeSaving::SomethingToCatch => {}
         BeforeSaving::AskedOuter => assert_eq!(ask!(outside, &db, outer), 2),
-        BeforeSaving::VerifiedPersisted => salsa::PersistenceExt::verify_persisted_memos(&db),
+        BeforeSaving::VerifiedPersisted => {
+            salsa::PersistenceExt::verify_persisted_memos(&db, &mut outside)
+        }
     }
 
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db, &mut outside))
@@ -1601,15 +1603,22 @@ fn verified_after(change: Change, parts: usize, how: How) -> ([u64; 5], usize) {
     }
     let before = executions();
     if let How::FlattenFirst = how {
-        salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
+        salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, &mut outside, 0, 1);
     }
-    let handles: Vec<Db> = (0..parts).map(|_| db.clone()).collect();
+    let handles: Vec<(Db, salsa::Outside<Db>)> = (0..parts)
+        .map(|_| (db.clone(), outside.another()))
+        .collect();
     std::thread::scope(|scope| {
-        for (part, handle) in handles.into_iter().enumerate() {
+        for (part, (handle, mut outside)) in handles.into_iter().enumerate() {
             let dispatch = dispatch.clone();
             scope.spawn(move || {
                 tracing::dispatcher::with_default(&dispatch, || {
-                    salsa::PersistenceExt::verify_persisted_memos_part(&handle, part, parts);
+                    salsa::PersistenceExt::verify_persisted_memos_part(
+                        &handle,
+                        &mut outside,
+                        part,
+                        parts,
+                    );
                 });
             });
         }

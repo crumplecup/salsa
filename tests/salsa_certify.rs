@@ -295,7 +295,7 @@ macro_rules! database_and_subject {
         fn save(&mut self) -> String {
             // Every persisted memo is verified before a save, as cordial does: a memo saved out of date would be restored with its dependencies
             // flattened to what they read, and would run again for a change that its own dependencies backdated.
-            salsa::PersistenceExt::verify_persisted_memos(&self.db);
+            salsa::PersistenceExt::verify_persisted_memos(&self.db, &mut self.outside);
             serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut self.db, &mut self.outside))
                 .expect("serializing")
         }

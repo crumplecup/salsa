@@ -30,6 +30,10 @@ impl<L: Jars<Self>> DatabaseImpl<L> {
 
 impl<L: Jars<Self>> crate::Identity for DatabaseImpl<L> {
     type Is = Self;
+
+    fn of_is(local: &crate::zalsa_local::DbLocal<Self>) -> &crate::zalsa_local::DbLocal<Self> {
+        local
+    }
 }
 
 impl<L: Jars<Self>> Database for DatabaseImpl<L> {}

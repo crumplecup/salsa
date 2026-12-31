@@ -193,7 +193,7 @@ fn saved(
     String,
     BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 ) {
-    salsa::PersistenceExt::verify_persisted_memos(db);
+    salsa::PersistenceExt::verify_persisted_memos(db, outside);
     let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db, outside))
         .expect("serializing");
     let entries = entries_of(&text);

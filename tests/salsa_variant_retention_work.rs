@@ -129,7 +129,7 @@ fn keeping(count: usize, chain: bool) -> (usize, salsa::plumbing::KeepWork) {
     }
     SERIALIZATIONS.store(0, Ordering::Relaxed);
     let pass = salsa::plumbing::KeepPass::begin();
-    salsa::PersistenceExt::keep_variants_in(&db, &pass);
+    salsa::PersistenceExt::keep_variants_in(&db, &mut outside, &pass);
     let serializations = SERIALIZATIONS.load(Ordering::Relaxed);
     let _ = db.end_memo_layer(&mut outside);
     assert_eq!(salsa::PersistenceExt::kept_idle_since(&db).len(), count);

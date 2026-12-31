@@ -4,7 +4,7 @@ use std::panic::RefUnwindSafe;
 
 use crate::sync::{Arc, Condvar, Mutex};
 use crate::zalsa::{Zalsa, ZalsaDatabase};
-use crate::zalsa_local::DbLocal;
+use crate::zalsa_local::Parked;
 use crate::{Database, Event, EventKind};
 
 /// A handle to non-local database state.
@@ -53,7 +53,7 @@ impl<Db: HasStorage> StorageHandle<Db> {
     pub fn into_storage(self) -> Storage<Db> {
         Storage {
             handle: self,
-            zalsa_local: DbLocal::new(),
+            parked: Parked::new(),
             scratches: Default::default(),
         }
     }
@@ -75,8 +75,8 @@ pub trait HasStorage: Database + crate::storage_layout::HasJars + Sized {
 pub struct Storage<Db: HasStorage> {
     handle: StorageHandle<Db>,
 
-    /// Per-thread state
-    zalsa_local: DbLocal<Db>,
+    /// What this handle keeps of its thread's state between sessions.
+    parked: Parked<Db>,
 
     /// What this handle keeps for a stretch of the database, by kind (see [`Scratch`](crate::Scratch)).
     ///
@@ -86,10 +86,10 @@ pub struct Storage<Db: HasStorage> {
 
 impl<Db: HasStorage> Drop for Storage<Db> {
     fn drop(&mut self) {
-        self.zalsa_local
-            .record_unfilled_pages(self.handle.zalsa_impl.table());
-        self.zalsa_local
-            .release_all_lanes(self.handle.zalsa_impl.reading().pools());
+        self.parked.release(
+            self.handle.zalsa_impl.table(),
+            self.handle.zalsa_impl.reading().pools(),
+        );
     }
 }
 
@@ -140,7 +140,7 @@ impl<Db: HasStorage> Storage<Db> {
     ) -> Self {
         Self {
             handle: StorageHandle::with_spill(events, spill),
-            zalsa_local: DbLocal::new(),
+            parked: Parked::new(),
             scratches: Default::default(),
         }
     }
@@ -225,19 +225,19 @@ impl<T: HasStorage> ZalsaDatabase for T {
         let previous = storage.cancel_others(outside).commit_restore(staged);
         // Page numbers cached by the old runtime must never be used with its replacement.
         // Clear them before dropping old user values, whose destructors may panic.
-        storage.zalsa_local = DbLocal::new();
+        storage.parked.forget_pools();
         *storage.scratches = Default::default();
         drop(previous);
     }
 
     #[inline(always)]
-    fn zalsa_local(&self) -> &DbLocal<Self> {
-        &self.storage().zalsa_local
+    fn parked(&self) -> &Parked<Self> {
+        &self.storage().parked
     }
 
     #[inline(always)]
     fn cancellation(&self) -> &crate::zalsa_local::CancellationToken {
-        self.storage().zalsa_local.cancelled()
+        self.storage().parked.cancelled()
     }
 }
 
@@ -245,7 +245,7 @@ impl<Db: HasStorage> Clone for Storage<Db> {
     fn clone(&self) -> Self {
         Self {
             handle: self.handle.clone(),
-            zalsa_local: DbLocal::new(),
+            parked: Parked::new(),
             scratches: Default::default(),
         }
     }
