@@ -607,8 +607,25 @@ by name, `Round.owner` as a key to compare, the participant `Defect`, `Depends` 
 its role: `Owns` has the round it owns and the rounds below it, `Below` has only rounds below. The cost is signatures (196 uses of
 `Local<'` in 44 files), to be moved by the compiler's errors, in an order that keeps the tree building at each commit.
 
-Not read yet: whether the lap's `Spare` frame and a round that outlives the lap fit in the guard (the guard is per lap, the round is
-per run), and what `Query`, which holds a `Local`, shows of the role to users.
+Read (2026-12-31):
+
+- **The lap fits.** The head's loop already borrows the round for the lap (`cancelled.local().under(&round)`), and takes `&mut round`
+  (`next_lap`) only after the lap's guards are dropped. The owning guard is made from that same `&round`; nothing about lifetimes
+  changes, and the compiler already checks it.
+- **There is a precedent for the carrier:** `Query<'s, 'b, 'q, Db, M = Anyone>` has a defaulted zero-sized parameter. `Local<'s, 'r, Db,
+  R = Below>` is the same: every existing `Local<'_, '_, Db>` keeps meaning `Below`, and what must take either is made generic one
+  function at a time, as the compiler's errors say.
+- **The role has an associated type for what it holds** (`Owns`: the round, with no `Option`; `Below`: `Option<&Round>`), so an own
+  round that is not there cannot be written.
+- **Who reads the round of a `Local`: seven places** (`lesson.rs:26`, `sync.rs:182`, `specify.rs:115`, `execute.rs:794`, `memo.rs:188`,
+  `claim.rs:329` through `round_under`, `active_query.rs:862` through `round_of`). The rounds also travel as a separate
+  `Option<&Round>` argument through `Ingredient` (`maybe_changed_after`, `ingredient.rs:268`/`450`, about ten implementations that
+  ignore it): that is the same exchange given twice, and goes when the role does.
+- **The cost to measure:** a function generic over the role is compiled twice, and the fetch path's hit is among them. A hit does not
+  touch a round, so the hit must be kept to one instance (the role is taken where a round is read, after the hit), or the count of
+  `claim_path` says what it cost. Not assumed either way.
+
+Not read yet: what `Query` shows of the role to users (expected: nothing, as `M` is hidden by its default).
 
 Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
 doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
