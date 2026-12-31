@@ -662,6 +662,21 @@ No design yet.
   *handed* the round with the proof, and not looking for it: what the reader holds at the moment it meets the claim is its `Local`,
   so the question is what a `Local` must hold for `Iterating` to be a door that gives the round. Open.
 
+**Arrangement (user, 2026-12-31: "if you arranged things properly you don't need an option; you are fighting the type safety pattern"):**
+the search returns an `Option` because the round and the claim are two things that something has to pair. They are one thing: **a claim
+owns its round from the moment it is taken**, as `Held` owns its key, and a round that nobody puts in is empty (`Unfinished` is empty
+until a put; it costs nothing). Then the one lookup that already exists, the key to its `Held` in `take_up` (whose miss is the valid
+`Elsewhere`), gives the round with it, and `OnPath` carries the round and not a number to look for it by. There is no "has a round?"
+because every claim has one; what a round is *for* is the kind's type (`Recovers<R>` is the only strategy that puts, through `MayPut`),
+so the reader of a head of kind `C` knows from `C` whether anything is iterating and does not ask the claim. The guard of the claim
+and the owner of the round are the same value, so `Round::of` and `ClaimGuard::taking` disappear, and so does `Mark`'s number being
+turned into a name for a round.
+
+What this asks of what is below (to be read, not assumed): the round must be lent shared while the claim list is written exclusively
+(loss, keep), so the node that owns the round cannot sit in the `Vec` in `DbLocal` that `Local` borrows `&mut`. It is a stable node,
+made with the claim, lent down on `'r`, and the exclusive part of a claim (taking, kept, lost) is what the list keeps of it. Whether
+the node's owner is the claim guard (on the stack of the head, lent down as the `Link` chain is) or a per-root arena is the open read.
+
 Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
 doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
 answers for 4.F are written when the design is chosen, not before.
