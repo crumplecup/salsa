@@ -1165,9 +1165,12 @@ where
 
         // Which owners the payload belongs to, resolved inside the query frame.
         #[cfg(feature = "persistence")]
-        if let Some(ownership) =
-            crate::ownership::resolve_ownership(db, zalsa, active_query.database_key_index.erase())
-        {
+        if let Some(ownership) = crate::ownership::resolve_ownership(
+            db,
+            zalsa_local,
+            zalsa,
+            active_query.database_key_index.erase(),
+        ) {
             active_query.set_ownership(ownership);
         }
 

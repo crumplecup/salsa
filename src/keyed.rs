@@ -127,7 +127,8 @@ fn say_describer_ran(query: &'static str) {
 
 /// A number for what a key, read under a scope, holds now: for a key that nothing holds too.
 #[cfg(feature = "persistence")]
-pub(crate) type Describer<Db> = dyn Fn(&Db, Id, Id) -> Option<u64> + Send + Sync;
+pub(crate) type Describer<Db> =
+    dyn Fn(&Db, crate::zalsa_local::Local<'_, Db>, Id, Id) -> Option<u64> + Send + Sync;
 
 /// For each kind of key, what says a number for what a key holds now (see `PersistenceExt::describe_keys`).
 #[cfg(feature = "persistence")]
@@ -170,7 +171,12 @@ impl KeyedIngredient {
 
     /// A number for what `key` holds now, as the owner of its kind says it: `None` when no owner does.
     #[cfg(feature = "persistence")]
-    fn holds<Db: Database>(&self, db: &Db, key: Id) -> Option<u64> {
+    fn holds<Db: Database>(
+        &self,
+        db: &Db,
+        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        key: Id,
+    ) -> Option<u64> {
         let (scope, kind) = {
             let table = self.table();
             (*table.scope_of.get(&key)?, *table.kind_of.get(&key)?)
@@ -183,7 +189,7 @@ impl KeyedIngredient {
             .get(&kind)
             .cloned()?;
         let _describing = Describing::enter();
-        describer(db, scope, key)
+        describer(db, zalsa_local, scope, key)
     }
 
     fn of<Db: Database>(zalsa: &Zalsa<Db>) -> &Self {
@@ -366,10 +372,10 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     fn fingerprint(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, Db>,
         input: Id,
     ) -> Option<u64> {
-        self.holds(db, input)
+        self.holds(db, zalsa_local, input)
     }
 
     fn location(&self) -> &'static Location {

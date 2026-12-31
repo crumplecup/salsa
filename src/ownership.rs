@@ -47,7 +47,9 @@ impl QueryOwnership {
 
 /// What says whom the payload of a key belongs to. The host's is given a session by the engine (see [`register_query_ownership`]), as the
 /// engine may be in the frame of a query, and this is that host's resolver with the session made for it.
-pub(crate) type Resolver<Db> = std::sync::Arc<dyn Fn(&Db, Id) -> QueryOwnership + Send + Sync>;
+pub(crate) type Resolver<Db> = std::sync::Arc<
+    dyn Fn(&Db, crate::zalsa_local::Local<'_, Db>, Id) -> QueryOwnership + Send + Sync,
+>;
 
 /// Why an argument resolver was not registered. What the registration is given is checked by the compiler where it can be (the jar is
 /// that of a tracked function: [`TrackedFnJar`]); what is left is state of the database, which is said here. (That the query is one of this database is checked too: `StoresJar`.)
@@ -87,8 +89,8 @@ pub fn register_query_ownership<
     }
     zalsa.ownership_resolvers.insert(
         ingredient,
-        std::sync::Arc::new(move |db: &Db, id| {
-            crate::session::engine_session(db, |session| resolver(session, id))
+        std::sync::Arc::new(move |db: &Db, zalsa_local, id| {
+            crate::session::engine_session(db, zalsa_local, |session| resolver(session, id))
         }),
     );
     Ok(())
@@ -330,22 +332,24 @@ impl Drop for MemoOwnership {
 #[inline]
 pub(crate) fn resolve_ownership<Db: Database>(
     db: &Db,
+    zalsa_local: crate::zalsa_local::Local<'_, Db>,
     zalsa: &Zalsa<Db>,
     key: DatabaseKeyIndex,
 ) -> Option<Box<MemoOwnership>> {
     if zalsa.ownership_resolvers.is_empty() {
         return None;
     }
-    resolve_registered_ownership(db, zalsa, key)
+    resolve_registered_ownership(db, zalsa_local, zalsa, key)
 }
 
 fn resolve_registered_ownership<Db: Database>(
     db: &Db,
+    zalsa_local: crate::zalsa_local::Local<'_, Db>,
     zalsa: &Zalsa<Db>,
     key: DatabaseKeyIndex,
 ) -> Option<Box<MemoOwnership>> {
     let resolver = zalsa.ownership_resolvers.get(&key.ingredient_index())?;
-    let declaration = resolver(db, key.key_index());
+    let declaration = resolver(db, zalsa_local, key.key_index());
     let declaration = if declaration
         .roots()
         .iter()

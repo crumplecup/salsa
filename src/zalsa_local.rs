@@ -590,7 +590,7 @@ impl std::panic::RefUnwindSafe for ZalsaLocal {}
 /// What a running query has accumulated waits here, outside its frame, keyed by the frame's depth in the stack, so that the stack
 /// (which a diagnostic reads with no database in hand) stays the same for every database. A frame that accumulates nothing has no entry,
 /// and pushing or popping one touches nothing here.
-pub struct DbLocal<Db: Database> {
+pub struct DbLocal<Db: crate::storage_layout::HasJars> {
     core: ZalsaLocal,
     #[cfg(feature = "accumulator")]
     staged: RefCell<Vec<(usize, AccumulatedMap<Db>)>>,
@@ -606,19 +606,19 @@ pub struct DbLocal<Db: Database> {
 /// What a running query is given of the thread's state, and the round it runs under: the `DbLocal` of the database handle, borrowed for
 /// as long as the query runs, and the memos that a cycle's iteration has made and not settled, which the query that iterates owns
 /// and lends to what runs under it.
-pub struct Local<'r, Db: Database> {
+pub struct Local<'r, Db: crate::storage_layout::HasJars> {
     local: &'r DbLocal<Db>,
     round: Option<&'r crate::round::Round<'r, Db>>,
 }
 
-impl<Db: Database> Clone for Local<'_, Db> {
+impl<Db: crate::storage_layout::HasJars> Clone for Local<'_, Db> {
     #[inline(always)]
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<Db: Database> Copy for Local<'_, Db> {}
+impl<Db: crate::storage_layout::HasJars> Copy for Local<'_, Db> {}
 
 impl<'r, Db: Database> Local<'r, Db> {
     /// Reads the stack of the running queries, if it is not being written at this moment.

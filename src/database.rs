@@ -456,8 +456,10 @@ mod persistence {
             Self: Sized,
         {
             let describer: std::sync::Arc<crate::keyed::Describer<Self>> =
-                std::sync::Arc::new(move |db: &Self, scope, key| {
-                    crate::session::engine_session(db, |session| describe(session, scope, key))
+                std::sync::Arc::new(move |db: &Self, zalsa_local, scope, key| {
+                    crate::session::engine_session(db, zalsa_local, |session| {
+                        describe(session, scope, key)
+                    })
                 });
             crate::keyed::KeyedIngredient::describe(self.zalsa(), kind, describer);
         }

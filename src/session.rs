@@ -378,9 +378,10 @@ impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb> serde::Deserialize<'de> 
 #[cfg(feature = "persistence")]
 pub(crate) fn engine_session<'s, Db: Database, R>(
     db: &'s Db,
+    zalsa_local: Local<'s, Db>,
     callback: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
 ) -> R {
-    let (zalsa, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(db);
+    let zalsa = crate::zalsa::ZalsaDatabase::zalsa(db);
     callback(&Session {
         db,
         zalsa,

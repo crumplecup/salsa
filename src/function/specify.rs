@@ -32,8 +32,12 @@ where
         let zalsa = query.zalsa();
         let zalsa_local = query.zalsa_local();
         #[cfg(feature = "persistence")]
-        let ownership =
-            crate::ownership::resolve_ownership(query.db(), zalsa, self.database_key_index(key));
+        let ownership = crate::ownership::resolve_ownership(
+            query.db(),
+            zalsa_local,
+            zalsa,
+            self.database_key_index(key),
+        );
         let context = zalsa_local.running_context(query.running(), zalsa.current_revision());
         self.specify_with(
             zalsa_local,
