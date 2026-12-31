@@ -17,26 +17,6 @@ pub type Cells<Db> = <<Db as HasJars>::Jars as Jars<Db>>::Unfinished;
 /// What a round keeps of the query of `C`: the memos it made, each with the key it is of.
 pub type Made<C> = Unfinished<(Id<<C as Configuration>::StructShape>, Lap, Valued<C>)>;
 
-/// In which lap of its round the query that iterates there was read by a query that found it claimed, which is a cycle: the lap, or
-/// never. Only the round writes it, for the reader that holds the memo of the query ([`Round::mark_hit`]), and the head asks for it
-/// ([`Round::hit`]).
-pub struct Read(crate::sync::atomic::AtomicU32);
-
-impl Read {
-    fn never() -> Self {
-        Self(crate::sync::atomic::AtomicU32::new(0))
-    }
-
-    fn mark(&self, lap: Lap) {
-        self.0
-            .store(lap.0 + 1, crate::sync::atomic::Ordering::Relaxed);
-    }
-
-    fn is(&self, lap: Lap) -> bool {
-        self.0.load(crate::sync::atomic::Ordering::Relaxed) == lap.0 + 1
-    }
-}
-
 /// Which of the head's iterations a round is at: what was put in it is of the lap it was put in. The head's round goes round again when
 /// the head does, and what was not put in the lap that the cycle converged in was not reached by it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -229,8 +209,6 @@ pub struct Round<'p, Db: HasJars> {
     /// The heads that the owner found it drives, when it went round again: they depended on it, and they are at its iteration in the
     /// lap that follows. Written only by the owner, between two laps.
     driving: Vec<crate::cycle::FunctionKey>,
-    /// The lap the query that iterates here was last read in, by one that found it claimed.
-    read: Read,
     /// Where in the database each query that put a memo is, once, in the order it first put one: what settling goes through. It is what
     /// the query says of itself (`Inputs::slot`) when it puts, so no number is looked up to find the ingredient again.
     slots: Unfinished<crate::storage_layout::SlotOf<Db>>,
@@ -250,7 +228,6 @@ impl<'p, Db: HasJars> Round<'p, Db> {
             lap: Lap(0),
             iteration,
             driving: Vec::new(),
-            read: Read::never(),
             slots: Unfinished::default(),
         }
     }
@@ -321,24 +298,17 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         })
     }
 
-    /// A query read `unsettled`, a memo of the query of this round, because that query was found claimed: it is read in the lap this
-    /// round is at. Holding the memo is the proof that there is one to have read.
-    pub(crate) fn mark_hit<C>(&self, _unsettled: Unsettled<'_, C>)
+    /// The memo of the struct `tag` that was read in this lap, which the query that iterates here was if it names itself among the heads
+    /// that it depends on (`own` is its entry of itself): what it is the head of. It is found where the reader found it, in the rounds
+    /// this one runs under.
+    pub(crate) fn hit<C>(
+        &self,
+        tag: Id<C::StructShape>,
+        _own: crate::cycle::HeadKey<Db>,
+    ) -> Option<Hit<'_, C>>
     where
         C: crate::function::Inputs<DbView = Db>,
     {
-        self.read.mark(self.lap);
-    }
-
-    /// The memo of the struct `tag` that was read in this lap, if the query that iterates here was: what it is the head of. It is found
-    /// where the reader found it, in the rounds this one runs under.
-    pub(crate) fn hit<C>(&self, tag: Id<C::StructShape>) -> Option<Hit<'_, C>>
-    where
-        C: crate::function::Inputs<DbView = Db>,
-    {
-        if !self.read.is(self.lap) {
-            return None;
-        }
         self.chain()
             .find_map(|round| round.newest::<C>(tag))
             .map(|held| Hit {

@@ -572,7 +572,6 @@ where
                     revisions
                 );
 
-                round.mark_hit(unsettled);
                 return Ok(Fetched::Head(super::Head::read(unsettled, own)));
             }
         }
@@ -639,7 +638,6 @@ where
                 zalsa_local.publishing(zalsa),
             ),
         );
-        round.mark_hit(unsettled.unsettled());
         Ok(unsettled.into())
     }
 }
