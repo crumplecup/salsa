@@ -546,12 +546,20 @@ the order is by what each guarantee stands on, and not by what is nearest to han
    outermost head, which decides whether the cycle converged, refuses with a defect if there is one; a head that another drives does
    not ask. The alarm is where silence would be unsound, and `cycle_nested_deep_panic` is what showed that the delivery was missing.
 
-**Read while doing 4.4 (corrected: a first version of this note dropped a proof):** `Fetched::Unsettled` is only ever made from a
-`Reusable`, and the round that holds a memo is the round the reader found it in. An `Unsettled` that holds that round (a reference,
-where it held a `PhantomData`) carries the proof that the reader runs under a round that drives it: no stored `Taking`, no search, no
-`Option`. The exchange is: a round makes `Driven` of itself (`Round::drives`) -> a read of a `Reusable` or of a head gives it to the
-frame (`Waiting::driven`) -> the completion spends it for `Outer` (`Placed::outer`). `Placed::outer`'s search of the chain by the names
-in the heads goes. A read of the run's own round is the head reading itself and drives nothing.
+10. **What drove a query is kept with the memo it made** (`604272b0`): `hand_up` spent the `Outer` of a run and kept nothing of it, so a
+    reader of the memo had only the names in the heads to find the round that drives it, and `Placed::outer` searched the chain for
+    one. The arena's entry (`Entry`) now keeps the driver (`Driven`, which only a round makes of itself, `Round::drives`), a read gives
+    it to the frame (`Depends`: `Nothing`, `OnItself`, `OnDriven`), and the completion spends it for the `Outer`. A read of a head gives
+    the round of the head that `Iterating` found by the claim, not the round that holds its memo (an outer round may hold an earlier
+    lap). `Fetched::Unsettled` holds a `Reusable`, so the lap proof reaches the read; the boolean "read something unsettled" is gone
+    (`Placed::alone` takes the `Depends`). `Placed::outer`'s search by the names in the heads is gone. A first version of this step
+    carried only the holder round, and `Id(1)` reading a memo in its own round that `Id(0)` drives showed that the holder is not the
+    driver: the proof had been dropped at `hand_up`.
+
+**What is left of the participant `Defect` in `try_complete_query`:** a query with heads, not read in its own cycle, that read nothing
+a round says is driven. By the types that is a query that read only its own head's memo (`OnItself`) and found none of its own in the
+round (`Hit` is `None`): the head's own fact in the frame and the memo of its lap are the two sources of 4.2's `Hit`, which agree
+because a read of the head makes both. It is named, and is the same alarm as `Hit`'s, not a separate one.
 
 Left, in the order of what stands on what:
 
