@@ -588,17 +588,23 @@ the outermost head, `lesson::found`'s "no round".
 tests/guards), and `.under(` is called once. A role as a type parameter of `Local` is therefore the widest of the carriers, free at run
 time, and not to be taken before the others are weighed.
 
-**Carriers, to read and weigh:**
+**The choice (decided 2026-12-31, after reading `ActiveQueryGuard`): the frame owns its round, as the doc comment of `Round` says
+("The query that iterates owns it, in its frame, and lends it to what runs under it") and as the code does not do.** Today the round
+is a local of `execute_maybe_iterate`, outside every frame, and each lap pushes a fresh frame from `Spare`; the guard and the `Local`
+hold the round as one `Option<&Round>` that does not say whether it is the frame's own or one it runs under. The alternatives were
+weighed against the rule that a flag or a comparison standing in for a type is a missing token: a unit state written by the pusher
+and read by two doors is a flag, and a role on the types with two chains kept is the tie and not the removal of what is tied.
 
-- (a) A role on `ActiveQueryGuard` and the `Local` made from it (a type parameter): the door is chosen by the type; most signatures
-  are generic over it already as `'s`, `'r` are.
-- (b) The tie made in the **frame's start**: the head's run gives `push_query` the round, so the frame knows what it owns, as a unit
-  state (`Owns | Runs under`) written once by the only function that can, and read by the two doors.
-- (c) The round inside what the guard holds (the head's guard owns the frame and the round), so that "own" is "in my guard" and "below"
-  is "in the `Link` chain", and the chain of rounds is the chain of frames that have one: one chain, not two.
+The form: the round that the frame on top owns, and the rounds it runs under, are two different things in what the guard lends. The
+head's guard is made by the one function that is given the round (`push_query` for a head), and what it lends reads the round it owns
+through one door (a read is `Mine`) and the rounds below through another (`Driven`). A participant's guard is made from the head's by
+turning the owned round into one that is below, which is a move and not a lookup. One chain, so `Taking`, `made_under`, `driver_of`
+by name, `Round.owner` as a key to compare, the participant `Defect`, `Depends` and the key in `Driven` all go.
 
-(c) is the one that removes the second chain and with it `Taking` and `made_under`; it needs the round to live as long as the
-head's whole run (its laps), where a frame is begun again each lap. Not read yet: how `Spare` frames and a round that outlives a lap fit.
+**How it is carried is the open part, and is a measurement and a read, not a choice:** a second `Option<&Round>` in `Local` is a
+pointer more in a value passed by `&mut` everywhere; a zero-sized role on `Local` costs no bytes and touches 196 uses in 44 files.
+Not read yet: whether the lap's `Spare` frame and a round that outlives the lap fit in the guard (the guard is per lap, the round is
+per run), and what `Query`, which holds a `Local`, shows of it to users.
 
 Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
 doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
