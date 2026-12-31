@@ -677,6 +677,22 @@ What this asks of what is below (to be read, not assumed): the round must be len
 made with the claim, lent down on `'r`, and the exclusive part of a claim (taking, kept, lost) is what the list keeps of it. Whether
 the node's owner is the claim guard (on the stack of the head, lent down as the `Link` chain is) or a per-root arena is the open read.
 
+**Read (2026-12-31, `sync.rs`, `custody.rs`):**
+
+- The guard is per run and holds the `Local` by value, plus `cell: &'r ClaimCell` (the claim's word, in the shared table of the
+  ingredient). It is made by `guarded`, which is not generic over the kind; the typed `Claim<C>` wraps it. A round owned by the typed
+  claim is `()` for a kind that does not recover and a `Round` for one that does: monomorphic, no erasure.
+- **Only members are kept past their guard.** `leave_for_head` forgets the guard and leaves the `Held` with `kept = Member` for the
+  head to give up; a head's claim is on the path for its whole run. So the claims that have a round are exactly the ones whose owner
+  is still on the stack, and a round can be lent from its guard for as long as its claim is on the path. The list that outlives guards
+  (members, loss) holds no round.
+- What a reader needs of the head's round is two things: the memo (already found by tag, from the round that the claim names, up the
+  chain) and a place for the initial memo (`put_initial`), which must be the head's round and not an inner head's, because it is
+  forgotten with the lap of the round that holds it.
+- **Residual, sharpened:** for a kind that does not recover, "claimed, on the path, no round" is a valid answer and not a miss. For a
+  recovering kind the node exists by construction, and what the types do not yet say is *which* of the iterating heads on the path
+  a claim is, when several are of one kind (the same query, other keys, nested). A walk by key among them is an `Option`.
+
 Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
 doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
 answers for 4.F are written when the design is chosen, not before.
