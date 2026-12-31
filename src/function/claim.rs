@@ -21,18 +21,28 @@ use crate::{Id, Stopped};
 /// The right to publish a memo to a slot. Only this module makes one.
 pub(crate) struct MayPublish(());
 
-/// The right to put a memo in a round: the memo of an iteration of a cycle that has not converged. Only this module makes one, from the
-/// proof of the run that made the memo.
-pub(crate) struct MayPut(());
+/// The right to put a memo in a round: the memo of an iteration of a cycle that has not converged, of the key that the right names. Only
+/// this module makes one, from the proof of the run that made the memo and the key it ran for, or from the claim that the key is on the
+/// path, so a memo is put under the key of its run and no other.
+pub(crate) struct MayPut<C: Inputs> {
+    tag: Id<C::StructShape>,
+}
+
+impl<C: Inputs> MayPut<C> {
+    /// The struct that the memo is of: the one key that the right is for.
+    #[inline(always)]
+    pub(crate) fn tag(&self) -> Id<C::StructShape> {
+        self.tag
+    }
+}
 
 /// The memo of an iteration of a cycle that has not converged, made by a run that handed in a value and lost no claim, and not yet in
 /// its round. Its owner is the head's loop, which carries it from the end of one lap to the start of the next by value: between two laps
 /// the round is the owner's alone and nothing of it is borrowed, and the memo is put there when the lap that reads it starts. Only
 /// [`Keyed::carry`] makes one, and it spends the proof of the run that made the memo.
 pub(crate) struct Carried<C: Inputs> {
-    tag: Id<C::StructShape>,
     memo: Valued<C>,
-    right: MayPut,
+    right: MayPut<C>,
 }
 
 impl<C: Inputs> Carried<C> {
@@ -42,7 +52,7 @@ impl<C: Inputs> Carried<C> {
         self,
         round: &'r crate::round::Round<'_, C::DbView>,
     ) -> Reusable<'r, C> {
-        round.put::<C>(self.right, self.tag, self.memo)
+        round.put::<C>(self.right, self.memo)
     }
 }
 
@@ -250,10 +260,10 @@ impl Unlost {
         MayPublish(())
     }
 
-    /// The right to put what the run made in a round, when what it made is not final.
+    /// The right to put what the run made, which is of the key `tag`, in a round, when what it made is not final.
     #[inline(always)]
-    fn into_put(self) -> MayPut {
-        MayPut(())
+    fn into_put<C: Inputs>(self, tag: Id<C::StructShape>) -> MayPut<C> {
+        MayPut { tag }
     }
 
     /// Of a run of a query: what it handed in, if it did and no read of it was refused, which a body may have gone on from.
@@ -288,13 +298,6 @@ impl<'db, C: Configuration> InCycle<'db, C> {
     pub(super) fn tag(&self) -> Id<C::StructShape> {
         self.at.tag
     }
-
-    /// Whether the key is being computed further down this handle's path, which is the claim that what runs there is above the reader, or
-    /// why it is not.
-    #[inline(always)]
-    pub(super) fn cycled(&self) -> Cycled {
-        self.cycled
-    }
 }
 
 impl<'db, C: Inputs> InCycle<'db, C> {
@@ -302,10 +305,41 @@ impl<'db, C: Inputs> InCycle<'db, C> {
     /// that the key is the head's is that it was found claimed further down this path, which is what makes an `InCycle`.
     pub(super) fn put_initial<'r>(
         &self,
-        round: &'r crate::round::Round<'_, C::DbView>,
+        iterating: Iterating<'r, C>,
         memo: Valued<C>,
     ) -> Reusable<'r, C> {
-        round.put::<C>(MayPut(()), self.at.tag, memo)
+        iterating.round.put::<C>(MayPut { tag: self.at.tag }, memo)
+    }
+
+    /// The round of the key, if it is computed further down this handle's path and recovers from cycles: the round that was made under
+    /// the claim that the key is found to be on the path under. A key that is not on this path, or that does not recover, has none.
+    #[inline(always)]
+    pub(super) fn iterating<'r>(
+        &self,
+        zalsa_local: &Local<'_, 'r, C::DbView>,
+    ) -> Option<Iterating<'r, C>> {
+        let Cycled::OnPath(claim) = self.cycled else {
+            return None;
+        };
+        zalsa_local.round_under(claim).map(|round| Iterating {
+            round,
+            key: std::marker::PhantomData,
+        })
+    }
+}
+
+/// The round of a key that is computed further down this handle's path, which is where the initial value of the key is put. Only
+/// [`InCycle::iterating`] makes one, from the claim that the key was found under.
+pub struct Iterating<'r, C: Inputs> {
+    round: &'r crate::round::Round<'r, C::DbView>,
+    key: std::marker::PhantomData<fn() -> C>,
+}
+
+impl<'r, C: Inputs> Iterating<'r, C> {
+    /// The round, to look in.
+    #[inline(always)]
+    pub(super) fn round(&self) -> &'r crate::round::Round<'r, C::DbView> {
+        self.round
     }
 }
 
@@ -374,9 +408,8 @@ impl<'db, C: Inputs> Keyed<'db, C> {
     #[inline(always)]
     pub(super) fn carry(&self, unlost: Unlost, memo: Valued<C>) -> Carried<C> {
         Carried {
-            tag: self.tag,
             memo,
-            right: unlost.into_put(),
+            right: unlost.into_put(self.tag),
         }
     }
 
@@ -388,7 +421,7 @@ impl<'db, C: Inputs> Keyed<'db, C> {
         round: &'r crate::round::Round<'_, C::DbView>,
         memo: Valued<C>,
     ) -> Reusable<'r, C> {
-        round.put::<C>(unlost.into_put(), self.tag, memo)
+        round.put::<C>(unlost.into_put(self.tag), memo)
     }
 
     /// Claims the query of this key if it can be had without waiting: `None` if another task has it.

@@ -295,19 +295,27 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     /// Puts a memo that is made and not settled: `key` is of the struct `tag` tags, which the claim of the query that made it says.
     pub(crate) fn put<C>(
         &self,
-        _right: crate::function::MayPut,
-        tag: Id<C::StructShape>,
+        right: crate::function::MayPut<C>,
         memo: Valued<C>,
     ) -> Reusable<'_, C>
     where
         C: crate::function::Inputs<DbView = Db>,
     {
-        self.note::<C>();
-        let cells = self.cells.get_or_init(Default::default);
         Reusable(Unsettled {
-            memo: &C::unfinished(cells).push((tag, self.lap, memo)).2,
+            memo: self.push::<C>(right.tag(), memo),
             round: std::marker::PhantomData,
         })
+    }
+
+    /// Writes `memo` of the struct `tag` at the end of what the query of `C` has made here, in this lap, and registers the query for
+    /// settling: the one place either is done, so a memo is never in the round without its query being known to have put one.
+    fn push<C>(&self, tag: Id<C::StructShape>, memo: Valued<C>) -> &Valued<C>
+    where
+        C: crate::function::Inputs<DbView = Db>,
+    {
+        self.note::<C>();
+        let cells = self.cells.get_or_init(Default::default);
+        &C::unfinished(cells).push((tag, self.lap, memo)).2
     }
 
     /// The memo of the struct `tag` that was read in this lap, which the query that iterates here was if it names itself among the heads
@@ -334,10 +342,8 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     where
         C: crate::function::Inputs<DbView = Db>,
     {
-        let cells = self.cells.get_or_init(Default::default);
         for (tag, memo) in reached::<C>(from, from_lap) {
-            self.note::<C>();
-            C::unfinished(cells).push((tag, self.lap, memo));
+            self.push::<C>(tag, memo);
         }
     }
 
