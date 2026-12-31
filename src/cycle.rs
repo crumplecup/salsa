@@ -336,11 +336,6 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
         self.iter().map(|head| head.key().key_index()).collect()
     }
 
-    /// Iterates over all cycle heads that aren't equal to `own`.
-    pub(crate) fn iter_not_eq(&self, own: FunctionKey) -> impl Iterator<Item = &CycleHead<Db>> {
-        self.iter().filter(move |head| head.key() != own)
-    }
-
     pub(crate) fn contains(&self, key: &FunctionKey) -> bool {
         self.position(*key)
             .is_ok_and(|i| !self.0[i].removed.load(Ordering::Relaxed))

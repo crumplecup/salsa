@@ -38,6 +38,7 @@ use crate::{Id, Revision};
 mod accumulated;
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod accumulator_graph;
+mod anchored;
 mod backdate;
 mod claim;
 pub(crate) mod custody;
