@@ -846,12 +846,14 @@ where
         // the round it runs under.
         let placed = Placed::of(outer);
         // What this iteration makes and does not settle is its own, in no slot: it is lent to what runs under it.
-        let round = crate::round::Round::of(function_key, outer);
+        let mut round = crate::round::Round::of(function_key, outer);
         let mut cancelled = DisableLocalCancellationGuard::new(guard.zalsa_local());
 
-        // Our provisional value from the previous iteration, when doing fixpoint iteration.
+        // Our provisional value from before the first iteration, which an iteration of a cycle left in a round that this one runs under.
         // This is different from `opt_old_memo` which might be from a different revision.
-        let mut last_provisional_memo_opt: Option<Unsettled<'_, C>> = None;
+        let mut first_provisional: Option<Unsettled<'_, C>> = None;
+        // What the iteration before made, which is ours: it is kept here between two laps, when nothing of the round is borrowed.
+        let mut carried: Option<crate::function::Carried<C>> = None;
 
         let mut last_stale_tracked_ids: Vec<(Identity, Id)> = Vec::new();
         let current_revision = zalsa.current_revision();
@@ -878,7 +880,7 @@ where
                     if previous_iteration.reuse_as_provisional
                         && let Some(unsettled) = previous.old().unsettled()
                     {
-                        last_provisional_memo_opt = Some(unsettled);
+                        first_provisional = Some(unsettled);
                     }
 
                     iteration = previous_iteration.iteration;
@@ -888,6 +890,12 @@ where
         }
 
         let outcome = loop {
+            // The last of what the cycle was at, if it went round before: it is put in the round for the lap that reads it, and is the
+            // round's for as long as the lap runs.
+            let last_provisional_memo_opt = carried
+                .take()
+                .map(|carried| carried.put_in(&round).unsettled())
+                .or(first_provisional.take());
             let mut zalsa_local = cancelled.local().under(&round);
             let mut active_query = zalsa_local.push_query(function_key);
 
@@ -1101,9 +1109,7 @@ where
                 completed_query.into_revisions(),
                 zalsa_local.publishing(zalsa),
             );
-            let new_memo = at.put(unlost, &round, memo);
-
-            last_provisional_memo_opt = Some(new_memo.unsettled());
+            carried = Some(at.carry(unlost, memo));
             // What the next iteration puts is of the lap that follows: what it does not put again was not reached by it.
             round.next_lap();
 

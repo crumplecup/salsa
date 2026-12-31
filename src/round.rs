@@ -209,7 +209,7 @@ pub struct Round<'p, Db: HasJars> {
     parent: Option<&'p Round<'p, Db>>,
     cells: OnceCell<Box<Cells<Db>>>,
     /// The lap the head's iteration is at.
-    lap: std::cell::Cell<Lap>,
+    lap: Lap,
     /// The lap the query that iterates here was last read in, by one that found it claimed.
     read: Read,
     /// Where in the database each query that put a memo is, once, in the order it first put one: what settling goes through. It is what
@@ -224,7 +224,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
             owner,
             parent,
             cells: OnceCell::new(),
-            lap: std::cell::Cell::new(Lap(0)),
+            lap: Lap(0),
             read: Read::never(),
             slots: Unfinished::default(),
         }
@@ -232,12 +232,12 @@ impl<'p, Db: HasJars> Round<'p, Db> {
 
     /// The lap the head's iteration is at.
     pub(crate) fn lap(&self) -> Lap {
-        self.lap.get()
+        self.lap
     }
 
     /// The head goes round again: what was put so far is not of the lap that follows.
-    pub(crate) fn next_lap(&self) {
-        self.lap.set(Lap(self.lap.get().0 + 1));
+    pub(crate) fn next_lap(&mut self) {
+        self.lap = Lap(self.lap.0 + 1);
     }
 
     /// The query whose iteration this is.
@@ -269,7 +269,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         self.note::<C>();
         let cells = self.cells.get_or_init(Default::default);
         Reusable(Unsettled {
-            memo: &C::unfinished(cells).push((tag, self.lap.get(), memo)).2,
+            memo: &C::unfinished(cells).push((tag, self.lap, memo)).2,
             round: std::marker::PhantomData,
         })
     }
@@ -280,7 +280,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     where
         C: crate::function::Inputs<DbView = Db>,
     {
-        self.read.mark(self.lap.get());
+        self.read.mark(self.lap);
     }
 
     /// The memo of the struct `tag` that was read in this lap, if the query that iterates here was: what it is the head of. It is found
@@ -289,7 +289,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     where
         C: crate::function::Inputs<DbView = Db>,
     {
-        if !self.read.is(self.lap.get()) {
+        if !self.read.is(self.lap) {
             return None;
         }
         self.chain()
@@ -308,7 +308,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         let cells = self.cells.get_or_init(Default::default);
         for (tag, memo) in reached::<C>(from, from_lap) {
             self.note::<C>();
-            C::unfinished(cells).push((tag, self.lap.get(), memo));
+            C::unfinished(cells).push((tag, self.lap, memo));
         }
     }
 
@@ -343,7 +343,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
                     memo,
                     round: std::marker::PhantomData,
                 };
-                if *lap == self.lap.get() {
+                if *lap == self.lap {
                     Held::Reusable(Reusable(unsettled))
                 } else {
                     Held::Earlier(unsettled)
@@ -386,7 +386,7 @@ impl<Db: crate::Database> Round<'_, Db> {
             return;
         };
         let slots: Vec<_> = self.slots.drain().collect();
-        let lap = self.lap.get();
+        let lap = self.lap;
         let Some(cells) = self.cells.get_mut() else {
             return;
         };

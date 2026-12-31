@@ -24,6 +24,27 @@ pub(crate) struct MayPublish(());
 /// proof of the run that made the memo.
 pub(crate) struct MayPut(());
 
+/// The memo of an iteration of a cycle that has not converged, made by a run that handed in a value and lost no claim, and not yet in
+/// its round. Its owner is the head's loop, which carries it from the end of one lap to the start of the next by value: between two laps
+/// the round is the owner's alone and nothing of it is borrowed, and the memo is put there when the lap that reads it starts. Only
+/// [`Keyed::carry`] makes one, and it spends the proof of the run that made the memo.
+pub(crate) struct Carried<C: Inputs> {
+    tag: Id<C::StructShape>,
+    memo: Valued<C>,
+    right: MayPut,
+}
+
+impl<C: Inputs> Carried<C> {
+    /// Puts the memo in the round of the lap that starts: it is the memo of the lap before that the lap reads.
+    #[inline(always)]
+    pub(super) fn put_in<'r>(
+        self,
+        round: &'r crate::round::Round<'_, C::DbView>,
+    ) -> Reusable<'r, C> {
+        round.put::<C>(self.right, self.tag, self.memo)
+    }
+}
+
 // The one test that needs it is not run under shuttle.
 #[cfg(all(test, not(shuttle)))]
 impl MayPublish {
@@ -337,6 +358,17 @@ impl<'db, C: Inputs> Keyed<'db, C> {
     #[inline(always)]
     pub(super) fn slot(&self) -> &TypedSlot<'db, Memo<C>, C::StructShape> {
         &self.slot
+    }
+
+    /// The memo of an iteration of a cycle of this key, kept to be put in its round when the next iteration starts. Spends the proof of its
+    /// run, as putting does.
+    #[inline(always)]
+    pub(super) fn carry(&self, unlost: Unlost, memo: Valued<C>) -> Carried<C> {
+        Carried {
+            tag: self.tag,
+            memo,
+            right: unlost.into_put(),
+        }
     }
 
     /// Puts the memo of an iteration of a cycle of this key in its round: see [`Claim::put`].
