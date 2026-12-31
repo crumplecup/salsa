@@ -109,6 +109,7 @@ impl Macro {
         let output_ty = with_db_lifetime(&output_as_written);
         let (cycle_recovery_fn, cycle_recovery_initial, cycle_recovery_strategy) =
             self.cycle_recovery()?;
+        self.role_check(&original, query_form)?;
         let is_specifiable = self.args.specify.is_some();
 
         let heap_size_fn = self.args.heap_size_fn.iter();
@@ -362,6 +363,47 @@ impl Macro {
         Ok(ValidFn { db_ident, db_path })
     }
 
+    /// A function that recovers from cycles runs under a round of its own, and says so in the type of its `Query`: `Owns`. A function that
+    /// does not is a member of the cycles that it is in, which is what `Query` is when it says nothing, and does not say `Owns`. The type
+    /// is the kind's, so what is written is checked here, where both the options and the signature are, with what is to be written said.
+    fn role_check(&self, original: &syn::ItemFn, query_form: bool) -> syn::Result<()> {
+        let recovers = self.args.cycle_fn.is_some()
+            || self.args.cycle_initial.is_some()
+            || self.args.cycle_result.is_some();
+        if !recovers {
+            if let Some(syn::FnArg::Typed(first)) = original.sig.inputs.first()
+                && let syn::Type::Reference(reference) = &*first.ty
+                && let Some(args) = generic_args_of(&reference.elem, "Query")
+                && args.len() == 6
+                && matches!(args.last(), Some(syn::GenericArgument::Type(syn::Type::Path(path)))
+                    if path.path.segments.last().is_some_and(|segment| segment.ident == "Owns"))
+            {
+                return Err(syn::Error::new_spanned(
+                    &first.ty,
+                    "only a function that recovers from cycles (`cycle_fn` and `cycle_initial`, or `cycle_result`) is the `Owns` of a round: this one does not, so its `Query` says nothing of it",
+                ));
+            }
+            return Ok(());
+        }
+        if !query_form {
+            return Err(syn::Error::new_spanned(
+                &original.sig,
+                "a function that recovers from cycles runs under a round of its own, which the `Query` that proves a query is running is the proof of: it takes `query: &mut Query<'db, 'b, '_, impl Db, Anyone, Owns>` as its first argument, and not the database",
+            ));
+        }
+        if let Some(syn::FnArg::Typed(first)) = original.sig.inputs.first()
+            && let syn::Type::Reference(reference) = &*first.ty
+            && let Some(args) = generic_args_of(&reference.elem, "Query")
+            && args.len() < 6
+        {
+            return Err(syn::Error::new_spanned(
+                &first.ty,
+                "a function that recovers from cycles owns the round that it runs under, and its `Query` says so: `Query<'db, 'b, '_, impl Db, Anyone, Owns>` (or `Query<'db, 'b, '_, impl Db, By<f>, Owns>` for the function `f` itself)",
+            ));
+        }
+        Ok(())
+    }
+
     fn cycle_recovery(&self) -> syn::Result<(TokenStream, TokenStream, TokenStream)> {
         // TODO should we ask the user to specify a struct that impls a trait with two methods,
         // rather than asking for two methods separately?
@@ -466,7 +508,7 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
             "a `Query` is lent to its function to run on, so it is `&mut Query<'db, 'b, '_, impl Db>`",
         ));
     }
-    let shape = "must be `&mut Query<'db, 'b, '_, impl Db>` (or `&mut Query<'db, 'b, '_, impl Db, By<f>>` for the function `f` itself), where `Db` is some Salsa Database trait";
+    let shape = "must be `&mut Query<'db, 'b, '_, impl Db>` (or `&mut Query<'db, 'b, '_, impl Db, By<f>>` for the function `f` itself, and `Query<'db, 'b, '_, impl Db, Anyone, Owns>` or `Query<'db, 'b, '_, impl Db, By<f>, Owns>` for a function that recovers from cycles), where `Db` is some Salsa Database trait";
     let (
         Some(syn::GenericArgument::Lifetime(db_lt)),
         Some(syn::GenericArgument::Lifetime(brand)),
@@ -476,7 +518,7 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
     else {
         return Err(syn::Error::new_spanned(&first.ty, shape));
     };
-    if !(4..=5).contains(&args.len()) || !matches!(db_ty, syn::Type::ImplTrait(_)) {
+    if !(4..=6).contains(&args.len()) || !matches!(db_ty, syn::Type::ImplTrait(_)) {
         return Err(syn::Error::new_spanned(&first.ty, shape));
     }
     let strip_brand = |view: &mut syn::ItemFn| {

@@ -122,7 +122,9 @@ static CLIMBED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// Climbs to five by fixpoint.
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
-fn climbs<'db, 'b>(query: &mut Query<'db, 'b, '_, impl Needs>) -> Result<u32, Stopped> {
+fn climbs<'db, 'b>(
+    query: &mut Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
+) -> Result<u32, Stopped> {
     let below = *climbs::in_query(query)?;
     CLIMBED.lock().unwrap().push(below);
     if below == 2 && CUT_SHORT.swap(false, Ordering::SeqCst) {

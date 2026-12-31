@@ -23,7 +23,14 @@ pub trait Recovery<C: Configuration>: 'static {
     /// cycle and becomes a new cycle head. It contains the query's previous provisional
     /// result. Otherwise, it is `None`.
     fn initial<'db>(
-        query: &mut crate::session::Query<'db, '_, '_, C::DbView>,
+        query: &mut crate::session::Query<
+            'db,
+            '_,
+            '_,
+            C::DbView,
+            crate::session::Anyone,
+            crate::session::Owns,
+        >,
         id: Id,
         last_provisional_value: Option<crate::round::Provisional<'_, C::Output>>,
         input: C::Input<'db>,
@@ -61,7 +68,14 @@ pub trait Recovery<C: Configuration>: 'static {
     /// that was computed, or a different value (e.g., a fallback value). This cycle will continue
     /// iterating until the returned value equals the previous iteration's value.
     fn recover<'db>(
-        query: &mut crate::session::Query<'db, '_, '_, C::DbView>,
+        query: &mut crate::session::Query<
+            'db,
+            '_,
+            '_,
+            C::DbView,
+            crate::session::Anyone,
+            crate::session::Owns,
+        >,
         cycle: &Cycle,
         last_provisional_value: crate::round::Provisional<'_, C::Output>,
         value: C::Output,
@@ -82,10 +96,14 @@ pub struct Recovers<R>(PhantomData<fn() -> R>);
 pub trait CycleStrategy<C: Configuration>: sealed::Dispatch<C> {
     /// The strategy as a value, for the code that has no more to ask of it.
     const STRATEGY: CycleRecoveryStrategy;
+
+    /// What a query of this strategy is to the round it runs under: the role that its `Query` has.
+    type Role: crate::session::Role;
 }
 
 impl<C: Configuration> CycleStrategy<C> for NoRecovery {
     const STRATEGY: CycleRecoveryStrategy = CycleRecoveryStrategy::Panic;
+    type Role = crate::session::Member;
 }
 
 impl<C: Configuration, R: Recovery<C>> CycleStrategy<C> for Recovers<R> {
@@ -94,6 +112,7 @@ impl<C: Configuration, R: Recovery<C>> CycleStrategy<C> for Recovers<R> {
     } else {
         CycleRecoveryStrategy::Fixpoint
     };
+    type Role = crate::session::Owns;
 }
 
 pub(crate) mod sealed {

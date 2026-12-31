@@ -1,11 +1,23 @@
-error[E0451]: fields `memo`, `current` and `round` of struct `salsa::plumbing::round::Unsettled` are private
-  --> tests/compile-fail/an_unsettled_memo_is_made_by_a_round.rs:8:9
+error[E0560]: struct `salsa::plumbing::round::Unsettled<'_, C>` has no field named `memo`
+ --> tests/compile-fail/an_unsettled_memo_is_made_by_a_round.rs:8:9
+  |
+8 |         memo,
+  |         ^^^^ `salsa::plumbing::round::Unsettled<'_, _>` does not have this field
+  |
+  = note: all struct fields are already assigned
+
+error[E0560]: struct `salsa::plumbing::round::Unsettled<'_, C>` has no field named `current`
+ --> tests/compile-fail/an_unsettled_memo_is_made_by_a_round.rs:9:9
+  |
+9 |         current: true,
+  |         ^^^^^^^ `salsa::plumbing::round::Unsettled<'_, _>` does not have this field
+  |
+  = note: all struct fields are already assigned
+
+error[E0560]: struct `salsa::plumbing::round::Unsettled<'_, C>` has no field named `round`
+  --> tests/compile-fail/an_unsettled_memo_is_made_by_a_round.rs:10:9
    |
- 7 |     Unsettled {
-   |     --------- in this type
- 8 |         memo,
-   |         ^^^^ private field
- 9 |         current: true,
-   |         ^^^^^^^ private field
 10 |         round: std::marker::PhantomData,
-   |         ^^^^^ private field
+   |         ^^^^^ `salsa::plumbing::round::Unsettled<'_, _>` does not have this field
+   |
+   = note: all struct fields are already assigned

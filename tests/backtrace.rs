@@ -100,7 +100,7 @@ fn query_f<'db, 'b>(
 
 #[salsa::tracked(returns(clone), cycle_initial=cycle_initial)]
 fn query_cycle<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     thing: salsa::Branded<'db, 'b, Thing>,
 ) -> Result<String, salsa::Stopped> {
     let backtrace = (*query_cycle::in_query(query, thing)?).clone();
@@ -112,7 +112,7 @@ fn query_cycle<'db, 'b>(
 }
 
 fn cycle_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, String>>,
     _thing: Thing,

@@ -431,23 +431,50 @@ pub(crate) fn open_session<'s, R, Db: Database>(
 /// The fourth parameter says which tracked function is running, when the function says: `By<F>` for the function `F`, or `Anyone` for a
 /// query that is not said to be one in particular, which is what every `Query` is unless it is written otherwise. A `Query<_, _, _, By<F>>`
 /// is the proof that the running query is `F`, which is what lets it give out links that say so (`Query::detach_made`).
-pub struct Query<'s, 'b, 'q, Db: Database, M = Anyone> {
+///
+/// The fifth says what the running query is to the round it runs under: [`Owns`] for a query that recovers from cycles, which runs under a
+/// round of its own, and [`Member`] for every other, which never does. It is the kind's, and the kind says it: a function that recovers is
+/// written with `Owns` and one that does not with `Member` (which is what is meant when it is not written), and no other is given to it.
+pub struct Query<'s, 'b, 'q, Db: Database, M = Anyone, P = Member> {
     session: Session<'s, 'b, 'q, Db>,
     /// The query that is running: found once, at the door, so nothing that the token is the proof of looks for it again.
     running: crate::DatabaseKeyIndex,
-    _by: PhantomData<fn() -> M>,
+    _by: PhantomData<fn() -> (M, P)>,
+}
+
+/// What a running query is to the round it runs under, as its type says, and not as it is found out: the one that a kind has by whether
+/// it recovers from cycles. Sealed: [`Owns`] and [`Member`] are the two.
+pub trait Role: role_sealed::Sealed {}
+
+/// The role of a query that recovers from cycles: it runs under the round that is its own, and is the head of the cycle that it makes.
+#[derive(Debug, Clone, Copy)]
+pub enum Owns {}
+
+/// The role of a query that does not recover from cycles: it runs under the round of the head that drives it, if it is in a cycle, and
+/// is never the head of one.
+#[derive(Debug, Clone, Copy)]
+pub enum Member {}
+
+impl Role for Owns {}
+impl Role for Member {}
+
+mod role_sealed {
+    pub trait Sealed {}
+    impl Sealed for super::Owns {}
+    impl Sealed for super::Member {}
 }
 
 /// What a tracked function's body is given its query from: the borrowed parts, and which function is running. The body is given the
 /// form of the query that its signature names (the one that says nothing of which function is running, or the one that says it is `F`),
 /// found by [`Queries::pick`], which builds that one and no other.
 #[doc(hidden)]
-pub struct Queries<'s, 'b, 'q, Db: Database, F> {
+pub struct Queries<'s, 'b, 'q, Db: Database, F, P = Member> {
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
     zalsa_local: Local<'q, 'q, Db>,
     running: crate::DatabaseKeyIndex,
-    _by: PhantomData<fn() -> (F, Brand<'b>)>,
+    _by: PhantomData<fn() -> (F, P)>,
+    _brand: PhantomData<fn() -> Brand<'b>>,
     _outlives: PhantomData<&'q &'s ()>,
 }
 
@@ -457,25 +484,25 @@ pub trait PickQuery<Q> {
     fn pick(self) -> Q;
 }
 
-impl<'s, 'b, 'q, Db: Database, F> PickQuery<Query<'s, 'b, 'q, Db, Anyone>>
-    for Queries<'s, 'b, 'q, Db, F>
+impl<'s, 'b, 'q, Db: Database, F, P: Role> PickQuery<Query<'s, 'b, 'q, Db, Anyone, P>>
+    for Queries<'s, 'b, 'q, Db, F, P>
 {
     #[inline(always)]
-    fn pick(self) -> Query<'s, 'b, 'q, Db, Anyone> {
+    fn pick(self) -> Query<'s, 'b, 'q, Db, Anyone, P> {
         self.query()
     }
 }
 
-impl<'s, 'b, 'q, Db: Database, F> PickQuery<Query<'s, 'b, 'q, Db, By<F>>>
-    for Queries<'s, 'b, 'q, Db, F>
+impl<'s, 'b, 'q, Db: Database, F, P: Role> PickQuery<Query<'s, 'b, 'q, Db, By<F>, P>>
+    for Queries<'s, 'b, 'q, Db, F, P>
 {
     #[inline(always)]
-    fn pick(self) -> Query<'s, 'b, 'q, Db, By<F>> {
+    fn pick(self) -> Query<'s, 'b, 'q, Db, By<F>, P> {
         self.query()
     }
 }
 
-impl<'s, 'b, 'q, Db: Database, F> Queries<'s, 'b, 'q, Db, F> {
+impl<'s, 'b, 'q, Db: Database, F, P: Role> Queries<'s, 'b, 'q, Db, F, P> {
     /// The query in the form that `Q` is, which the signature of the body says.
     #[inline(always)]
     pub fn pick<Q>(self) -> Q
@@ -496,7 +523,7 @@ impl<'s, 'b, 'q, Db: Database, F> Queries<'s, 'b, 'q, Db, F> {
     }
 
     #[inline(always)]
-    fn query<M>(self) -> Query<'s, 'b, 'q, Db, M> {
+    fn query<M>(self) -> Query<'s, 'b, 'q, Db, M, P> {
         Query {
             session: Session {
                 db: self.db,
@@ -523,12 +550,13 @@ impl<'s, 'b, 'q, Db: Database, F> Queries<'s, 'b, 'q, Db, F> {
             zalsa_local,
             running,
             _by: PhantomData,
+            _brand: PhantomData,
             _outlives: PhantomData,
         }
     }
 }
 
-impl<'s, 'b, 'q, Db: Database, M> std::ops::Deref for Query<'s, 'b, 'q, Db, M> {
+impl<'s, 'b, 'q, Db: Database, M, P> std::ops::Deref for Query<'s, 'b, 'q, Db, M, P> {
     type Target = Session<'s, 'b, 'q, Db>;
 
     #[inline(always)]
@@ -537,14 +565,14 @@ impl<'s, 'b, 'q, Db: Database, M> std::ops::Deref for Query<'s, 'b, 'q, Db, M> {
     }
 }
 
-impl<Db: Database, M> std::ops::DerefMut for Query<'_, '_, '_, Db, M> {
+impl<Db: Database, M, P> std::ops::DerefMut for Query<'_, '_, '_, Db, M, P> {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.session
     }
 }
 
-impl<'s, 'b, 'q, Db: Database, M> Query<'s, 'b, 'q, Db, M> {
+impl<'s, 'b, 'q, Db: Database, M, P> Query<'s, 'b, 'q, Db, M, P> {
     /// [`Session::intern_slotted`], as the running query's: what is interned is given back as the proof that the query interned it
     /// (`Made`), which interning in a session is not.
     #[inline]
@@ -565,7 +593,7 @@ impl<'s, 'b, 'q, Db: Database, M> Query<'s, 'b, 'q, Db, M> {
     }
 }
 
-impl<'s, 'b, 'q, Db: Database, F> Query<'s, 'b, 'q, Db, By<F>> {
+impl<'s, 'b, 'q, Db: Database, F, P> Query<'s, 'b, 'q, Db, By<F>, P> {
     /// A link to a struct that the running query made, which says that `F` made it: the query is the function `F` (its type says so), and
     /// the struct is one it made (`Made`), so the link is to a struct that is there for as long as a read of `F` says its output is.
     /// Opened (`Query::open`) out of a read of `F`, it needs no check; kept anywhere else, it is attached as any link is.
@@ -581,7 +609,7 @@ impl<'s, 'b, 'q, Db: Database, F> Query<'s, 'b, 'q, Db, By<F>> {
     }
 }
 
-impl<'s, 'b, 'q, Db: Database, M> Query<'s, 'b, 'q, Db, M> {
+impl<'s, 'b, 'q, Db: Database, M, P> Query<'s, 'b, 'q, Db, M, P> {
     /// The query that is running.
     #[inline(always)]
     pub fn running(&self) -> crate::DatabaseKeyIndex {
@@ -788,13 +816,13 @@ impl<T: ?Sized + std::fmt::Debug, R> std::fmt::Debug for Seared<'_, '_, T, R> {
 /// The body of a tracked function, for the fetch that is running a query: it has the guard of the query's key, so the body is given the key as a [`Branded`],
 /// and nothing is looked for, attached, or checked.
 #[inline(always)]
-pub(crate) fn run_query<'s, 'q, Db: Database, S: SalsaStructInDb, F, R>(
+pub(crate) fn run_query<'s, 'q, Db: Database, S: SalsaStructInDb, F, P: Role, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
     zalsa_local: Local<'q, 'q, Db>,
     running: crate::DatabaseKeyIndex,
     guard: SlotGuard<'s, S::Shape>,
-    body: impl for<'b> FnOnce(Queries<'s, 'b, 'q, Db, F>, Branded<'s, 'b, S>) -> R,
+    body: impl for<'b> FnOnce(Queries<'s, 'b, 'q, Db, F, P>, Branded<'s, 'b, S>) -> R,
 ) -> R
 where
     's: 'q,
@@ -816,24 +844,24 @@ pub(crate) fn run_callback<'s, 'q, Db: Database, R>(
     zalsa: &'s Zalsa<Db>,
     zalsa_local: Local<'q, 'q, Db>,
     running: crate::DatabaseKeyIndex,
-    callback: impl for<'b> FnOnce(&mut Query<'s, 'b, 'q, Db>) -> R,
+    callback: impl for<'b> FnOnce(&mut Query<'s, 'b, 'q, Db, Anyone, Owns>) -> R,
 ) -> R
 where
     's: 'q,
 {
-    run_query_keyless::<Db, (), R>(db, zalsa, zalsa_local, running, |queries| {
+    run_query_keyless::<Db, (), Owns, R>(db, zalsa, zalsa_local, running, |queries| {
         callback(&mut queries.pick())
     })
 }
 
 /// [`run_query`] for a query that has no key: there is the query that is running, and nothing else for it to be the proof of.
 #[inline(always)]
-pub(crate) fn run_query_keyless<'s, 'q, Db: Database, F, R>(
+pub(crate) fn run_query_keyless<'s, 'q, Db: Database, F, P: Role, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
     zalsa_local: Local<'q, 'q, Db>,
     running: crate::DatabaseKeyIndex,
-    body: impl for<'b> FnOnce(Queries<'s, 'b, 'q, Db, F>) -> R,
+    body: impl for<'b> FnOnce(Queries<'s, 'b, 'q, Db, F, P>) -> R,
 ) -> R
 where
     's: 'q,

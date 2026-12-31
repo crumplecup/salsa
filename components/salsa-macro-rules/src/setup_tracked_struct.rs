@@ -406,8 +406,8 @@ macro_rules! setup_tracked_struct {
                 /// Makes the struct in the running query that `query` is the proof of, and gives back the proof that the
                 /// query made it ([`salsa::Made`]), which is also its key and its slot, and is of that query and cannot leave it.
                 #[allow(non_snake_case)]
-                pub fn $new_fn_in<'b, $Db, __M>(
-                    query: &mut $zalsa::Query<$db_lt, 'b, '_, $Db, __M>,
+                pub fn $new_fn_in<'b, $Db, __M, __P>(
+                    query: &mut $zalsa::Query<$db_lt, 'b, '_, $Db, __M, __P>,
                     $($field_id: $field_ty),*
                 ) -> $zalsa::Made<$db_lt, 'b, Self>
                 where

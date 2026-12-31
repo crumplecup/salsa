@@ -29,7 +29,7 @@ const OFFSET_B: u32 = 0b1000;
 
 #[salsa::tracked(returns(copy), cycle_result=cycle_result_a)]
 fn query_a<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().signal(1);
 
@@ -41,7 +41,7 @@ fn query_a<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_result=cycle_result_b)]
 fn query_b<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<u32, salsa::Stopped> {
     // Wait for Thread T1 to enter `query_a` before we continue.
     query.db().wait_for(1);
@@ -51,11 +51,17 @@ fn query_b<'db, 'b>(
     Ok(*query_a::in_query(query)? | OFFSET_B)
 }
 
-fn cycle_result_a(_query: &mut salsa::Query<'_, '_, '_, impl Needs>, _id: salsa::Id) -> u32 {
+fn cycle_result_a(
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
+    _id: salsa::Id,
+) -> u32 {
     FALLBACK_A
 }
 
-fn cycle_result_b(_query: &mut salsa::Query<'_, '_, '_, impl Needs>, _id: salsa::Id) -> u32 {
+fn cycle_result_b(
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
+    _id: salsa::Id,
+) -> u32 {
     FALLBACK_B
 }
 

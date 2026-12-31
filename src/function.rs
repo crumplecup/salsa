@@ -128,7 +128,9 @@ impl<'db, 'q, C: Configuration> Run<'db, 'q, C> {
     #[inline(always)]
     pub fn in_query_keyless<F, R>(
         self,
-        body: impl for<'b> FnOnce(crate::session::Queries<'db, 'b, '_, C::DbView, F>) -> R,
+        body: impl for<'b> FnOnce(
+            crate::session::Queries<'db, 'b, '_, C::DbView, F, <C::Cycle as CycleStrategy<C>>::Role>,
+        ) -> R,
     ) -> R {
         crate::session::run_query_keyless(self.db, self.zalsa, self.zalsa_local, self.running, body)
     }
@@ -151,11 +153,17 @@ impl<'db, 'q, C: Configuration> Run<'db, 'q, C> {
     pub fn in_query<F, R>(
         self,
         body: impl for<'b> FnOnce(
-            crate::session::Queries<'db, 'b, '_, C::DbView, F>,
+            crate::session::Queries<'db, 'b, '_, C::DbView, F, <C::Cycle as CycleStrategy<C>>::Role>,
             crate::session::Branded<'db, 'b, C::SalsaStruct<'db>>,
         ) -> R,
     ) -> R {
-        crate::session::run_query::<C::DbView, C::SalsaStruct<'db>, F, R>(
+        crate::session::run_query::<
+            C::DbView,
+            C::SalsaStruct<'db>,
+            F,
+            <C::Cycle as CycleStrategy<C>>::Role,
+            R,
+        >(
             self.db,
             self.zalsa,
             self.zalsa_local,

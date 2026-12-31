@@ -466,8 +466,8 @@ pub use self::runtime::Runtime;
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::scratch::{HasScratch, Scratch};
 pub use self::session::{
-    Anyone, AttachError, Branded, By, Detached, Is, Made, Maker, Movement, Query, Seared, Session,
-    Slotted, UnknownStruct, with_movement,
+    Anyone, AttachError, Branded, By, Detached, Is, Made, Maker, Member, Movement, Owns, Query,
+    Role, Seared, Session, Slotted, UnknownStruct, with_movement,
 };
 pub use self::storage::{Storage, StorageHandle};
 #[cfg(feature = "persistence")]
@@ -544,7 +544,8 @@ pub mod plumbing {
     }
     pub use crate::scratch::{HasScratch, ScratchCell};
     pub use crate::session::{
-        Branded, By, Held, Keyed, Made, Query, Registered, Seared, Session, Slotted,
+        Anyone, Branded, By, Held, Keyed, Made, Member, Owns, Query, Registered, Role, Seared,
+        Session, Slotted,
     };
     pub use crate::spill::NoSpill;
     pub use crate::storage::{HasStorage, Storage};

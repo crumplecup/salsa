@@ -41,14 +41,14 @@ fn memoized<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
 fn memoized_a<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     MyTracked::new_in(query, 0);
     Ok(*memoized_b::in_query(query, tracked)?)
 }
 fn cycle_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
     _input: MyTracked,

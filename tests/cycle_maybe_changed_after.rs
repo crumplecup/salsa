@@ -28,7 +28,7 @@ struct Output<'db> {
 
 #[salsa::tracked(returns(copy), cycle_initial=query_a_initial)]
 fn query_c<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*query_d::in_query(query, input)?)
@@ -53,7 +53,7 @@ fn query_d<'db, 'b>(
 }
 
 fn query_a_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
     _input: Input,
@@ -76,7 +76,7 @@ fn first_iteration_input_only() {
 
     #[salsa::tracked(returns(copy), cycle_initial=query_a_initial)]
     fn query_a<'db, 'b>(
-        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds, salsa::Anyone, salsa::Owns>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(*query_b::in_query(query, input)?)
@@ -223,7 +223,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
 
     #[salsa::tracked(returns(copy), cycle_initial=head_initial)]
     fn cycle_head<'db, 'b>(
-        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds, salsa::Anyone, salsa::Owns>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>>, salsa::Stopped>
     {
@@ -245,7 +245,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     type Head<D> = Option<salsa::Detached<ClassLiteral<'static>, <D as salsa::Identity>::Is>>;
 
     fn head_initial<D: LocalNeeds>(
-        _query: &mut salsa::Query<'_, '_, '_, D>,
+        _query: &mut salsa::Query<'_, '_, '_, D, salsa::Anyone, salsa::Owns>,
         _id: salsa::Id,
         _last_provisional_value: Option<salsa::Provisional<'_, Head<D>>>,
         _input: Input,

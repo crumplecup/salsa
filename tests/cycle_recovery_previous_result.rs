@@ -66,7 +66,7 @@ struct Literal<'db> {
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn u<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let w = *w::in_query(query, input)?;
@@ -78,7 +78,7 @@ fn u<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn w<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     Ok((*u::in_query(query, input)?).max(1))
@@ -86,7 +86,7 @@ fn w<'db, 'b>(
 
 #[salsa::tracked(cycle_initial = |_, _, _, _| ())]
 fn c<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<(), salsa::Stopped> {
     if Input::phase_in(query.slotted(input), query) == 3 {
@@ -99,7 +99,7 @@ fn c<'db, 'b>(
 
 #[salsa::tracked(cycle_initial = |_, _, _, _| ())]
 fn b<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<(), salsa::Stopped> {
     c::in_query(query, input)?;
@@ -108,7 +108,7 @@ fn b<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| None, cycle_fn = recover)]
 fn a<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Option<salsa::Detached<Literal<'static>, TestDb>>, salsa::Stopped> {
     Ok(if *choose::in_query(query, input)? == 0 {
@@ -129,7 +129,7 @@ fn a<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 99)]
 fn choose<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(if *choose::in_query(query, input)? == 99 {
@@ -141,7 +141,7 @@ fn choose<'db, 'b>(
 }
 
 fn recover(
-    query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _cycle: &salsa::Cycle,
     previous: salsa::Provisional<'_, Option<salsa::Detached<Literal<'static>, TestDb>>>,
     current: Option<salsa::Detached<Literal<'static>, TestDb>>,

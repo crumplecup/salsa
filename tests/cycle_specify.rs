@@ -45,7 +45,7 @@ fn read_specified<'db, 'b>(
 /// is not what the cycle converges on.
 #[salsa::tracked(returns(copy), cycle_initial = initial)]
 fn cycle<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let _ = cycle::in_query(query)?;
     let item = Item::new_in(query, ());
@@ -54,7 +54,7 @@ fn cycle<'db, 'b>(
 }
 
 fn initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Option<u32>>>,
 ) -> Option<u32> {

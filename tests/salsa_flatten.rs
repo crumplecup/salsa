@@ -221,14 +221,14 @@ fn layer<'db, 'b>(
 /// Two queries that call each other and settle: a cycle between queries not persisted.
 #[salsa::tracked(returns(copy), cycle_initial = ping_initial)]
 fn ping<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok((*pong::in_query(query, key)?).max(single!(query, Source, value_in)))
 }
 
 fn ping_initial<'db>(
-    _query: &mut salsa::Query<'db, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, usize>>,
     _key: Key<'db>,
@@ -238,14 +238,14 @@ fn ping_initial<'db>(
 
 #[salsa::tracked(returns(copy), cycle_initial = pong_initial)]
 fn pong<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok((*ping::in_query(query, key)?).min(single!(query, Source, value_in)))
 }
 
 fn pong_initial<'db>(
-    _query: &mut salsa::Query<'db, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, usize>>,
     _key: Key<'db>,
@@ -259,7 +259,7 @@ const CLUSTER: usize = 14;
 
 #[salsa::tracked(returns(copy), cycle_initial = cluster_initial)]
 fn cluster<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     let me = *Key::n_in(query.slotted(key), query);
@@ -277,7 +277,7 @@ fn cluster<'db, 'b>(
 }
 
 fn cluster_initial<'db>(
-    _query: &mut salsa::Query<'db, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, usize>>,
     _key: Key<'db>,

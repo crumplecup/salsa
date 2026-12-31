@@ -12,7 +12,7 @@ impl Needs for Knobs {}
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=initial)]
 fn query_a<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().signal(1);
     query.db().wait_for(2);
@@ -21,7 +21,7 @@ fn query_a<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=initial)]
 fn query_b<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().wait_for(1);
     query.db().signal(2);
@@ -29,7 +29,7 @@ fn query_b<'db, 'b>(
 }
 
 fn cycle_fn(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _cycle: &salsa::Cycle,
     _last_provisional_value: salsa::Provisional<'_, u32>,
     _value: u32,
@@ -38,7 +38,7 @@ fn cycle_fn(
 }
 
 fn initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
 ) -> u32 {

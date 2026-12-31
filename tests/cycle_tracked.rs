@@ -132,7 +132,7 @@ fn create_graph<'db, 'b>(
 }
 
 fn keep<'db, 'b, const N: usize>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Role>,
     nodes: [salsa::Made<'db, 'b, Node<'db>>; N],
 ) -> Graph {
     Graph {
@@ -146,7 +146,7 @@ fn keep<'db, 'b, const N: usize>(
 /// Computes the minimum cost from the node with offset `0` to the given node.
 #[salsa::tracked(returns(copy), cycle_initial=max_initial)]
 fn cost_to_start<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     node: salsa::Branded<'db, 'b, Node<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     let node = query.slotted(node);
@@ -178,7 +178,7 @@ fn cost_to_start<'db, 'b>(
 }
 
 fn max_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, usize>>,
     _node: Node,
@@ -286,7 +286,7 @@ struct IterationNode<'db> {
 
 /// A node, made by the running query.
 fn make_node<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Role>,
     name: String,
     iteration: usize,
 ) -> salsa::Detached<IterationNode<'static>, EventLoggerDatabase> {
@@ -313,7 +313,7 @@ fn make_node<'db, 'b>(
 /// 5. Further iterations: no change, fixpoint reached
 #[salsa::tracked(returns(clone), cycle_initial=initial_with_structs)]
 fn create_tracked_in_cycle<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, GraphInput>,
 ) -> Result<Vec<salsa::Detached<IterationNode<'static>, EventLoggerDatabase>>, salsa::Stopped> {
     // Check if we should create more nodes based on the input.
@@ -350,7 +350,7 @@ fn create_tracked_in_cycle<'db, 'b>(
 type Nodes<D> = Vec<salsa::Detached<IterationNode<'static>, <D as salsa::Identity>::Is>>;
 
 fn initial_with_structs<D: Needs>(
-    _query: &mut salsa::Query<'_, '_, '_, D>,
+    _query: &mut salsa::Query<'_, '_, '_, D, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Nodes<D>>>,
     _input: GraphInput,
@@ -448,7 +448,7 @@ fn cycle_tracked_struct_with_tracked_field() {
 
     #[salsa::tracked(returns(copy), cycle_initial=|_, _, _| 0)]
     fn query_a<'db, 'b>(
-        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds, salsa::Anyone, salsa::Owns>,
     ) -> Result<u32, salsa::Stopped> {
         let offset = *query_b::in_query(query)?;
         let tracked = NameWithOffset::new_in(query, "test".to_string(), offset);

@@ -59,7 +59,7 @@ macro_rules! make_inputs {
 
 /// The values of the inputs, as a query reads them.
 fn values<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Role>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
 ) -> Result<Vec<Value>, salsa::Stopped> {
     Inputs::inputs_in(query.slotted(inputs), query)
@@ -85,7 +85,7 @@ impl Input {
     /// The value, as a query body gets it.
     fn eval_in<'db, 'b>(
         &self,
-        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Role>,
     ) -> Result<Value, salsa::Stopped> {
         Ok(match *self {
             Self::Value(value) => value,
@@ -151,7 +151,7 @@ const MAX_ITERATIONS: u32 = 3;
 /// `Value::TooManyIterations` if we've iterated more than `MAX_ITERATIONS` times, or else
 /// returning the computed value to continue iterating.
 fn cycle_recover(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     cycle: &salsa::Cycle,
     last_provisional_value: salsa::Provisional<'_, Value>,
     value: Value,
@@ -198,14 +198,14 @@ where
 /// Query minimum value of inputs, with cycle recovery.
 #[salsa::tracked(returns(copy), cycle_fn=cycle_recover, cycle_initial=min_initial)]
 fn min_iterate<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
 ) -> Result<Value, salsa::Stopped> {
     Ok(fold_values(values(query, inputs)?, u8::min))
 }
 
 fn min_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Value>>,
     _inputs: Inputs,

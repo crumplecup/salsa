@@ -25,7 +25,7 @@ fn fallback_value(_db: &impl Needs) -> Result<u32, salsa::Stopped> {
 
 #[salsa::tracked(returns(copy), cycle_fn = |query, _, _, _| *fallback_value::in_query(query).unwrap(), cycle_initial = |_, _, _| 0)]
 fn query<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<u32, salsa::Stopped> {
     let val = *self::query::in_query(query)?;
     Ok(if val < 5 { val + 1 } else { val })

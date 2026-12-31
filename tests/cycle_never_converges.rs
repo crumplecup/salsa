@@ -20,7 +20,7 @@ impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
 fn zero(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
 ) -> u32 {
@@ -30,14 +30,14 @@ fn zero(
 /// Reads itself and adds one: there is no value that it is equal to.
 #[salsa::tracked(returns(copy), cycle_initial=zero)]
 fn climbs<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*reads_climbs::in_query(query)? + 1)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=zero)]
 fn reads_climbs<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*climbs::in_query(query)?)
 }

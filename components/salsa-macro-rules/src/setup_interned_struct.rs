@@ -467,8 +467,8 @@ macro_rules! setup_interned_struct {
                 /// Interns the value in the running query that `query` is the proof of, and gives back the proof that the query interned it
                 /// ([`salsa::Made`]), which is also its key and its slot: what a link that says which function interned it is made from.
                 #[allow(non_snake_case)]
-                pub fn $new_fn_made<'b, $Db, __M, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
-                    query: &mut $zalsa::Query<$db_lt, 'b, '_, $Db, __M>,
+                pub fn $new_fn_made<'b, $Db, __M, __P, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
+                    query: &mut $zalsa::Query<$db_lt, 'b, '_, $Db, __M, __P>,
                     $($field_id: $indexed_ty),*
                 ) -> $zalsa::Made<$db_lt, 'b, Self>
                 where

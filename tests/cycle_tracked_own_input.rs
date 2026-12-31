@@ -81,7 +81,7 @@ impl Type {
 
 #[salsa::tracked(returns(copy), cycle_initial=infer_class_initial)]
 fn infer_class<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     node: salsa::Branded<'db, 'b, ClassNode>,
 ) -> Result<Type, salsa::Stopped> {
     let node = query.slotted(node);
@@ -147,7 +147,7 @@ fn infer_type_param<'db, 'b>(
 }
 
 fn infer_class_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _node: ClassNode,

@@ -67,14 +67,14 @@ fn query_a<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
 fn query_b<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, InputValue>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*query_a::in_query(query, input)?)
 }
 
 fn cycle_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
     _input: InputValue,

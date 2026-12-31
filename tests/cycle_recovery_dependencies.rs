@@ -31,7 +31,7 @@ fn entry<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=cycle_initial)]
 fn query<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let val = *self::query::in_query(query, input)?;
@@ -39,7 +39,7 @@ fn query<'db, 'b>(
 }
 
 fn cycle_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
     _input: Input,
@@ -48,7 +48,7 @@ fn cycle_initial(
 }
 
 fn cycle_fn(
-    query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _cycle: &salsa::Cycle,
     _last_provisional_value: salsa::Provisional<'_, u32>,
     value: u32,

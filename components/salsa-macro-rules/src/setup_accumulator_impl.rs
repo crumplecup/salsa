@@ -67,7 +67,7 @@ macro_rules! setup_accumulator_impl {
                     } else {}
                 }
 
-                fn accumulate_in<Db, M>(self, query: &mut $zalsa::Query<'_, '_, '_, Db, M>)
+                fn accumulate_in<Db, M, P>(self, query: &mut $zalsa::Query<'_, '_, '_, Db, M, P>)
                 where
                     Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Struct>>,
                 {

@@ -26,7 +26,7 @@ impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::tracked(returns(copy), cycle_initial=a_cycle_initial)]
 fn query_a<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<(), salsa::Stopped> {
     let b = *query_b::in_query(query)?;
     {
@@ -37,7 +37,7 @@ fn query_a<'db, 'b>(
 }
 
 fn a_cycle_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, ()>>,
 ) {
@@ -57,7 +57,7 @@ struct StableInput {
 
 /// A new interned value, kept lifetime-free.
 fn interned<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Role>,
     value: u32,
 ) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
     {
@@ -67,7 +67,7 @@ fn interned<'db, 'b>(
 }
 
 fn b_cycle_initial<D: Needs>(
-    query: &mut salsa::Query<'_, '_, '_, D>,
+    query: &mut salsa::Query<'_, '_, '_, D, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<
         salsa::Provisional<'_, salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>>,
@@ -78,7 +78,7 @@ fn b_cycle_initial<D: Needs>(
 
 #[salsa::tracked(returns(copy), cycle_initial=b_cycle_initial)]
 fn query_b<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Stopped> {
     query_c::in_query(query)?;
     // Keep this value reusable so the test still covers validation ordering.

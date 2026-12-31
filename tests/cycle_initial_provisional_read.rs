@@ -36,9 +36,9 @@ struct Input {
     value: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |query: &mut salsa::Query<'_, '_, '_, _>, _, _, input: Input| Input::value_in(query.slotted(query.adopt(input).unwrap()), query))]
+#[salsa::tracked(returns(copy), cycle_initial = |query: &mut salsa::Query<'_, '_, '_, _, salsa::Anyone, salsa::Owns>, _, _, input: Input| Input::value_in(query.slotted(query.adopt(input).unwrap()), query))]
 fn outer<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().push_log("outer".to_owned());
@@ -47,9 +47,9 @@ fn outer<'db, 'b>(
     Ok(*inner::in_query(query, input)?)
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |query: &mut salsa::Query<'_, '_, '_, _>, _, _, input: Input| *outer::in_query(query, query.adopt(input).unwrap()).unwrap())]
+#[salsa::tracked(returns(copy), cycle_initial = |query: &mut salsa::Query<'_, '_, '_, _, salsa::Anyone, salsa::Owns>, _, _, input: Input| *outer::in_query(query, query.adopt(input).unwrap()).unwrap())]
 fn inner<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().push_log("inner".to_owned());

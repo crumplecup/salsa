@@ -486,7 +486,7 @@ fn non_recomputable_origins_remain_indexed_and_explicit_drop_detaches_eligible_m
 
 #[salsa::tracked(returns(copy), cycle_initial = cycle_initial)]
 fn cycle<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<u8, salsa::Stopped> {
     Ok(
@@ -496,7 +496,7 @@ fn cycle<'db, 'b>(
 }
 
 fn cycle_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u8>>,
     _arguments: Arguments<'_>,
@@ -895,14 +895,14 @@ fn retirement_cancels_an_inflight_query_before_mutating_storage() {
 
 #[salsa::tracked(returns(copy), cycle_result = fallback)]
 fn immediate_fallback<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<u8, salsa::Stopped> {
     Ok(*immediate_fallback::in_query(query, arguments)? + 1)
 }
 
 fn fallback(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: Id,
     _arguments: Arguments<'_>,
 ) -> u8 {

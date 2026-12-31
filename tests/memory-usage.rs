@@ -132,7 +132,7 @@ fn input_to_length<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_fn = cycle_recover_length, cycle_initial = cycle_initial_length)]
 fn cycle_input_to_length<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok((*cycle_input_to_length::in_query(query, input)?)
@@ -140,7 +140,7 @@ fn cycle_input_to_length<'db, 'b>(
 }
 
 fn cycle_recover_length(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _cycle: &salsa::Cycle,
     _last_provisional_value: salsa::Provisional<'_, usize>,
     value: usize,
@@ -150,7 +150,7 @@ fn cycle_recover_length(
 }
 
 fn cycle_initial_length(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, usize>>,
     _input: MyInput,

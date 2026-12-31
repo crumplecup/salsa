@@ -1,0 +1,5 @@
+error: a function that recovers from cycles runs under a round of its own, which the `Query` that proves a query is running is the proof of: it takes `query: &mut Query<'db, 'b, '_, impl Db, Anyone, Owns>` as its first argument, and not the database
+ --> tests/compile-fail/a_recovering_function_is_written_with_a_query.rs:5:1
+  |
+5 | fn query(_db: &impl salsa::Database) -> Result<u32, salsa::Stopped> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

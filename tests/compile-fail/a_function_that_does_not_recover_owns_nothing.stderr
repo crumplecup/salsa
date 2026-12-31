@@ -1,0 +1,5 @@
+error: only a function that recovers from cycles (`cycle_fn` and `cycle_initial`, or `cycle_result`) is the `Owns` of a round: this one does not, so its `Query` says nothing of it
+ --> tests/compile-fail/a_function_that_does_not_recover_owns_nothing.rs:5:13
+  |
+5 |     _query: &mut salsa::Query<'db, 'b, '_, impl salsa::Database, salsa::Anyone, salsa::Owns>,
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

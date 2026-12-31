@@ -12,12 +12,14 @@ In order to support fixed-point iteration for a query, provide the `cycle_fn` an
 
 ```rust
 #[salsa::tracked(cycle_fn=cycle_fn, cycle_initial=cycle_initial)]
-fn query<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
+) -> Result<u32, salsa::Stopped> {
     // ...
 }
 
 fn cycle_fn(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _cycle: &salsa::Cycle,
     _last_provisional_value: salsa::Provisional<'_, u32>,
     value: u32,
@@ -26,7 +28,7 @@ fn cycle_fn(
 }
 
 fn cycle_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     last_provisional_value: Option<salsa::Provisional<'_, u32>>,
 ) -> u32 {
@@ -35,6 +37,8 @@ fn cycle_initial(
 ```
 
 The `cycle_fn` is optional. The default implementation always returns the computed `value`.
+
+A function that recovers from cycles runs under a round of its own, and its `Query` says so with `salsa::Owns`; the callbacks are given the same one. Every other function is a member of the cycles that it is in, which is what a `Query` says when it says nothing. A recovering function cannot be written with the database alone, and a function that does not recover cannot say `Owns`: the macro says what to write. A helper that is called with the query of either kind takes `impl salsa::Role`.
 
 The last value of the iteration is given as a `salsa::Provisional`, not as a plain reference: it is the value of an iteration that has not converged, and no query's result. Only the round that holds it makes one, and it lasts as long as the iteration does. `value()` says that you take the reference, and what you build on it (a type of your own that carries the same fact, for one) is yours to keep apart from what has settled.
 

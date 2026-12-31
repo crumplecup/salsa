@@ -108,7 +108,7 @@ fn use_type(
 
 #[salsa::tracked(returns(clone), cycle_fn=use_cycle_recover, cycle_initial=use_cycle_initial)]
 fn infer_use<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     u: salsa::Branded<'db, 'b, Use>,
 ) -> Result<Type, salsa::Stopped> {
     let defs = Use::reaching_definitions_in(query.slotted(u), query);
@@ -125,7 +125,7 @@ fn infer_use<'db, 'b>(
 
 #[salsa::tracked(returns(clone), cycle_fn=def_cycle_recover, cycle_initial=def_cycle_initial)]
 fn infer_definition<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     def: salsa::Branded<'db, 'b, Definition>,
 ) -> Result<Type, salsa::Stopped> {
     let def = query.slotted(def);
@@ -143,7 +143,7 @@ fn infer_definition<'db, 'b>(
 }
 
 fn def_cycle_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _def: Definition,
@@ -152,7 +152,7 @@ fn def_cycle_initial(
 }
 
 fn def_cycle_recover(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     cycle: &salsa::Cycle,
     last_provisional_value: salsa::Provisional<'_, Type>,
     value: Type,
@@ -166,7 +166,7 @@ fn def_cycle_recover(
 }
 
 fn use_cycle_initial(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _use: Use,
@@ -175,7 +175,7 @@ fn use_cycle_initial(
 }
 
 fn use_cycle_recover(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     cycle: &salsa::Cycle,
     last_provisional_value: salsa::Provisional<'_, Type>,
     value: Type,

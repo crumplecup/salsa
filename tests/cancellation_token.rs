@@ -96,7 +96,7 @@ fn b<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
 fn panicking_cycle_query<'db, 'b>(
-    _query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<u32, salsa::Stopped> {
     panic!("boom")
 }
@@ -124,7 +124,7 @@ fn cancel_after_cycle_panic<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
 fn cancel_before_nested_cycle_panic<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().cancellation_token().cancel();
     let panic = catch_unwind(AssertUnwindSafe(|| {

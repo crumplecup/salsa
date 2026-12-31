@@ -25,7 +25,7 @@ impl Needs for ExecuteValidateLoggerDatabase {}
 
 /// A new interned value, kept lifetime-free.
 fn interned<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Role>,
     value: u32,
 ) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
     {
@@ -36,7 +36,7 @@ fn interned<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
 fn query_a<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
 ) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Stopped> {
     let kept = *query_b::in_query(query)?;
     let value = Interned::value_in(
@@ -75,12 +75,14 @@ fn query_x<'db, 'b>(
 }
 
 /// Reads the singleton, which is what keeps cycle-created values reusable.
-fn stable<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>) {
+fn stable<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, impl salsa::Role>,
+) {
     StableInput::value_in(StableInput::get_in(query).unwrap(), query);
 }
 
 fn cycle_initial<D: Needs>(
-    query: &mut salsa::Query<'_, '_, '_, D>,
+    query: &mut salsa::Query<'_, '_, '_, D, salsa::Anyone, salsa::Owns>,
     _id: Id,
     _last_provisional_value: Option<
         salsa::Provisional<'_, salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>>,

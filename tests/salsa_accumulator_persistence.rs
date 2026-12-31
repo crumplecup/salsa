@@ -4613,7 +4613,7 @@ fn retiring_owned_values_preserves_native_contributions_and_reentry() {
 
 #[salsa::tracked(persist, returns(copy), cycle_fn = recover_cycle, cycle_initial = initial_cycle)]
 fn cyclic<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     Diagnostic(42).accumulate_in(query);
@@ -4631,7 +4631,7 @@ fn cyclic<'db, 'b>(
 }
 
 fn initial_cycle(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _id: salsa::Id,
     _last: Option<salsa::Provisional<'_, u32>>,
     _key: Key<'_>,
@@ -4640,7 +4640,7 @@ fn initial_cycle(
 }
 
 fn recover_cycle(
-    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _cycle: &salsa::Cycle,
     _last: salsa::Provisional<'_, u32>,
     value: u32,

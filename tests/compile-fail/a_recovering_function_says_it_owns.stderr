@@ -1,0 +1,5 @@
+error: a function that recovers from cycles owns the round that it runs under, and its `Query` says so: `Query<'db, 'b, '_, impl Db, Anyone, Owns>` (or `Query<'db, 'b, '_, impl Db, By<f>, Owns>` for the function `f` itself)
+ --> tests/compile-fail/a_recovering_function_says_it_owns.rs:6:13
+  |
+6 |     _query: &mut salsa::Query<'db, 'b, '_, impl salsa::Database>,
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

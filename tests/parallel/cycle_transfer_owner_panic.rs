@@ -47,7 +47,7 @@ impl PartialEq for Value {
 
 #[salsa::tracked(returns(clone), cycle_initial = initial_owner)]
 fn owner<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Value, salsa::Stopped> {
     Ok(Value {
@@ -57,7 +57,7 @@ fn owner<'db, 'b>(
 }
 
 fn initial_owner(
-    query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    query: &mut salsa::Query<'_, '_, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     _: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Value>>,
     input: Input,
@@ -68,7 +68,7 @@ fn initial_owner(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn participant<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let slot = query.slotted(input);
@@ -85,7 +85,7 @@ fn participant<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn inner<'db, 'b>(
-    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::Anyone, salsa::Owns>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*participant::in_query(query, input)?)
