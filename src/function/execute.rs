@@ -20,7 +20,7 @@ use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
 use crate::zalsa::Zalsa;
-use crate::zalsa_local::{ActiveQueryGuard, QueryEdge, QueryEdgeKind, QueryRevisions};
+use crate::zalsa_local::{ActiveQueryGuard, Fresh, QueryEdge, QueryEdgeKind, QueryRevisions};
 use crate::{Cycle, Failed, Stopped, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 
@@ -1167,7 +1167,7 @@ where
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        mut active_query: ActiveQueryGuard<'r, C::DbView>,
+        mut active_query: ActiveQueryGuard<'r, C::DbView, Fresh>,
         opt_old: Option<Old<'_, C>>,
     ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'r, C::DbView>) {
         if let Some(old) = opt_old {
@@ -1185,6 +1185,12 @@ where
                 active_query.seed_iteration(&old_header.revisions, zalsa.reading());
             }
         }
+
+        // Seeded: the query runs on what the guard is spent into, which reads and is not seeded.
+        #[cfg(feature = "persistence")]
+        let mut active_query = active_query.start();
+        #[cfg(not(feature = "persistence"))]
+        let active_query = active_query.start();
 
         // Which owners the payload belongs to, resolved inside the query frame.
         #[cfg(feature = "persistence")]

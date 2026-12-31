@@ -116,7 +116,7 @@ impl ActiveQuery {
         untracked_read: bool,
         active_tracked_ids: &[(Identity, Id)],
     ) {
-        assert!(self.input_outputs.is_empty());
+        // The frame is fresh, which the guard that calls this says in its type: there are no edges to lose.
 
         // Copy over outputs for `diff_outputs`. Inputs are recorded when the previous
         // result is read, either through dependency flattening or cycle recovery.

@@ -589,7 +589,7 @@ where
             .unwrap_or_else(|| IterationStamp::initial(cancellation_count));
         // Record reads on the initial memo so every query using the provisional value
         // inherits them when flattening its dependencies.
-        let mut active_query = zalsa_local.push_query(database_key_index);
+        let mut active_query = zalsa_local.push_query(database_key_index).start();
         if !R::IMMEDIATE
             && let Some(previous) = last_provisional_memo
         {

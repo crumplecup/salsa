@@ -2002,6 +2002,7 @@ mod tests {
         ));
         let old = Id::from_bits(1);
         frame.seed_tracked_struct_ids(&[(Identity::new(hash, Disambiguator(0)), old)]);
+        let mut frame = frame.start();
         let mut running = frame.local();
         let zalsa_local = &mut running;
         let (_, first) = TrackedStructEntry::reserve(zalsa_local, hash);

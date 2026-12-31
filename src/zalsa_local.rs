@@ -350,7 +350,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
     pub(crate) fn push_query(
         &mut self,
         database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
-    ) -> ActiveQueryGuard<'_, Db> {
+    ) -> ActiveQueryGuard<'_, Db, Fresh> {
         let Self {
             local,
             top,
@@ -371,6 +371,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             frame,
             round: *round,
             database_key_index,
+            state: PhantomData,
         }
     }
 
@@ -3557,7 +3558,11 @@ pub(crate) fn output_edges(
 ///
 /// The frame goes with the guard: a query that ends without completing (an error, a panic unwinding through it) drops it, and there is
 /// nothing on the thread that has to be undone. A query that completes gives its frame, clean, to the thread to start another with.
-pub(crate) struct ActiveQueryGuard<'me, Db: Database> {
+///
+/// The guard says in its type whether the query has run: a `Fresh` guard is a frame that nothing has read in, which is seeded from what
+/// an earlier run of the query left, and is the only one that can be; [`Fresh::start`](ActiveQueryGuard::start) spends it into the
+/// `Running` guard that the query runs on, which reads and is not seeded. So a frame cannot be seeded after it has read.
+pub(crate) struct ActiveQueryGuard<'me, Db: Database, S = Running> {
     /// The state the frame runs on, held for as long as the frame is: the body is lent it, and gets it back when it ends.
     local: &'me mut DbLocal<Db>,
     /// The frame of the query that asked for this one, and the chain above it, if a query asked.
@@ -3567,6 +3572,67 @@ pub(crate) struct ActiveQueryGuard<'me, Db: Database> {
     /// The round the query runs under, if it runs under one.
     round: Option<&'me crate::round::Round<'me, Db>>,
     pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+    state: PhantomData<fn() -> S>,
+}
+
+/// A frame that nothing has read in: what a query that is starting has, and which can be seeded.
+pub(crate) struct Fresh;
+
+/// A frame that the query runs on, which reads and is not seeded.
+pub(crate) struct Running;
+
+impl<'me, Db: Database> ActiveQueryGuard<'me, Db, Fresh> {
+    /// Initialize the tracked struct ids with the values from the prior execution.
+    pub(crate) fn seed_tracked_struct_ids(&mut self, tracked_struct_ids: &[(Identity, Id)]) {
+        if tracked_struct_ids.is_empty() {
+            return;
+        }
+
+        self.frame
+            .query
+            .tracked_struct_ids_mut()
+            .seed(tracked_struct_ids);
+    }
+
+    /// Starts the frame from what the previous iteration of the query left: its outputs, so that the tracked structs it owns stay
+    /// alive if this iteration does not make them again, and its revision metadata.
+    pub(crate) fn seed_iteration(
+        &mut self,
+        previous: &QueryRevisions<Db>,
+        reading: crate::reading::Reading<'_, Db>,
+    ) {
+        let durability = previous.durability;
+        let changed_at = previous.changed_at;
+        let edges = previous.origin(reading).edges();
+        let untracked_read = previous.is_derived_untracked();
+
+        let tracked_ids = previous.tracked_struct_ids(reading);
+
+        self.frame
+            .query
+            .seed_iteration(durability, changed_at, edges, untracked_read, tracked_ids);
+    }
+
+    /// Done seeding: the query runs on the guard that is given back, which is not seeded.
+    #[inline(always)]
+    pub(crate) fn start(self) -> ActiveQueryGuard<'me, Db, Running> {
+        let Self {
+            local,
+            link,
+            frame,
+            round,
+            database_key_index,
+            state: _,
+        } = self;
+        ActiveQueryGuard {
+            local,
+            link,
+            frame,
+            round,
+            database_key_index,
+            state: PhantomData,
+        }
+    }
 }
 
 impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
@@ -3584,36 +3650,6 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn set_ownership(&mut self, ownership: Box<crate::ownership::MemoOwnership>) {
         self.frame.query.ownership = Some(ownership);
-    }
-
-    /// Initialize the tracked struct ids with the values from the prior execution.
-    pub(crate) fn seed_tracked_struct_ids(&mut self, tracked_struct_ids: &[(Identity, Id)]) {
-        if tracked_struct_ids.is_empty() {
-            return;
-        }
-
-        self.frame
-            .query
-            .tracked_struct_ids_mut()
-            .seed(tracked_struct_ids);
-    }
-
-    /// Append the given `outputs` to the query's output list.
-    pub(crate) fn seed_iteration(
-        &mut self,
-        previous: &QueryRevisions<Db>,
-        reading: crate::reading::Reading<'_, Db>,
-    ) {
-        let durability = previous.durability;
-        let changed_at = previous.changed_at;
-        let edges = previous.origin(reading).edges();
-        let untracked_read = previous.is_derived_untracked();
-
-        let tracked_ids = previous.tracked_struct_ids(reading);
-
-        self.frame
-            .query
-            .seed_iteration(durability, changed_at, edges, untracked_read, tracked_ids);
     }
 
     /// Record a read of the previous result before passing it to a cycle callback.
@@ -4363,10 +4399,10 @@ mod tests {
     fn active_query_ignores_popped_frames() {
         let mut state = super::DbLocal::<TestDb>::new();
         let mut local = super::Local::of(&mut state);
-        let mut outer = local.push_query(function_key(1, 0, 0));
+        let mut outer = local.push_query(function_key(1, 0, 0)).start();
         let outer_key = outer.database_key_index.erase();
         let mut running = outer.local();
-        let mut inner = running.push_query(function_key(2, 0, 0));
+        let mut inner = running.push_query(function_key(2, 0, 0)).start();
         assert_eq!(
             inner.local().active_query().unwrap().0,
             inner.database_key_index.erase()
