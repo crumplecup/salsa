@@ -445,10 +445,10 @@ impl<Db: crate::Database> MemoHeader<Db> {
         &self,
         zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
         key: DatabaseKeyIndex,
-        own: (crate::cycle::HeadKey<Db>, crate::cycle::IterationStamp),
+        head: crate::cycle::HeadKey<Db>,
         reading: crate::reading::Reading<'_, Db>,
     ) {
-        zalsa_local.report_head_read(key, &self.revisions, own, reading);
+        zalsa_local.report_head_read(key, &self.revisions, head, reading);
     }
 }
 

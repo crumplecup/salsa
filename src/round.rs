@@ -209,7 +209,7 @@ pub struct Driver<'a, 'p, Db: HasJars> {
 impl<Db: HasJars> Driver<'_, '_, Db> {
     /// The iteration the owner is at.
     pub(crate) fn iteration(&self) -> crate::cycle::IterationStamp {
-        self.round.iteration
+        self.round.iteration()
     }
 }
 
@@ -277,6 +277,11 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     /// The query whose iteration this is.
     pub(crate) fn owner(&self) -> crate::cycle::FunctionKey {
         self.owner
+    }
+
+    /// The iteration that the owner is at in this lap.
+    pub(crate) fn iteration(&self) -> crate::cycle::IterationStamp {
+        self.iteration
     }
 
     /// The round that drove `head` in the lap before, if one did: the innermost of this round and those it runs under that found it

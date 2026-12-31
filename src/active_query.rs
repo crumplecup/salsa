@@ -741,7 +741,8 @@ struct CapturedQuery {
 struct CapturedHead {
     database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
     name: &'static str,
-    iteration: u8,
+    /// The iteration that the head is at, if it is iterating below the query; a head that has completed is at none.
+    iteration: Option<u8>,
 }
 
 impl fmt::Debug for CapturedQuery {
@@ -835,7 +836,9 @@ impl Backtrace {
                             name: zalsa
                                 .ingredient_at(head.key().ingredient_index().erase())
                                 .debug_name(),
-                            iteration: head.iteration.load().iteration(),
+                            iteration: local
+                                .round_of(head.key())
+                                .map(|round| round.iteration().iteration()),
                         })
                         .collect(),
                 })
@@ -892,11 +895,14 @@ impl fmt::Display for Backtrace {
                     }
                     write!(
                         fmt,
-                        "{}({:?}) -> iteration = {}",
+                        "{}({:?}) -> ",
                         head.name,
                         head.database_key_index.key_index(),
-                        head.iteration
                     )?;
+                    match head.iteration {
+                        Some(iteration) => write!(fmt, "iteration = {iteration}")?,
+                        None => write!(fmt, "completed")?,
+                    }
                 }
                 writeln!(fmt)?;
             }

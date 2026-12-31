@@ -144,7 +144,6 @@ impl<'db, C: Inputs> Old<'db, C> {
 pub struct Head<'db, C: Inputs> {
     unsettled: Unsettled<'db, C>,
     head: crate::cycle::HeadKey<C::DbView>,
-    iteration: crate::cycle::IterationStamp,
 }
 
 impl<C: Inputs> Clone for Head<'_, C> {
@@ -157,20 +156,13 @@ impl<C: Inputs> Clone for Head<'_, C> {
 impl<C: Inputs> Copy for Head<'_, C> {}
 
 impl<'db, C: Inputs> Head<'db, C> {
-    /// The memo of the head that was read, and the entry that it holds of the head: the head and the iteration it is at.
+    /// The memo of the head that was read, and the entry that it holds of the head.
     #[inline(always)]
     pub(super) fn read(
         unsettled: Unsettled<'db, C>,
-        own: (
-            crate::cycle::HeadKey<C::DbView>,
-            crate::cycle::IterationStamp,
-        ),
+        head: crate::cycle::HeadKey<C::DbView>,
     ) -> Self {
-        Self {
-            unsettled,
-            head: own.0,
-            iteration: own.1,
-        }
+        Self { unsettled, head }
     }
 }
 
@@ -260,12 +252,11 @@ impl<C: Inputs> Fetched<'_, C> {
                     .header()
                     .record_unsettled_read(zalsa_local, key, reading)
             }
-            Self::Head(head) => head.unsettled.header().record_head_read(
-                zalsa_local,
-                key,
-                (head.head, head.iteration),
-                reading,
-            ),
+            Self::Head(head) => {
+                head.unsettled
+                    .header()
+                    .record_head_read(zalsa_local, key, head.head, reading)
+            }
         }
     }
 }

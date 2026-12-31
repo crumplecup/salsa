@@ -92,20 +92,16 @@ impl<'r, Db: Database> Anchored<'r, Db> {
         }
 
         // What the heads of the query lack of what is anchored, with the iteration that the memo of each says it is at.
-        let mut missing: FxIndexMap<FunctionKey, (HeadKey<Db>, IterationStamp)> =
-            FxIndexMap::default();
+        let mut missing: FxIndexMap<FunctionKey, HeadKey<Db>> = FxIndexMap::default();
         for (key, anchor) in &anchors {
             if !heads.contains(key) {
-                missing.insert(
-                    *key,
-                    (anchor.head, anchor.memo.revisions.iteration(reading)),
-                );
+                missing.insert(*key, anchor.head);
             }
         }
         if let Some(head) = named_me
             && !heads.contains(&me)
         {
-            missing.insert(me, (head, iteration));
+            missing.insert(me, head);
         }
         heads.extend_missing(missing);
 

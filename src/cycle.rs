@@ -50,7 +50,6 @@ use thin_vec::{ThinVec, thin_vec};
 use crate::Id;
 use crate::hash::FxIndexMap;
 use crate::key::DatabaseKeyIndex;
-use crate::sync::atomic::{AtomicU16, Ordering};
 
 /// The maximum number of times we'll fixpoint-iterate before panicking.
 ///
@@ -143,15 +142,11 @@ impl<Db: crate::storage_layout::HasJars> HeadKey<Db> {
 pub struct CycleHead<Db: crate::storage_layout::HasJars> {
     /// The head: a head is always a function query of this database, and its type says so.
     head: HeadKey<Db>,
-    pub(crate) iteration: AtomicIterationStamp,
 }
 
 impl<Db: crate::storage_layout::HasJars> CycleHead<Db> {
-    pub(crate) fn new(head: HeadKey<Db>, iteration: IterationStamp) -> Self {
-        Self {
-            head,
-            iteration: AtomicIterationStamp(AtomicU16::new(iteration.0)),
-        }
+    pub(crate) fn new(head: HeadKey<Db>) -> Self {
+        Self { head }
     }
 
     /// The head, as what a walk dispatches on.
@@ -171,17 +166,13 @@ impl<Db: crate::storage_layout::HasJars> std::fmt::Debug for CycleHead<Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CycleHead")
             .field("database_key_index", &self.key())
-            .field("iteration", &self.iteration)
             .finish()
     }
 }
 
 impl<Db: crate::storage_layout::HasJars> Clone for CycleHead<Db> {
     fn clone(&self) -> Self {
-        Self {
-            head: self.head,
-            iteration: self.iteration.load().into(),
-        }
+        Self { head: self.head }
     }
 }
 
@@ -244,26 +235,7 @@ impl std::fmt::Debug for IterationStamp {
     }
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct AtomicIterationStamp(AtomicU16);
-
-impl AtomicIterationStamp {
-    pub(crate) fn load(&self) -> IterationStamp {
-        IterationStamp(self.0.load(Ordering::Relaxed))
-    }
-
-    pub(crate) fn load_mut(&mut self) -> IterationStamp {
-        IterationStamp(*self.0.get_mut())
-    }
-}
-
-impl From<IterationStamp> for AtomicIterationStamp {
-    fn from(iteration: IterationStamp) -> Self {
-        AtomicIterationStamp(iteration.0.into())
-    }
-}
-
-/// The cycle heads that a provisional value depends on and their current iteration stamps.
+/// The cycle heads that a provisional value depends on.
 /// Nested cycles can contribute more than one head.
 ///
 /// Cycle heads are sorted by [`DatabaseKeyIndex`].
@@ -312,10 +284,9 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
         self.position(*key).is_ok()
     }
 
-    /// The head `key` as this set holds it, with the iteration it is at: what a read of that head in its own cycle depends on.
-    pub(crate) fn head_of(&self, key: &FunctionKey) -> Option<(HeadKey<Db>, IterationStamp)> {
-        let head = &self.0[self.position(*key).ok()?];
-        Some((head.head(), head.iteration.load()))
+    /// The head `key` as this set holds it: what a read of that head in its own cycle depends on.
+    pub(crate) fn head_of(&self, key: &FunctionKey) -> Option<HeadKey<Db>> {
+        Some(self.0[self.position(*key).ok()?].head())
     }
 
     /// Pairs each head in `self` with the head of the same key in `other`, if any.
@@ -359,15 +330,11 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
             self.0.reserve(other.0.len());
         }
 
-        self.extend_sorted(other.iter().map(|h| (h.head(), h.iteration.load())));
+        self.extend_sorted(other.iter().map(CycleHead::head));
     }
 
-    /// Adds heads that were found to be missing, each with the iteration it is at: they come from the heads of other memos, so each
-    /// is a head already.
-    pub(crate) fn extend_missing(
-        &mut self,
-        missing: FxIndexMap<FunctionKey, (HeadKey<Db>, IterationStamp)>,
-    ) {
+    /// Adds heads that were found to be missing: they come from the heads of other memos, so each is a head already.
+    pub(crate) fn extend_missing(&mut self, missing: FxIndexMap<FunctionKey, HeadKey<Db>>) {
         if missing.is_empty() {
             return;
         }
@@ -380,36 +347,29 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
 
     /// Extends the set with heads in strictly increasing key order.
     #[cold]
-    fn extend_sorted(&mut self, heads: impl Iterator<Item = (HeadKey<Db>, IterationStamp)>) {
+    fn extend_sorted(&mut self, heads: impl Iterator<Item = HeadKey<Db>>) {
         if self.is_empty() {
-            self.0
-                .extend(heads.map(|(head, stamp)| CycleHead::new(head, stamp)));
+            self.0.extend(heads.map(CycleHead::new));
             return;
         }
 
         let mut i = 0;
-        for (head, stamp) in heads {
+        for head in heads {
             let wanted = Self::sort_key(head.key());
             while i < self.0.len() && Self::sort_key(self.0[i].key()) < wanted {
                 i += 1;
             }
-            if i < self.0.len() && Self::sort_key(self.0[i].key()) == wanted {
-                Self::merge_stamp(&mut self.0[i], stamp);
-            } else {
+            if i >= self.0.len() || Self::sort_key(self.0[i].key()) != wanted {
                 // If repeated shifts become costly, append new heads and sort the affected suffix once.
-                self.0.insert(i, CycleHead::new(head, stamp));
+                self.0.insert(i, CycleHead::new(head));
             }
             i += 1;
         }
     }
 
-    pub(crate) fn insert(&mut self, head: HeadKey<Db>, iteration: IterationStamp) -> bool {
-        match self.position(head.key()) {
-            Ok(i) => Self::merge_stamp(&mut self.0[i], iteration),
-            Err(i) => {
-                self.0.insert(i, CycleHead::new(head, iteration));
-                true
-            }
+    pub(crate) fn insert(&mut self, head: HeadKey<Db>) {
+        if let Err(i) = self.position(head.key()) {
+            self.0.insert(i, CycleHead::new(head));
         }
     }
 
@@ -421,18 +381,6 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
     fn position(&self, key: FunctionKey) -> Result<usize, usize> {
         self.0
             .binary_search_by_key(&Self::sort_key(key), |h| Self::sort_key(h.key()))
-    }
-
-    /// Merges what is seen of a head now into what a set holds of it: a head that is seen at two iterations is seen at two times, and the
-    /// later is what it is at. A stamp is ordered by the cancellations that came before it and then by the iteration, so the later one is
-    /// the greater, whichever was seen first. Says whether the set changed.
-    fn merge_stamp(existing: &mut CycleHead<Db>, iteration: IterationStamp) -> bool {
-        if iteration > existing.iteration.load_mut() {
-            existing.iteration = iteration.into();
-            true
-        } else {
-            false
-        }
     }
 
     #[cfg(feature = "salsa_unstable")]

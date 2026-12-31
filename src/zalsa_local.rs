@@ -19,7 +19,7 @@ use crate::accumulator::{
 #[cfg(feature = "persistence")]
 use crate::active_query::Scope;
 use crate::active_query::{ActiveQuery, CompletedQuery, DetachedInputOutputs, Frame, Link, Spare};
-use crate::cycle::{AtomicIterationStamp, CycleHeads, HeadKey, IterationStamp};
+use crate::cycle::{CycleHeads, HeadKey, IterationStamp};
 use crate::durability::Durability;
 use crate::key::DatabaseKeyIndex;
 use crate::runtime::Stamp;
@@ -673,7 +673,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         &mut self,
         input: DatabaseKeyIndex,
         revisions: &QueryRevisions<Db>,
-        own: (crate::cycle::HeadKey<Db>, crate::cycle::IterationStamp),
+        head: crate::cycle::HeadKey<Db>,
         reading: crate::reading::Reading<'_, Db>,
     ) {
         self.note_tracked_read(input, revisions);
@@ -681,7 +681,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             return;
         };
         frame.query.add_read(input, revisions, true, reading);
-        frame.waiting.cycle_heads.insert(own.0, own.1);
+        frame.waiting.cycle_heads.insert(head);
     }
 
     /// What the running query has seen so far, for a `specify` that has the proof of it: the proof says a query is running, so
@@ -1231,7 +1231,7 @@ impl<Db: Database> QueryRevisionsExtra<Db> {
                 contribution_snapshot: None,
                 cycle_heads: std::mem::take(cycle_heads),
                 tracked_struct_ids,
-                iteration: iteration.into(),
+                iteration,
                 cycle_converged: false,
             })
         };
@@ -1298,7 +1298,7 @@ pub(crate) struct QueryRevisionsExtraInner<Db: crate::storage_layout::HasJars> {
     cycle_heads: CycleHeads<Db>,
 
     #[cfg_attr(feature = "persistence", serde(skip))]
-    iteration: AtomicIterationStamp,
+    iteration: IterationStamp,
 
     /// Stores for nested cycle heads whether they've converged in the last iteration.
     /// This value is always `false` for other queries.
@@ -1338,7 +1338,7 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
             contribution_snapshot: None,
             tracked_struct_ids: ThinVec::default(),
             cycle_heads: CycleHeads::default(),
-            iteration: IterationStamp::default().into(),
+            iteration: IterationStamp::default(),
             cycle_converged: false,
         }
     }
@@ -1358,7 +1358,7 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
             accumulated: self.accumulated.clone(),
             tracked_struct_ids: self.tracked_struct_ids.clone(),
             cycle_heads: self.cycle_heads.clone(),
-            iteration: self.iteration.load().into(),
+            iteration: self.iteration,
             cycle_converged: self.cycle_converged,
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             contributors: self.contributors.clone(),
@@ -1466,7 +1466,7 @@ impl<Db: Database> QueryRevisionsExtraInner<Db> {
 
     fn iteration_of(extra: Option<&Self>) -> IterationStamp {
         match extra {
-            Some(extra) => extra.iteration.load(),
+            Some(extra) => extra.iteration,
             None => IterationStamp::default(),
         }
     }
@@ -1729,7 +1729,7 @@ impl<Db: Database> Building<Db> {
     ) {
         let extra = self.extra_mut();
         extra.cycle_heads = cycle_heads;
-        extra.iteration = iteration.into();
+        extra.iteration = iteration;
     }
 
     /// Make these revisions provisional while preserving the initializer's dependencies.
@@ -1740,8 +1740,8 @@ impl<Db: Database> Building<Db> {
         iteration: IterationStamp,
     ) -> Self {
         let extra = self.extra_mut();
-        extra.cycle_heads.insert(query, iteration);
-        extra.iteration = iteration.into();
+        extra.cycle_heads.insert(query);
+        extra.iteration = iteration;
         extra.cycle_converged = false;
         self
     }
