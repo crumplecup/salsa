@@ -978,3 +978,19 @@ stand on 9. Built from the top they could not be (that is what the stretch since
 types do not tie. It is tied by making the *frame's state* come from the placement: an `Outside` run is started in a state that has
 no variant that takes a heads, and a run under a round is started in one that does, so `told` exists only on the second; the
 placement is chosen once, at the push (`Placed::of`), and the state is built from it there.
+
+**Exchange 5, read (2026-12-31): the role cannot be a type that user code does not write.** `Query` derefs to `Session<'s, 'b, 'q, Db>`,
+which holds the `Local` and is also what runs outside every query, and the body of a function is written against `Query<.., M>` with
+`M` defaulted. A role parameter would have to be on `Session` and `Query` and reach every function that takes a `Local` (the read path
+generic over it, and the hit path with it unless it is cut off where the role matters), and `PickQuery` would have to give a recovering
+kind's body a `Query` of a type that the user did not write: either the role is erased at the signature (the lie, which is what makes
+`Mine` and `Driven` wrong), or the user writes it. So the choice is the API's, which is the user's:
+
+- (A) a function that recovers from cycles is given a query of its own type (`Query<.., M, Recovering>` or a distinct `Fixpoint` form,
+  chosen by the macro from the `cycle_fn`/`cycle_initial` it carries), and `Local` and `Session` are parameterised by the role, which is a
+  ZST: no bytes, the compiler chooses the door, and the read path is compiled for each role (to be measured);
+- (B) the role is a unit enum in the frame, set by the one function that pushes a head's frame, and read by the door at a read of an
+  unsettled memo (cold: only a cycle reads it). No bytes added to anything passed, no API change; the door is a match, not a type.
+
+(A) is the user's own pattern and a breaking change that gives the caller a proof; (B) is a state, which the rule says is a missing
+token, but is one that cannot be seen by the compiler through user code without (A).
