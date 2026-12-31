@@ -442,8 +442,18 @@ between laps, which is the `Quiescent`).
   reader holds. It reaches the head by the way the value does: a participant's completion makes its memo carry its anchors, as plain
   data (the head, whether it converged), and the head's frame collects them when it reads that memo. `Hit` is the head's own anchor
   among them, with the memo of its lap. There is no lap flag and no deposit.
+- **A head's state is a fact, and facts go up on returns and are read down the stack.** A head completing makes a fact: `Pending`, or
+  `Completed` with whether it converged and what it depended on. The fact is part of what the run returns, the reader's frame collects
+  it (`&mut`, as it collects what it read), and a frame that completes hands the union up to its caller, so the frame of the head that
+  drives the cycle holds the facts of every head that completed under it in the lap. What runs under a frame is lent that frame shared,
+  as the `Link` chain already does, so a query reads the facts that its ancestors hold. Facts about one head join by time (`Pending`
+  below `Completed`: what `merge_stamp` does for the number), so a stored snapshot from an earlier read and a fresher fact from the
+  stack give the fresher. Heads of heads (`X -> A`, where `A` depends on `B` and `B` completed after `A` did) are read from the
+  ancestors' facts, not looked up by name in a store, and no cell, `Rc` or registry is needed. A head that is named and is neither on
+  the stack (iterating) nor completed under an ancestor cannot be, if a completion always hands its facts up; that is one function, not
+  a table.
 - **A frame collects anchors, not names.** The frame's anchors become the memo's `Dependence` at completion, and a re-read of the memo
-  gives them to the reader. Names are written at completion, for the backtrace and `Debug`, and are not read to decide.
+  gives them to the reader as a snapshot. Names are written at completion, for the backtrace and `Debug`, and are not read to decide.
 - **A participant is placed by the round it runs under.** A run that holds an anchor read a round's memo, so it runs under a round
   (`Placed::Under`, which `Local` already knows); it hands what it made up to that round. It is not found by filtering the rounds by
   the names of its heads, which is where `Defect` lives. A *head* is nested or outermost by whether a round above it is one that it
@@ -465,16 +475,13 @@ between laps, which is the `Quiescent`).
 | 4.0 | The round's arena by tags: a put is the use of a slot's tag, granted down the run; the owner's `take`, `forget`, `absorb` and `settle` need a `Quiescent` | the put right that names no slot | `Unfinished`, `Round.cells` (`OnceCell`), the chain walk in `push` | `--lib`, `cycle*`, `fallible`, `dataflow`, `persistence`, `salsa_flatten`, and `parallel` (cycle tests); shuttle if the arena is shared across threads |
 | 4.1 | The head's lap: adoption, reseed by value, `&mut Round` at the boundary, `Lap` a plain field | 3, 6 | `CycleHead.removed`, `remove_all_except`, `Round::read`, `mark_hit`, `Round::hit`'s search, the borrow in `last_provisional_memo_opt`, the chain search in `recover_in_cycle` | `--lib`, `cycle*`, `fallible`, `dataflow`, `backtrace`, `persistence`, `salsa_flatten` |
 | 4.2 | `Generation` and `Iteration`; the lend through `Outer`; `advance` | the iteration message | `set_iteration`, `store_iteration`, `AtomicIterationStamp`, the stamp in each head, `merge_stamp`, `max_iteration`, the cancellation asserts, the stale comment | the same, and `cycle_never_converges` |
-| 4.3 | The frame collects anchors; memos carry a `Dependence`; a participant is placed by its round | 1, 2, 5, 8 | `CycleHeads` in the frame, the collapse of `Found`, `Failed::defect` in `resolve` and in `try_complete_query` | the same, and `parallel` (cycle tests), shuttle if claim code changes |
+| 4.3 | Facts go up on returns and are read down the `Link` chain; the frame collects anchors; memos carry a `Dependence` as a snapshot; a participant is placed by its round | 1, 2, 5, 8 | `CycleHeads` in the frame, the collapse of `Found`, `Failed::defect` in `resolve` and in `try_complete_query` | the same, and `parallel` (cycle tests), shuttle if claim code changes |
 | 4.4 | A head is nested by the rounds it holds an anchor of | 4 | the filter by names in `Placed::outer` | the same |
 | 4.5 | `Provenance`; the heads out of `QueryRevisions` | the flag by emptiness | `was_cycle_participant`'s reading of heads, the head names of settled memos | the same, `persistence`, `salsa_accumulator_persistence`, `salsa_accumulator_reuse`, `backtrace` |
 | 4.6 | One derivation of "reached by the last lap" for `absorb` and `settle` | 7 | the two filters | `cycle*` |
 
 **Open, to be settled inside the step by reading and by a test, not by a guess:**
 
-- *Heads of heads.* `X -> A`, where `A` depends on `B`, and `B` completed after `A` did: `X` must come to depend on what `B` depends
-  on now, which `A`'s memo does not say. Today that is a lookup by name of `B`'s newest memo (`Anchored::resolve`), and it is the only
-  one that can fail. I have not found how to keep that proof without a cell. 4.1 and 4.2 do not need it; 4.3 starts from it.
 - *`Hit` has two sources until 4.3:* the head's anchor in its frame, and the memo of its lap in its round. They agree because a read
   of the head makes both; an arm that says they do not is the one alarm 4.1 leaves, and it is named, not hidden.
 - *The arena's items.* `wishing_tree::Pool` stores small `Copy` items, and a round holds memos with values that are dropped (the module
