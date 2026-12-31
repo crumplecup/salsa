@@ -48,7 +48,6 @@ use std::iter::FusedIterator;
 use thin_vec::{ThinVec, thin_vec};
 
 use crate::Id;
-use crate::hash::FxIndexMap;
 use crate::key::DatabaseKeyIndex;
 
 /// The maximum number of times we'll fixpoint-iterate before panicking.
@@ -111,18 +110,6 @@ impl<Db: crate::storage_layout::HasJars> HeadKey<Db> {
         }
     }
 
-    /// Where the query of the head is in the database.
-    #[inline(always)]
-    pub(crate) fn slot(self) -> crate::storage_layout::SlotOf<Db> {
-        self.slot
-    }
-
-    /// The struct that the head is the query of, as the key says it.
-    #[inline(always)]
-    pub(crate) fn id(self) -> Id<crate::table::column::Many> {
-        self.id
-    }
-
     /// The key of the head, as the numbers say it: what it is compared to, and what is shown of it.
     #[inline]
     pub(crate) fn key(self) -> FunctionKey {
@@ -142,11 +129,92 @@ impl<Db: crate::storage_layout::HasJars> HeadKey<Db> {
 pub struct CycleHead<Db: crate::storage_layout::HasJars> {
     /// The head: a head is always a function query of this database, and its type says so.
     head: HeadKey<Db>,
+    /// What is known of it, as of when it was seen.
+    standing: Standing<Db>,
+}
+
+/// What a query that depends on a head knows of it: that it was read while it was running, or that it completed, and how.
+pub enum Standing<Db: crate::storage_layout::HasJars> {
+    /// It was running when it was seen: it is not known to have completed.
+    Running,
+    /// It completed, nested in a cycle that something else drives, with what it came to.
+    Completed(Box<Completion<Db>>),
+}
+
+/// What a head that completed in a cycle that something else drives came to: it is a fact that goes up with the memo that the head made,
+/// is collected by what read it, and is read down the stack by what runs after it.
+pub struct Completion<Db: crate::storage_layout::HasJars> {
+    converged: bool,
+    iteration: IterationStamp,
+    /// The heads that it depended on but itself, which are heads of what depends on it too.
+    deps: ThinVec<HeadKey<Db>>,
+}
+
+impl<Db: crate::storage_layout::HasJars> Completion<Db> {
+    /// Whether its value was the same as the iteration before, and so it asks for no more.
+    pub(crate) fn converged(&self) -> bool {
+        self.converged
+    }
+
+    /// The iteration that it completed at.
+    pub(crate) fn iteration(&self) -> IterationStamp {
+        self.iteration
+    }
+
+    /// The heads that it depended on but itself.
+    pub(crate) fn deps(&self) -> &[HeadKey<Db>] {
+        &self.deps
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> Clone for Completion<Db> {
+    fn clone(&self) -> Self {
+        Self {
+            converged: self.converged,
+            iteration: self.iteration,
+            deps: self.deps.clone(),
+        }
+    }
+}
+
+impl<Db: crate::storage_layout::HasJars> Clone for Standing<Db> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Running => Self::Running,
+            Self::Completed(completion) => Self::Completed(completion.clone()),
+        }
+    }
 }
 
 impl<Db: crate::storage_layout::HasJars> CycleHead<Db> {
-    pub(crate) fn new(head: HeadKey<Db>) -> Self {
-        Self { head }
+    /// A head that was read while it was running.
+    pub(crate) fn running(head: HeadKey<Db>) -> Self {
+        Self {
+            head,
+            standing: Standing::Running,
+        }
+    }
+
+    /// What it came to, if it is known to have completed.
+    pub(crate) fn completion(&self) -> Option<&Completion<Db>> {
+        match &self.standing {
+            Standing::Running => None,
+            Standing::Completed(completion) => Some(completion),
+        }
+    }
+
+    /// What is known of it joined with what `later` knows: a completion is known after a read of it while it ran, and of two completions
+    /// the one at the greater iteration is.
+    fn join(&mut self, later: &Self) {
+        match (&self.standing, &later.standing) {
+            (_, Standing::Running) => {}
+            (Standing::Running, Standing::Completed(_)) => self.standing = later.standing.clone(),
+            (Standing::Completed(have), Standing::Completed(now)) => {
+                if now.iteration > have.iteration {
+                    self.standing = later.standing.clone();
+                }
+            }
+        }
     }
 
     /// The head, as what a walk dispatches on.
@@ -166,13 +234,17 @@ impl<Db: crate::storage_layout::HasJars> std::fmt::Debug for CycleHead<Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CycleHead")
             .field("database_key_index", &self.key())
+            .field("completed", &self.completion().is_some())
             .finish()
     }
 }
 
 impl<Db: crate::storage_layout::HasJars> Clone for CycleHead<Db> {
     fn clone(&self) -> Self {
-        Self { head: self.head }
+        Self {
+            head: self.head,
+            standing: self.standing.clone(),
+        }
     }
 }
 
@@ -289,6 +361,38 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
         Some(self.0[self.position(*key).ok()?].head())
     }
 
+    /// What this set knows of the head `key`.
+    pub(crate) fn get(&self, key: &FunctionKey) -> Option<&CycleHead<Db>> {
+        Some(&self.0[self.position(*key).ok()?])
+    }
+
+    /// Says that the head `me` completed, nested in a cycle that something else drives: every head here but it is what it depended on.
+    pub(crate) fn complete(&mut self, me: HeadKey<Db>, converged: bool, iteration: IterationStamp) {
+        let deps = self
+            .0
+            .iter()
+            .filter(|head| head.key() != me.key())
+            .map(CycleHead::head)
+            .collect();
+        let standing = Standing::Completed(Box::new(Completion {
+            converged,
+            iteration,
+            deps,
+        }));
+        match self.position(me.key()) {
+            Ok(i) => self.0[i].standing = standing,
+            Err(i) => self.0.insert(i, CycleHead { head: me, standing }),
+        }
+    }
+
+    /// Takes in what is known of a head, which is a fresher fact than the one held if it is of a later time.
+    pub(crate) fn learn(&mut self, head: &CycleHead<Db>) {
+        match self.position(head.key()) {
+            Ok(i) => self.0[i].join(head),
+            Err(i) => self.0.insert(i, head.clone()),
+        }
+    }
+
     /// Pairs each head in `self` with the head of the same key in `other`, if any.
     pub(crate) fn left_join<'a>(
         &'a self,
@@ -330,26 +434,17 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
             self.0.reserve(other.0.len());
         }
 
-        self.extend_sorted(other.iter().map(CycleHead::head));
+        self.extend_sorted(other.iter());
     }
 
-    /// Adds heads that were found to be missing: they come from the heads of other memos, so each is a head already.
-    pub(crate) fn extend_missing(&mut self, missing: FxIndexMap<FunctionKey, HeadKey<Db>>) {
-        if missing.is_empty() {
-            return;
-        }
-        self.extend_sorted(
-            missing
-                .sorted_unstable_by(|a, _, b, _| Self::sort_key(*a).cmp(&Self::sort_key(*b)))
-                .map(|(_, found)| found),
-        );
-    }
-
-    /// Extends the set with heads in strictly increasing key order.
+    /// Extends the set with heads in strictly increasing key order, knowing of each what is the later of what is held and what is given.
     #[cold]
-    fn extend_sorted(&mut self, heads: impl Iterator<Item = HeadKey<Db>>) {
+    fn extend_sorted<'a>(&mut self, heads: impl Iterator<Item = &'a CycleHead<Db>>)
+    where
+        Db: 'a,
+    {
         if self.is_empty() {
-            self.0.extend(heads.map(CycleHead::new));
+            self.0.extend(heads.cloned());
             return;
         }
 
@@ -359,17 +454,20 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
             while i < self.0.len() && Self::sort_key(self.0[i].key()) < wanted {
                 i += 1;
             }
-            if i >= self.0.len() || Self::sort_key(self.0[i].key()) != wanted {
+            if i < self.0.len() && Self::sort_key(self.0[i].key()) == wanted {
+                self.0[i].join(head);
+            } else {
                 // If repeated shifts become costly, append new heads and sort the affected suffix once.
-                self.0.insert(i, CycleHead::new(head));
+                self.0.insert(i, head.clone());
             }
             i += 1;
         }
     }
 
+    /// A head that was read while it was running: it is added if the set does not name it.
     pub(crate) fn insert(&mut self, head: HeadKey<Db>) {
         if let Err(i) = self.position(head.key()) {
-            self.0.insert(i, CycleHead::new(head));
+            self.0.insert(i, CycleHead::running(head));
         }
     }
 

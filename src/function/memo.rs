@@ -459,15 +459,6 @@ pub enum Found<'db, Db: crate::Database> {
     Unsettled(MemoRef<'db, Db>),
 }
 
-impl<'db, Db: crate::Database> Found<'db, Db> {
-    #[inline(always)]
-    pub(crate) fn memo(self) -> MemoRef<'db, Db> {
-        match self {
-            Self::Settled(memo) | Self::Unsettled(memo) => memo,
-        }
-    }
-}
-
 impl<Db: crate::Database> Clone for MemoRef<'_, Db> {
     fn clone(&self) -> Self {
         *self

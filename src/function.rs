@@ -2086,12 +2086,6 @@ fn flatten_cycle_head_dependencies<Db: Database>(
     }
 }
 
-impl<Db: crate::Database> memo::MemoHeader<Db> {
-    fn cycle_converged(&self, reading: crate::reading::Reading<'_, Db>) -> bool {
-        self.revisions.cycle_converged(reading)
-    }
-}
-
 impl<C> std::fmt::Debug for IngredientImpl<C>
 where
     C: Configuration,

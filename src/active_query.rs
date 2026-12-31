@@ -249,6 +249,10 @@ pub(crate) struct Waiting<Db: crate::storage_layout::HasJars> {
     #[cfg(feature = "accumulator")]
     pub(crate) accumulated: AccumulatedMap<Db>,
     pub(crate) cycle_heads: CycleHeads<Db>,
+    /// The heads that the query was told completed, and not that it depends on them: what runs under it reads this to know how a head that
+    /// it depends on completed, and the query reads it to say how the heads that it depends on did. It is not part of what the query
+    /// made, and goes when it completes.
+    pub(crate) known: CycleHeads<Db>,
 }
 
 impl<Db: crate::storage_layout::HasJars> Default for Waiting<Db> {
@@ -257,6 +261,7 @@ impl<Db: crate::storage_layout::HasJars> Default for Waiting<Db> {
             #[cfg(feature = "accumulator")]
             accumulated: AccumulatedMap::default(),
             cycle_heads: CycleHeads::default(),
+            known: CycleHeads::default(),
         }
     }
 }
@@ -375,6 +380,7 @@ impl ActiveQuery {
             #[cfg(feature = "accumulator")]
             mut accumulated,
             mut cycle_heads,
+            known: _,
         } = waiting;
         let &mut Self {
             #[cfg(feature = "persistence")]

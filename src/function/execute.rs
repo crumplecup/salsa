@@ -1084,6 +1084,7 @@ where
                 active_query,
                 zalsa,
                 cycle_heads,
+                crate::cycle::HeadKey::of::<C>(tag),
                 &anchored,
                 &last_provisional_memo.revisions,
                 outer,
@@ -1449,7 +1450,7 @@ enum QueryExecutionOutcome<'db, 'r, 'f, C: Inputs> {
         active_query: ActiveQueryGuard<'f, C::DbView>,
         cycle_heads: CycleHeads<C::DbView>,
         /// The memos of the heads that it depends on, but itself.
-        anchored: Anchored<'r, C::DbView>,
+        anchored: Anchored<C::DbView>,
         outer: Option<Outer<'db, C::DbView>>,
         cycle_iteration: IterationStamp,
         /// What the body read of the head in this lap.
@@ -1547,18 +1548,13 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
         );
     }
 
-    let (anchored, max_iteration) = match Anchored::resolve(
-        zalsa,
+    let (anchored, max_iteration) = Anchored::resolve(
         Some(round),
+        &active_query.local(),
         &mut cycle_heads,
         database_key_index,
         iteration,
-    ) {
-        Ok(resolved) => resolved,
-        Err(failed) => {
-            return QueryExecutionOutcome::Stopped(active_query.local().refused(failed));
-        }
-    };
+    );
 
     let outer = placed.outer(&cycle_heads, database_key_index);
 
@@ -1667,8 +1663,9 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
     round: &'r crate::round::Round<'r, Db>,
     active_query: ActiveQueryGuard<'_, Db>,
     zalsa: &'db Zalsa<Db>,
-    cycle_heads: CycleHeads<Db>,
-    anchored: &Anchored<'_, Db>,
+    mut cycle_heads: CycleHeads<Db>,
+    head: crate::cycle::HeadKey<Db>,
+    anchored: &Anchored<Db>,
     last_provisional_revisions: &QueryRevisions<Db>,
     outer: Option<Outer<'db, Db>>,
     iteration: IterationStamp,
@@ -1695,13 +1692,11 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
             outer_cycle = outer.head()
         );
 
+        // It completed, and whether it converged goes up with what it made: what reads it collects the fact, for the cycle that drives it.
+        cycle_heads.complete(head, this_converged, max_iteration);
         completed_query
             .revisions
             .set_cycle_heads(cycle_heads, max_iteration);
-        // Store whether this cycle has converged, so that the outer cycle can check it.
-        completed_query
-            .revisions
-            .set_cycle_converged(this_converged);
 
         return Ok((completed_query, Turn::Nested(outer.into_unfinished())));
     }
