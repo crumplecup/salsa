@@ -75,7 +75,7 @@ impl<'de> serde::Deserialize<'de> for Counted {
 /// A persisted query.
 #[salsa::tracked(returns(ref), persist)]
 fn described<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<Counted, salsa::Stopped> {
     DESCRIBED.fetch_add(1, Ordering::SeqCst);
@@ -90,7 +90,7 @@ fn described<'db, 'b>(
 /// A query that is not persisted.
 #[salsa::tracked(returns(copy))]
 fn plain<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     PLAIN.fetch_add(1, Ordering::SeqCst);

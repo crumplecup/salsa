@@ -186,7 +186,7 @@ struct InternedOverGeneric {
 
 #[salsa::tracked(returns(clone))]
 fn intern_stuff<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<String, salsa::Stopped> {
     let s1 = InternedString::new_in(query, "Hello, ".to_string());
     let s2 = InternedString::new_in(query, "World, ");

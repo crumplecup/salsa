@@ -56,7 +56,7 @@ enum Thing<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn make<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let weight = *Cell::value_in(query.slotted(cell), query) + 100;
@@ -65,7 +65,7 @@ fn make<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn weight_of<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     node: salsa::Branded<'db, 'b, Node<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*Node::weight_in(query.slotted(node), query) * 2)
@@ -73,7 +73,7 @@ fn weight_of<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn length_of<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     name: salsa::Branded<'db, 'b, Name<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Name::text_in(query.slotted(name), query).len())
@@ -81,7 +81,7 @@ fn length_of<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn describe<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     thing: salsa::Branded<'db, 'b, Thing<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(match Thing::split(thing, query) {
@@ -95,7 +95,7 @@ fn describe<'db, 'b>(
 impl<'db> Node<'db> {
     #[salsa::tracked(returns(copy))]
     fn tripled<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         node: salsa::Branded<'db, 'b, Self>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(*Node::weight_in(query.slotted(node), query) * 3)

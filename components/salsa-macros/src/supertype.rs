@@ -259,7 +259,7 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             /// The key as the key of the variant whose slot it names.
             #vis fn split<'__salsa_s, '__salsa_b, __SalsaDb>(
                 key: salsa::plumbing::Branded<'__salsa_s, '__salsa_b, Self>,
-                session: &salsa::plumbing::Session<'__salsa_s, '__salsa_b, __SalsaDb>,
+                session: &salsa::plumbing::Session<'__salsa_s, '__salsa_b, '_, __SalsaDb>,
             ) -> #split_name<'__salsa_s, '__salsa_b #(, #generic_names)*>
             where
                 __SalsaDb: salsa::plumbing::Database,

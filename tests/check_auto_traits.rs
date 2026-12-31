@@ -50,7 +50,7 @@ struct MyInterned<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn test<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     let input = is_send(is_sync(input.keyed()));

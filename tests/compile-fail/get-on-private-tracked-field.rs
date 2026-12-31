@@ -8,7 +8,7 @@ mod a {
 }
 
 fn test<'db, 'b>(
-    session: &salsa::Session<'db, 'b, impl Needs>,
+    session: &salsa::Session<'db, 'b, '_, impl Needs>,
     tracked: salsa::Slotted<'db, 'b, a::MyTracked<'db>>,
 ) {
     a::MyTracked::field_in(tracked, session);

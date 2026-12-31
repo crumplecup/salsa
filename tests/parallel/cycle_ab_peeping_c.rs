@@ -27,7 +27,7 @@ const MAX: CycleValue = CycleValue(10);
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
 fn query_a<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<CycleValue, salsa::Stopped> {
     let b_value = *query_b::in_query(query)?;
 
@@ -42,7 +42,7 @@ fn query_a<'db, 'b>(
 }
 
 fn cycle_initial(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, CycleValue>>,
 ) -> CycleValue {
@@ -51,7 +51,7 @@ fn cycle_initial(
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
 fn query_b<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<CycleValue, salsa::Stopped> {
     let a_value = *query_a::in_query(query)?;
 
@@ -60,7 +60,7 @@ fn query_b<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn query_c<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<CycleValue, salsa::Stopped> {
     // Wait until T1 has reached MID then execute `query_b`.
     // This should block and (due to the configuration on our database) signal stage 2.

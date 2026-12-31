@@ -18,7 +18,7 @@ struct Input {
 
 #[salsa::tracked(returns(copy))]
 fn query_a<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().signal(1);
@@ -28,7 +28,7 @@ fn query_a<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn query_b<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().wait_for(1);

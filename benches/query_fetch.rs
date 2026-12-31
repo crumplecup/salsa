@@ -278,7 +278,7 @@ struct WarmupInput {
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn warmup_query<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, WarmupInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(WarmupInput::value_in(query.slotted(input), query))
@@ -306,7 +306,7 @@ enum SupertypeInput {
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn supertype_root<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, SupertypeInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(match SupertypeInput::split(input, query) {
@@ -320,7 +320,7 @@ fn supertype_root<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn root<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(*branch_a::in_query(query, input)? + *branch_b::in_query(query, input)?)
@@ -329,7 +329,7 @@ fn root<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn branch_a<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(*leaf_a1::in_query(query, input)? + *leaf_a2::in_query(query, input)?)
@@ -338,7 +338,7 @@ fn branch_a<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn branch_b<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(*leaf_b1::in_query(query, input)? + *leaf_b2::in_query(query, input)?)
@@ -347,7 +347,7 @@ fn branch_b<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn leaf_a1<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(QueryInput::value_in(query.slotted(input), query) + 1)
@@ -356,7 +356,7 @@ fn leaf_a1<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn leaf_a2<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(QueryInput::value_in(query.slotted(input), query) + 2)
@@ -365,7 +365,7 @@ fn leaf_a2<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn leaf_b1<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(QueryInput::value_in(query.slotted(input), query) + 3)
@@ -374,7 +374,7 @@ fn leaf_b1<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn leaf_b2<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, QueryInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(QueryInput::value_in(query.slotted(input), query) + 4)

@@ -77,7 +77,7 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(ref), persist)]
 fn from_left<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<String, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
@@ -90,7 +90,7 @@ fn from_left<'db, 'b>(
 
 #[salsa::tracked(returns(ref), persist)]
 fn from_right<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<String, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
@@ -104,7 +104,7 @@ fn from_right<'db, 'b>(
 /// Not saved: makes the parts, reading only the left input.
 #[salsa::tracked(returns(ref))]
 fn parts<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Part<'static>, Db>>, salsa::Stopped> {
     let left = Left::value_in(Left::get_in(query).unwrap(), query);
     Ok((0..4)
@@ -114,7 +114,7 @@ fn parts<'db, 'b>(
 
 /// Saved: reads a part's field, so it depends on the left input through a tracked struct.
 #[salsa::tracked(persist, returns(copy))]
-fn sized<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Stopped> {
+fn sized<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<usize, salsa::Stopped> {
     Ok(parts::in_query(query)?
         .iter()
         .map(|&part| {
@@ -131,7 +131,7 @@ const KEYS: usize = 10;
 /// query has no memo in a process that restored the state, so it runs again there and interns again.
 #[salsa::tracked(returns(ref))]
 fn keys<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Key<'static>, Db>>, salsa::Stopped> {
     Ok((0..KEYS)
         .map(|n| query.detach(Key::new_in(query, n).key()))

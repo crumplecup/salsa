@@ -65,7 +65,7 @@ fn cell(
 
 #[salsa::tracked(returns(copy))]
 fn double<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     DOUBLED.fetch_add(1, Ordering::SeqCst);
@@ -75,7 +75,7 @@ fn double<'db, 'b>(
 /// Reads `double` once, and uses what it read a thousand times.
 #[salsa::tracked(returns(copy))]
 fn many_doubles<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     let doubled = double::in_query(query, cell)?;
@@ -122,7 +122,7 @@ static TRIPLED: AtomicUsize = AtomicUsize::new(0);
 impl Cell {
     #[salsa::tracked(returns(copy))]
     fn tripled<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
     ) -> Result<u32, salsa::Stopped> {
         TRIPLED.fetch_add(1, Ordering::SeqCst);
@@ -132,7 +132,7 @@ impl Cell {
     /// An associated function of one salsa struct is keyed as a method of it is.
     #[salsa::tracked(returns(copy))]
     fn quadrupled<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(*Cell::value_in(query.slotted(this), query) * 4)
@@ -141,7 +141,7 @@ impl Cell {
     /// More than one input is interned, so it is called and not read by key.
     #[salsa::tracked(returns(copy))]
     fn scaled<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
         by: u32,
     ) -> Result<u32, salsa::Stopped> {
@@ -152,7 +152,7 @@ impl Cell {
 /// Reads the methods once, and holds what it read.
 #[salsa::tracked(returns(copy))]
 fn many_triples<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     let tripled = Cell_tripled::in_query(query, cell)?;

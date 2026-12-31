@@ -68,7 +68,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn the_fn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
@@ -112,7 +112,7 @@ fn run(outside: &mut salsa::Outside<TestDb>, db: &TestDb, input: salsa::Detached
 
 #[salsa::tracked(returns(copy))]
 fn create_tracked<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
@@ -125,7 +125,7 @@ fn create_tracked<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn with_tracked<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
 ) -> Result<u64, salsa::Stopped> {
     Ok(MyTracked::field_in(query.slotted(tracked), query).field)

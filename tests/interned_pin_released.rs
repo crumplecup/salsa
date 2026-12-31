@@ -63,7 +63,7 @@ type ChildAndParent = (
 
 #[salsa::tracked(returns(copy))]
 fn make<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<ChildAndParent, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
@@ -76,7 +76,7 @@ fn make<'db, 'b>(
 /// Makes parents and children that nothing reads, so that slots are reused.
 #[salsa::tracked(returns(copy))]
 fn churn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);

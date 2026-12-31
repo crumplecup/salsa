@@ -80,7 +80,7 @@ pub fn register_query_ownership<
 >(
     outside: &mut crate::Outside<Db>,
     db: &mut Db,
-    resolver: for<'s, 'b> fn(&crate::Session<'s, 'b, Db>, Id) -> QueryOwnership,
+    resolver: for<'s, 'b> fn(&crate::Session<'s, 'b, '_, Db>, Id) -> QueryOwnership,
 ) -> Result<(), OwnershipRegistrationError> {
     let zalsa = db.zalsa_mut(outside);
     let ingredient = <Db as crate::zalsa::StoresJar<Query>>::FIRST;

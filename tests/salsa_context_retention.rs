@@ -98,7 +98,7 @@ struct Pair<'db> {
 
 #[salsa::tracked(returns(ref), persist)]
 fn pair<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     context: salsa::Branded<'db, 'b, Context>,
 ) -> Result<salsa::Detached<Pair<'static>, Db>, salsa::Stopped> {
     let value = Context::value_in(query.slotted(context), query);
@@ -112,7 +112,7 @@ fn pair<'db, 'b>(
 /// A direct memo payload serves as the control: spilling it does release the original.
 #[salsa::tracked(returns(ref), persist)]
 fn direct<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     context: salsa::Branded<'db, 'b, Context>,
 ) -> Result<Payload, salsa::Stopped> {
     Ok(Payload::new(Context::value_in(
@@ -123,7 +123,7 @@ fn direct<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn read_map<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     context: salsa::Branded<'db, 'b, Context>,
 ) -> Result<usize, salsa::Stopped> {
     let pair = query
@@ -215,7 +215,7 @@ struct Maps {
 
 #[salsa::tracked(returns(ref), persist)]
 fn maps<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
 ) -> Result<Maps, salsa::Stopped> {
     OWNERS.fetch_add(1, Ordering::SeqCst);
@@ -234,7 +234,7 @@ fn maps<'db, 'b>(
 /// Separate query boundaries let each projection backdate independently of the other.
 #[salsa::tracked(returns(ref))]
 fn external_map<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
 ) -> Result<Arc<Payload>, salsa::Stopped> {
     Ok(Arc::clone(&maps::in_query(query, inputs)?.external))
@@ -242,7 +242,7 @@ fn external_map<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn local_map<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
 ) -> Result<Arc<Payload>, salsa::Stopped> {
     Ok(Arc::clone(&maps::in_query(query, inputs)?.local))
@@ -250,7 +250,7 @@ fn local_map<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn external_consumer<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
 ) -> Result<u8, salsa::Stopped> {
     EXTERNAL_READS.fetch_add(1, Ordering::SeqCst);
@@ -259,7 +259,7 @@ fn external_consumer<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn local_consumer<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
 ) -> Result<u8, salsa::Stopped> {
     LOCAL_READS.fetch_add(1, Ordering::SeqCst);
@@ -269,7 +269,7 @@ fn local_consumer<'db, 'b>(
 /// Another persisted result can retain module identity without retaining a map.
 #[salsa::tracked(returns(copy), persist)]
 fn remembered_module<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MapInputs>,
 ) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     Ok(maps::in_query(query, inputs)?.module)
@@ -279,7 +279,7 @@ fn remembered_module<'db, 'b>(
 /// The result still occupies a separate memo for every module identity used as a key.
 #[salsa::tracked(returns(ref), persist)]
 fn module_payload<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     module: salsa::Branded<'db, 'b, Module<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     Ok(Payload::new(*Module::name_in(query.slotted(module), query)))
@@ -296,7 +296,7 @@ struct ModuleContext {
 /// Returning another query's identity does not make it an output of this query.
 #[salsa::tracked(returns(copy), persist)]
 fn referenced_module<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     context: salsa::Branded<'db, 'b, ModuleContext>,
 ) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     let dependency = ModuleContext::dependency_in(query.slotted(context), query);
@@ -305,7 +305,7 @@ fn referenced_module<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn context_module<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     context: salsa::Branded<'db, 'b, ModuleContext>,
 ) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
@@ -318,7 +318,7 @@ fn context_module<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn child_module<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     module: salsa::Branded<'db, 'b, Module<'db>>,
 ) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
@@ -328,7 +328,7 @@ fn child_module<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn scratch_module_payload<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     module: salsa::Branded<'db, 'b, Module<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     Ok(Payload::new(*Module::name_in(query.slotted(module), query)))
@@ -340,7 +340,7 @@ fn scratch_module_payload<'db, 'b>(
 fn run<'s, R>(
     outside: &'s mut salsa::Outside<Db>,
     db: &'s Db,
-    job: impl for<'b> FnOnce(&salsa::Session<'s, 'b, Db>) -> R,
+    job: impl for<'b> FnOnce(&salsa::Session<'s, 'b, '_, Db>) -> R,
 ) -> R {
     outside.session(db, job).unwrap()
 }

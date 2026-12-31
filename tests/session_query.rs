@@ -63,7 +63,7 @@ fn cell(
 /// What rust-analyzer does with a lifetime-erased id: makes the struct and keeps the name of it as data.
 #[salsa::tracked(returns(copy))]
 fn make_node<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make_node>>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs, salsa::By<make_node>>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<Detached<Node<'static>, TestDb, salsa::By<make_node>>, salsa::Stopped> {
     MADE.fetch_add(1, Ordering::SeqCst);
@@ -77,7 +77,7 @@ fn make_node<'db, 'b>(
 /// A query that finds it again, for the database it is running with, and reads it.
 #[salsa::tracked(returns(copy))]
 fn read_node<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     let handle = *make_node::in_query(query, cell)?;
@@ -88,7 +88,7 @@ fn read_node<'db, 'b>(
 /// The same, with the handle left in the value that was read: what proves it live is that the query read it, and nothing is looked for.
 #[salsa::tracked(returns(copy))]
 fn read_node_held<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     let held = make_node::in_query(query, cell)?;
@@ -99,7 +99,7 @@ fn read_node_held<'db, 'b>(
 /// Makes the struct only while the cell is even: what it gives back is the handle, or nothing.
 #[salsa::tracked(returns(copy))]
 fn make_node_if_even<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make_node_if_even>>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs, salsa::By<make_node_if_even>>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<Option<Detached<Node<'static>, TestDb, salsa::By<make_node_if_even>>>, salsa::Stopped> {
     let value = *Cell::value_in(query.slotted(cell), query);
@@ -112,7 +112,7 @@ fn make_node_if_even<'db, 'b>(
 /// Opens the handle in what it read, with no check, whenever there is one.
 #[salsa::tracked(returns(copy))]
 fn read_node_if_even<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let held = make_node_if_even::in_query(query, cell)?;

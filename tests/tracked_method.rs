@@ -62,7 +62,7 @@ struct MyInput {
 impl MyInput {
     #[salsa::tracked(returns(copy))]
     fn tracked_fn<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(MyInput::field_in(query.slotted(this), query) * 2)
@@ -70,7 +70,7 @@ impl MyInput {
 
     #[salsa::tracked(returns(ref))]
     fn tracked_fn_ref<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(MyInput::field_in(query.slotted(this), query) * 3)
@@ -78,7 +78,7 @@ impl MyInput {
 
     #[salsa::tracked(returns(copy))]
     fn tracked_unit<'db, 'b>(
-        _query: &salsa::Query<'db, 'b, impl Needs>,
+        _query: &salsa::Query<'db, 'b, '_, impl Needs>,
         _this: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<(), salsa::Stopped> {
         Ok(())
@@ -89,7 +89,7 @@ impl MyInput {
 impl TrackedTrait for MyInput {
     #[salsa::tracked(returns(copy))]
     fn tracked_trait_fn<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(MyInput::field_in(query.slotted(this), query) * 4)

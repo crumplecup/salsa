@@ -46,7 +46,7 @@ struct Node<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn node_of<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let value = Cell::value_in(query.slotted(cell), query);

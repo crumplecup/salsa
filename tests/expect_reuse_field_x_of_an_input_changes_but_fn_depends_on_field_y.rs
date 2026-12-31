@@ -31,7 +31,7 @@ struct MyInput {
 
 #[salsa::tracked(returns(copy))]
 fn result_depends_on_x<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     query
@@ -42,7 +42,7 @@ fn result_depends_on_x<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn result_depends_on_y<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     query

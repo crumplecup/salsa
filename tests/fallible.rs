@@ -62,7 +62,7 @@ static SWALLOWED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy))]
 fn halve<'db, 'b>(
-    query: &Query<'db, 'b, impl Needs>,
+    query: &Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<Result<u32, Odd>, Stopped> {
     HALVED.fetch_add(1, Ordering::SeqCst);
@@ -76,7 +76,7 @@ fn halve<'db, 'b>(
 /// Passes the query's own error up, and `Stopped` if that is what it is given.
 #[salsa::tracked(returns(copy))]
 fn halve_and_double<'db, 'b>(
-    query: &Query<'db, 'b, impl Needs>,
+    query: &Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<Result<u32, Odd>, Stopped> {
     let half = *halve::in_query(query, input)?;
@@ -84,13 +84,13 @@ fn halve_and_double<'db, 'b>(
 }
 
 #[salsa::tracked(returns(copy))]
-fn reads_itself<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Stopped> {
+fn reads_itself<'db, 'b>(query: &Query<'db, 'b, '_, impl Needs>) -> Result<u32, Stopped> {
     Ok(*reads_itself::in_query(query)?)
 }
 
 /// Carries on without what it could not read.
 #[salsa::tracked(returns(copy))]
-fn zero_if_it_cannot<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Stopped> {
+fn zero_if_it_cannot<'db, 'b>(query: &Query<'db, 'b, '_, impl Needs>) -> Result<u32, Stopped> {
     SWALLOWED.fetch_add(1, Ordering::SeqCst);
     Ok(reads_itself::in_query(query).map_or(0, |value| *value))
 }
@@ -98,7 +98,7 @@ fn zero_if_it_cannot<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32,
 /// Reads [`second`] when the input is not zero, which reads this: a cycle that comes and goes with the input.
 #[salsa::tracked(returns(copy))]
 fn first<'db, 'b>(
-    query: &Query<'db, 'b, impl Needs>,
+    query: &Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<u32, Stopped> {
     match MyInput::field_in(query.slotted(input), query) {
@@ -109,7 +109,7 @@ fn first<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn second<'db, 'b>(
-    query: &Query<'db, 'b, impl Needs>,
+    query: &Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<u32, Stopped> {
     Ok(*first::in_query(query, input)?)
@@ -122,7 +122,7 @@ static CLIMBED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// Climbs to five by fixpoint.
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
-fn climbs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Stopped> {
+fn climbs<'db, 'b>(query: &Query<'db, 'b, '_, impl Needs>) -> Result<u32, Stopped> {
     let below = *climbs::in_query(query)?;
     CLIMBED.lock().unwrap().push(below);
     if below == 2 && CUT_SHORT.swap(false, Ordering::SeqCst) {
@@ -132,7 +132,7 @@ fn climbs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Stopped> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn explodes<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Result<u32, Stopped> {
+fn explodes<'db, 'b>(query: &Query<'db, 'b, '_, impl Needs>) -> Result<u32, Stopped> {
     let _ = query;
     panic!("a bug")
 }

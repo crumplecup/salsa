@@ -32,7 +32,7 @@ struct Setting {
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(persist, returns(ref))]
-fn memo<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<String, salsa::Stopped> {
+fn memo<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<String, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Ok(format!(
         "answer {}",
@@ -41,7 +41,7 @@ fn memo<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<String, sa
 }
 
 #[salsa::tracked]
-fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<String, salsa::Stopped> {
+fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<String, salsa::Stopped> {
     Ok((*memo::in_query(query)?).clone())
 }
 

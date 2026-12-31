@@ -53,7 +53,7 @@ impl Database for Db {}
 /// Not saved. Makes the modules the source says: the second of four is not made when the source is 2.
 #[salsa::tracked(returns(ref))]
 fn modules<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let names: &[usize] = if Source::value_in(Source::get_in(query).unwrap(), query) == 2 {
         &[0, 2, 3]

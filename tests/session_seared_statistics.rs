@@ -50,7 +50,7 @@ fn cell(
 
 #[salsa::tracked(returns(copy))]
 fn double<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*Cell::value_in(query.slotted(cell), query) * 2)
@@ -59,7 +59,7 @@ fn double<'db, 'b>(
 /// Reads it again every time.
 #[salsa::tracked(returns(copy))]
 fn read_each_time<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     Ok((0..100)
@@ -70,7 +70,7 @@ fn read_each_time<'db, 'b>(
 /// Reads it once.
 #[salsa::tracked(returns(copy))]
 fn read_once<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     let doubled = double::in_query(query, cell)?;
@@ -116,7 +116,7 @@ fn holding_the_value_is_one_read() {
 impl Cell {
     #[salsa::tracked(returns(copy))]
     fn tripled<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, Cell>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(*Cell::value_in(query.slotted(this), query) * 3)

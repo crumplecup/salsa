@@ -53,7 +53,7 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(ref), persist)]
 fn derived<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<String, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
@@ -67,7 +67,7 @@ fn derived<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn keys<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Key<'static>, Db>>, salsa::Stopped> {
     Ok((0..5)
         .map(|n| Key::new_in(query, n))

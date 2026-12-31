@@ -56,7 +56,7 @@ struct Input {
 // Outer cycle head - should iterate
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
 fn query_e<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     // First call C to establish the nested cycles
@@ -72,7 +72,7 @@ fn query_e<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
 fn query_c<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*query_d::in_query(query, input)?)
@@ -80,7 +80,7 @@ fn query_c<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
 fn query_d<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let b_val = *query_b::in_query(query, input)?;
@@ -93,7 +93,7 @@ fn query_d<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
 fn query_b<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     // First call A - this will detect A<->B cycle and A will complete
@@ -108,7 +108,7 @@ fn query_b<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
 fn query_a<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     // Read B to create A<->B cycle
@@ -122,7 +122,7 @@ fn query_a<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
 fn query_x<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     // This reads A's memoized result which has stale cycle_heads
@@ -130,7 +130,7 @@ fn query_x<'db, 'b>(
 }
 
 fn initial_zero(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
     _input: Input,

@@ -235,7 +235,7 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
 fn total<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
 ) -> Result<usize, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::Relaxed);

@@ -59,7 +59,7 @@ struct Diagnostic;
 
 #[salsa::tracked(returns(copy))]
 fn native<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<usize, salsa::Stopped> {
     let input = query.slotted(input);

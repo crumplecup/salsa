@@ -407,7 +407,7 @@ macro_rules! setup_tracked_struct {
                 /// query made it ([`salsa::Made`]), which is also its key and its slot, and is of that query and cannot leave it.
                 #[allow(non_snake_case)]
                 pub fn $new_fn_in<'b, $Db, __M>(
-                    query: &$zalsa::Query<$db_lt, 'b, $Db, __M>,
+                    query: &$zalsa::Query<$db_lt, 'b, '_, $Db, __M>,
                     $($field_id: $field_ty),*
                 ) -> $zalsa::Made<$db_lt, 'b, Self>
                 where
@@ -426,7 +426,7 @@ macro_rules! setup_tracked_struct {
                     #[allow(non_snake_case)]
                     $tracked_getter_vis fn $tracked_getter_in_id<'b, $Db>(
                         slot: $zalsa::Slotted<$db_lt, 'b, Self>,
-                        session: &$zalsa::Session<$db_lt, 'b, $Db>,
+                        session: &$zalsa::Session<$db_lt, 'b, '_, $Db>,
                     ) -> $crate::return_mode_ty!($tracked_option, $db_lt, $tracked_ty)
                     where
                         $Db: $zalsa::Database,
@@ -451,7 +451,7 @@ macro_rules! setup_tracked_struct {
                     #[allow(non_snake_case)]
                     $untracked_getter_vis fn $untracked_getter_in_id<'b, $Db>(
                         slot: $zalsa::Slotted<$db_lt, 'b, Self>,
-                        _session: &$zalsa::Session<$db_lt, 'b, $Db>,
+                        _session: &$zalsa::Session<$db_lt, 'b, '_, $Db>,
                     ) -> $crate::return_mode_ty!($untracked_option, $db_lt, $untracked_ty)
                     where
                         $Db: $zalsa::Database,
@@ -490,7 +490,7 @@ macro_rules! setup_tracked_struct {
                 /// This struct with the values of its fields, which are read in the session, as something that is `Debug`.
                 pub fn debug_in<'b, $Db>(
                     slot: $zalsa::Slotted<'_db, 'b, Self>,
-                    session: &$zalsa::Session<'_db, 'b, $Db>,
+                    session: &$zalsa::Session<'_db, 'b, '_, $Db>,
                 ) -> impl ::std::fmt::Debug + '_db
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,

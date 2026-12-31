@@ -136,7 +136,7 @@ trait Db: salsa::Database {
     /// The input for the file at `path`, read and watched the first time it is asked for.
     fn input<'db, 'b, S>(
         &self,
-        session: &salsa::Session<'db, 'b, S>,
+        session: &salsa::Session<'db, 'b, '_, S>,
         path: PathBuf,
     ) -> Result<salsa::Detached<File, LazyInputDatabase>>
     where
@@ -191,7 +191,7 @@ impl salsa::Database for LazyInputDatabase {}
 impl Db for LazyInputDatabase {
     fn input<'db, 'b, S>(
         &self,
-        session: &salsa::Session<'db, 'b, S>,
+        session: &salsa::Session<'db, 'b, '_, S>,
         path: PathBuf,
     ) -> Result<salsa::Detached<File, LazyInputDatabase>>
     where
@@ -229,7 +229,7 @@ struct Diagnostic(String);
 
 impl Diagnostic {
     fn push_error<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         file: salsa::Branded<'db, 'b, File>,
         error: Report,
     ) {
@@ -255,7 +255,7 @@ struct ParsedFile<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn compile<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, File>,
 ) -> Result<u32, salsa::Stopped> {
     let parsed = *parse::in_query(query, input)?;
@@ -267,7 +267,7 @@ fn compile<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn parse<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, File>,
 ) -> Result<salsa::Detached<ParsedFile<'static>, LazyInputDatabase>, salsa::Stopped> {
     let mut lines = File::contents_in(query.slotted(input), query).lines();
@@ -312,7 +312,7 @@ fn parse<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn sum<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, ParsedFile<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     let input = query.slotted(input);

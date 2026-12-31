@@ -29,7 +29,7 @@ struct Node<'db> {
 
 #[salsa::tracked(specify)]
 fn extra<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _query: &salsa::Query<'db, 'b, '_, impl Needs>,
     _node: salsa::Branded<'db, 'b, Node<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(0)
@@ -37,14 +37,14 @@ fn extra<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn made_elsewhere<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let weight = *Cell::value_in(query.slotted(cell), query);
     Ok(query.detach(Node::new_in(query, weight).key()))
 }
 
-fn specifies<'db, 'b>(query: &salsa::Query<'db, 'b, TestDb>, node: Node<'db>) {
+fn specifies<'db, 'b>(query: &salsa::Query<'db, 'b, '_, TestDb>, node: Node<'db>) {
     // The struct was made by another query: the query can adopt it (it is there to be read), and that is not the proof
     // that this query made it, which `specify` needs.
     let adopted = query.adopt_slot(node).unwrap();

@@ -78,7 +78,7 @@ fn input() {
 
 #[salsa::tracked(returns(clone))]
 fn leak_debug_string<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<String, salsa::Stopped> {
     Ok(format!(
@@ -130,7 +130,7 @@ fn untracked_dependencies() {
 
 #[salsa::tracked(returns(copy))]
 fn dep_a<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query))
@@ -138,7 +138,7 @@ fn dep_a<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn dep_b<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query))
@@ -146,7 +146,7 @@ fn dep_b<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn debug_branch_query<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     selector: salsa::Branded<'db, 'b, MyInput>,
     a: salsa::Branded<'db, 'b, MyInput>,
     b: salsa::Branded<'db, 'b, MyInput>,

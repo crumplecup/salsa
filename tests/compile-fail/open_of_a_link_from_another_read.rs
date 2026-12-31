@@ -41,7 +41,7 @@ struct Holder<'db> {
 /// Makes the child, and says so in the type of the link it gives.
 #[salsa::tracked(returns(copy))]
 fn make<'db, 'b>(
-    query: &Query<'db, 'b, impl Needs, By<make>>,
+    query: &Query<'db, 'b, '_, impl Needs, By<make>>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
 ) -> Result<Detached<Child<'static>, TestDb, By<make>>, salsa::Stopped> {
     let _ = holder;
@@ -51,7 +51,7 @@ fn make<'db, 'b>(
 /// Gives back a link to a child that `make` made, which it read from the field of an interned struct and not from `make`.
 #[salsa::tracked(returns(copy))]
 fn pass<'db, 'b>(
-    query: &Query<'db, 'b, impl Needs>,
+    query: &Query<'db, 'b, '_, impl Needs>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
 ) -> Result<Detached<Child<'static>, TestDb, By<make>>, salsa::Stopped> {
     Ok(Holder::link_in(query.slotted(holder), query))
@@ -59,7 +59,7 @@ fn pass<'db, 'b>(
 
 /// A link that `make` made is opened out of a read of `make`, and a read of `pass` does not say that `pass` made the child: what a read
 /// of `pass` vouches for is the structs `pass` makes, and the child may be gone though `pass` is verified.
-fn open_it<'db, 'b>(query: &Query<'db, 'b, impl Needs>, holder: salsa::Branded<'db, 'b, Holder<'db>>) {
+fn open_it<'db, 'b>(query: &Query<'db, 'b, '_, impl Needs>, holder: salsa::Branded<'db, 'b, Holder<'db>>) {
     let link = pass::in_query(query, holder).unwrap();
     let _ = query.open::<Child<'static>>(link);
 }

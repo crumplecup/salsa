@@ -79,7 +79,7 @@ macro_rules! ask {
 
 #[salsa::tracked(returns(copy))]
 fn a<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     BARRIER.wait();
@@ -88,7 +88,7 @@ fn a<'db, 'b>(
 }
 #[salsa::tracked(returns(copy))]
 fn b<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query))
@@ -96,21 +96,21 @@ fn b<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
 fn panicking_cycle_query<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     panic!("boom")
 }
 
 #[salsa::tracked(returns(copy))]
 fn uncancelled_query<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(1)
 }
 
 #[salsa::tracked(returns(copy))]
 fn cancel_after_cycle_panic<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     assert!(
         catch_unwind(AssertUnwindSafe(
@@ -124,7 +124,7 @@ fn cancel_after_cycle_panic<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
 fn cancel_before_nested_cycle_panic<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().cancellation_token().cancel();
     let panic = catch_unwind(AssertUnwindSafe(|| {

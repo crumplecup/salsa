@@ -77,7 +77,7 @@ struct MyInput {
 
 #[salsa::tracked(returns(copy))]
 fn immutable_value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::value_in(query.slotted(input), query))
@@ -85,7 +85,7 @@ fn immutable_value<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn mixed_value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     immutable_input: salsa::Branded<'db, 'b, MyInput>,
     mutable_input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
@@ -95,7 +95,7 @@ fn mixed_value<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn mixed_input_value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     immutable_input: salsa::Branded<'db, 'b, MyInput>,
     mutable_input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
@@ -106,7 +106,7 @@ fn mixed_input_value<'db, 'b>(
 #[salsa::tracked(returns(copy), lru = 1)]
 #[cfg(not(feature = "persistence"))]
 fn immutable_value_with_lru<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
@@ -119,7 +119,7 @@ fn immutable_value_with_lru<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[cfg(not(feature = "persistence"))]
 fn value_from_lru<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
@@ -135,7 +135,7 @@ struct Output<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn output<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl OutputNeeds>,
+    query: &salsa::Query<'db, 'b, '_, impl OutputNeeds>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<Output<'static>, DiscardLoggerDatabase>, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
@@ -146,7 +146,7 @@ fn output<'db, 'b>(
 
 #[salsa::tracked(returns(copy), lru = 1)]
 fn output_with_lru<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl OutputNeeds>,
+    query: &salsa::Query<'db, 'b, '_, impl OutputNeeds>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<Output<'static>, DiscardLoggerDatabase>, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
@@ -157,7 +157,7 @@ fn output_with_lru<'db, 'b>(
 
 #[salsa::tracked(returns(copy), specify)]
 fn specified<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, impl OutputNeeds>,
+    _query: &salsa::Query<'db, 'b, '_, impl OutputNeeds>,
     _output: salsa::Branded<'db, 'b, Output<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(0)
@@ -241,7 +241,7 @@ fn read_output(
     outside: &mut salsa::Outside<DiscardLoggerDatabase>,
     db: &DiscardLoggerDatabase,
     run: impl for<'s, 'b> FnOnce(
-        &salsa::Session<'s, 'b, DiscardLoggerDatabase>,
+        &salsa::Session<'s, 'b, '_, DiscardLoggerDatabase>,
     ) -> salsa::Detached<Output<'static>, DiscardLoggerDatabase>,
 ) -> (u32, u32) {
     outside
@@ -355,7 +355,7 @@ fn never_change_lru_query_recreates_outputs_after_eviction() {
     let input1 = never_change_input(&mut outside, &db, 10);
     let input2 = never_change_input(&mut outside, &db, 20);
     let make = |input: salsa::Detached<MyInput, DiscardLoggerDatabase>| {
-        move |session: &salsa::Session<'_, '_, DiscardLoggerDatabase>| {
+        move |session: &salsa::Session<'_, '_, '_, DiscardLoggerDatabase>| {
             output_with_lru::in_session(session, session.attach(input).unwrap()).unwrap()
         }
     };
@@ -373,7 +373,7 @@ fn becoming_never_change_preserves_recreated_outputs() {
     let (mut db, mut outside) = DiscardLoggerDatabase::open();
     let input = new_input(&mut outside, &db, 10);
     let make = || {
-        move |session: &salsa::Session<'_, '_, DiscardLoggerDatabase>| {
+        move |session: &salsa::Session<'_, '_, '_, DiscardLoggerDatabase>| {
             output::in_session(session, session.attach(input).unwrap()).unwrap()
         }
     };

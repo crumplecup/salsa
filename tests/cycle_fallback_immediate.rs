@@ -23,13 +23,15 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 #[salsa::tracked(returns(copy), cycle_result=db_)]
-fn one_o_one<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn one_o_one<'db, 'b>(
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     let val = *one_o_one::in_query(query)?;
     Ok(val + 1)
 }
 
 // These callback names must not be shadowed by generated adapter parameters.
-fn db_(_query: &salsa::Query<'_, '_, impl Needs>, _id: salsa::Id) -> u32 {
+fn db_(_query: &salsa::Query<'_, '_, '_, impl Needs>, _id: salsa::Id) -> u32 {
     100
 }
 
@@ -46,16 +48,20 @@ fn simple() {
 }
 
 #[salsa::tracked(returns(copy), cycle_result=id_)]
-fn two_queries1<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<i32, salsa::Stopped> {
+fn two_queries1<'db, 'b>(
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<i32, salsa::Stopped> {
     Ok(*two_queries2::in_query(query)? + 1)
 }
 
 #[salsa::tracked(returns(copy), cycle_result=id_)]
-fn two_queries2<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<i32, salsa::Stopped> {
+fn two_queries2<'db, 'b>(
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<i32, salsa::Stopped> {
     Ok(*two_queries1::in_query(query)?)
 }
 
-fn id_(_query: &salsa::Query<'_, '_, impl Needs>, _id: salsa::Id) -> i32 {
+fn id_(_query: &salsa::Query<'_, '_, '_, impl Needs>, _id: salsa::Id) -> i32 {
     1
 }
 

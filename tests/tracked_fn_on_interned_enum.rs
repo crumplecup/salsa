@@ -65,7 +65,7 @@ enum EnumOfEnum<'db> {
 
 #[salsa::tracked(returns(clone))]
 fn tracked_fn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     enum_: salsa::Branded<'db, 'b, Enum<'db>>,
 ) -> Result<String, salsa::Stopped> {
     Ok(match Enum::split(enum_, query) {
@@ -79,7 +79,7 @@ fn tracked_fn<'db, 'b>(
 
 #[salsa::tracked(returns(clone))]
 fn tracked_fn2<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     enum_: salsa::Branded<'db, 'b, EnumOfEnum<'db>>,
 ) -> Result<String, salsa::Stopped> {
     Ok(match EnumOfEnum::split(enum_, query) {

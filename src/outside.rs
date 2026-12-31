@@ -36,7 +36,7 @@ impl<Db: HasJars> Outside<Db> {
     pub fn session<'s, D, R>(
         &'s mut self,
         db: &'s D,
-        job: impl for<'b> FnOnce(&Session<'s, 'b, D>) -> R,
+        job: impl for<'b> FnOnce(&Session<'s, 'b, '_, D>) -> R,
     ) -> Result<R, Cancelled>
     where
         D: Database + crate::Identity<Is = Db>,

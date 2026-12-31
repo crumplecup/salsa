@@ -5,7 +5,7 @@ error: lifetime may not live long enough
    |                               -------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                               |      |
    |                               |      return type of closure is &'2 String
-   |                               has type `&'1 Session<'_, '_, Db>`
+   |                               has type `&'1 Session<'_, '_, '_, Db>`
 
 error: lifetime may not live long enough
   --> tests/compile-fail/a_read_does_not_outlive_its_reader.rs:34:40
@@ -14,4 +14,13 @@ error: lifetime may not live long enough
    |                               -------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'3` must outlive `'2`
    |                               |      |
    |                               |      return type of closure is &'2 String
-   |                               has type `&Session<'_, '3, Db>`
+   |                               has type `&Session<'_, '3, '_, Db>`
+
+error: lifetime may not live long enough
+  --> tests/compile-fail/a_read_does_not_outlive_its_reader.rs:34:40
+   |
+34 |         outside.session(&db, |session| greeting::in_session(session).unwrap()).unwrap();
+   |                               -------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'4` must outlive `'2`
+   |                               |      |
+   |                               |      return type of closure is &'2 String
+   |                               has type `&Session<'_, '_, '4, Db>`

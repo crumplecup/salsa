@@ -16,7 +16,7 @@ struct Source {
 
 #[salsa::tracked]
 fn doubled<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
 ) -> Result<u8, salsa::Stopped> {
     Ok(*Source::value_in(query.slotted(source), query) * 2)
@@ -37,7 +37,7 @@ impl Db {
 
 impl Database for Db {}
 
-fn owners(_: &salsa::Session<'_, '_, Db>, _: Id) -> QueryOwnership {
+fn owners(_: &salsa::Session<'_, '_, '_, Db>, _: Id) -> QueryOwnership {
     QueryOwnership::Shared
 }
 

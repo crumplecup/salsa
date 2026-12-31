@@ -45,7 +45,7 @@ struct MyTracked<'db> {
 /// Makes the struct in a query and specifies `extra` of it, in the one way that needs no look.
 #[salsa::tracked(returns(copy))]
 fn tracked_fn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
@@ -58,7 +58,7 @@ fn tracked_fn<'db, 'b>(
 
 #[salsa::tracked(returns(copy), specify)]
 fn extra<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _query: &salsa::Query<'db, 'b, '_, impl Needs>,
     _input: salsa::Branded<'db, 'b, MyTracked<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(0)

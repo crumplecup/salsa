@@ -248,7 +248,7 @@ impl KeyedIngredient {
 /// [`read`], saying what kind of key it is: the owner of the kind says what such a key holds (see `Database::describe_keys`), so that a result that read it can be kept by
 /// what it held. A key is not a slot of the database and need not be one: its kind is not found from it.
 pub fn read_of<Db: Database, M>(
-    query: &crate::Query<'_, '_, Db, M>,
+    query: &crate::Query<'_, '_, '_, Db, M>,
     kind: u32,
     scope: Id,
     key: Id,
@@ -273,7 +273,7 @@ pub fn read_of<Db: Database, M>(
 /// Say that the running query read `key` under `scope`, whether it is there or not, and that what it read has the
 /// `durability` of what holds it.
 pub fn read<Db: Database, M>(
-    query: &crate::Query<'_, '_, Db, M>,
+    query: &crate::Query<'_, '_, '_, Db, M>,
     scope: Id,
     key: Id,
     durability: Durability,
@@ -294,7 +294,7 @@ pub fn read<Db: Database, M>(
 ///
 /// It also says the lowest durability of the fields read, which is the durability of what the reader depends on.
 pub fn unrecorded<R, Db: Database>(
-    session: &crate::Session<'_, '_, Db>,
+    session: &crate::Session<'_, '_, '_, Db>,
     read: impl FnOnce() -> R,
 ) -> (R, Durability) {
     let zalsa_local = session.zalsa_local();

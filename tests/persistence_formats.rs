@@ -54,7 +54,7 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(ref), persist)]
 fn shout<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
     key: salsa::Detached<Key<'static>, Db>,
 ) -> Result<String, salsa::Stopped> {

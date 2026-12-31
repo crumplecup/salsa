@@ -53,7 +53,7 @@ fn cell(
 
 #[salsa::tracked(returns(copy))]
 fn double<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(cell), query) * 2)
@@ -66,7 +66,7 @@ struct Node<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn node_of<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let value = Cell::value_in(query.slotted(cell), query);
@@ -75,7 +75,7 @@ fn node_of<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn weight_of<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     node: salsa::Branded<'db, 'b, Node<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*Node::weight_in(query.slotted(node), query) * 2)

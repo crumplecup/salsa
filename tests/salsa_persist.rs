@@ -184,7 +184,7 @@ fn shaped_of(value: u32) -> Shaped {
 
 #[salsa::tracked(returns(clone), persist)]
 fn shape<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
 ) -> Result<Shaped, salsa::Stopped> {
     Ok(shaped_of(Node::value_in(query.slotted(node), query)))

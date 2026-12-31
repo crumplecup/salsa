@@ -90,7 +90,7 @@ impl Database for Db {}
 
 /// The source the arguments are of, read in a session.
 fn source_of<'db, 'b>(
-    session: &salsa::Session<'db, 'b, impl Needs>,
+    session: &salsa::Session<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> salsa::Slotted<'db, 'b, Source> {
     session
@@ -100,7 +100,7 @@ fn source_of<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn first<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<Vec<u32>, salsa::Stopped> {
     let value = *Source::value_in(source_of(query, arguments), query);
@@ -116,7 +116,7 @@ fn first<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn second<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<Vec<u32>, salsa::Stopped> {
     Ok(vec![
@@ -125,7 +125,7 @@ fn second<'db, 'b>(
     ])
 }
 
-fn owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
+fn owners(session: &salsa::Session<'_, '_, '_, Db>, id: Id) -> QueryOwnership {
     let owners = {
         let arguments = session.adopt_id::<Arguments>(id).unwrap();
         Source::owners_in(source_of(session, arguments), session).clone()
@@ -411,7 +411,7 @@ fn retirement_work_is_independent_of_shared_and_completed_history() {
 
 #[salsa::tracked(returns(ref))]
 fn footprint<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<Vec<u32>, salsa::Stopped> {
     // Keep the read set identical with and without the ownership callback.

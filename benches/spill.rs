@@ -130,7 +130,7 @@ static DESCRIBED: AtomicUsize = AtomicUsize::new(0);
 /// spilling and reading back.
 #[salsa::tracked(returns(ref), persist)]
 fn described<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     item: salsa::Branded<'db, 'b, Item>,
 ) -> Result<String, salsa::Stopped> {
     DESCRIBED.fetch_add(1, Ordering::Relaxed);

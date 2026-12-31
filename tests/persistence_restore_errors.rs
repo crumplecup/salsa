@@ -11,7 +11,7 @@ use salsa::{
 /// The struct that `key` names in the storage that was restored: the id is what a saved state keeps, and the storage it is read in is
 /// another one than the handle was made in.
 fn same_id<'s, 'b, Db, S>(
-    session: &salsa::Session<'s, 'b, Db>,
+    session: &salsa::Session<'s, 'b, '_, Db>,
     key: salsa::Detached<S, Db>,
 ) -> salsa::Branded<'s, 'b, S>
 where
@@ -67,7 +67,9 @@ struct Setting {
 }
 
 #[salsa::tracked]
-fn intermediate<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn intermediate<'db, 'b>(
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     calls_of(query.db())
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -75,7 +77,7 @@ fn intermediate<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u3
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn read<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
     Ok(*intermediate::in_query(query)? + 1)
 }
 
@@ -1201,7 +1203,7 @@ struct Node<'db> {
 }
 #[salsa::tracked(persist, returns(copy))]
 fn node<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     entry: salsa::Branded<'db, 'b, Entry>,
 ) -> Result<salsa::Id, salsa::Stopped> {
     let value = Entry::value_in(query.slotted(entry), query);
@@ -1213,7 +1215,7 @@ fn node<'db, 'b>(
 struct LruCalls(std::sync::atomic::AtomicUsize);
 #[salsa::tracked(lru = 8, returns(clone))]
 fn lru_value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     entry: salsa::Branded<'db, 'b, Entry>,
 ) -> Result<String, salsa::Stopped> {
     lru_calls_of(query.db())

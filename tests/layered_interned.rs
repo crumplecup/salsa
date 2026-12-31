@@ -33,7 +33,7 @@ mod schema {
 
     #[salsa::tracked(returns(clone), persist)]
     pub fn text<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         path: salsa::Branded<'db, 'b, Path<'db, _>>,
     ) -> Result<String, salsa::Stopped> {
         super::RUNS.fetch_add(1, super::Ordering::Relaxed);
@@ -180,7 +180,7 @@ fn identity_parameter_does_not_prevent_reclamation() {
 
     #[salsa::tracked(returns(copy))]
     fn intern_value<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Value<'static, _>, _>, salsa::Stopped> {
         let value = Input::value_in(query.slotted(input), query);

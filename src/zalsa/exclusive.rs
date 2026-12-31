@@ -1427,7 +1427,7 @@ mod field_inspection_tests {
 
     #[salsa::tracked]
     fn make<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         setting: salsa::Branded<'db, 'b, Setting>,
     ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Stopped> {
         let value = *Setting::value_in(query.slotted(setting), query);
@@ -1462,7 +1462,7 @@ mod field_inspection_tests {
 
     #[salsa::tracked(returns(ref))]
     fn payload<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         setting: salsa::Branded<'db, 'b, Setting>,
     ) -> Result<String, salsa::Stopped> {
         Ok(Setting::value_in(query.slotted(setting), query).to_string())

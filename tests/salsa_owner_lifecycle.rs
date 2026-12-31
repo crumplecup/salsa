@@ -139,7 +139,7 @@ fn decode_bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec
 
 /// The source the arguments are of, read by a query.
 fn source_of<'db, 'b>(
-    session: &salsa::Session<'db, 'b, impl Needs>,
+    session: &salsa::Session<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> salsa::Slotted<'db, 'b, Source> {
     session
@@ -148,7 +148,7 @@ fn source_of<'db, 'b>(
 }
 
 fn payload<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Payload {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
@@ -164,7 +164,7 @@ fn payload<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn transient<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     Ok(payload(query, arguments))
@@ -172,7 +172,7 @@ fn transient<'db, 'b>(
 
 #[salsa::tracked(persist, returns(ref))]
 fn persisted<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     Ok(payload(query, arguments))
@@ -180,7 +180,7 @@ fn persisted<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn volatile<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     query.report_untracked_read();
@@ -188,13 +188,13 @@ fn volatile<'db, 'b>(
 }
 
 /// What owns the source of the arguments that have the id.
-fn owners_of_source(session: &salsa::Session<'_, '_, Db>, id: Id) -> Vec<Id> {
+fn owners_of_source(session: &salsa::Session<'_, '_, '_, Db>, id: Id) -> Vec<Id> {
     let arguments = session.adopt_id::<Arguments>(id).unwrap();
     let source = source_of(session, arguments);
     Source::owners_in(source, session).clone()
 }
 
-fn owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
+fn owners(session: &salsa::Session<'_, '_, '_, Db>, id: Id) -> QueryOwnership {
     CLASSIFICATIONS.fetch_add(1, Ordering::SeqCst);
     QueryOwnership::owned(owners_of_source(session, id))
 }
@@ -480,7 +480,7 @@ fn non_recomputable_origins_remain_indexed_and_explicit_drop_detaches_eligible_m
 
 #[salsa::tracked(returns(copy), cycle_initial = cycle_initial)]
 fn cycle<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<u8, salsa::Stopped> {
     Ok(
@@ -490,7 +490,7 @@ fn cycle<'db, 'b>(
 }
 
 fn cycle_initial(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u8>>,
     _arguments: Arguments<'_>,
@@ -500,7 +500,7 @@ fn cycle_initial(
 
 #[salsa::tracked(returns(ref), lru = 1)]
 fn limited<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     Ok(payload(query, arguments))
@@ -508,7 +508,7 @@ fn limited<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn interruptible<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     Ok(match Source::value_in(source_of(query, arguments), query) {
@@ -648,7 +648,7 @@ struct Reusable<'db> {
 
 #[salsa::tracked(returns(ref))]
 fn keys<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
 ) -> Result<Vec<salsa::Detached<Reusable<'static>, Db>>, salsa::Stopped> {
     let revision = u32::from(Source::value_in(query.slotted(source), query));
@@ -660,7 +660,7 @@ fn keys<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn reused_payload<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Reusable<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     Ok(Payload {
@@ -669,7 +669,7 @@ fn reused_payload<'db, 'b>(
     })
 }
 
-fn reused_owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
+fn reused_owners(session: &salsa::Session<'_, '_, '_, Db>, id: Id) -> QueryOwnership {
     let owners = {
         let key = session.slotted(session.adopt_id::<Reusable>(id).unwrap());
         let source = session
@@ -730,7 +730,7 @@ struct Assigned<'db> {
 
 #[salsa::tracked(specify, returns(ref))]
 fn assigned<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _query: &salsa::Query<'db, 'b, '_, impl Needs>,
     _key: salsa::Branded<'db, 'b, Assigned<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     unreachable!("fixture always specifies its value")
@@ -738,7 +738,7 @@ fn assigned<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn assign<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
 ) -> Result<salsa::Detached<Assigned<'static>, Db>, salsa::Stopped> {
     let plain = query.detach(source);
@@ -754,7 +754,7 @@ fn assign<'db, 'b>(
     Ok(query.detach(key.slotted().key()))
 }
 
-fn assigned_owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
+fn assigned_owners(session: &salsa::Session<'_, '_, '_, Db>, id: Id) -> QueryOwnership {
     let owners = {
         let key = session.slotted(session.adopt_id::<Assigned>(id).unwrap());
         let source = session
@@ -823,7 +823,7 @@ static STARTED: Mutex<Option<std::sync::mpsc::SyncSender<()>>> = Mutex::new(None
 
 #[salsa::tracked(returns(ref))]
 fn cancellable<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     let started = STARTED.lock().unwrap().take();
@@ -877,13 +877,17 @@ fn retirement_cancels_an_inflight_query_before_mutating_storage() {
 
 #[salsa::tracked(returns(copy), cycle_result = fallback)]
 fn immediate_fallback<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> Result<u8, salsa::Stopped> {
     Ok(*immediate_fallback::in_query(query, arguments)? + 1)
 }
 
-fn fallback(_query: &salsa::Query<'_, '_, impl Needs>, _id: Id, _arguments: Arguments<'_>) -> u8 {
+fn fallback(
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _id: Id,
+    _arguments: Arguments<'_>,
+) -> u8 {
     0
 }
 

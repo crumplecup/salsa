@@ -84,7 +84,7 @@ impl Type {
 
 #[salsa::tracked(returns(clone), cycle_fn=use_cycle_recover, cycle_initial=use_cycle_initial)]
 fn infer_use<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     u: salsa::Branded<'db, 'b, Use>,
 ) -> Result<Type, salsa::Stopped> {
     let defs = Use::reaching_definitions_in(query.slotted(u), query);
@@ -100,7 +100,7 @@ fn infer_use<'db, 'b>(
 
 #[salsa::tracked(returns(clone), cycle_fn=def_cycle_recover, cycle_initial=def_cycle_initial)]
 fn infer_definition<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     def: salsa::Branded<'db, 'b, Definition>,
 ) -> Result<Type, salsa::Stopped> {
     let def = query.slotted(def);
@@ -165,7 +165,7 @@ fn type_of_definition(
 }
 
 fn def_cycle_initial(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _def: Definition,
@@ -177,7 +177,7 @@ fn def_cycle_initial(
 }
 
 fn def_cycle_recover(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     cycle: &salsa::Cycle,
     _last_provisional_value: salsa::Provisional<'_, Type>,
     value: Type,
@@ -187,7 +187,7 @@ fn def_cycle_recover(
 }
 
 fn use_cycle_initial(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _use: Use,
@@ -199,7 +199,7 @@ fn use_cycle_initial(
 }
 
 fn use_cycle_recover(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     cycle: &salsa::Cycle,
     _last_provisional_value: salsa::Provisional<'_, Type>,
     value: Type,

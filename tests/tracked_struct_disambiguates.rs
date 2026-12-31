@@ -78,7 +78,7 @@ impl Hash for DumbHashable {
 }
 
 fn alternate<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Slotted<'db, 'b, MyInput>,
 ) -> Either<salsa::Made<'db, 'b, TrackedStruct<'db>>, salsa::Made<'db, 'b, TrackedStruct2<'db>>> {
     let field = MyInput::field_in(input, query);
@@ -91,7 +91,7 @@ fn alternate<'db, 'b>(
 
 #[salsa::tracked(returns(clone))]
 fn batch<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, MyInputs>,
 ) -> Result<
     Vec<

@@ -50,7 +50,9 @@ struct Setting {
 }
 
 #[salsa::tracked(persist, returns(ref))]
-fn answer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<String, salsa::Stopped> {
+fn answer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<String, salsa::Stopped> {
     RUNS.fetch_add(1, Ordering::SeqCst);
     Ok(Setting::value_in(Setting::get_in(query).unwrap(), query)
         .0

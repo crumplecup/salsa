@@ -14,13 +14,13 @@ help: the trait `OpensFrom<By<make>, By<pass>>` is not implemented for `Child<'s
    | ^^^^^^^^^^^^^^^^^
    = help: for that trait implementation, expected `make`, found `pass`
    = note: required for `Seared<'_, '_, Detached<Child<'static>, TestDb, By<make>>, By<pass>>` to implement `salsa::plumbing::Held<'_, '_, Child<'static>, TestDb>`
-note: required by a bound in `Query::<'s, 'b, Db, M>::open`
+note: required by a bound in `Query::<'s, 'b, 'q, Db, M>::open`
   --> src/session.rs
    |
-   | impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
+   | impl<'s, 'b, 'q, Db: Database, M> Query<'s, 'b, 'q, Db, M> {
 ...
    |     pub fn open<S: Detachable + crate::salsa_struct::InDb<Db>>(
    |         &self,
    |         held: impl Held<'s, 'b, S, <Db as crate::Identity>::Is>,
-   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'s, 'b, Db, M>::open`
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Query::<'s, 'b, 'q, Db, M>::open`
    = note: this error originates in the macro `salsa::plumbing::setup_tracked_struct` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)

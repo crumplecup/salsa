@@ -69,7 +69,7 @@ impl Database for Db {}
 /// Not persisted: what a persisted query of the group reaches goes through here, so its set is the group's cells and the library.
 #[salsa::tracked(returns(copy))]
 fn total<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
 ) -> Result<usize, salsa::Stopped> {
     let cells: usize = Group::cells_in(query.slotted(group), query)
@@ -81,7 +81,7 @@ fn total<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn member<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
     key: salsa::Detached<Key<'static>, Db>,
 ) -> Result<usize, salsa::Stopped> {

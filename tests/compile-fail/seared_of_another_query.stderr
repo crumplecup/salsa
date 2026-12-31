@@ -1,7 +1,7 @@
 error: lifetime may not live long enough
   --> tests/compile-fail/seared_of_another_query.rs:36:16
    |
-35 | fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, Db>, second: &Query<'s, 'b2, Db>, cell: Cell) {
+35 | fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, '_, Db>, second: &Query<'s, 'b2, '_, Db>, cell: Cell) {
    |              ---  --- lifetime `'b2` defined here
    |              |
    |              lifetime `'b1` defined here
@@ -9,14 +9,19 @@ error: lifetime may not live long enough
    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ argument requires that `'b2` must outlive `'b1`
    |
    = help: consider adding the following bound: `'b2: 'b1`
-   = note: requirement occurs because of the type `Query<'_, '_, Db>`, which makes the generic argument `'_` invariant
-   = note: the struct `Query<'s, 'b, Db, M>` is invariant over the parameter `'b`
+   = note: requirement occurs because of the type `Query<'_, '_, '_, Db>`, which makes the generic argument `'_` invariant
+   = note: the struct `Query<'s, 'b, 'q, Db, M>` is invariant over the parameter `'b`
    = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
+help: consider reusing a named lifetime parameter
+   |
+35 - fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, '_, Db>, second: &Query<'s, 'b2, '_, Db>, cell: Cell) {
+35 + fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, 's, Db>, second: &Query<'s, 'b2, 's, Db>, cell: Cell) {
+   |
 
 error: lifetime may not live long enough
   --> tests/compile-fail/seared_of_another_query.rs:38:5
    |
-35 | fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, Db>, second: &Query<'s, 'b2, Db>, cell: Cell) {
+35 | fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, '_, Db>, second: &Query<'s, 'b2, '_, Db>, cell: Cell) {
    |              ---  --- lifetime `'b2` defined here
    |              |
    |              lifetime `'b1` defined here
@@ -25,14 +30,19 @@ error: lifetime may not live long enough
    |     ^^^^^^^^^^^^^^^^^^ argument requires that `'b1` must outlive `'b2`
    |
    = help: consider adding the following bound: `'b1: 'b2`
-   = note: requirement occurs because of the type `Query<'_, '_, Db>`, which makes the generic argument `'_` invariant
-   = note: the struct `Query<'s, 'b, Db, M>` is invariant over the parameter `'b`
+   = note: requirement occurs because of the type `Query<'_, '_, '_, Db>`, which makes the generic argument `'_` invariant
+   = note: the struct `Query<'s, 'b, 'q, Db, M>` is invariant over the parameter `'b`
    = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
+help: consider reusing a named lifetime parameter
+   |
+35 - fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, '_, Db>, second: &Query<'s, 'b2, '_, Db>, cell: Cell) {
+35 + fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, 's, Db>, second: &Query<'s, 'b2, 's, Db>, cell: Cell) {
+   |
 
 error: one or more lifetime errors were found in this item
   --> tests/compile-fail/seared_of_another_query.rs:35:4
    |
-35 | fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, Db>, second: &Query<'s, 'b2, Db>, cell: Cell) {
+35 | fn mixed<'s, 'b1, 'b2, Db: Needs>(first: &Query<'s, 'b1, '_, Db>, second: &Query<'s, 'b2, '_, Db>, cell: Cell) {
    |    ^^^^^
    |
    = help: `'b1` and `'b2` must be the same: replace one with the other

@@ -81,7 +81,7 @@ impl Type {
 
 #[salsa::tracked(returns(copy), cycle_initial=infer_class_initial)]
 fn infer_class<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     node: salsa::Branded<'db, 'b, ClassNode>,
 ) -> Result<Type, salsa::Stopped> {
     let node = query.slotted(node);
@@ -99,11 +99,11 @@ fn infer_class<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn infer_type_param<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     node: salsa::Branded<'db, 'b, TypeParamNode>,
 ) -> Result<salsa::Detached<TypeParam<'static>, EventLoggerDatabase>, salsa::Stopped> {
     fn unknown<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         node: salsa::Slotted<'db, 'b, TypeParamNode>,
     ) -> salsa::Detached<TypeParam<'static>, EventLoggerDatabase> {
         let name = TypeParamNode::name_in(node, query).clone();
@@ -137,7 +137,7 @@ fn infer_type_param<'db, 'b>(
 }
 
 fn infer_class_initial(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _node: ClassNode,

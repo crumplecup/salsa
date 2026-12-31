@@ -58,7 +58,7 @@ struct Diagnostic(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(clone), cycle_fn = cycle_fn, cycle_initial = cycle_initial)]
 fn check_file<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
 ) -> Result<Vec<u32>, salsa::Stopped> {
     let file = query.slotted(file);
@@ -149,7 +149,7 @@ fn assert_refused(asked: Result<String, salsa::Failed>) {
 }
 
 fn cycle_initial(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Vec<u32>>>,
     _file: File,
@@ -158,7 +158,7 @@ fn cycle_initial(
 }
 
 fn cycle_fn(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
     _last_provisional_value: salsa::Provisional<'_, Vec<u32>>,
     value: Vec<u32>,

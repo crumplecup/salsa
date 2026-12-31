@@ -51,7 +51,7 @@ struct MyInput {
 
 #[salsa::tracked(returns(clone), lru = 8)]
 fn get_hot_potato<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<Arc<HotPotato>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
@@ -61,7 +61,7 @@ fn get_hot_potato<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn get_hot_potato2<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
@@ -204,7 +204,7 @@ fn eviction_defaults_to_lru() {
 
     #[salsa::tracked(returns(copy), eviction(capacity = 1))]
     fn read<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<u32, salsa::Stopped> {
         let field = MyInput::field_in(query.slotted(input), query);

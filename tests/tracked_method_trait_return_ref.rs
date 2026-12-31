@@ -29,7 +29,7 @@ pub trait Trait {}
 impl Trait for Input {
     #[salsa::tracked(returns(ref))]
     fn test<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, Input>,
     ) -> Result<Vec<String>, salsa::Stopped> {
         Ok((0..Input::number_in(query.slotted(this), query))

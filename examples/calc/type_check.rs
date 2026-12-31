@@ -11,7 +11,7 @@ use crate::ir::{
 // ANCHOR: parse_statements
 #[salsa::tracked(returns(copy))]
 pub fn type_check_program<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl crate::Db>,
+    query: &salsa::Query<'db, 'b, '_, impl crate::Db>,
     program: salsa::Branded<'db, 'b, Program<'db>>,
 ) -> Result<(), salsa::Stopped> {
     let kept = query.detach(query.slotted(program).key());
@@ -28,7 +28,7 @@ pub fn type_check_program<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 pub fn type_check_function<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl crate::Db>,
+    query: &salsa::Query<'db, 'b, '_, impl crate::Db>,
     function: Kept<Function<'static>>,
     program: Kept<Program<'static>>,
 ) -> Result<(), salsa::Stopped> {
@@ -40,7 +40,7 @@ pub fn type_check_function<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 pub fn find_function<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl crate::Db>,
+    query: &salsa::Query<'db, 'b, '_, impl crate::Db>,
     program: Kept<Program<'static>>,
     name: Kept<FunctionId<'static>>,
 ) -> Result<Option<Kept<Function<'static>>>, salsa::Stopped> {
@@ -59,14 +59,14 @@ pub fn find_function<'db, 'b>(
 }
 
 struct CheckExpression<'input, 'q, 'db, 'b, Db: crate::Db> {
-    query: &'q salsa::Query<'db, 'b, Db>,
+    query: &'q salsa::Query<'db, 'b, 'q, Db>,
     program: Kept<Program<'static>>,
     names_in_scope: &'input [Kept<VariableId<'static>>],
 }
 
 impl<'input, 'q, 'db, 'b, Db: crate::Db> CheckExpression<'input, 'q, 'db, 'b, Db> {
     pub fn new(
-        query: &'q salsa::Query<'db, 'b, Db>,
+        query: &'q salsa::Query<'db, 'b, '_, Db>,
         program: Kept<Program<'static>>,
         names_in_scope: &'input [Kept<VariableId<'static>>],
     ) -> Self {

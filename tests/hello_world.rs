@@ -30,7 +30,7 @@ struct MyInput {
 
 #[salsa::tracked(returns(copy))]
 fn final_result<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     query
@@ -49,7 +49,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn intermediate_result<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, LoggerDatabase>, salsa::Stopped> {
     query

@@ -455,7 +455,7 @@ mod persistence {
             _outside: &mut crate::Outside<Self>,
             kind: u32,
             describe: for<'s, 'b> fn(
-                &crate::Session<'s, 'b, Self>,
+                &crate::Session<'s, 'b, '_, Self>,
                 crate::Id,
                 crate::Id,
             ) -> Option<u64>,

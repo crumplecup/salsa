@@ -261,7 +261,7 @@ struct WarmupInput {
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn warmup_query<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, WarmupInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(WarmupInput::value_in(query.slotted(input), query))
@@ -307,7 +307,7 @@ struct TrackedValue<'db> {
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn create_tracked<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, TrackedInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(create_tracked_with(query, input, |index| index))
@@ -316,14 +316,14 @@ fn create_tracked<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn create_repeated<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, TrackedInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(create_tracked_with(query, input, |_| 0))
 }
 
 fn create_tracked_with<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, TrackedInput>,
     key: impl Fn(usize) -> usize,
 ) -> usize {
@@ -344,7 +344,7 @@ fn create_tracked_with<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn intern_distinct_values<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, InternInput>,
 ) -> Result<usize, salsa::Stopped> {
     let input = query.slotted(input);
@@ -364,7 +364,7 @@ fn intern_distinct_values<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn intern_same_value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, InternInput>,
 ) -> Result<usize, salsa::Stopped> {
     let input = query.slotted(input);

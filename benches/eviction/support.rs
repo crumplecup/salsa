@@ -57,7 +57,7 @@ pub(crate) struct NoEviction {
 
 #[salsa::tracked(returns(copy))]
 pub(crate) fn no_eviction_value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     item: salsa::Branded<'db, 'b, NoEviction>,
 ) -> Result<Value, salsa::Stopped> {
     Ok(compute_value(NoEviction::value_in(
@@ -74,7 +74,7 @@ pub(crate) struct Lru {
 
 #[salsa::tracked(returns(copy), lru = 4096)]
 pub(crate) fn lru_value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     item: salsa::Branded<'db, 'b, Lru>,
 ) -> Result<Value, salsa::Stopped> {
     Ok(compute_value(Lru::value_in(query.slotted(item), query)))
@@ -83,19 +83,19 @@ pub(crate) fn lru_value<'db, 'b>(
 /// A policy's input struct; what is made and kept of it is its `Detached` key.
 pub(crate) trait Item: salsa::plumbing::SalsaStructInDb + Sized + Send + Sync {
     fn new_in<'db, 'b>(
-        session: &salsa::Session<'db, 'b, Db>,
+        session: &salsa::Session<'db, 'b, '_, Db>,
         value: u64,
     ) -> salsa::Detached<Self, Db>;
     fn set_capacity(outside: &mut salsa::Outside<Db>, db: &mut Db, capacity: usize);
     fn fetch<'db, 'b>(
         item: salsa::Detached<Self, Db>,
-        session: &salsa::Session<'db, 'b, Db>,
+        session: &salsa::Session<'db, 'b, '_, Db>,
     ) -> Value;
 }
 
 impl Item for NoEviction {
     fn new_in<'db, 'b>(
-        session: &salsa::Session<'db, 'b, Db>,
+        session: &salsa::Session<'db, 'b, '_, Db>,
         value: u64,
     ) -> salsa::Detached<Self, Db> {
         session.detach(NoEviction::new_in(session, value).key())
@@ -106,7 +106,7 @@ impl Item for NoEviction {
     #[inline]
     fn fetch<'db, 'b>(
         item: salsa::Detached<Self, Db>,
-        session: &salsa::Session<'db, 'b, Db>,
+        session: &salsa::Session<'db, 'b, '_, Db>,
     ) -> Value {
         no_eviction_value::in_session(session, session.attach(item).unwrap()).unwrap()
     }
@@ -114,7 +114,7 @@ impl Item for NoEviction {
 
 impl Item for Lru {
     fn new_in<'db, 'b>(
-        session: &salsa::Session<'db, 'b, Db>,
+        session: &salsa::Session<'db, 'b, '_, Db>,
         value: u64,
     ) -> salsa::Detached<Self, Db> {
         session.detach(Lru::new_in(session, value).key())
@@ -127,7 +127,7 @@ impl Item for Lru {
     #[inline]
     fn fetch<'db, 'b>(
         item: salsa::Detached<Self, Db>,
-        session: &salsa::Session<'db, 'b, Db>,
+        session: &salsa::Session<'db, 'b, '_, Db>,
     ) -> Value {
         lru_value::in_session(session, session.attach(item).unwrap()).unwrap()
     }
@@ -144,7 +144,7 @@ pub(crate) struct Sieve {
 // Setup sets the capacity. Avoid allocating SIEVE queues for the other policies.
 #[salsa::tracked(returns(copy), eviction(policy = sieve, capacity = 0))]
 pub(crate) fn sieve_value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl SieveNeeds>,
+    query: &salsa::Query<'db, 'b, '_, impl SieveNeeds>,
     item: salsa::Branded<'db, 'b, Sieve>,
 ) -> Result<Value, salsa::Stopped> {
     Ok(compute_value(Sieve::value_in(query.slotted(item), query)))
@@ -153,7 +153,7 @@ pub(crate) fn sieve_value<'db, 'b>(
 #[cfg(feature = "salsa_unstable")]
 impl Item for Sieve {
     fn new_in<'db, 'b>(
-        session: &salsa::Session<'db, 'b, Db>,
+        session: &salsa::Session<'db, 'b, '_, Db>,
         value: u64,
     ) -> salsa::Detached<Self, Db> {
         session.detach(Sieve::new_in(session, value).key())
@@ -166,7 +166,7 @@ impl Item for Sieve {
     #[inline]
     fn fetch<'db, 'b>(
         item: salsa::Detached<Self, Db>,
-        session: &salsa::Session<'db, 'b, Db>,
+        session: &salsa::Session<'db, 'b, '_, Db>,
     ) -> Value {
         sieve_value::in_session(session, session.attach(item).unwrap()).unwrap()
     }

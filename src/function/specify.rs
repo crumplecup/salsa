@@ -23,7 +23,7 @@ where
     /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
     pub fn specify_made<M>(
         self,
-        query: &crate::session::Query<'db, '_, C::DbView, M>,
+        query: &crate::session::Query<'db, '_, '_, C::DbView, M>,
         key: Id<C::StructShape>,
         value: C::Output,
     ) where

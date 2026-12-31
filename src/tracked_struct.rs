@@ -822,7 +822,7 @@ where
     /// retirement rely on it.
     fn make_struct<'db, Db: Database>(
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
-        zalsa_local: &'db ZalsaLocal,
+        zalsa_local: &ZalsaLocal,
         mut fields: C::Fields,
     ) -> C::Struct<'db> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
@@ -1390,7 +1390,7 @@ where
 {
     /// Makes a tracked struct with these fields in the running query. The ingredient is shown to be of the storage by
     /// being `Bound` to it.
-    pub fn new_struct(self, zalsa_local: &'db ZalsaLocal, fields: C::Fields) -> C::Struct<'db> {
+    pub fn new_struct(self, zalsa_local: &ZalsaLocal, fields: C::Fields) -> C::Struct<'db> {
         IngredientImpl::make_struct(self, zalsa_local, fields)
     }
 }
@@ -2085,7 +2085,7 @@ mod slot_lifecycle_tests {
 
     #[salsa::tracked]
     fn original<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         source: salsa::Branded<'db, 'b, Source>,
     ) -> Result<Option<salsa::Detached<Output<'static>, TestDb>>, salsa::Stopped> {
         Ok(
@@ -2098,7 +2098,7 @@ mod slot_lifecycle_tests {
 
     #[salsa::tracked]
     fn replacement<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
     ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Stopped> {
         let output = Output::new_in(query, "replacement".into(), "second".into());
         Ok(query.detach(output.key()))
@@ -2106,7 +2106,7 @@ mod slot_lifecycle_tests {
 
     #[salsa::tracked(returns(clone))]
     fn text_of<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         output: salsa::Branded<'db, 'b, Output<'db>>,
     ) -> Result<String, salsa::Stopped> {
         Ok(Output::text_in(query.slotted(output), query).to_string())
@@ -2120,7 +2120,7 @@ mod slot_lifecycle_tests {
 
     #[salsa::tracked(returns(clone))]
     fn text_of_either<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         either: salsa::Branded<'db, 'b, Either<'db>>,
     ) -> Result<String, salsa::Stopped> {
         Ok(match Either::split(either, query) {

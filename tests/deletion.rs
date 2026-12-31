@@ -40,7 +40,7 @@ struct MyInput {
 
 #[salsa::tracked(returns(copy))]
 fn final_result<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     query
@@ -63,7 +63,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(returns(clone))]
 fn create_tracked_structs<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<Vec<salsa::Detached<MyTracked<'static>, DiscardLoggerDatabase>>, salsa::Stopped> {
     query
@@ -80,7 +80,7 @@ fn create_tracked_structs<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn contribution_from_struct<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(MyTracked::field_in(query.slotted(tracked), query) * 2)

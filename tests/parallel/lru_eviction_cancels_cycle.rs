@@ -30,7 +30,7 @@ struct Input {
 /// meaning it goes through `execute_maybe_iterate` and has `PoisonProvisionalIfPanicking`.
 #[salsa::tracked(returns(copy), cycle_initial = cycle_initial)]
 fn cycle_query<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     // Signal that we've started the cycle query
@@ -43,14 +43,14 @@ fn cycle_query<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn inner_query<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(Input::value_in(query.slotted(input), query))
 }
 
 fn cycle_initial(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
     _input: Input,

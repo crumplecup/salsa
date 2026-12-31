@@ -57,7 +57,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn the_fn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);

@@ -446,7 +446,7 @@ fn generic_args_of<'ty>(
 
 /// The ordinary function that a function written for the proof stands for, or `None` if the function is not written for it.
 ///
-/// `fn f<'db, 'b>(query: &Query<'db, 'b, impl Db>, key: Branded<'db, 'b, S<'db>>) -> T` is `fn f<'db>(query: &'db impl Db, key: S<'db>) -> T`
+/// `fn f<'db, 'b>(query: &Query<'db, 'b, '_, impl Db>, key: Branded<'db, 'b, S<'db>>) -> T` is `fn f<'db>(query: &'db impl Db, key: S<'db>) -> T`
 /// to everything but its body: the database is what the key is looked for in, and the key is what a query is of. Its body is given the
 /// proof (that a query is running, and that the key is a live slot of this storage) by the fetch that runs it, which has both.
 fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
@@ -459,16 +459,17 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
     let Some(args) = generic_args_of(&reference.elem, "Query") else {
         return Ok(None);
     };
-    let shape = "must be `&Query<'db, 'b, impl Db>` (or `&Query<'db, 'b, impl Db, By<f>>` for the function `f` itself), where `Db` is some Salsa Database trait";
+    let shape = "must be `&Query<'db, 'b, '_, impl Db>` (or `&Query<'db, 'b, '_, impl Db, By<f>>` for the function `f` itself), where `Db` is some Salsa Database trait";
     let (
         Some(syn::GenericArgument::Lifetime(db_lt)),
         Some(syn::GenericArgument::Lifetime(brand)),
+        Some(syn::GenericArgument::Lifetime(_run)),
         Some(syn::GenericArgument::Type(db_ty)),
-    ) = (args.get(0), args.get(1), args.get(2))
+    ) = (args.get(0), args.get(1), args.get(2), args.get(3))
     else {
         return Err(syn::Error::new_spanned(&first.ty, shape));
     };
-    if !(3..=4).contains(&args.len()) || !matches!(db_ty, syn::Type::ImplTrait(_)) {
+    if !(4..=5).contains(&args.len()) || !matches!(db_ty, syn::Type::ImplTrait(_)) {
         return Err(syn::Error::new_spanned(&first.ty, shape));
     }
     let strip_brand = |view: &mut syn::ItemFn| {

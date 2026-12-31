@@ -9,7 +9,7 @@ use crate::ir::{
 // ANCHOR: parse_statements
 #[salsa::tracked(returns(copy))]
 pub fn parse_statements<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl crate::Db>,
+    query: &salsa::Query<'db, 'b, '_, impl crate::Db>,
     source: salsa::Branded<'db, 'b, SourceProgram>,
 ) -> Result<salsa::Detached<Program<'static>, crate::db::CalcDatabaseImpl>, salsa::Stopped> {
     // Get the source text from the database
@@ -63,7 +63,7 @@ pub fn parse_statements<'db, 'b>(
 /// is not changed apart from consuming whitespace. This allows them to be used to probe ahead
 /// and test the next token.
 struct Parser<'source, 'q, 'db, 'b, Db: crate::Db> {
-    query: &'q salsa::Query<'db, 'b, Db>,
+    query: &'q salsa::Query<'db, 'b, 'q, Db>,
     source_text: &'source str,
     position: usize,
 }

@@ -22,7 +22,7 @@ struct MyInput {
 
 #[salsa::tracked(returns(copy), eviction(policy = sieve, capacity = 2))]
 fn read<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     this: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(this), query);

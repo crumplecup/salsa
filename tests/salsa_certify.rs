@@ -151,13 +151,13 @@ macro_rules! database_and_subject {
 
         impl Needs for $Db {}
 
-        fn cell<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, n: usize) -> usize {
+        fn cell<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>, n: usize) -> usize {
             let world = World::get_in(query).unwrap();
             let cell = World::cells_in(world, query)[n % CELLS];
             Cell::value_in(query.attach_slot(cell).unwrap(), query)
         }
 
-        fn run<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, node: usize) -> usize {
+        fn run<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>, node: usize) -> usize {
             let reads = PROGRAM.with(|program| program.borrow().0[node].1.clone());
             let mut total = node;
             for read in reads {
@@ -194,7 +194,7 @@ macro_rules! database_and_subject {
 
         #[salsa::tracked(returns(copy))]
         pub(super) fn transient<'db, 'b>(
-            query: &salsa::Query<'db, 'b, impl Needs>,
+            query: &salsa::Query<'db, 'b, '_, impl Needs>,
             node: salsa::Branded<'db, 'b, Slot<'db>>,
         ) -> Result<usize, salsa::Stopped> {
             Ok(run(query, *Slot::n_in(query.slotted(node), query)))
@@ -202,7 +202,7 @@ macro_rules! database_and_subject {
 
         #[salsa::tracked(returns(copy), persist)]
         pub(super) fn kept<'db, 'b>(
-            query: &salsa::Query<'db, 'b, impl Needs>,
+            query: &salsa::Query<'db, 'b, '_, impl Needs>,
             node: salsa::Branded<'db, 'b, Slot<'db>>,
         ) -> Result<usize, salsa::Stopped> {
             Ok(run(query, *Slot::n_in(query.slotted(node), query)))
@@ -210,7 +210,7 @@ macro_rules! database_and_subject {
 
         #[salsa::tracked]
         pub(super) fn made<'db, 'b>(
-            query: &salsa::Query<'db, 'b, impl Needs>,
+            query: &salsa::Query<'db, 'b, '_, impl Needs>,
             slot: salsa::Branded<'db, 'b, Slot<'db>>,
         ) -> Result<salsa::Detached<Made<'static>, $Db>, salsa::Stopped> {
             let n = *Slot::n_in(query.slotted(slot), query);

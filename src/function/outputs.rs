@@ -154,7 +154,7 @@ mod tests {
 
     #[salsa::tracked]
     fn make<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         source: salsa::Branded<'db, 'b, Source>,
     ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Stopped> {
         let value = Source::value_in(query.slotted(source), query).clone();

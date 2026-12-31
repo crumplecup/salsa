@@ -54,7 +54,7 @@ impl Needs for TestDb {}
 /// Interns inside a query, which is what makes a value that can be reused, and hands out a link to it.
 #[salsa::tracked(returns(copy))]
 fn producer<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs, salsa::By<producer>>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs, salsa::By<producer>>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Value<'static>, TestDb, salsa::By<producer>>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
@@ -64,7 +64,7 @@ fn producer<'db, 'b>(
 /// Interns values that nothing reads, so that slots are reused.
 #[salsa::tracked(returns(copy))]
 fn churn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
@@ -75,7 +75,7 @@ fn churn<'db, 'b>(
 /// Opens the link that `producer` gave: a handle in a value that this query read.
 #[salsa::tracked(returns(copy))]
 fn consumer<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let held = producer::in_query(query, input)?;
@@ -86,7 +86,7 @@ fn consumer<'db, 'b>(
 /// Two arguments: the interned value is kept in the key, and opened again from it where the query runs.
 #[salsa::tracked(returns(copy))]
 fn pair<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     value: salsa::Branded<'db, 'b, Value<'db>>,
     plus: u32,
 ) -> Result<u32, salsa::Stopped> {
@@ -95,7 +95,7 @@ fn pair<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn caller<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let held = producer::in_query(query, input)?;

@@ -47,7 +47,7 @@ impl Needs for TestDb {}
 /// Makes a child while the input is not zero, and says in the type of the link it gives that it made it.
 #[salsa::tracked(returns(copy))]
 fn make<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs, salsa::By<make>>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs, salsa::By<make>>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Option<salsa::Detached<Child<'static>, TestDb, salsa::By<make>>>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
@@ -60,7 +60,7 @@ fn make<'db, 'b>(
 /// Opens the link in what it read from `make`, with no check, whenever there is one.
 #[salsa::tracked(returns(copy))]
 fn use_it<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let Some(link) = make::in_query(query, input)?.some() else {
@@ -75,7 +75,7 @@ impl Input {
     /// A tracked method is a function of the module named after the type and the method, and that name is what the link says made it.
     #[salsa::tracked(returns(copy))]
     fn made_by_a_method<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs, salsa::By<Input_made_by_a_method>>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs, salsa::By<Input_made_by_a_method>>,
         this: salsa::Branded<'db, 'b, Input>,
     ) -> Result<
         Option<salsa::Detached<Child<'static>, TestDb, salsa::By<Input_made_by_a_method>>>,
@@ -89,7 +89,7 @@ impl Input {
 /// Opens the link in what it read from the method.
 #[salsa::tracked(returns(copy))]
 fn use_the_method<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let Some(link) = Input_made_by_a_method::in_query(query, input)?.some() else {

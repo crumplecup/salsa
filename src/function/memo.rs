@@ -1667,7 +1667,7 @@ mod publication_tests {
 
     #[salsa::tracked(returns(ref))]
     fn payload<'db, 'b>(
-        _query: &crate::Query<'db, 'b, impl Needs>,
+        _query: &crate::Query<'db, 'b, '_, impl Needs>,
         _key: crate::Branded<'db, 'b, Key>,
     ) -> Result<String, salsa::Stopped> {
         Ok("original".to_owned())

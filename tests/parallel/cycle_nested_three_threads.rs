@@ -38,7 +38,7 @@ const MAX: CycleValue = CycleValue(3);
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_a<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<CycleValue, salsa::Stopped> {
     query.db().signal(1);
     query.db().wait_for(3);
@@ -48,7 +48,7 @@ fn query_a<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_b<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<CycleValue, salsa::Stopped> {
     query.db().wait_for(1);
     query.db().signal(2);
@@ -60,7 +60,7 @@ fn query_b<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
 fn query_c<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<CycleValue, salsa::Stopped> {
     query.db().wait_for(2);
     query.db().signal(3);
@@ -71,7 +71,7 @@ fn query_c<'db, 'b>(
 }
 
 fn initial(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, CycleValue>>,
 ) -> CycleValue {

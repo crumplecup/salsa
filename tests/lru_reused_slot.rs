@@ -38,7 +38,7 @@ struct Node<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn make<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<Node<'static>, LoggerDatabase>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
@@ -47,7 +47,7 @@ fn make<'db, 'b>(
 
 #[salsa::tracked(returns(copy), lru = 2)]
 fn eval<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     node: salsa::Branded<'db, 'b, Node<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     let value = Node::value_in(query.slotted(node), query);

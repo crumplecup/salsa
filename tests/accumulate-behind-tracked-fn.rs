@@ -53,7 +53,7 @@ struct Integers(u32);
 /// Outer tracked fn: iterates the list and delegates accumulation to `compute_single`.
 #[salsa::tracked(returns(copy))]
 fn compute<'db, 'b>(
-    query: &Query<'db, 'b, impl Needs>,
+    query: &Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, List>,
 ) -> Result<(), salsa::Stopped> {
     compute_single::in_query(query, input)?;
@@ -66,7 +66,7 @@ fn compute<'db, 'b>(
 /// Inner tracked fn: performs the actual accumulation.
 #[salsa::tracked(returns(copy))]
 fn compute_single<'db, 'b>(
-    query: &Query<'db, 'b, impl Needs>,
+    query: &Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, List>,
 ) -> Result<(), salsa::Stopped> {
     Integers(List::value_in(query.slotted(input), query)).accumulate_in(query);

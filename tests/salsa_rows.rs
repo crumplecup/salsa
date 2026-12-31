@@ -142,7 +142,7 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 /// A big subtree that is one of a few, and a leaf that is the node's own.
 #[salsa::tracked(returns(clone), persist)]
 fn shape<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
 ) -> Result<Tree, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::Relaxed);

@@ -25,14 +25,14 @@ common::execute_validate_logger_database!(
 impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::tracked(returns(copy), cycle_initial=a_cycle_initial)]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), salsa::Stopped> {
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<(), salsa::Stopped> {
     let b = *query_b::in_query(query)?;
     query_d::in_query(query, query.attach::<Interned<'static>>(b).unwrap())?;
     Ok(())
 }
 
 fn a_cycle_initial(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, ()>>,
 ) {
@@ -52,14 +52,14 @@ struct StableInput {
 
 /// A new interned value, kept lifetime-free.
 fn interned<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     value: u32,
 ) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
     query.detach(Interned::new_in(query, value).key())
 }
 
 fn b_cycle_initial<D: Needs>(
-    query: &salsa::Query<'_, '_, D>,
+    query: &salsa::Query<'_, '_, '_, D>,
     _id: salsa::Id,
     _last_provisional_value: Option<
         salsa::Provisional<'_, salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>>,
@@ -70,7 +70,7 @@ fn b_cycle_initial<D: Needs>(
 
 #[salsa::tracked(returns(copy), cycle_initial=b_cycle_initial)]
 fn query_b<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Stopped> {
     query_c::in_query(query)?;
     // Keep this value reusable so the test still covers validation ordering.
@@ -79,14 +79,14 @@ fn query_b<'db, 'b>(
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<(), salsa::Stopped> {
+fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<(), salsa::Stopped> {
     query_a::in_query(query)?;
     Ok(())
 }
 
 #[salsa::tracked(returns(copy))]
 fn query_d<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     _i: salsa::Branded<'db, 'b, Interned<'db>>,
 ) -> Result<(), salsa::Stopped> {
     StableInput::value_in(StableInput::get_in(query).unwrap(), query);

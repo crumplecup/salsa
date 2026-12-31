@@ -159,7 +159,7 @@ static CHECKED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
 fn check<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
     CHECKED.fetch_add(1, Ordering::Relaxed);
@@ -171,7 +171,7 @@ fn check<'db, 'b>(
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn root<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Stopped> {
+fn root<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<usize, salsa::Stopped> {
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)
         .iter()
         .map(|&cell| check::in_query(query, query.attach(cell).unwrap()).map(|value| *value))

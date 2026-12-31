@@ -77,10 +77,10 @@ where
 /// The database of a job.
 ///
 /// `'s` is the borrow of the storage, as `'db` is; `'b` is the identity of this session.
-pub struct Session<'s, 'b, Db: Database> {
+pub struct Session<'s, 'b, 'q, Db: Database> {
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'s, Db>,
+    zalsa_local: Local<'q, Db>,
     _brand: Brand<'b>,
 }
 
@@ -376,10 +376,10 @@ impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb> serde::Deserialize<'de> 
 /// engine is, which may be in the frame of a query, so the callback is not left to open a session of its own (it has no token to).
 /// What it reads through this is read without being depended on, as in any session.
 #[cfg(feature = "persistence")]
-pub(crate) fn engine_session<'s, Db: Database, R>(
+pub(crate) fn engine_session<'s, 'q, Db: Database, R>(
     db: &'s Db,
-    zalsa_local: Local<'s, Db>,
-    callback: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
+    zalsa_local: Local<'q, Db>,
+    callback: impl for<'b> FnOnce(&Session<'s, 'b, 'q, Db>) -> R,
 ) -> R {
     let zalsa = crate::zalsa::ZalsaDatabase::zalsa(db);
     callback(&Session {
@@ -393,7 +393,7 @@ pub(crate) fn engine_session<'s, Db: Database, R>(
 /// What [`Outside::session`](crate::Outside::session) does, whatever it is asked to show first.
 pub(crate) fn open_session<'s, R, Db: Database>(
     lent: crate::outside::Lent<'s, Db>,
-    job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
+    job: impl for<'b, 'q> FnOnce(&Session<'s, 'b, 'q, Db>) -> R,
 ) -> Result<R, Cancelled> {
     let db = lent.db();
     let mark = Cancelled::mark();
@@ -423,8 +423,8 @@ pub(crate) fn open_session<'s, R, Db: Database>(
 /// The fourth parameter says which tracked function is running, when the function says: `By<F>` for the function `F`, or `Anyone` for a
 /// query that is not said to be one in particular, which is what every `Query` is unless it is written otherwise. A `Query<_, _, _, By<F>>`
 /// is the proof that the running query is `F`, which is what lets it give out links that say so (`Query::detach_made`).
-pub struct Query<'s, 'b, Db: Database, M = Anyone> {
-    session: Session<'s, 'b, Db>,
+pub struct Query<'s, 'b, 'q, Db: Database, M = Anyone> {
+    session: Session<'s, 'b, 'q, Db>,
     /// The query that is running: found once, at the door, so nothing that the token is the proof of looks for it again.
     running: crate::DatabaseKeyIndex,
     _by: PhantomData<fn() -> M>,
@@ -434,10 +434,10 @@ pub struct Query<'s, 'b, Db: Database, M = Anyone> {
 /// form of the query that its signature names (the one that says nothing of which function is running, or the one that says it is `F`),
 /// found by [`Queries::pick`], which builds that one and no other.
 #[doc(hidden)]
-pub struct Queries<'s, 'b, Db: Database, F> {
+pub struct Queries<'s, 'b, 'q, Db: Database, F> {
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'s, Db>,
+    zalsa_local: Local<'q, Db>,
     running: crate::DatabaseKeyIndex,
     _by: PhantomData<fn() -> (F, Brand<'b>)>,
 }
@@ -448,21 +448,25 @@ pub trait PickQuery<Q> {
     fn pick(&self) -> Q;
 }
 
-impl<'s, 'b, Db: Database, F> PickQuery<Query<'s, 'b, Db, Anyone>> for Queries<'s, 'b, Db, F> {
+impl<'s, 'b, 'q, Db: Database, F> PickQuery<Query<'s, 'b, 'q, Db, Anyone>>
+    for Queries<'s, 'b, 'q, Db, F>
+{
     #[inline(always)]
-    fn pick(&self) -> Query<'s, 'b, Db, Anyone> {
+    fn pick(&self) -> Query<'s, 'b, 'q, Db, Anyone> {
         self.query()
     }
 }
 
-impl<'s, 'b, Db: Database, F> PickQuery<Query<'s, 'b, Db, By<F>>> for Queries<'s, 'b, Db, F> {
+impl<'s, 'b, 'q, Db: Database, F> PickQuery<Query<'s, 'b, 'q, Db, By<F>>>
+    for Queries<'s, 'b, 'q, Db, F>
+{
     #[inline(always)]
-    fn pick(&self) -> Query<'s, 'b, Db, By<F>> {
+    fn pick(&self) -> Query<'s, 'b, 'q, Db, By<F>> {
         self.query()
     }
 }
 
-impl<'s, 'b, Db: Database, F> Queries<'s, 'b, Db, F> {
+impl<'s, 'b, 'q, Db: Database, F> Queries<'s, 'b, 'q, Db, F> {
     /// The query in the form that `Q` is, which the signature of the body says.
     #[inline(always)]
     pub fn pick<Q>(&self) -> Q
@@ -483,7 +487,7 @@ impl<'s, 'b, Db: Database, F> Queries<'s, 'b, Db, F> {
     }
 
     #[inline(always)]
-    fn query<M>(&self) -> Query<'s, 'b, Db, M> {
+    fn query<M>(&self) -> Query<'s, 'b, 'q, Db, M> {
         Query {
             session: Session {
                 db: self.db,
@@ -500,7 +504,7 @@ impl<'s, 'b, Db: Database, F> Queries<'s, 'b, Db, F> {
     fn new(
         db: &'s Db,
         zalsa: &'s Zalsa<Db>,
-        zalsa_local: Local<'s, Db>,
+        zalsa_local: Local<'q, Db>,
         running: crate::DatabaseKeyIndex,
     ) -> Self {
         Self {
@@ -513,16 +517,16 @@ impl<'s, 'b, Db: Database, F> Queries<'s, 'b, Db, F> {
     }
 }
 
-impl<'s, 'b, Db: Database, M> std::ops::Deref for Query<'s, 'b, Db, M> {
-    type Target = Session<'s, 'b, Db>;
+impl<'s, 'b, 'q, Db: Database, M> std::ops::Deref for Query<'s, 'b, 'q, Db, M> {
+    type Target = Session<'s, 'b, 'q, Db>;
 
     #[inline(always)]
-    fn deref(&self) -> &Session<'s, 'b, Db> {
+    fn deref(&self) -> &Session<'s, 'b, 'q, Db> {
         &self.session
     }
 }
 
-impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
+impl<'s, 'b, 'q, Db: Database, M> Query<'s, 'b, 'q, Db, M> {
     /// [`Session::intern_slotted`], as the running query's: what is interned is given back as the proof that the query interned it
     /// (`Made`), which interning in a session is not.
     #[inline]
@@ -543,7 +547,7 @@ impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
     }
 }
 
-impl<'s, 'b, Db: Database, F> Query<'s, 'b, Db, By<F>> {
+impl<'s, 'b, 'q, Db: Database, F> Query<'s, 'b, 'q, Db, By<F>> {
     /// A link to a struct that the running query made, which says that `F` made it: the query is the function `F` (its type says so), and
     /// the struct is one it made (`Made`), so the link is to a struct that is there for as long as a read of `F` says its output is.
     /// Opened (`Query::open`) out of a read of `F`, it needs no check; kept anywhere else, it is attached as any link is.
@@ -559,7 +563,7 @@ impl<'s, 'b, Db: Database, F> Query<'s, 'b, Db, By<F>> {
     }
 }
 
-impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
+impl<'s, 'b, 'q, Db: Database, M> Query<'s, 'b, 'q, Db, M> {
     /// The query that is running.
     #[inline(always)]
     pub fn running(&self) -> crate::DatabaseKeyIndex {
@@ -648,11 +652,11 @@ impl<'s, 'b, Db: Database, M> Query<'s, 'b, Db, M> {
     /// changes. A [`Seared`] cannot be made by anything but this, so one in hand was read by this query, and
     /// is used any number of times without being read again, which is what a loop over it needs.
     #[inline]
-    pub fn read<'q, C, F>(
-        &'q self,
+    pub fn read<'me, C, F>(
+        &'me self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> Result<Seared<'q, 'b, C::Output, By<F>>, crate::Stopped>
+    ) -> Result<Seared<'me, 'b, C::Output, By<F>>, crate::Stopped>
     where
         C: Inputs<DbView = Db>,
     {
@@ -749,13 +753,13 @@ impl<T: ?Sized + std::fmt::Debug, R> std::fmt::Debug for Seared<'_, '_, T, R> {
 /// The body of a tracked function, for the fetch that is running a query: it has the guard of the query's key, so the body is given the key as a [`Branded`],
 /// and nothing is looked for, attached, or checked.
 #[inline(always)]
-pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, F, R>(
+pub(crate) fn run_query<'s, 'q, Db: Database, S: SalsaStructInDb, F, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'s, Db>,
+    zalsa_local: Local<'q, Db>,
     running: crate::DatabaseKeyIndex,
     guard: SlotGuard<'s, S::Shape>,
-    body: impl for<'b> FnOnce(&Queries<'s, 'b, Db, F>, Branded<'s, 'b, S>) -> R,
+    body: impl for<'b> FnOnce(&Queries<'s, 'b, 'q, Db, F>, Branded<'s, 'b, S>) -> R,
 ) -> R {
     body(
         &Queries::new(db, zalsa, zalsa_local, running),
@@ -769,12 +773,12 @@ pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, F, R>(
 }
 
 /// Runs a callback of the running query, a cycle's, which reads through the query it is given as the body does.
-pub(crate) fn run_callback<'s, Db: Database, R>(
+pub(crate) fn run_callback<'s, 'q, Db: Database, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'s, Db>,
+    zalsa_local: Local<'q, Db>,
     running: crate::DatabaseKeyIndex,
-    callback: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R,
+    callback: impl for<'b> FnOnce(&Query<'s, 'b, 'q, Db>) -> R,
 ) -> R {
     run_query_keyless::<Db, (), R>(db, zalsa, zalsa_local, running, |queries| {
         callback(&queries.pick())
@@ -783,12 +787,12 @@ pub(crate) fn run_callback<'s, Db: Database, R>(
 
 /// [`run_query`] for a query that has no key: there is the query that is running, and nothing else for it to be the proof of.
 #[inline(always)]
-pub(crate) fn run_query_keyless<'s, Db: Database, F, R>(
+pub(crate) fn run_query_keyless<'s, 'q, Db: Database, F, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'s, Db>,
+    zalsa_local: Local<'q, Db>,
     running: crate::DatabaseKeyIndex,
-    body: impl for<'b> FnOnce(&Queries<'s, 'b, Db, F>) -> R,
+    body: impl for<'b> FnOnce(&Queries<'s, 'b, 'q, Db, F>) -> R,
 ) -> R {
     body(&Queries::new(db, zalsa, zalsa_local, running))
 }
@@ -1059,7 +1063,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
         &self,
         outside: &'h mut crate::Outside<<Db as crate::Identity>::Is>,
         handle: &'h Db,
-        player: impl FnOnce(&Session<'h, 'b, Db>) -> R,
+        player: impl FnOnce(&Session<'h, 'b, '_, Db>) -> R,
     ) -> Result<R, Cancelled> {
         let lent = outside.lend(handle);
         let mark = Cancelled::mark();
@@ -1081,7 +1085,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     }
 }
 
-impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
+impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
     /// The proof that this session's storage has the jar `J`, for a database that says it does (`StoresJar`).
     #[doc(hidden)]
     #[inline]
@@ -1128,11 +1132,11 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     /// `ingredient` finds the query's ingredient in a storage; it is given this session's, so what it
     /// finds is bound to the storage that `key` was found in.
     #[inline]
-    pub fn fetch<'q, C>(
-        &'q self,
+    pub fn fetch<'me, C>(
+        &'me self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> Result<&'q C::Output, crate::Stopped>
+    ) -> Result<&'me C::Output, crate::Stopped>
     where
         C: Inputs<DbView = Db>,
     {
@@ -1225,9 +1229,9 @@ where
     /// The fields of the input as of this revision, as `field_index` is read: the read is recorded
     /// as a dependency of the query that is running, if any.
     #[inline]
-    pub fn field<Db: Database>(
+    pub fn field<'q, Db: Database>(
         self,
-        session: &Session<'s, 'b, Db>,
+        session: &Session<'s, 'b, 'q, Db>,
         field_index: usize,
     ) -> &'s <S::Configuration as input::Configuration>::Fields {
         input::IngredientImpl::<S::Configuration>::field_in(
@@ -1239,7 +1243,7 @@ where
     }
 }
 
-impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
+impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
     /// Interns `key` in the storage of this session, which the key it gives is of, so it is not
     /// adopted: the interner is the one that was found in the session's own storage.
     #[inline]
@@ -1523,7 +1527,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
 
     /// The access to the thread's state, for what is read in the session.
     #[inline(always)]
-    pub fn zalsa_local(&self) -> Local<'s, Db> {
+    pub fn zalsa_local(&self) -> Local<'q, Db> {
         self.zalsa_local
     }
 

@@ -34,7 +34,7 @@ struct Input {
 
 #[salsa::tracked(returns(copy), cycle_fn = cycle_fn, cycle_initial = cycle_initial)]
 fn cycle_a<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let value = *cycle_b::in_query(query, input)?;
@@ -48,7 +48,7 @@ fn cycle_a<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_fn = cycle_fn, cycle_initial = cycle_initial)]
 fn cycle_b<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let value = *cycle_a::in_query(query, input)?;
@@ -59,7 +59,7 @@ fn cycle_b<'db, 'b>(
 
 #[salsa::tracked]
 fn cancellation_point<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<(), salsa::Stopped> {
     Input::value_in(query.slotted(input), query);
@@ -67,7 +67,7 @@ fn cancellation_point<'db, 'b>(
 }
 
 fn cycle_initial(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
     _input: Input,
@@ -76,7 +76,7 @@ fn cycle_initial(
 }
 
 fn cycle_fn(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
     _last_provisional_value: salsa::Provisional<'_, u32>,
     value: u32,

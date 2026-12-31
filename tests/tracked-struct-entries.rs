@@ -43,7 +43,7 @@ mod deleted {
 
     #[salsa::tracked(returns(copy))]
     fn maybe_entity<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<Option<salsa::Detached<Entity<'static>, TestDb>>, salsa::Stopped> {
         Ok(Input::enabled_in(query.slotted(input), query)
@@ -123,7 +123,7 @@ mod stale {
 
     #[salsa::tracked(returns(copy))]
     fn make_entity<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Entity<'static>, TestDb>, salsa::Stopped> {
         let value = Input::value_in(query.slotted(input), query);

@@ -33,7 +33,7 @@ fn reclaimed_interned_handle_is_rejected() {
 
     #[salsa::tracked(returns(copy))]
     fn intern_value<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl Needs>,
+        query: &salsa::Query<'db, 'b, '_, impl Needs>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Stopped> {
         let value = Input::value_in(query.slotted(input), query);

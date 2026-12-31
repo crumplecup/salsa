@@ -27,7 +27,7 @@ struct Name<'db> {
 
 #[salsa::tracked(returns(clone))]
 fn tracked_fn<'db, 'b>(
-    query: &Query<'db, 'b, impl Needs>,
+    query: &Query<'db, 'b, '_, impl Needs>,
     name: Branded<'db, 'b, Name<'db>>,
 ) -> Result<String, salsa::Stopped> {
     Ok(Name::name_in(query.slotted(name), query).clone())

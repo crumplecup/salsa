@@ -56,7 +56,7 @@ struct Round {
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn nested<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     round: salsa::Branded<'db, 'b, Round>,
     cells: salsa::Branded<'db, 'b, Cells>,
 ) -> Result<usize, salsa::Stopped> {
@@ -76,7 +76,7 @@ struct Cells {
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn root<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(input), query) + 1)

@@ -278,7 +278,7 @@ static RENDERED: AtomicUsize = AtomicUsize::new(0);
 /// saving and reading.
 #[salsa::tracked(returns(ref), persist)]
 fn render<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<String, salsa::Stopped> {
     RENDERED.fetch_add(1, Ordering::Relaxed);
@@ -290,7 +290,9 @@ fn render<'db, 'b>(
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn summary<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<usize, salsa::Stopped> {
+fn summary<'db, 'b>(
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<usize, salsa::Stopped> {
     Sheet::cells_in(Sheet::get_in(query).unwrap(), query)
         .iter()
         .map(|&cell| render::in_query(query, query.attach(cell).unwrap()).map(|line| line.len()))

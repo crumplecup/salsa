@@ -25,7 +25,7 @@ impl Needs for ExecuteValidateLoggerDatabase {}
 
 /// A new interned value, kept lifetime-free.
 fn interned<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     value: u32,
 ) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
     query.detach(Interned::new_in(query, value).key())
@@ -33,7 +33,7 @@ fn interned<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
 fn query_a<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Stopped> {
     let kept = *query_b::in_query(query)?;
     let value = Interned::value_in(
@@ -49,7 +49,7 @@ fn query_a<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn query_b<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase>, salsa::Stopped> {
     let kept = *query_a::in_query(query)?;
     query_x::in_query(query, query.attach::<Interned<'static>>(kept).unwrap())?;
@@ -58,7 +58,7 @@ fn query_b<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn query_x<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     _i: salsa::Branded<'db, 'b, Interned<'db>>,
 ) -> Result<(), salsa::Stopped> {
     stable(query);
@@ -66,12 +66,12 @@ fn query_x<'db, 'b>(
 }
 
 /// Reads the singleton, which is what keeps cycle-created values reusable.
-fn stable<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) {
+fn stable<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) {
     StableInput::value_in(StableInput::get_in(query).unwrap(), query);
 }
 
 fn cycle_initial<D: Needs>(
-    query: &salsa::Query<'_, '_, D>,
+    query: &salsa::Query<'_, '_, '_, D>,
     _id: Id,
     _last_provisional_value: Option<
         salsa::Provisional<'_, salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>>,

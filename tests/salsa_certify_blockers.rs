@@ -28,7 +28,7 @@ struct Cell {
 
 #[salsa::tracked(returns(copy))]
 fn reads_untracked<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
     query.report_untracked_read();
@@ -37,7 +37,7 @@ fn reads_untracked<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn reads_that<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(*reads_untracked::in_query(query, cell)? + 1)
@@ -45,7 +45,7 @@ fn reads_that<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn reads_only_the_cell<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(cell), query) + 1)

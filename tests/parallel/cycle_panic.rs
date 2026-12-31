@@ -11,21 +11,21 @@ crate::setup::knobs!(jars(query_a, query_b));
 impl Needs for Knobs {}
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=initial)]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().signal(1);
     query.db().wait_for(2);
     Ok(*query_b::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=initial)]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
     query.db().wait_for(1);
     query.db().signal(2);
     Ok(*query_a::in_query(query)? + 1)
 }
 
 fn cycle_fn(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
     _last_provisional_value: salsa::Provisional<'_, u32>,
     _value: u32,
@@ -34,7 +34,7 @@ fn cycle_fn(
 }
 
 fn initial(
-    _query: &salsa::Query<'_, '_, impl Needs>,
+    _query: &salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
 ) -> u32 {

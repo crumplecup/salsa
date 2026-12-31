@@ -62,7 +62,7 @@ impl Database for Db {}
 /// What the scope holds for a name: a reader of exactly that name.
 #[salsa::tracked]
 fn lookup<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     name: salsa::Branded<'db, 'b, Name<'db>>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let text = Name::text_in(query.slotted(name), query);
@@ -72,7 +72,7 @@ fn lookup<'db, 'b>(
 }
 
 /// The scope of a name: those that begin with `b.` are of one, as the names of one crate are, and the rest of another.
-fn scope_of(query: &salsa::Query<'_, '_, impl Needs>, text: &str) -> salsa::Id {
+fn scope_of(query: &salsa::Query<'_, '_, '_, impl Needs>, text: &str) -> salsa::Id {
     Name::new_in(
         query,
         if text.starts_with("b.") { "<b>" } else { "<a>" }.to_owned(),
@@ -210,7 +210,7 @@ struct Held {
 /// A reader that says which name it read and takes the field without depending on it, or depends on all of it.
 #[salsa::tracked]
 fn contains<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     held: salsa::Branded<'db, 'b, Held>,
     name: salsa::Detached<Name<'static>, Db>,
     whole: bool,
@@ -231,7 +231,7 @@ fn contains<'db, 'b>(
 /// The durability of what a read without a dependency read of the input.
 #[salsa::tracked(returns(copy))]
 fn unrecorded_durability<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     held: salsa::Branded<'db, 'b, Held>,
 ) -> Result<Durability, salsa::Stopped> {
     let held = query.slotted(held);
@@ -365,7 +365,7 @@ struct SavedName<'db> {
 /// A reader of one name that is saved with the database.
 #[salsa::tracked(persist)]
 fn saved_lookup<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     name: salsa::Branded<'db, 'b, SavedName<'db>>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let text = SavedName::text_in(query.slotted(name), query);
@@ -518,7 +518,7 @@ fn far_key(n: u32) -> salsa::Id {
 /// the edges it reaches.
 #[salsa::tracked]
 fn unsaved_far_lookup<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     name: salsa::Branded<'db, 'b, SavedName<'db>>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let text = SavedName::text_in(query.slotted(name), query);
@@ -528,7 +528,7 @@ fn unsaved_far_lookup<'db, 'b>(
 
 #[salsa::tracked(persist)]
 fn saved_far_lookup<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     name: salsa::Branded<'db, 'b, SavedName<'db>>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let text = SavedName::text_in(query.slotted(name), query);

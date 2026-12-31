@@ -43,7 +43,7 @@ struct Config {
 /// that what a parent does is the fetches that a query makes while it runs.
 #[salsa::tracked(returns(copy))]
 fn parent<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     let config = Config::get_in(query).unwrap();
@@ -64,7 +64,7 @@ macro_rules! wide {
         $(
             #[salsa::tracked(returns(copy))]
             fn $name<'db, 'b>(
-                query: &salsa::Query<'db, 'b, impl Needs>,
+                query: &salsa::Query<'db, 'b, '_, impl Needs>,
                 cell: salsa::Branded<'db, 'b, Cell>,
             ) -> Result<u32, salsa::Stopped> {
                 Ok(Cell::value_in(query.slotted(cell), query).wrapping_add($n))
@@ -73,7 +73,7 @@ macro_rules! wide {
 
         /// Fetches the first `types` functions for a cell, one after the other, as a parent does.
         fn parent_reads<'db, 'b>(
-            query: &salsa::Query<'db, 'b, impl Needs>,
+            query: &salsa::Query<'db, 'b, '_, impl Needs>,
             cell: salsa::Branded<'db, 'b, Cell>,
             types: usize,
         ) -> u32 {
@@ -91,7 +91,7 @@ macro_rules! wide {
 
         /// Every tracked function, as a session runs them.
         const QUERIES_IN: &[for<'s, 'b> fn(
-            &salsa::Session<'s, 'b, TestDb>,
+            &salsa::Session<'s, 'b, '_, TestDb>,
             salsa::Branded<'s, 'b, Cell>,
         ) -> Result<u32, salsa::Stopped>] = &[$($name::in_session),*];
     };
@@ -469,7 +469,7 @@ macro_rules! pairs {
         $(
             #[salsa::tracked(returns(copy))]
             fn $name<'db, 'b>(
-                query: &salsa::Query<'db, 'b, impl Needs>,
+                query: &salsa::Query<'db, 'b, '_, impl Needs>,
                 cell: salsa::Branded<'db, 'b, Cell>,
                 by: u32,
             ) -> Result<u32, salsa::Stopped> {
@@ -479,7 +479,7 @@ macro_rules! pairs {
 
         /// Every query of two arguments, as a session runs them.
         const PAIRS_IN: &[for<'s, 'b> fn(
-            &salsa::Session<'s, 'b, TestDb>,
+            &salsa::Session<'s, 'b, '_, TestDb>,
             salsa::Branded<'s, 'b, Cell>,
             u32,
         ) -> Result<u32, salsa::Stopped>] = &[$($name::in_session),*];
@@ -602,7 +602,7 @@ struct Node<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn node_of<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let value = Cell::value_in(query.slotted(cell), query);

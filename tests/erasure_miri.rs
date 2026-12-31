@@ -88,7 +88,7 @@ macro_rules! make_input {
 /// An output that owns heap data and holds the database lifetime through a handle.
 #[salsa::tracked(returns(ref))]
 fn names<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Vec<salsa::Detached<Name<'static>, TestDb>>, salsa::Stopped> {
     let input = query.slotted(input);
@@ -102,7 +102,7 @@ fn names<'db, 'b>(
 
 #[salsa::tracked]
 fn node<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Node<'static>, TestDb>, salsa::Stopped> {
     let slotted = query.slotted(input);
@@ -118,7 +118,7 @@ fn node<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn summary<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<String, salsa::Stopped> {
     let node = query
@@ -175,7 +175,7 @@ struct Made<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn maker<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Made<'static>, TestDb>, salsa::Stopped> {
     let slotted = query.slotted(input);
@@ -192,7 +192,7 @@ fn maker<'db, 'b>(
 
 #[salsa::tracked(specify, returns(ref))]
 fn specified<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     made: salsa::Branded<'db, 'b, Made<'db>>,
 ) -> Result<String, salsa::Stopped> {
     Ok(format!(

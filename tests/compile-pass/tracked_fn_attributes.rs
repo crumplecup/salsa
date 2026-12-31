@@ -27,7 +27,7 @@ pub trait Needs:
 #[deprecated(note = "old query")]
 #[salsa::tracked(returns(copy))]
 #[allow(unused_variables)]
-pub fn before<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
+pub fn before<'db, 'b>(_query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
     let unused = 0;
     Ok(1)
 }
@@ -36,7 +36,7 @@ pub fn before<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32
 #[salsa::tracked(returns(copy))]
 #[must_use = "use the query result"]
 #[deprecated(note = "old query")]
-pub fn after<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
+pub fn after<'db, 'b>(_query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
     Ok(2)
 }
 
@@ -46,7 +46,7 @@ impl Input {
     #[must_use = "use the method result"]
     #[deprecated(note = "old method")]
     #[salsa::tracked(returns(copy))]
-    pub fn before<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
+    pub fn before<'db, 'b>(_query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
         Ok(3)
     }
 
@@ -54,7 +54,7 @@ impl Input {
     #[salsa::tracked(returns(copy))]
     #[must_use = "use the method result"]
     #[deprecated(note = "old method")]
-    pub fn after<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Result<u32, salsa::Stopped> {
+    pub fn after<'db, 'b>(_query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
         Ok(4)
     }
 }

@@ -22,7 +22,7 @@ impl Needs for Db {}
 
 #[salsa::tracked]
 fn greeting<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<String, salsa::Stopped> {
     Ok("hello".to_owned())
 }

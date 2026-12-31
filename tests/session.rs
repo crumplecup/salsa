@@ -42,7 +42,7 @@ struct Cell {
 
 #[salsa::tracked(returns(copy))]
 fn double<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
@@ -51,7 +51,7 @@ fn double<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn label<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<String, salsa::Stopped> {
     Ok(format!(
@@ -184,7 +184,7 @@ fn an_input_made_in_a_session_is_of_it_and_is_not_adopted() {
 
 #[salsa::tracked(returns(copy))]
 fn offset<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
     by: u32,
 ) -> Result<u32, salsa::Stopped> {

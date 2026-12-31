@@ -200,7 +200,7 @@ struct WarmupInput {
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn warmup_query<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, WarmupInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(WarmupInput::value_in(query.slotted(input), query))
@@ -215,7 +215,7 @@ struct InputValue {
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn read_input_field<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, InputValue>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(InputValue::value_in(query.slotted(input), query))
@@ -230,7 +230,7 @@ struct InternedValue<'db> {
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn read_interned_field<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     interned: salsa::Branded<'db, 'b, InternedValue<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(InternedValue::value_in(query.slotted(interned), query))
@@ -253,7 +253,7 @@ struct TrackedValue<'db> {
 #[salsa::tracked(returns(ref))]
 #[inline(never)]
 fn make_tracked_values<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, TrackedInput>,
 ) -> Result<Vec<salsa::Detached<TrackedValue<'static>, TestDb>>, salsa::Stopped> {
     let count = TrackedInput::count_in(query.slotted(input), query);
@@ -266,7 +266,7 @@ fn make_tracked_values<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn read_tracked_field<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     tracked: salsa::Branded<'db, 'b, TrackedValue<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(TrackedValue::value_in(query.slotted(tracked), query))
@@ -275,7 +275,7 @@ fn read_tracked_field<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn read_untracked_field<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     tracked: salsa::Branded<'db, 'b, TrackedValue<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(*TrackedValue::index_in(query.slotted(tracked), query))

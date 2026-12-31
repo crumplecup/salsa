@@ -34,7 +34,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn tracked_fn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     let slot = query.slotted(input);
@@ -46,7 +46,7 @@ fn tracked_fn<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn tracked_fn_specify_twice<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     let t = MyTracked::new_in(query, MyInput::field_in(query.slotted(input), query) * 2);
@@ -57,7 +57,7 @@ fn tracked_fn_specify_twice<'db, 'b>(
 
 #[salsa::tracked(returns(copy), specify)]
 fn tracked_fn_extra<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyTracked<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     query

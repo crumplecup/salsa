@@ -48,7 +48,7 @@ struct Integers(u32);
 
 #[salsa::tracked(returns(copy))]
 fn compute<'db, 'b>(
-    query: &Query<'db, 'b, impl Needs>,
+    query: &Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, List>,
 ) -> Result<(), salsa::Stopped> {
     let slot = query.slotted(input);

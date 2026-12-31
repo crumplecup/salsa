@@ -448,7 +448,7 @@ macro_rules! setup_interned_struct {
                 /// says, so it is not adopted before it is read.
                 #[allow(non_snake_case)]
                 pub fn $new_fn_in<'b, $Db, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
-                    session: &$zalsa::Session<$db_lt, 'b, $Db>,
+                    session: &$zalsa::Session<$db_lt, 'b, '_, $Db>,
                     $($field_id: $indexed_ty),*
                 ) -> $zalsa::Slotted<$db_lt, 'b, Self>
                 where
@@ -468,7 +468,7 @@ macro_rules! setup_interned_struct {
                 /// ([`salsa::Made`]), which is also its key and its slot: what a link that says which function interned it is made from.
                 #[allow(non_snake_case)]
                 pub fn $new_fn_made<'b, $Db, __M, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
-                    query: &$zalsa::Query<$db_lt, 'b, $Db, __M>,
+                    query: &$zalsa::Query<$db_lt, 'b, '_, $Db, __M>,
                     $($field_id: $indexed_ty),*
                 ) -> $zalsa::Made<$db_lt, 'b, Self>
                 where
@@ -490,7 +490,7 @@ macro_rules! setup_interned_struct {
                     #[allow(non_snake_case)]
                     $field_getter_vis fn $field_getter_in_id<'b, $Db>(
                         slot: $zalsa::Slotted<$db_lt, 'b, Self>,
-                        _session: &$zalsa::Session<$db_lt, 'b, $Db>,
+                        _session: &$zalsa::Session<$db_lt, 'b, '_, $Db>,
                     ) -> $zalsa::return_mode_ty!($field_option, $db_lt, $field_ty)
                     where
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$StructWithStatic>>,
@@ -507,7 +507,7 @@ macro_rules! setup_interned_struct {
                 /// This struct with the values of its fields, as something that is `Debug`.
                 pub fn debug_in<'b, $Db>(
                     slot: $zalsa::Slotted<$db_lt, 'b, Self>,
-                    session: &$zalsa::Session<$db_lt, 'b, $Db>,
+                    session: &$zalsa::Session<$db_lt, 'b, '_, $Db>,
                 ) -> impl ::std::fmt::Debug + $db_lt
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$StructWithStatic>>,

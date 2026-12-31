@@ -146,7 +146,7 @@ struct ModuleName<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn resolve_module<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     project: salsa::Branded<'db, 'b, Project>,
     module: salsa::Detached<ModuleName<'static>, TestDb>,
 ) -> Result<salsa::Detached<File, TestDb>, salsa::Stopped> {
@@ -183,7 +183,7 @@ struct Definition<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn module_scope<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
 ) -> Result<salsa::Detached<Scope<'static>, TestDb>, salsa::Stopped> {
     let definitions = File::source_in(query.slotted(file), query)
@@ -208,7 +208,7 @@ struct Symbol<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn resolve_symbol<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     symbol: salsa::Branded<'db, 'b, Symbol<'db>>,
 ) -> Result<salsa::Detached<Definition<'static>, TestDb>, salsa::Stopped> {
     let symbol = query.slotted(symbol);
@@ -222,7 +222,7 @@ fn resolve_symbol<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn inferred_type<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     definition: salsa::Branded<'db, 'b, Definition<'db>>,
 ) -> Result<salsa::Detached<Name<'static>, TestDb>, salsa::Stopped> {
     let ty = if Definition::literal_in(query.slotted(definition), query).starts_with('"') {

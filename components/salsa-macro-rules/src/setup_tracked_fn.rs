@@ -296,7 +296,7 @@ macro_rules! setup_tracked_fn {
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
                         pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB>(
-                            session: &'__salsa_q $zalsa::Session<$db_lt, '__salsa_b, $DB>,
+                            session: &'__salsa_q $zalsa::Session<$db_lt, '__salsa_b, '_, $DB>,
                             $($input_id: $($in_ty)*,)*
                         ) -> $zalsa::fetched_ty!(($return_mode, __), '__salsa_q, $output_ty)
                         where
@@ -319,7 +319,7 @@ macro_rules! setup_tracked_fn {
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
                         pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M>(
-                            query: &'__salsa_q $zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
+                            query: &'__salsa_q $zalsa::Query<$db_lt, '__salsa_b, '_, $DB, __M>,
                             $($input_id: $($in_ty)*,)*
                         ) -> ::std::result::Result<
                             $zalsa::Seared<'__salsa_q, '__salsa_b, <$output_ty as $zalsa::Returns>::Value, $zalsa::By<$fn_name>>,
@@ -346,7 +346,7 @@ macro_rules! setup_tracked_fn {
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
                         pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB>(
-                            session: &'__salsa_q $zalsa::Session<$db_lt, '__salsa_b, $DB>,
+                            session: &'__salsa_q $zalsa::Session<$db_lt, '__salsa_b, '_, $DB>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         ) -> $zalsa::fetched_ty!(($return_mode, __), '__salsa_q, $output_ty)
                         where
@@ -367,7 +367,7 @@ macro_rules! setup_tracked_fn {
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
                         pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M>(
-                            query: &'__salsa_q $zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
+                            query: &'__salsa_q $zalsa::Query<$db_lt, '__salsa_b, '_, $DB, __M>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         ) -> ::std::result::Result<
                             $zalsa::Seared<'__salsa_q, '__salsa_b, <$output_ty as $zalsa::Returns>::Value, $zalsa::By<$fn_name>>,
@@ -557,7 +557,7 @@ macro_rules! setup_tracked_fn {
                     #[track_caller]
                     #[allow(clippy::needless_lifetimes)]
                     pub fn accumulated_in<'__salsa_q, $db_lt, '__salsa_b, A: ::salsa::Accumulator, $DB>(
-                        session: &'__salsa_q $zalsa::Session<$db_lt, '__salsa_b, $DB>,
+                        session: &'__salsa_q $zalsa::Session<$db_lt, '__salsa_b, '_, $DB>,
                         $($input_id: $zalsa::macro_if! {
                             if $needs_interner { $($in_ty)* } else { $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty> }
                         },)*
@@ -585,7 +585,7 @@ macro_rules! setup_tracked_fn {
                     /// Specifies the result for a struct that the running query made: `query` is the proof that one is running, and `made`
                     /// that it made the struct, so neither is looked for, and a struct that it did not make is not accepted.
                     pub fn specify_in<$db_lt, '__salsa_b, $DB, __M>(
-                        query: &$zalsa::Query<$db_lt, '__salsa_b, $DB, __M>,
+                        query: &$zalsa::Query<$db_lt, '__salsa_b, '_, $DB, __M>,
                         $($input_id: $zalsa::Made<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         value: <$output_ty as $zalsa::Returns>::Value,
                     )
@@ -685,7 +685,7 @@ macro_rules! setup_cycle_recovery {
             const IMMEDIATE: bool = $crate::setup_cycle_immediate!($strategy);
 
             fn initial<$db_lt>(
-                query: &$zalsa::Query<$db_lt, '_, $DB>,
+                query: &$zalsa::Query<$db_lt, '_, '_, $DB>,
                 id: ::salsa::Id,
                 last_provisional_value: Option<::salsa::Provisional<'_, <$config as $zalsa::function::Configuration>::Output>>,
                 ($($input_id),*): ($($interned_input_ty),*)
@@ -698,7 +698,7 @@ macro_rules! setup_cycle_recovery {
             }
 
             fn recover<$db_lt>(
-                query: &$zalsa::Query<$db_lt, '_, $DB>,
+                query: &$zalsa::Query<$db_lt, '_, '_, $DB>,
                 cycle: &::salsa::Cycle,
                 last_provisional_value: ::salsa::Provisional<'_, <$config as $zalsa::function::Configuration>::Output>,
                 value: <$config as $zalsa::function::Configuration>::Output,

@@ -68,7 +68,7 @@ fn decode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::E
 }
 
 fn compute<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Payload {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
@@ -80,7 +80,7 @@ fn compute<'db, 'b>(
 
 #[salsa::tracked(persist, returns(ref))]
 fn memo<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Payload, salsa::Stopped> {
     Ok(compute(query, input))
@@ -88,7 +88,7 @@ fn memo<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn transient<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Payload, salsa::Stopped> {
     Ok(compute(query, input))
@@ -107,7 +107,7 @@ enum Either<'db> {
 
 #[salsa::tracked(persist, returns(ref))]
 fn either_payload<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Either<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
@@ -122,7 +122,7 @@ fn either_payload<'db, 'b>(
 
 #[salsa::tracked(persist, returns(ref))]
 fn paired_payload<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     first: salsa::Branded<'db, 'b, Input>,
     second: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Payload, salsa::Stopped> {
@@ -151,7 +151,7 @@ struct Reusable<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn reusable<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Reusable<'static>, Db>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
@@ -160,7 +160,7 @@ fn reusable<'db, 'b>(
 
 #[salsa::tracked(persist, returns(ref))]
 fn reusable_payload<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Reusable<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
@@ -178,7 +178,7 @@ struct Produced<'db> {
 
 #[salsa::tracked(persist, returns(copy))]
 fn produced<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Produced<'static>, Db>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
@@ -187,7 +187,7 @@ fn produced<'db, 'b>(
 
 #[salsa::tracked(persist, returns(ref))]
 fn produced_payload<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Produced<'db>>,
 ) -> Result<Payload, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
@@ -486,7 +486,7 @@ impl Fixture {
         let store = Store::new();
         common::set_spill_store(Some(store.clone()));
         let (mut db, mut outside) = Db::open();
-        fn owners(session: &salsa::Session<'_, '_, Db>, id: Id) -> QueryOwnership {
+        fn owners(session: &salsa::Session<'_, '_, '_, Db>, id: Id) -> QueryOwnership {
             let owner = {
                 Input::owner_in(
                     session.slotted(session.adopt_id::<Input>(id).unwrap()),

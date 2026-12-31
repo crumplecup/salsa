@@ -76,7 +76,7 @@ struct Inference<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn index<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
 ) -> Result<salsa::Detached<Index<'static>, Database>, salsa::Stopped> {
     let _ = File::field_in(query.slotted(file), query);
@@ -88,7 +88,7 @@ fn index<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn definitions<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
 ) -> Result<salsa::Detached<Definitions<'static>, Database>, salsa::Stopped> {
     let index = *index::in_query(query, file)?;
@@ -100,7 +100,7 @@ fn definitions<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn infer<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     definition: salsa::Branded<'db, 'b, Definition<'db>>,
 ) -> Result<salsa::Detached<Inference<'static>, Database>, salsa::Stopped> {
     let file = Definition::file_in(query.slotted(definition), query);
@@ -126,7 +126,7 @@ fn infer<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn check<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     file: salsa::Branded<'db, 'b, File>,
 ) -> Result<salsa::Detached<Inference<'static>, Database>, salsa::Stopped> {
     let defs = *definitions::in_query(query, file)?;

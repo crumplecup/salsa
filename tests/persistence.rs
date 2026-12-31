@@ -10,7 +10,7 @@ use salsa::{Database, Durability, Setter};
 /// The struct that `key` names in the storage that was restored: the id is what a saved state keeps, and the storage that was
 /// restored is the one of a later process than the handle was made in.
 fn same_id<'s, 'b, Db, S>(
-    session: &salsa::Session<'s, 'b, Db>,
+    session: &salsa::Session<'s, 'b, '_, Db>,
     key: salsa::Detached<S, Db>,
 ) -> salsa::Branded<'s, 'b, S>
 where
@@ -136,7 +136,7 @@ struct MyTracked<'db> {
 /// What the queries give is the id of the struct, which the two databases that use them share: a handle is of the one storage.
 #[salsa::tracked(returns(copy), persist)]
 fn unit_to_interned<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Id, salsa::Stopped> {
     Ok(query
         .detach(MyInterned::new_in(query, "a".repeat(50)).key())
@@ -145,7 +145,7 @@ fn unit_to_interned<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn input_to_tracked<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Id, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
@@ -156,7 +156,7 @@ fn input_to_tracked<'db, 'b>(
 
 #[salsa::tracked(returns(clone), persist)]
 fn input_pair_to_string<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input1: salsa::Branded<'db, 'b, MyInput>,
     input2: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<String, salsa::Stopped> {
@@ -567,7 +567,7 @@ fn partial_query() {
 
     #[salsa::tracked(returns(copy), persist)]
     fn query<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<usize, salsa::Stopped> {
         Ok(*inner_query::in_query(query, input)? + 1)
@@ -575,7 +575,7 @@ fn partial_query() {
 
     #[salsa::tracked(returns(copy))]
     fn inner_query<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<usize, salsa::Stopped> {
         Ok(MyInput::field_in(query.slotted(input), query))
@@ -742,7 +742,7 @@ fn partial_query_interned() {
 
     #[salsa::tracked(returns(copy), persist)]
     fn intern<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
         value: usize,
     ) -> Result<salsa::Id, salsa::Stopped> {
@@ -751,7 +751,7 @@ fn partial_query_interned() {
 
     #[salsa::tracked(returns(copy))]
     fn do_intern<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, MyInput>,
         value: usize,
     ) -> Result<salsa::Id, salsa::Stopped> {
@@ -993,7 +993,7 @@ fn invalid_specified_dependency() {
 
     #[salsa::tracked(returns(copy))]
     fn specify<'db, 'b>(
-        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
     ) -> Result<(), salsa::Stopped> {
         let tracked = MyTracked::new_in(query, "a".to_string());
         specified_query::specify_in(query, tracked, 2222);
@@ -1002,7 +1002,7 @@ fn invalid_specified_dependency() {
 
     #[salsa::tracked(returns(copy), specify, persist)]
     fn specified_query<'db, 'b>(
-        _query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        _query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         _tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(0)

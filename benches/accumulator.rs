@@ -55,7 +55,7 @@ struct Expression<'db> {
 #[salsa::tracked(returns(deref))]
 #[inline(never)]
 fn root<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Vec<usize>, salsa::Stopped> {
     (0..Input::expressions_in(query.slotted(input), query))
@@ -69,7 +69,7 @@ fn root<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn infer_expression<'db, 'b>(
-    query: &salsa::Query<'db, 'b, impl Needs>,
+    query: &salsa::Query<'db, 'b, '_, impl Needs>,
     expression: salsa::Branded<'db, 'b, Expression<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     let number = Expression::number_in(query.slotted(expression), query);
