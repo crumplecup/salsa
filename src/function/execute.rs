@@ -1547,10 +1547,14 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
     // Did what the body read, in this lap, include our own provisional value, in a cycle?
     // If not, return because this query is not a cycle head.
     let Some(hit) = round.hit::<C>(tag) else {
+        // A query that depends on heads and was not read in its own cycle is a member of a cycle that something outside it drives, which
+        // finishes it later. Nothing outside it is iterating if there is no outer, and then the cycle has nobody to settle it.
         let Some(outer) = outer else {
-            panic!(
-                "cycle participant with non-empty cycle heads and that doesn't depend on itself must have an outer cycle responsible to finalize the query later (query: {database_key_index:?}, cycle heads: {cycle_heads:?})."
-            );
+            return QueryExecutionOutcome::Stopped(active_query.local().refused(
+                crate::Failed::defect(format!(
+                    "{database_key_index:?} depends on cycle heads {cycle_heads:?} and was not read in a cycle of its own, but no head that it depends on is iterating below it"
+                )),
+            ));
         };
 
         return QueryExecutionOutcome::Participant {

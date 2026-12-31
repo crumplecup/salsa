@@ -493,19 +493,18 @@ impl<Db: crate::storage_layout::HasJars> CycleHeads<Db> {
             .binary_search_by_key(&Self::sort_key(key), |h| Self::sort_key(h.key()))
     }
 
+    /// Merges what is seen of a head now into what a set holds of it: a head that is seen at two iterations is seen at two times, and the
+    /// later is what it is at. A stamp is ordered by the cancellations that came before it and then by the iteration, so the later one is
+    /// the greater, whichever was seen first. Says whether the set changed.
     fn merge_stamp(existing: &mut CycleHead<Db>, iteration: IterationStamp) -> bool {
         if *existing.removed.get_mut() {
             *existing.removed.get_mut() = false;
             existing.iteration = iteration.into();
             true
+        } else if iteration > existing.iteration.load_mut() {
+            existing.iteration = iteration.into();
+            true
         } else {
-            let existing_iteration = existing.iteration.load_mut();
-            assert_eq!(
-                existing_iteration,
-                iteration,
-                "Can't merge cycle heads {:?} with different iterations ({existing_iteration:?}, {iteration:?})",
-                existing.key()
-            );
             false
         }
     }
