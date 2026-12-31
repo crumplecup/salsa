@@ -73,7 +73,7 @@ impl<Db: Database> Anchored<Db> {
                 .or_else(|| {
                     local
                         .running()
-                        .flat_map(|frame| [&frame.waiting.known, &frame.waiting.cycle_heads])
+                        .flat_map(|frame| [&frame.waiting.known, frame.waiting.reached.heads()])
                         .filter_map(|heads| heads.get(&key))
                         .find(|head| head.completion().is_some())
                         .cloned()

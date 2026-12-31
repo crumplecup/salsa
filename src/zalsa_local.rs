@@ -663,10 +663,10 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             return;
         };
         frame.query.add_read(input, revisions, in_cycle, reading);
-        frame.note_driven(driver);
-        if in_cycle {
-            frame.waiting.cycle_heads.extend(heads);
-        }
+        frame.waiting.reached.through(
+            crate::active_query::Door::Unsettled { heads, driver },
+            frame.query.database_key_index,
+        );
     }
 
     /// Records that the running query read the result that a head that is running made in the lap before: the reader is the cycle's, and
@@ -685,8 +685,10 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             return;
         };
         frame.query.add_read(input, revisions, true, reading);
-        frame.note_driven(Some(driven));
-        frame.waiting.cycle_heads.insert(head);
+        frame.waiting.reached.through(
+            crate::active_query::Door::Head { head, driven },
+            frame.query.database_key_index,
+        );
     }
 
     /// Records that the running query was told how the heads in `heads` completed, which a run that it started made and that it did not
@@ -723,8 +725,8 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             Some(frame) => (
                 running,
                 frame.query.stamp(),
-                frame.waiting.cycle_heads.clone(),
-                frame.waiting.depends,
+                frame.waiting.reached.heads().clone(),
+                frame.waiting.reached.depends(),
             ),
             None => {
                 debug_assert!(
@@ -3659,17 +3661,17 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
 
     #[inline]
     pub(crate) fn has_cycle_heads(&self) -> bool {
-        !self.frame.waiting.cycle_heads.is_empty()
+        !self.frame.waiting.reached.heads().is_empty()
     }
 
     /// The heads that the query depends on, which it no longer does: they are the cycle's to hand on.
     pub(crate) fn take_cycle_heads(&mut self) -> CycleHeads<Db> {
-        std::mem::take(&mut self.frame.waiting.cycle_heads)
+        self.frame.waiting.reached.take_heads()
     }
 
     /// What the query has read of what rounds hold, which says whether what it made is final and what drives it if it is not.
     pub(crate) fn take_depends(&mut self) -> crate::round::Depends {
-        std::mem::take(&mut self.frame.waiting.depends)
+        self.frame.waiting.reached.take_depends()
     }
 
     pub(crate) fn detach(mut self) -> DetachedQuery<'me, Db> {
