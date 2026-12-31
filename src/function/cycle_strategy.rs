@@ -96,23 +96,20 @@ pub struct Recovers<R>(PhantomData<fn() -> R>);
 pub trait CycleStrategy<C: Configuration>: sealed::Dispatch<C> {
     /// The strategy as a value, for the code that has no more to ask of it.
     const STRATEGY: CycleRecoveryStrategy;
-
-    /// What a query of this strategy is to the round it runs under: the role that its `Query` has.
-    type Role: crate::session::Role;
 }
 
-impl<C: Configuration> CycleStrategy<C> for NoRecovery {
+impl<C: Configuration<Role = crate::session::Member>> CycleStrategy<C> for NoRecovery {
     const STRATEGY: CycleRecoveryStrategy = CycleRecoveryStrategy::Panic;
-    type Role = crate::session::Member;
 }
 
-impl<C: Configuration, R: Recovery<C>> CycleStrategy<C> for Recovers<R> {
+impl<C: Configuration<Role = crate::session::Owns>, R: Recovery<C>> CycleStrategy<C>
+    for Recovers<R>
+{
     const STRATEGY: CycleRecoveryStrategy = if R::IMMEDIATE {
         CycleRecoveryStrategy::FallbackImmediate
     } else {
         CycleRecoveryStrategy::Fixpoint
     };
-    type Role = crate::session::Owns;
 }
 
 pub(crate) mod sealed {
@@ -151,7 +148,7 @@ pub(crate) mod sealed {
             C: Inputs;
     }
 
-    impl<C: Configuration> Dispatch<C> for NoRecovery {
+    impl<C: Configuration<Role = crate::session::Member>> Dispatch<C> for NoRecovery {
         type Ending<'db> = Alone<'db, C::DbView>;
 
         #[inline(always)]
@@ -185,7 +182,7 @@ pub(crate) mod sealed {
         }
     }
 
-    impl<C: Configuration, R: Recovery<C>> Dispatch<C> for Recovers<R> {
+    impl<C: Configuration<Role = crate::session::Owns>, R: Recovery<C>> Dispatch<C> for Recovers<R> {
         type Ending<'db> = Ended<'db, C::DbView>;
 
         #[inline(always)]

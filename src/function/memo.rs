@@ -1837,6 +1837,7 @@ mod _memory_usage {
         const LOCATION: Location = Location { file: "", line: 0 };
         const PERSIST: bool = false;
         type Cycle = crate::function::NoRecovery;
+        type Role = crate::session::Member;
 
         type DbView = crate::DatabaseImpl<crate::storage_layout::Empty>;
         type SalsaStruct<'db> = DummyStruct;

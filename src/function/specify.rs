@@ -21,7 +21,7 @@ where
     /// Specify the value for a struct that the running query made, and which `query` is the proof of: that a query
     /// is running, and that it made the struct, is said by the types of `query` and `made`, and the stack of queries is not
     /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
-    pub fn specify_made<M, P>(
+    pub fn specify_made<M, P: crate::session::Role>(
         self,
         query: &mut crate::session::Query<'db, '_, '_, C::DbView, M, P>,
         key: Id<C::StructShape>,
@@ -36,12 +36,12 @@ where
             let db = query.db();
             crate::ownership::resolve_ownership(
                 db,
-                query.zalsa_local(),
+                query.zalsa_local().beneath(),
                 zalsa,
                 self.database_key_index(key),
             )
         };
-        let zalsa_local = query.zalsa_local();
+        let zalsa_local = query.zalsa_local().beneath();
         let context = zalsa_local.running_context(running, zalsa.current_revision());
         self.specify_with(
             zalsa_local,

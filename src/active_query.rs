@@ -857,8 +857,8 @@ impl ActiveQuery {
 /// What the query that is running has read so far, by the name of what it read and how many times, most first: what
 /// the memo it will make depends on. Empty when no query is running. For saying, in the log, why a memo is not out of
 /// date when something it should have read has changed: the thing is not in this list.
-pub(crate) fn current_query_inputs<Db: crate::Database>(
-    local: &crate::zalsa_local::Local<'_, '_, Db>,
+pub(crate) fn current_query_inputs<'r, Db: crate::Database, S: crate::round::Standing<'r, Db>>(
+    local: &crate::zalsa_local::Local<'_, 'r, Db, S>,
 ) -> Vec<(crate::IngredientIndex, u64)> {
     let mut counted: std::collections::HashMap<crate::IngredientIndex, u64> =
         std::collections::HashMap::new();
@@ -875,8 +875,12 @@ pub(crate) fn current_query_inputs<Db: crate::Database>(
 /// What the query that is running has read so far, in the order it read it, by the name of what it read and its number:
 /// the order a memo's dependencies are verified in, and verifying stops at the first that changed. Empty when no query is
 /// running.
-pub(crate) fn current_query_inputs_in_order<Db: crate::Database>(
-    local: &crate::zalsa_local::Local<'_, '_, Db>,
+pub(crate) fn current_query_inputs_in_order<
+    'r,
+    Db: crate::Database,
+    S: crate::round::Standing<'r, Db>,
+>(
+    local: &crate::zalsa_local::Local<'_, 'r, Db, S>,
 ) -> Vec<(crate::IngredientIndex, u64)> {
     local
         .with_active_query(|active| {
@@ -897,9 +901,9 @@ pub struct Backtrace(Box<[CapturedQuery]>);
 
 impl Backtrace {
     /// The queries that are running, innermost first, as the running query sees them.
-    pub(crate) fn capture<Db: crate::Database>(
+    pub(crate) fn capture<'r, Db: crate::Database, S: crate::round::Standing<'r, Db>>(
         zalsa: &crate::zalsa::Zalsa<Db>,
-        local: &crate::zalsa_local::Local<'_, '_, Db>,
+        local: &crate::zalsa_local::Local<'_, 'r, Db, S>,
     ) -> Self {
         Backtrace(
             local

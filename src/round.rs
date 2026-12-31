@@ -286,6 +286,90 @@ impl<Db: HasJars> Driver<'_, '_, Db> {
     }
 }
 
+/// What a running query stands as to the round it runs under, which is a fact of its kind and is not found out: a query that recovers from
+/// cycles runs under a round of its own ([`Heading`]), and a query that does not runs under the round of whatever runs it, if that is
+/// under one ([`Beneath`]). They are the same reference to a round, said in two types, so that what is done with it is one function for each
+/// and is chosen by the compiler; the exchanges between the two are the methods here, which every caller goes through.
+pub trait Standing<'r, Db: HasJars>: Copy + standing_sealed::Sealed {
+    /// The round that the query runs under, if it runs under one.
+    fn round(self) -> Option<&'r Round<'r, Db>>;
+
+    /// What a query that does not recover stands as when this one runs it: beneath the round that this one runs under.
+    fn beneath(self) -> Beneath<'r, Db>;
+}
+
+/// The standing of a query that recovers from cycles: it runs under the round that is its own, so it has one, and is the head of the cycle
+/// that the round holds. Made by [`Heading::of`], from the round that the iteration of the query makes and nothing else.
+pub struct Heading<'r, Db: HasJars>(&'r Round<'r, Db>);
+
+/// The standing of a query that does not recover from cycles: it runs under the round of the head that drives it, if it is in a cycle, or
+/// under none, and is never the head of one. Both are what it can be, and which it is, is the run's.
+pub struct Beneath<'r, Db: HasJars>(Option<&'r Round<'r, Db>>);
+
+impl<Db: HasJars> Clone for Heading<'_, Db> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Db: HasJars> Copy for Heading<'_, Db> {}
+
+impl<Db: HasJars> Clone for Beneath<'_, Db> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Db: HasJars> Copy for Beneath<'_, Db> {}
+
+impl<'r, Db: HasJars> Heading<'r, Db> {
+    /// The standing of the query whose iteration `round` is.
+    #[inline(always)]
+    pub(crate) fn of(round: &'r Round<'r, Db>) -> Self {
+        Self(round)
+    }
+}
+
+impl<'r, Db: HasJars> Beneath<'r, Db> {
+    /// The standing of a query that is run from outside every query: it runs under no round.
+    #[inline(always)]
+    pub(crate) fn outside() -> Self {
+        Self(None)
+    }
+}
+
+impl<'r, Db: HasJars> Standing<'r, Db> for Heading<'r, Db> {
+    #[inline(always)]
+    fn round(self) -> Option<&'r Round<'r, Db>> {
+        Some(self.0)
+    }
+
+    #[inline(always)]
+    fn beneath(self) -> Beneath<'r, Db> {
+        Beneath(Some(self.0))
+    }
+}
+
+impl<'r, Db: HasJars> Standing<'r, Db> for Beneath<'r, Db> {
+    #[inline(always)]
+    fn round(self) -> Option<&'r Round<'r, Db>> {
+        self.0
+    }
+
+    #[inline(always)]
+    fn beneath(self) -> Beneath<'r, Db> {
+        self
+    }
+}
+
+mod standing_sealed {
+    pub trait Sealed {}
+    impl<Db: crate::storage_layout::HasJars> Sealed for super::Heading<'_, Db> {}
+    impl<Db: crate::storage_layout::HasJars> Sealed for super::Beneath<'_, Db> {}
+}
+
 /// The round of a query that can recover from a cycle: what it, and what runs under it, have made and not settled. The query that
 /// iterates owns it, in its frame, and lends it to what runs under it (see [`Local`](crate::zalsa_local::Local)). Nothing is made of
 /// it until something is put in it, which only a cycle does.

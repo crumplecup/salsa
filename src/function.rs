@@ -90,17 +90,26 @@ type InputOf<'db, C> = fn(
     Id<<C as Configuration>::StructShape>,
 ) -> <C as Configuration>::Input<'db>;
 
+/// What a query of the configuration `C` stands as to the round it runs under.
+pub(crate) type StandingOf<'r, C> = <<C as Configuration>::Role as crate::session::Role>::Standing<
+    'r,
+    <C as Configuration>::DbView,
+>;
+
 /// What a query is run with: the fetch that runs it has found the slot of its key, so a body that wants its key as a proof is given it
 /// as one, and does not look for it again.
 pub struct Run<'db, 'q, C: Configuration> {
     db: &'db C::DbView,
     zalsa: &'db Zalsa<C::DbView>,
-    zalsa_local: crate::zalsa_local::Local<'q, 'q, C::DbView>,
+    zalsa_local: crate::zalsa_local::Local<'q, 'q, C::DbView, StandingOf<'q, C>>,
     running: DatabaseKeyIndex,
     guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     /// What finds the input from the key: it is the configuration's, which this one cannot name (it is not known here that the database
     /// has the jar of the function).
     input_of: InputOf<'db, C>,
+    /// What is read is read for the run, and the run is within the borrow of the storage: said once, here, so that whatever is given a run
+    /// knows it without being told.
+    _outlives: std::marker::PhantomData<&'q &'db ()>,
 }
 
 impl<'db, 'q, C: Inputs> Run<'db, 'q, C> {
@@ -108,7 +117,7 @@ impl<'db, 'q, C: Inputs> Run<'db, 'q, C> {
     pub(crate) fn new(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: crate::zalsa_local::Local<'q, 'q, C::DbView>,
+        zalsa_local: crate::zalsa_local::Local<'q, 'q, C::DbView, StandingOf<'q, C>>,
         running: DatabaseKeyIndex,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     ) -> Self {
@@ -119,6 +128,7 @@ impl<'db, 'q, C: Inputs> Run<'db, 'q, C> {
             running,
             guard,
             input_of: C::id_to_input,
+            _outlives: std::marker::PhantomData,
         }
     }
 }
@@ -128,9 +138,7 @@ impl<'db, 'q, C: Configuration> Run<'db, 'q, C> {
     #[inline(always)]
     pub fn in_query_keyless<F, R>(
         self,
-        body: impl for<'b> FnOnce(
-            crate::session::Queries<'db, 'b, '_, C::DbView, F, <C::Cycle as CycleStrategy<C>>::Role>,
-        ) -> R,
+        body: impl for<'b> FnOnce(crate::session::Queries<'db, 'b, '_, C::DbView, F, C::Role>) -> R,
     ) -> R {
         crate::session::run_query_keyless(self.db, self.zalsa, self.zalsa_local, self.running, body)
     }
@@ -153,17 +161,11 @@ impl<'db, 'q, C: Configuration> Run<'db, 'q, C> {
     pub fn in_query<F, R>(
         self,
         body: impl for<'b> FnOnce(
-            crate::session::Queries<'db, 'b, '_, C::DbView, F, <C::Cycle as CycleStrategy<C>>::Role>,
+            crate::session::Queries<'db, 'b, '_, C::DbView, F, C::Role>,
             crate::session::Branded<'db, 'b, C::SalsaStruct<'db>>,
         ) -> R,
     ) -> R {
-        crate::session::run_query::<
-            C::DbView,
-            C::SalsaStruct<'db>,
-            F,
-            <C::Cycle as CycleStrategy<C>>::Role,
-            R,
-        >(
+        crate::session::run_query::<C::DbView, C::SalsaStruct<'db>, F, C::Role, R>(
             self.db,
             self.zalsa,
             self.zalsa_local,
@@ -246,6 +248,11 @@ pub trait Configuration: Any + Sized {
     /// How this function is in a cycle: [`NoRecovery`] if it cannot recover from being a participant in one, and [`Recovers`] of its
     /// [`Recovery`] if it can.
     type Cycle: CycleStrategy<Self>;
+
+    /// What a query of this function is to the round it runs under: [`Owns`](crate::Owns) if it recovers from cycles, and
+    /// [`Member`](crate::Member) if it does not. Said once, here, where the strategy is, and what the two have to agree on is checked by
+    /// the strategy's own impls.
+    type Role: crate::session::Role;
 
     /// What [`Self::Cycle`] is, as a value.
     const CYCLE_STRATEGY: CycleRecoveryStrategy = <Self::Cycle as CycleStrategy<Self>>::STRATEGY;

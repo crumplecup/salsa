@@ -77,10 +77,10 @@ where
 /// The database of a job.
 ///
 /// `'s` is the borrow of the storage, as `'db` is; `'b` is the identity of this session.
-pub struct Session<'s, 'b, 'q, Db: Database> {
+pub struct Session<'s, 'b, 'q, Db: Database, P: Role = Member> {
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'q, 'q, Db>,
+    zalsa_local: Local<'q, 'q, Db, <P as Role>::Standing<'q, Db>>,
     _brand: Brand<'b>,
     /// What is read is read for the run, and the run is within the borrow of the storage: said once, here, so that whatever is given a session
     /// knows it without being told.
@@ -435,8 +435,8 @@ pub(crate) fn open_session<'s, R, Db: Database>(
 /// The fifth says what the running query is to the round it runs under: [`Owns`] for a query that recovers from cycles, which runs under a
 /// round of its own, and [`Member`] for every other, which never does. It is the kind's, and the kind says it: a function that recovers is
 /// written with `Owns` and one that does not with `Member` (which is what is meant when it is not written), and no other is given to it.
-pub struct Query<'s, 'b, 'q, Db: Database, M = Anyone, P = Member> {
-    session: Session<'s, 'b, 'q, Db>,
+pub struct Query<'s, 'b, 'q, Db: Database, M = Anyone, P: Role = Member> {
+    session: Session<'s, 'b, 'q, Db, P>,
     /// The query that is running: found once, at the door, so nothing that the token is the proof of looks for it again.
     running: crate::DatabaseKeyIndex,
     _by: PhantomData<fn() -> (M, P)>,
@@ -444,7 +444,18 @@ pub struct Query<'s, 'b, 'q, Db: Database, M = Anyone, P = Member> {
 
 /// What a running query is to the round it runs under, as its type says, and not as it is found out: the one that a kind has by whether
 /// it recovers from cycles. Sealed: [`Owns`] and [`Member`] are the two.
-pub trait Role: role_sealed::Sealed {}
+pub trait Role: role_sealed::Sealed {
+    /// What a query of this role stands as to the round it runs under: the value that the engine carries, of which the role is the name that
+    /// a signature can write.
+    type Standing<'r, Db: Database>: crate::round::Standing<'r, Db>;
+
+    /// The right to run of a query of this role, with the round that it stands under lent for less: what code that does not know the role
+    /// is given to run the body of a kind on, which wants the one lifetime for all of what it holds. The role is concrete where the
+    /// coercion is, so it is no more than the reference being shortened.
+    fn shorten_local<'s, 'a, 'b: 'a, Db: Database>(
+        local: Local<'s, 'b, Db, Self::Standing<'b, Db>>,
+    ) -> Local<'s, 'a, Db, Self::Standing<'a, Db>>;
+}
 
 /// The role of a query that recovers from cycles: it runs under the round that is its own, and is the head of the cycle that it makes.
 #[derive(Debug, Clone, Copy)]
@@ -455,8 +466,27 @@ pub enum Owns {}
 #[derive(Debug, Clone, Copy)]
 pub enum Member {}
 
-impl Role for Owns {}
-impl Role for Member {}
+impl Role for Owns {
+    type Standing<'r, Db: Database> = crate::round::Heading<'r, Db>;
+
+    #[inline(always)]
+    fn shorten_local<'s, 'a, 'b: 'a, Db: Database>(
+        local: Local<'s, 'b, Db, crate::round::Heading<'b, Db>>,
+    ) -> Local<'s, 'a, Db, crate::round::Heading<'a, Db>> {
+        local
+    }
+}
+
+impl Role for Member {
+    type Standing<'r, Db: Database> = crate::round::Beneath<'r, Db>;
+
+    #[inline(always)]
+    fn shorten_local<'s, 'a, 'b: 'a, Db: Database>(
+        local: Local<'s, 'b, Db, crate::round::Beneath<'b, Db>>,
+    ) -> Local<'s, 'a, Db, crate::round::Beneath<'a, Db>> {
+        local
+    }
+}
 
 mod role_sealed {
     pub trait Sealed {}
@@ -468,10 +498,10 @@ mod role_sealed {
 /// form of the query that its signature names (the one that says nothing of which function is running, or the one that says it is `F`),
 /// found by [`Queries::pick`], which builds that one and no other.
 #[doc(hidden)]
-pub struct Queries<'s, 'b, 'q, Db: Database, F, P = Member> {
+pub struct Queries<'s, 'b, 'q, Db: Database, F, P: Role = Member> {
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'q, 'q, Db>,
+    zalsa_local: Local<'q, 'q, Db, <P as Role>::Standing<'q, Db>>,
     running: crate::DatabaseKeyIndex,
     _by: PhantomData<fn() -> (F, P)>,
     _brand: PhantomData<fn() -> Brand<'b>>,
@@ -541,7 +571,7 @@ impl<'s, 'b, 'q, Db: Database, F, P: Role> Queries<'s, 'b, 'q, Db, F, P> {
     fn new(
         db: &'s Db,
         zalsa: &'s Zalsa<Db>,
-        zalsa_local: Local<'q, 'q, Db>,
+        zalsa_local: Local<'q, 'q, Db, <P as Role>::Standing<'q, Db>>,
         running: crate::DatabaseKeyIndex,
     ) -> Self {
         Self {
@@ -556,23 +586,23 @@ impl<'s, 'b, 'q, Db: Database, F, P: Role> Queries<'s, 'b, 'q, Db, F, P> {
     }
 }
 
-impl<'s, 'b, 'q, Db: Database, M, P> std::ops::Deref for Query<'s, 'b, 'q, Db, M, P> {
-    type Target = Session<'s, 'b, 'q, Db>;
+impl<'s, 'b, 'q, Db: Database, M, P: Role> std::ops::Deref for Query<'s, 'b, 'q, Db, M, P> {
+    type Target = Session<'s, 'b, 'q, Db, P>;
 
     #[inline(always)]
-    fn deref(&self) -> &Session<'s, 'b, 'q, Db> {
+    fn deref(&self) -> &Session<'s, 'b, 'q, Db, P> {
         &self.session
     }
 }
 
-impl<Db: Database, M, P> std::ops::DerefMut for Query<'_, '_, '_, Db, M, P> {
+impl<Db: Database, M, P: Role> std::ops::DerefMut for Query<'_, '_, '_, Db, M, P> {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.session
     }
 }
 
-impl<'s, 'b, 'q, Db: Database, M, P> Query<'s, 'b, 'q, Db, M, P> {
+impl<'s, 'b, 'q, Db: Database, M, P: Role> Query<'s, 'b, 'q, Db, M, P> {
     /// [`Session::intern_slotted`], as the running query's: what is interned is given back as the proof that the query interned it
     /// (`Made`), which interning in a session is not.
     #[inline]
@@ -593,7 +623,7 @@ impl<'s, 'b, 'q, Db: Database, M, P> Query<'s, 'b, 'q, Db, M, P> {
     }
 }
 
-impl<'s, 'b, 'q, Db: Database, F, P> Query<'s, 'b, 'q, Db, By<F>, P> {
+impl<'s, 'b, 'q, Db: Database, F, P: Role> Query<'s, 'b, 'q, Db, By<F>, P> {
     /// A link to a struct that the running query made, which says that `F` made it: the query is the function `F` (its type says so), and
     /// the struct is one it made (`Made`), so the link is to a struct that is there for as long as a read of `F` says its output is.
     /// Opened (`Query::open`) out of a read of `F`, it needs no check; kept anywhere else, it is attached as any link is.
@@ -609,7 +639,7 @@ impl<'s, 'b, 'q, Db: Database, F, P> Query<'s, 'b, 'q, Db, By<F>, P> {
     }
 }
 
-impl<'s, 'b, 'q, Db: Database, M, P> Query<'s, 'b, 'q, Db, M, P> {
+impl<'s, 'b, 'q, Db: Database, M, P: Role> Query<'s, 'b, 'q, Db, M, P> {
     /// The query that is running.
     #[inline(always)]
     pub fn running(&self) -> crate::DatabaseKeyIndex {
@@ -659,7 +689,7 @@ impl<'s, 'b, 'q, Db: Database, M, P> Query<'s, 'b, 'q, Db, M, P> {
         if S::CAN_BE_GONE {
             S::retain_for_query(
                 self.session.zalsa,
-                &mut self.session.zalsa_local,
+                &mut self.session.zalsa_local.reborrow_beneath(),
                 attached.id,
             );
         }
@@ -819,7 +849,7 @@ impl<T: ?Sized + std::fmt::Debug, R> std::fmt::Debug for Seared<'_, '_, T, R> {
 pub(crate) fn run_query<'s, 'q, Db: Database, S: SalsaStructInDb, F, P: Role, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'q, 'q, Db>,
+    zalsa_local: Local<'q, 'q, Db, <P as Role>::Standing<'q, Db>>,
     running: crate::DatabaseKeyIndex,
     guard: SlotGuard<'s, S::Shape>,
     body: impl for<'b> FnOnce(Queries<'s, 'b, 'q, Db, F, P>, Branded<'s, 'b, S>) -> R,
@@ -842,7 +872,7 @@ where
 pub(crate) fn run_callback<'s, 'q, Db: Database, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'q, 'q, Db>,
+    zalsa_local: Local<'q, 'q, Db, <Owns as Role>::Standing<'q, Db>>,
     running: crate::DatabaseKeyIndex,
     callback: impl for<'b> FnOnce(&mut Query<'s, 'b, 'q, Db, Anyone, Owns>) -> R,
 ) -> R
@@ -859,7 +889,7 @@ where
 pub(crate) fn run_query_keyless<'s, 'q, Db: Database, F, P: Role, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'q, 'q, Db>,
+    zalsa_local: Local<'q, 'q, Db, <P as Role>::Standing<'q, Db>>,
     running: crate::DatabaseKeyIndex,
     body: impl for<'b> FnOnce(Queries<'s, 'b, 'q, Db, F, P>) -> R,
 ) -> R
@@ -1158,7 +1188,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     }
 }
 
-impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
+impl<'s, 'b, 'q, Db: Database, P: Role> Session<'s, 'b, 'q, Db, P> {
     /// The proof that this session's storage has the jar `J`, for a database that says it does (`StoresJar`).
     #[doc(hidden)]
     #[inline]
@@ -1216,7 +1246,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
     {
         ingredient(self.db, self.zalsa).fetch_in(
             self.db,
-            self.zalsa_local.reborrow(),
+            self.zalsa_local.reborrow_beneath(),
             key.id,
             key.guard,
         )
@@ -1308,13 +1338,13 @@ where
     /// The fields of the input as of this revision, as `field_index` is read: the read is recorded
     /// as a dependency of the query that is running, if any.
     #[inline]
-    pub fn field<'q, Db: Database>(
+    pub fn field<'q, Db: Database, P: Role>(
         self,
-        session: &mut Session<'s, 'b, 'q, Db>,
+        session: &mut Session<'s, 'b, 'q, Db, P>,
         field_index: usize,
     ) -> &'s <S::Configuration as input::Configuration>::Fields {
         input::IngredientImpl::<S::Configuration>::field_in(
-            &mut session.zalsa_local,
+            &mut session.zalsa_local.reborrow_beneath(),
             self.key.id.erase(),
             self.resolved,
             field_index,
@@ -1322,7 +1352,7 @@ where
     }
 }
 
-impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
+impl<'s, 'b, 'q, Db: Database, P: Role> Session<'s, 'b, 'q, Db, P> {
     /// Interns `key` in the storage of this session, which the key it gives is of, so it is not
     /// adopted: the interner is the one that was found in the session's own storage.
     #[inline]
@@ -1340,7 +1370,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
         C::Fields: crate::interned::HashEqLike<Key>,
     {
         let ingredient = ingredient(self.zalsa);
-        let id = ingredient.intern_id(self.zalsa, &mut self.zalsa_local, key);
+        let id = ingredient.intern_id(self.zalsa, &mut self.zalsa_local.reborrow_beneath(), key);
         // The slot is of the ingredient that made it, in the storage it was found in.
         let guard = ingredient.guard(self.zalsa, id);
         Branded {
@@ -1381,7 +1411,11 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
         Key: std::hash::Hash + crate::interned::Lookup<C::Fields>,
         C::Fields: crate::interned::HashEqLike<Key>,
     {
-        let id = ingredient(self.zalsa).intern_id(self.zalsa, &mut self.zalsa_local, key);
+        let id = ingredient(self.zalsa).intern_id(
+            self.zalsa,
+            &mut self.zalsa_local.reborrow_beneath(),
+            key,
+        );
         Slotted {
             key: self.adopt_known(id),
             resolved: <C::Struct<'s> as ResolveIn<Db>>::resolve(self.zalsa, id),
@@ -1418,7 +1452,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
         let ingredient = registered.first();
         let (key, value) = ingredient.new_input_slot(
             self.zalsa,
-            &mut self.zalsa_local,
+            &mut self.zalsa_local.reborrow_beneath(),
             fields,
             revisions,
             durabilities,
@@ -1606,7 +1640,7 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
 
     /// The thread's state, as it is looked at: what is only read of it, and what its cells take.
     #[inline(always)]
-    pub fn state(&self) -> &Local<'q, 'q, Db> {
+    pub fn state(&self) -> &Local<'q, 'q, Db, <P as Role>::Standing<'q, Db>> {
         &self.zalsa_local
     }
 
@@ -1614,13 +1648,13 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
     /// this thread has been dealt, which are the thread's alone, so it needs the right to run on it.
     #[doc(hidden)]
     #[inline(always)]
-    pub fn state_mut(&mut self) -> &mut Local<'q, 'q, Db> {
+    pub fn state_mut(&mut self) -> &mut Local<'q, 'q, Db, <P as Role>::Standing<'q, Db>> {
         &mut self.zalsa_local
     }
 
     /// The access to the thread's state, for what is read in the session: lent for as long as it is held, which is the right to run on it.
     #[inline(always)]
-    pub fn zalsa_local(&mut self) -> Local<'_, 'q, Db> {
+    pub fn zalsa_local(&mut self) -> Local<'_, 'q, Db, <P as Role>::Standing<'q, Db>> {
         self.zalsa_local.reborrow()
     }
 

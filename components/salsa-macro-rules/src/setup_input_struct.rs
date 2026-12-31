@@ -308,7 +308,7 @@ macro_rules! setup_input_struct {
                 /// says, so it is not adopted before it is read.
                 #[inline]
                 #[allow(non_snake_case)]
-                pub fn $new_fn_in<'s, 'b, $Db>(session: &mut $zalsa::Session<'s, 'b, '_, $Db>, $($required_field_id: $required_field_ty),*) -> $zalsa::Slotted<'s, 'b, Self>
+                pub fn $new_fn_in<'s, 'b, $Db, __P: $zalsa::Role>(session: &mut $zalsa::Session<'s, 'b, '_, $Db, __P>, $($required_field_id: $required_field_ty),*) -> $zalsa::Slotted<'s, 'b, Self>
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {
@@ -325,9 +325,9 @@ macro_rules! setup_input_struct {
                     /// In a session: the input is the one the session found the slot of, so the slot is
                     /// not looked for.
                     #[allow(non_snake_case)]
-                    $field_getter_vis fn $field_getter_in_id<'s, 'b, $Db>(
+                    $field_getter_vis fn $field_getter_in_id<'s, 'b, $Db, __P: $zalsa::Role>(
                         slot: $zalsa::Slotted<'s, 'b, Self>,
-                        session: &mut $zalsa::Session<'s, 'b, '_, $Db>,
+                        session: &mut $zalsa::Session<'s, 'b, '_, $Db, __P>,
                     ) -> $zalsa::return_mode_ty!($field_option, 's, $field_ty)
                     where
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
@@ -375,7 +375,7 @@ macro_rules! setup_input_struct {
 
                     /// The singleton in a session, if it was made: found live there, so what is read of it is read with no look.
                     #[inline]
-                    pub fn get_in<'s, 'b, $Db>(session: &$zalsa::Session<'s, 'b, '_, $Db>) -> Option<$zalsa::Slotted<'s, 'b, Self>>
+                    pub fn get_in<'s, 'b, $Db, __P: $zalsa::Role>(session: &$zalsa::Session<'s, 'b, '_, $Db, __P>) -> Option<$zalsa::Slotted<'s, 'b, Self>>
                     where
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     {
@@ -404,9 +404,9 @@ macro_rules! setup_input_struct {
                 }
 
                 /// This struct with the values of its fields, which are read in the session, as something that is `Debug`.
-                pub fn debug_in<'s, 'b, $Db>(
+                pub fn debug_in<'s, 'b, $Db, __P: $zalsa::Role>(
                     slot: $zalsa::Slotted<'s, 'b, Self>,
-                    session: &$zalsa::Session<'s, 'b, '_, $Db>,
+                    session: &$zalsa::Session<'s, 'b, '_, $Db, __P>,
                 ) -> impl ::std::fmt::Debug + 's
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
@@ -434,7 +434,7 @@ macro_rules! setup_input_struct {
             impl builder::$Builder {
                 /// Makes the input in a session: what is made is of the session's storage, which its type
                 /// says, so it is not adopted before it is read.
-                pub fn new_in<'s, 'b, $Db>(self, session: &mut $zalsa::Session<'s, 'b, '_, $Db>) -> $zalsa::Slotted<'s, 'b, $Struct>
+                pub fn new_in<'s, 'b, $Db, __P: $zalsa::Role>(self, session: &mut $zalsa::Session<'s, 'b, '_, $Db, __P>) -> $zalsa::Slotted<'s, 'b, $Struct>
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {

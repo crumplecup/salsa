@@ -295,8 +295,8 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB>(
-                            session: &mut $zalsa::Session<$db_lt, '__salsa_b, '__salsa_q, $DB>,
+                        pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB, __P: $zalsa::Role>(
+                            session: &mut $zalsa::Session<$db_lt, '__salsa_b, '__salsa_q, $DB, __P>,
                             $($input_id: $($in_ty)*,)*
                         ) -> $zalsa::fetched_ty!(($return_mode, __), '__salsa_q, $output_ty)
                         where
@@ -318,7 +318,7 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M, __P>(
+                        pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M, __P: $zalsa::Role>(
                             query: &mut $zalsa::Query<$db_lt, '__salsa_b, '__salsa_q, $DB, __M, __P>,
                             $($input_id: $($in_ty)*,)*
                         ) -> ::std::result::Result<
@@ -345,8 +345,8 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB>(
-                            session: &mut $zalsa::Session<$db_lt, '__salsa_b, '__salsa_q, $DB>,
+                        pub fn in_session<'__salsa_q, $db_lt, '__salsa_b, $DB, __P: $zalsa::Role>(
+                            session: &mut $zalsa::Session<$db_lt, '__salsa_b, '__salsa_q, $DB, __P>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         ) -> $zalsa::fetched_ty!(($return_mode, __), '__salsa_q, $output_ty)
                         where
@@ -366,7 +366,7 @@ macro_rules! setup_tracked_fn {
                         $(#[$attr])*
                         #[allow(clippy::needless_lifetimes)]
                         #[inline]
-                        pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M, __P>(
+                        pub fn in_query<'__salsa_q, $db_lt, '__salsa_b, $DB, __M, __P: $zalsa::Role>(
                             query: &mut $zalsa::Query<$db_lt, '__salsa_b, '__salsa_q, $DB, __M, __P>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         ) -> ::std::result::Result<
@@ -427,6 +427,8 @@ macro_rules! setup_tracked_fn {
                 type Eviction = $Eviction;
 
                 type Cycle = $crate::setup_cycle_type!($cycle_recovery_strategy, $zalsa, $FnConfiguration<$DB>);
+
+                type Role = $crate::setup_cycle_role!($cycle_recovery_strategy, $zalsa);
 
                 $($values_equal)+
 
@@ -561,7 +563,7 @@ macro_rules! setup_tracked_fn {
                     #[track_caller]
                     #[allow(clippy::needless_lifetimes)]
                     pub fn accumulated_in<'__salsa_q, $db_lt, '__salsa_b, A: ::salsa::Accumulator, $DB>(
-                        session: &mut $zalsa::Session<$db_lt, '__salsa_b, '__salsa_q, $DB>,
+                        session: &mut $zalsa::Session<$db_lt, '__salsa_b, '__salsa_q, $DB, impl $zalsa::Role>,
                         $($input_id: $zalsa::macro_if! {
                             if $needs_interner { $($in_ty)* } else { $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty> }
                         },)*
@@ -580,7 +582,7 @@ macro_rules! setup_tracked_fn {
                             }
                         };
                         let db = session.db();
-                        $fn_name::fn_ingredient_(db, db.zalsa()).accumulated_by::<A>(db, session.zalsa_local(), key)
+                        $fn_name::fn_ingredient_(db, db.zalsa()).accumulated_by::<A>(db, session.zalsa_local().beneath(), key)
                     }
 
                 }
@@ -588,7 +590,7 @@ macro_rules! setup_tracked_fn {
                 $zalsa::macro_if! { $is_specifiable =>
                     /// Specifies the result for a struct that the running query made: `query` is the proof that one is running, and `made`
                     /// that it made the struct, so neither is looked for, and a struct that it did not make is not accepted.
-                    pub fn specify_in<$db_lt, '__salsa_b, $DB, __M, __P>(
+                    pub fn specify_in<$db_lt, '__salsa_b, $DB, __M, __P: $zalsa::Role>(
                         query: &mut $zalsa::Query<$db_lt, '__salsa_b, '_, $DB, __M, __P>,
                         $($input_id: $zalsa::Made<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         value: <$output_ty as $zalsa::Returns>::Value,
@@ -652,6 +654,18 @@ macro_rules! setup_tracked_fn {
                 needs_interner: $needs_interner,
             }
         };
+    };
+}
+
+/// The role that a tracked function has in a cycle (see `Configuration::Role`): one that recovers from it owns the round it runs
+/// under, and one that does not is a member of the round of whatever it was called from.
+#[macro_export]
+macro_rules! setup_cycle_role {
+    (Panic, $zalsa:ident) => {
+        $zalsa::Member
+    };
+    ($strategy:ident, $zalsa:ident) => {
+        $zalsa::Owns
     };
 }
 

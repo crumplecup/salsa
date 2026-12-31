@@ -145,7 +145,7 @@ fn decode_bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec
 
 /// The source the arguments are of, read by a query.
 fn source_of<'db, 'b>(
-    session: &mut salsa::Session<'db, 'b, '_, impl Needs>,
+    session: &mut salsa::Session<'db, 'b, '_, impl Needs, impl salsa::Role>,
     arguments: salsa::Branded<'db, 'b, Arguments<'db>>,
 ) -> salsa::Slotted<'db, 'b, Source> {
     session

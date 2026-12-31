@@ -20,7 +20,9 @@ use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
 use crate::zalsa::Zalsa;
-use crate::zalsa_local::{ActiveQueryGuard, Fresh, QueryEdge, QueryEdgeKind, QueryRevisions};
+use crate::zalsa_local::{
+    ActiveQueryGuard, Fresh, QueryEdge, QueryEdgeKind, QueryRevisions, Running,
+};
 use crate::{Cycle, Failed, Stopped, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 
@@ -660,6 +662,17 @@ where
     }
 }
 
+/// What running the function of a query comes to: its value, or that it was stopped, and the frame it ran in, which is its to end.
+type Executed<'r, C> = (
+    Result<<C as super::Configuration>::Output, Stopped>,
+    ActiveQueryGuard<
+        'r,
+        <C as super::Configuration>::DbView,
+        Running,
+        crate::function::StandingOf<'r, C>,
+    >,
+);
+
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
     C: super::Inputs,
@@ -787,7 +800,10 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
         claim: &mut Claim<'_, 'db, C>,
-    ) -> RunResult<'db, C, Alone<'db, C::DbView>> {
+    ) -> RunResult<'db, C, Alone<'db, C::DbView>>
+    where
+        C: super::Configuration<Role = crate::session::Member>,
+    {
         let function_key = claim.guard().database_key_index();
         let zalsa = self.zalsa();
         // Where it is placed is established as it starts: its reads look for what is unsettled in the round it runs under.
@@ -812,7 +828,7 @@ where
 
         // A read gave no value: what was computed without it is nobody's, and the frame is dropped unpublished. The mark is for a
         // body that went on all the same.
-        let (new_value, unlost) = Unlost::after_run(new_value, active_query.local())?;
+        let (new_value, unlost) = Unlost::after_run(new_value, active_query.local().beneath())?;
 
         // What it read says whether what it made is final or a cycle's.
         let ended = placed.alone(active_query.take_depends());
@@ -832,7 +848,10 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
         claim: &mut Claim<'_, 'db, C>,
-    ) -> RunResult<'db, C, Ended<'db, C::DbView>> {
+    ) -> RunResult<'db, C, Ended<'db, C::DbView>>
+    where
+        C: super::Configuration<Role = crate::session::Owns>,
+    {
         let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
         let zalsa = self.zalsa();
@@ -908,7 +927,7 @@ where
                 .map(|carried| carried.put_in(&round).unsettled())
                 .or(first_provisional.take());
             let mut zalsa_local = cancelled.local().under(&round);
-            let mut active_query = zalsa_local.push_query(function_key);
+            let mut active_query = zalsa_local.push_own_query(function_key);
 
             // Tracked struct ids that existed in the previous revision
             // but weren't recreated in the last iteration. It's important that we seed the next
@@ -929,10 +948,11 @@ where
             );
 
             // A read of the body gave no value.
-            let (mut new_value, unlost) = match Unlost::after_run(new_value, active_query.local()) {
-                Ok(handed_in) => handed_in,
-                Err(stopped) => break Err(stopped.into()),
-            };
+            let (mut new_value, unlost) =
+                match Unlost::after_run(new_value, active_query.local().beneath()) {
+                    Ok(handed_in) => handed_in,
+                    Err(stopped) => break Err(stopped.into()),
+                };
 
             // Even queries that support cycle recovery usually finish their first iteration
             // without any cycle heads. Pop directly in this common case to avoid copying
@@ -1167,9 +1187,14 @@ where
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        mut active_query: ActiveQueryGuard<'r, C::DbView, Fresh>,
+        mut active_query: ActiveQueryGuard<
+            'r,
+            C::DbView,
+            Fresh,
+            crate::function::StandingOf<'r, C>,
+        >,
         opt_old: Option<Old<'_, C>>,
-    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'r, C::DbView>) {
+    ) -> Executed<'r, C> {
         if let Some(old) = opt_old {
             let old_header = old.header();
             // If we already executed this query once, then use the tracked-struct ids from the
@@ -1196,9 +1221,12 @@ where
         #[cfg(feature = "persistence")]
         {
             let running = active_query.database_key_index.erase();
-            if let Some(ownership) =
-                crate::ownership::resolve_ownership(db, active_query.local(), zalsa, running)
-            {
+            if let Some(ownership) = crate::ownership::resolve_ownership(
+                db,
+                active_query.local().beneath(),
+                zalsa,
+                running,
+            ) {
                 active_query.set_ownership(ownership);
             }
         }
@@ -1213,9 +1241,14 @@ where
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        mut active_query: ActiveQueryGuard<'r, C::DbView>,
+        mut active_query: ActiveQueryGuard<
+            'r,
+            C::DbView,
+            Running,
+            crate::function::StandingOf<'r, C>,
+        >,
         again: bool,
-    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'r, C::DbView>) {
+    ) -> Executed<'r, C> {
         if crate::tracing::diag_enabled!(INFO, target: "salsa::execution") {
             return Self::execute_and_say_time(db, zalsa, slot, active_query, again);
         }
@@ -1223,7 +1256,7 @@ where
         let new_value = C::execute(Run::new(
             db,
             zalsa,
-            active_query.local(),
+            <C::Role as crate::session::Role>::shorten_local(active_query.local()),
             running,
             slot.guard(),
         ));
@@ -1238,19 +1271,30 @@ where
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        mut active_query: ActiveQueryGuard<'r, C::DbView>,
+        mut active_query: ActiveQueryGuard<
+            'r,
+            C::DbView,
+            Running,
+            crate::function::StandingOf<'r, C>,
+        >,
         again: bool,
-    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'r, C::DbView>) {
+    ) -> Executed<'r, C> {
         let run = TimedRun::begin();
         let running = active_query.database_key_index.erase();
         let new_value = C::execute(Run::new(
             db,
             zalsa,
-            active_query.local(),
+            <C::Role as crate::session::Role>::shorten_local(active_query.local()),
             running,
             slot.guard(),
         ));
-        run.say(zalsa, &active_query.local(), C::DEBUG_NAME, running, again);
+        run.say(
+            zalsa,
+            &active_query.local().beneath(),
+            C::DEBUG_NAME,
+            running,
+            again,
+        );
 
         (new_value, active_query)
     }
@@ -1450,12 +1494,12 @@ enum QueryExecutionOutcome<'db, 'r, 'f, C: Inputs> {
     /// The query gave no value: it was refused, and what it computed is nobody's.
     Stopped(Stopped),
     Participant {
-        active_query: ActiveQueryGuard<'f, C::DbView>,
+        active_query: ActiveQueryGuard<'f, C::DbView, Running, crate::function::StandingOf<'f, C>>,
         cycle_heads: CycleHeads<C::DbView>,
         outer: Outer<'db, C::DbView>,
     },
     CycleHead {
-        active_query: ActiveQueryGuard<'f, C::DbView>,
+        active_query: ActiveQueryGuard<'f, C::DbView, Running, crate::function::StandingOf<'f, C>>,
         cycle_heads: CycleHeads<C::DbView>,
         /// The memos of the heads that it depends on, but itself.
         anchored: Anchored<C::DbView>,
@@ -1529,7 +1573,7 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
     round: &'r crate::round::Round<'r, C::DbView>,
     tag: Id<C::StructShape>,
     placed: Placed<'db, C::DbView>,
-    mut active_query: ActiveQueryGuard<'f, C::DbView>,
+    mut active_query: ActiveQueryGuard<'f, C::DbView, Running, crate::function::StandingOf<'f, C>>,
     iteration: IterationStamp,
 ) -> QueryExecutionOutcome<'db, 'r, 'f, C> {
     let database_key_index = active_query.database_key_index;
@@ -1557,7 +1601,7 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
     }
 
     let (anchored, max_iteration) = Anchored::resolve(
-        &active_query.local(),
+        &active_query.local().beneath(),
         &mut cycle_heads,
         database_key_index,
         iteration,
@@ -1647,9 +1691,9 @@ impl<Db: Database> Drop for DisableLocalCancellationGuard<'_, '_, Db> {
 
 // Called when completing the query of a cycle head participating
 // in an outer cycle head (which doesn't depend on itself).
-fn complete_cycle_participant<'db, 'r, Db: Database>(
+fn complete_cycle_participant<'db, 'r, 'g, Db: Database, N: crate::round::Standing<'g, Db>>(
     round: &'r crate::round::Round<'r, Db>,
-    active_query: ActiveQueryGuard<'_, Db>,
+    active_query: ActiveQueryGuard<'g, Db, Running, N>,
     zalsa: &'db Zalsa<Db>,
     cycle_heads: CycleHeads<Db>,
     iteration: IterationStamp,
@@ -1669,9 +1713,9 @@ fn complete_cycle_participant<'db, 'r, Db: Database>(
 ///
 #[allow(clippy::too_many_arguments)]
 /// The completed query, and what the round came to.
-fn try_complete_cycle_head<'db, 'r, Db: Database>(
+fn try_complete_cycle_head<'db, 'r, 'g, Db: Database, N: crate::round::Standing<'g, Db>>(
     round: &'r crate::round::Round<'r, Db>,
-    active_query: ActiveQueryGuard<'_, Db>,
+    active_query: ActiveQueryGuard<'g, Db, Running, N>,
     zalsa: &'db Zalsa<Db>,
     mut cycle_heads: CycleHeads<Db>,
     head: crate::cycle::HeadKey<Db>,
@@ -1783,10 +1827,10 @@ thread_local! {
     static FLATTEN_MAPS: std::cell::Cell<Option<(FxIndexSet<QueryEdge>, FxHashSet<DatabaseKeyIndex>)>> = const { std::cell::Cell::new(None) };
 }
 
-pub(super) fn complete_cycle_query<'db, 'r, Db: Database>(
+pub(super) fn complete_cycle_query<'db, 'r, 'g, Db: Database, N: crate::round::Standing<'g, Db>>(
     zalsa: &'db Zalsa<Db>,
     round: Option<&'r crate::round::Round<'r, Db>>,
-    active_query: ActiveQueryGuard<'_, Db>,
+    active_query: ActiveQueryGuard<'g, Db, Running, N>,
     iteration: IterationStamp,
 ) -> Result<CompletedQuery<'db, Db>, crate::Failed> {
     let (mut flattened, mut seen) = FLATTEN_MAPS.take().unwrap_or_default();

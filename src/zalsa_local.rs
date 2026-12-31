@@ -256,14 +256,30 @@ pub struct DbLocal<Db: crate::storage_layout::HasJars> {
 /// the guard of a frame owns it, and lends it to what its query runs; the frames of the queries that asked for it are lent as a chain
 /// that is shared, so that they are looked at (a backtrace, the path of a cycle) and not written. Where no query runs there is no frame,
 /// and what is read there is not recorded.
-pub struct Local<'s, 'r, Db: crate::storage_layout::HasJars> {
+pub struct Local<'s, 'r, Db: crate::storage_layout::HasJars, S = crate::round::Beneath<'r, Db>> {
     local: &'s mut DbLocal<Db>,
     top: Option<&'s mut Frame<Db>>,
     below: Option<&'s Link<'s, Db>>,
-    round: Option<&'r crate::round::Round<'r, Db>>,
+    /// What the running query stands as to the round it runs under: its own, if it recovers, or the head's that it runs beneath.
+    round: S,
+    _round: PhantomData<&'r ()>,
 }
 
 impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
+    /// The state of a database handle, outside every round: a query that is run from outside every query.
+    #[inline(always)]
+    pub(crate) fn of(local: &'s mut DbLocal<Db>) -> Self {
+        Self {
+            local,
+            top: None,
+            below: None,
+            round: crate::round::Beneath::outside(),
+            _round: PhantomData,
+        }
+    }
+}
+
+impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, S> {
     /// The claims of this handle, to be changed: they are the handle's alone, and only what runs on it changes them.
     #[inline]
     pub(crate) fn claims_mut(&mut self) -> &mut crate::function::HandleClaims {
@@ -322,40 +338,62 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         crate::Stopped::new()
     }
 
-    /// The state of a database handle, outside every round: a query that is run from outside every query.
+    /// The same right to run, for what runs beneath the round that this runs under: a callee, which is no head of it. What does not care
+    /// whether the query that it is given is a head, because it looks at its frame or its claims and not at what it is of its round, is
+    /// given this.
+    #[doc(hidden)]
     #[inline(always)]
-    pub(crate) fn of(local: &'s mut DbLocal<Db>) -> Self {
-        Self {
-            local,
-            top: None,
-            below: None,
-            round: None,
+    pub fn beneath(self) -> Local<'s, 'r, Db, crate::round::Beneath<'r, Db>> {
+        Local {
+            local: self.local,
+            top: self.top,
+            below: self.below,
+            round: self.round.beneath(),
+            _round: PhantomData,
         }
+    }
+
+    /// [`Local::beneath`] of this, lent for as long as the borrow lasts: for code that is given the right to run and looks at its frame and
+    /// its claims, and not at what it is of its round.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn reborrow_beneath(&mut self) -> Local<'_, 'r, Db, crate::round::Beneath<'r, Db>> {
+        self.reborrow().beneath()
     }
 
     /// The same right to run, lent for as long as the borrow of this lasts: what is given to a callee, which gives it back by ending.
     #[inline(always)]
-    pub(crate) fn reborrow(&mut self) -> Local<'_, 'r, Db> {
+    pub(crate) fn reborrow(&mut self) -> Local<'_, 'r, Db, S> {
         Local {
             local: &mut *self.local,
             top: self.top.as_deref_mut(),
             below: self.below,
             round: self.round,
+            _round: PhantomData,
         }
     }
 
-    /// Starts running `database_key_index`: the frame is made, from one that was used before if there is one, and is the guard's. What is
-    /// lent is lent for as long as this is borrowed, and the frame that runs now is, for that long, one that is looked at.
+    /// Starts running `database_key_index`, a query that does not recover from cycles: it stands beneath the round that this runs under.
+    /// The frame is made, from one that was used before if there is one, and is the guard's. What is lent is lent for as long as this is
+    /// borrowed, and the frame that runs now is, for that long, one that is looked at.
     #[inline]
     pub(crate) fn push_query(
         &mut self,
         database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
-    ) -> ActiveQueryGuard<'_, Db, Fresh> {
+    ) -> ActiveQueryGuard<'_, Db, Fresh, crate::round::Beneath<'_, Db>> {
+        let round = self.round.beneath();
+        self.push_with(database_key_index, round)
+    }
+
+    /// The frame of `database_key_index`, which runs with the standing `round`.
+    #[inline(always)]
+    fn push_with<'n, N: crate::round::Standing<'n, Db>>(
+        &'n mut self,
+        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+        round: N,
+    ) -> ActiveQueryGuard<'n, Db, Fresh, N> {
         let Self {
-            local,
-            top,
-            below,
-            round,
+            local, top, below, ..
         } = self;
         let frame = match local.spare.pop() {
             Some(spare) => spare.begin(database_key_index),
@@ -369,7 +407,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             local: &mut **local,
             link,
             frame,
-            round: *round,
+            round,
             database_key_index,
             state: PhantomData,
         }
@@ -775,9 +813,12 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         );
     }
 
-    /// The round that runs the query under it lend: this one, with `round` as the innermost.
+    /// The round that runs the query under it lend: this one, with `round` as the innermost, which the query that is run is the head of.
     #[inline(always)]
-    pub(crate) fn under<'n>(self, round: &'n crate::round::Round<'n, Db>) -> Local<'s, 'n, Db>
+    pub(crate) fn under<'n>(
+        self,
+        round: &'n crate::round::Round<'n, Db>,
+    ) -> Local<'s, 'n, Db, crate::round::Heading<'n, Db>>
     where
         'r: 'n,
     {
@@ -785,14 +826,15 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
             local: self.local,
             top: self.top,
             below: self.below,
-            round: Some(round),
+            round: crate::round::Heading::of(round),
+            _round: PhantomData,
         }
     }
 
     /// The round of the query that is running, if it runs under one.
     #[inline(always)]
     pub(crate) fn round(&self) -> Option<&'r crate::round::Round<'r, Db>> {
-        self.round
+        self.round.round()
     }
 
     /// The round of `owner`, if it is iterating under this one.
@@ -800,7 +842,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         &self,
         owner: crate::cycle::FunctionKey,
     ) -> Option<&'r crate::round::Round<'r, Db>> {
-        self.round?.iterating(owner)
+        self.round()?.iterating(owner)
     }
 
     /// The round that was made under `claim`, which is the claim of a query that is computed further down this path, if that query runs
@@ -809,7 +851,7 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         &self,
         claim: crate::function::custody::Taking,
     ) -> Option<&'r crate::round::Round<'r, Db>> {
-        self.round?.made_under(claim)
+        self.round()?.made_under(claim)
     }
 
     /// The state of the database handle, as it is borrowed.
@@ -820,7 +862,19 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
     }
 }
 
-impl<Db: Database> std::ops::Deref for Local<'_, '_, Db> {
+impl<'s, 'r, Db: Database> Local<'s, 'r, Db, crate::round::Heading<'r, Db>> {
+    /// Starts running the query whose round this is under: its frame stands as the head of the round, and is the only one that does.
+    #[inline]
+    pub(crate) fn push_own_query(
+        &mut self,
+        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+    ) -> ActiveQueryGuard<'_, Db, Fresh, crate::round::Heading<'_, Db>> {
+        let round = self.round;
+        self.push_with(database_key_index, round)
+    }
+}
+
+impl<Db: Database, S> std::ops::Deref for Local<'_, '_, Db, S> {
     type Target = DbLocal<Db>;
 
     #[inline(always)]
@@ -829,7 +883,7 @@ impl<Db: Database> std::ops::Deref for Local<'_, '_, Db> {
     }
 }
 
-impl<Db: Database> std::ops::DerefMut for Local<'_, '_, Db> {
+impl<Db: Database, S> std::ops::DerefMut for Local<'_, '_, Db, S> {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut DbLocal<Db> {
         &mut *self.local
@@ -3564,15 +3618,20 @@ pub(crate) fn output_edges(
 /// The guard says in its type whether the query has run: a `Fresh` guard is a frame that nothing has read in, which is seeded from what
 /// an earlier run of the query left, and is the only one that can be; [`Fresh::start`](ActiveQueryGuard::start) spends it into the
 /// `Running` guard that the query runs on, which reads and is not seeded. So a frame cannot be seeded after it has read.
-pub(crate) struct ActiveQueryGuard<'me, Db: Database, S = Running> {
+pub(crate) struct ActiveQueryGuard<
+    'me,
+    Db: Database,
+    S = Running,
+    N = crate::round::Beneath<'me, Db>,
+> {
     /// The state the frame runs on, held for as long as the frame is: the body is lent it, and gets it back when it ends.
     local: &'me mut DbLocal<Db>,
     /// The frame of the query that asked for this one, and the chain above it, if a query asked.
     link: Option<Link<'me, Db>>,
     /// The frame of this query.
     frame: Box<Frame<Db>>,
-    /// The round the query runs under, if it runs under one.
-    round: Option<&'me crate::round::Round<'me, Db>>,
+    /// What the query stands as to the round it runs under.
+    round: N,
     pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
     state: PhantomData<fn() -> S>,
 }
@@ -3583,7 +3642,7 @@ pub(crate) struct Fresh;
 /// A frame that the query runs on, which reads and is not seeded.
 pub(crate) struct Running;
 
-impl<'me, Db: Database> ActiveQueryGuard<'me, Db, Fresh> {
+impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me, Db, Fresh, N> {
     /// Initialize the tracked struct ids with the values from the prior execution.
     pub(crate) fn seed_tracked_struct_ids(&mut self, tracked_struct_ids: &[(Identity, Id)]) {
         if tracked_struct_ids.is_empty() {
@@ -3617,7 +3676,7 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db, Fresh> {
 
     /// Done seeding: the query runs on the guard that is given back, which is not seeded.
     #[inline(always)]
-    pub(crate) fn start(self) -> ActiveQueryGuard<'me, Db, Running> {
+    pub(crate) fn start(self) -> ActiveQueryGuard<'me, Db, Running, N> {
         let Self {
             local,
             link,
@@ -3637,15 +3696,16 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db, Fresh> {
     }
 }
 
-impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
+impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me, Db, Running, N> {
     /// The state of the frame, lent for as long as this is borrowed: what the query that runs in it is given to run on.
     #[inline(always)]
-    pub(crate) fn local(&mut self) -> Local<'_, 'me, Db> {
+    pub(crate) fn local(&mut self) -> Local<'_, 'me, Db, N> {
         Local {
             local: &mut *self.local,
             top: Some(&mut *self.frame),
             below: self.link.as_ref(),
             round: self.round,
+            _round: PhantomData,
         }
     }
 
@@ -3674,7 +3734,7 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
         self.frame.waiting.reached.take_depends()
     }
 
-    pub(crate) fn detach(mut self) -> DetachedQuery<'me, Db> {
+    pub(crate) fn detach(mut self) -> DetachedQuery<'me, Db, N> {
         let input_outputs = self.frame.query.detach_input_outputs();
         DetachedQuery {
             guard: self,
@@ -3697,12 +3757,12 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     }
 }
 
-pub(crate) struct DetachedQuery<'me, Db: Database> {
-    guard: ActiveQueryGuard<'me, Db>,
+pub(crate) struct DetachedQuery<'me, Db: Database, N = crate::round::Beneath<'me, Db>> {
+    guard: ActiveQueryGuard<'me, Db, Running, N>,
     input_outputs: DetachedInputOutputs,
 }
 
-impl<'me, Db: Database> DetachedQuery<'me, Db> {
+impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> DetachedQuery<'me, Db, N> {
     pub(crate) fn input_outputs(&self) -> &[QueryEdge] {
         self.input_outputs.input_outputs()
     }

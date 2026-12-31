@@ -447,8 +447,8 @@ macro_rules! setup_interned_struct {
                 /// Interns the value in a session: what is interned is of the session's storage, which its type
                 /// says, so it is not adopted before it is read.
                 #[allow(non_snake_case)]
-                pub fn $new_fn_in<'b, $Db, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
-                    session: &mut $zalsa::Session<$db_lt, 'b, '_, $Db>,
+                pub fn $new_fn_in<'b, $Db, __P: $zalsa::Role, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
+                    session: &mut $zalsa::Session<$db_lt, 'b, '_, $Db, __P>,
                     $($field_id: $indexed_ty),*
                 ) -> $zalsa::Slotted<$db_lt, 'b, Self>
                 where
@@ -467,7 +467,7 @@ macro_rules! setup_interned_struct {
                 /// Interns the value in the running query that `query` is the proof of, and gives back the proof that the query interned it
                 /// ([`salsa::Made`]), which is also its key and its slot: what a link that says which function interned it is made from.
                 #[allow(non_snake_case)]
-                pub fn $new_fn_made<'b, $Db, __M, __P, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
+                pub fn $new_fn_made<'b, $Db, __M, __P: $zalsa::Role, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
                     query: &mut $zalsa::Query<$db_lt, 'b, '_, $Db, __M, __P>,
                     $($field_id: $indexed_ty),*
                 ) -> $zalsa::Made<$db_lt, 'b, Self>
@@ -488,9 +488,9 @@ macro_rules! setup_interned_struct {
                     $(#[$field_attr])*
                     /// In a session: the value is the one the session validated, so its slot is not looked for.
                     #[allow(non_snake_case)]
-                    $field_getter_vis fn $field_getter_in_id<'b, $Db>(
+                    $field_getter_vis fn $field_getter_in_id<'b, $Db, __P: $zalsa::Role>(
                         slot: $zalsa::Slotted<$db_lt, 'b, Self>,
-                        _session: &$zalsa::Session<$db_lt, 'b, '_, $Db>,
+                        _session: &$zalsa::Session<$db_lt, 'b, '_, $Db, __P>,
                     ) -> $zalsa::return_mode_ty!($field_option, $db_lt, $field_ty)
                     where
                         $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$StructWithStatic>>,
@@ -505,9 +505,9 @@ macro_rules! setup_interned_struct {
                 )*
 
                 /// This struct with the values of its fields, as something that is `Debug`.
-                pub fn debug_in<'b, $Db>(
+                pub fn debug_in<'b, $Db, __P: $zalsa::Role>(
                     slot: $zalsa::Slotted<$db_lt, 'b, Self>,
-                    session: &$zalsa::Session<$db_lt, 'b, '_, $Db>,
+                    session: &$zalsa::Session<$db_lt, 'b, '_, $Db, __P>,
                 ) -> impl ::std::fmt::Debug + $db_lt
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$StructWithStatic>>,

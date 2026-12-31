@@ -247,7 +247,7 @@ impl KeyedIngredient {
 
 /// [`read`], saying what kind of key it is: the owner of the kind says what such a key holds (see `Database::describe_keys`), so that a result that read it can be kept by
 /// what it held. A key is not a slot of the database and need not be one: its kind is not found from it.
-pub fn read_of<Db: Database, M, P>(
+pub fn read_of<Db: Database, M, P: crate::Role>(
     query: &mut crate::Query<'_, '_, '_, Db, M, P>,
     kind: u32,
     scope: Id,
@@ -272,7 +272,7 @@ pub fn read_of<Db: Database, M, P>(
 
 /// Say that the running query read `key` under `scope`, whether it is there or not, and that what it read has the
 /// `durability` of what holds it.
-pub fn read<Db: Database, M, P>(
+pub fn read<Db: Database, M, P: crate::Role>(
     query: &mut crate::Query<'_, '_, '_, Db, M, P>,
     scope: Id,
     key: Id,
@@ -291,11 +291,11 @@ pub fn read<Db: Database, M, P>(
 
 /// While alive, what the thread reads is not recorded as a dependency of the running query. It holds the session for as long, and
 /// lends it to what reads: the scope is closed when it ends, however it ends.
-struct Unrecorded<'a, 's, 'b, 'q, Db: Database> {
-    session: &'a mut crate::Session<'s, 'b, 'q, Db>,
+struct Unrecorded<'a, 's, 'b, 'q, Db: Database, P: crate::Role> {
+    session: &'a mut crate::Session<'s, 'b, 'q, Db, P>,
 }
 
-impl<Db: Database> Drop for Unrecorded<'_, '_, '_, '_, Db> {
+impl<Db: Database, P: crate::Role> Drop for Unrecorded<'_, '_, '_, '_, Db, P> {
     fn drop(&mut self) {
         self.session.state_mut().close_unrecorded();
     }
@@ -309,9 +309,9 @@ impl<Db: Database> Drop for Unrecorded<'_, '_, '_, '_, Db> {
 ///
 /// What reads is given the session, which it reads fields in: the session is held by the scope, so nothing else reads in it
 /// meanwhile.
-pub fn unrecorded<'s, 'b, 'q, R, Db: Database>(
-    session: &mut crate::Session<'s, 'b, 'q, Db>,
-    read: impl FnOnce(&mut crate::Session<'s, 'b, 'q, Db>) -> R,
+pub fn unrecorded<'s, 'b, 'q, R, Db: Database, P: crate::Role>(
+    session: &mut crate::Session<'s, 'b, 'q, Db, P>,
+    read: impl FnOnce(&mut crate::Session<'s, 'b, 'q, Db, P>) -> R,
 ) -> (R, Durability) {
     session.state_mut().open_unrecorded();
     let scope = Unrecorded { session };

@@ -406,7 +406,7 @@ macro_rules! setup_tracked_struct {
                 /// Makes the struct in the running query that `query` is the proof of, and gives back the proof that the
                 /// query made it ([`salsa::Made`]), which is also its key and its slot, and is of that query and cannot leave it.
                 #[allow(non_snake_case)]
-                pub fn $new_fn_in<'b, $Db, __M, __P>(
+                pub fn $new_fn_in<'b, $Db, __M, __P: $zalsa::Role>(
                     query: &mut $zalsa::Query<$db_lt, 'b, '_, $Db, __M, __P>,
                     $($field_id: $field_ty),*
                 ) -> $zalsa::Made<$db_lt, 'b, Self>
@@ -414,7 +414,7 @@ macro_rules! setup_tracked_struct {
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {
                     let this = $Configuration::ingredient_bound(query.zalsa()).new_struct(
-                        query.state_mut(),
+                        &mut query.state_mut().reborrow_beneath(),
                         ($($field_id,)*)
                     );
                     query.made(this)
@@ -424,15 +424,15 @@ macro_rules! setup_tracked_struct {
                     $(#[$tracked_field_attr])*
                     /// In a session: the struct is the one the session read-locked, so its slot is not looked for.
                     #[allow(non_snake_case)]
-                    $tracked_getter_vis fn $tracked_getter_in_id<'b, $Db>(
+                    $tracked_getter_vis fn $tracked_getter_in_id<'b, $Db, __P: $zalsa::Role>(
                         slot: $zalsa::Slotted<$db_lt, 'b, Self>,
-                        session: &mut $zalsa::Session<$db_lt, 'b, '_, $Db>,
+                        session: &mut $zalsa::Session<$db_lt, 'b, '_, $Db, __P>,
                     ) -> $crate::return_mode_ty!($tracked_option, $db_lt, $tracked_ty)
                     where
                         $Db: $zalsa::Database,
                     {
                         let fields = $zalsa_struct::IngredientImpl::<$Configuration>::tracked_field_in(
-                            session.state_mut(),
+                            &mut session.state_mut().reborrow_beneath(),
                             slot.id(),
                             slot.resolved(),
                             $relative_tracked_index,
@@ -449,9 +449,9 @@ macro_rules! setup_tracked_struct {
                     $(#[$untracked_field_attr])*
                     /// In a session: the struct is the one the session read-locked, so its slot is not looked for.
                     #[allow(non_snake_case)]
-                    $untracked_getter_vis fn $untracked_getter_in_id<'b, $Db>(
+                    $untracked_getter_vis fn $untracked_getter_in_id<'b, $Db, __P: $zalsa::Role>(
                         slot: $zalsa::Slotted<$db_lt, 'b, Self>,
-                        _session: &$zalsa::Session<$db_lt, 'b, '_, $Db>,
+                        _session: &$zalsa::Session<$db_lt, 'b, '_, $Db, __P>,
                     ) -> $crate::return_mode_ty!($untracked_option, $db_lt, $untracked_ty)
                     where
                         $Db: $zalsa::Database,
@@ -488,9 +488,9 @@ macro_rules! setup_tracked_struct {
                 }
 
                 /// This struct with the values of its fields, which are read in the session, as something that is `Debug`.
-                pub fn debug_in<'b, $Db>(
+                pub fn debug_in<'b, $Db, __P: $zalsa::Role>(
                     slot: $zalsa::Slotted<'_db, 'b, Self>,
-                    session: &$zalsa::Session<'_db, 'b, '_, $Db>,
+                    session: &$zalsa::Session<'_db, 'b, '_, $Db, __P>,
                 ) -> impl ::std::fmt::Debug + '_db
                 where
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,

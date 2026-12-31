@@ -15,7 +15,7 @@ help: the trait `salsa::plumbing::Held<'s, 'b, S, Is>` is implemented for `Seare
 note: required by a bound in `Query::<'s, 'b, 'q, Db, M, P>::open`
   --> src/session.rs
    |
-   | impl<'s, 'b, 'q, Db: Database, M, P> Query<'s, 'b, 'q, Db, M, P> {
+   | impl<'s, 'b, 'q, Db: Database, M, P: Role> Query<'s, 'b, 'q, Db, M, P> {
 ...
    |     pub fn open<S: Detachable + crate::salsa_struct::InDb<Db>>(
    |         &self,
