@@ -470,15 +470,21 @@ between laps, which is the `Quiescent`).
 
 ### The order, with the tests of each
 
+Reordered 2026-12-31 after reading `Previous::under` and the loop: the owner cannot adopt its previous memo by value when that memo is in
+a round it runs under (a nested head re-running in its outer's next lap: the outer round is lent shared). The reseed that `removed`
+does is a **view by role** (`Held::Earlier` of the head's own memo gives the reader the head alone, and no stored name), and a view is
+possible only when decisions stop reading the heads that a memo stores. So the facts come first, and what they make unnecessary goes
+after them.
+
 | | Step | Picks up | Removes | Tests |
 |---|---|---|---|---|
-| 4.0 | The round's arena by tags: a put is the use of a slot's tag, granted down the run; the owner's `take`, `forget`, `absorb` and `settle` need a `Quiescent` | the put right that names no slot | `Unfinished`, `Round.cells` (`OnceCell`), the chain walk in `push` | `--lib`, `cycle*`, `fallible`, `dataflow`, `persistence`, `salsa_flatten`, and `parallel` (cycle tests); shuttle if the arena is shared across threads |
-| 4.1 | The head's lap: adoption, reseed by value, `&mut Round` at the boundary, `Lap` a plain field | 3, 6 | `CycleHead.removed`, `remove_all_except`, `Round::read`, `mark_hit`, `Round::hit`'s search, the borrow in `last_provisional_memo_opt`, the chain search in `recover_in_cycle` | `--lib`, `cycle*`, `fallible`, `dataflow`, `backtrace`, `persistence`, `salsa_flatten` |
-| 4.2 | `Generation` and `Iteration`; the lend through `Outer`; `advance` | the iteration message | `set_iteration`, `store_iteration`, `AtomicIterationStamp`, the stamp in each head, `merge_stamp`, `max_iteration`, the cancellation asserts, the stale comment | the same, and `cycle_never_converges` |
-| 4.3 | Facts go up on returns and are read down the `Link` chain; the frame collects anchors; memos carry a `Dependence` as a snapshot; a participant is placed by its round | 1, 2, 5, 8 | `CycleHeads` in the frame, the collapse of `Found`, `Failed::defect` in `resolve` and in `try_complete_query` | the same, and `parallel` (cycle tests), shuttle if claim code changes |
-| 4.4 | A head is nested by the rounds it holds an anchor of | 4 | the filter by names in `Placed::outer` | the same |
+| 4.1 | **Facts.** The frame collects facts (a head: `Pending`, or `Completed` with whether it converged and what it depended on), not names. A memo stores the facts of its frame at completion, and a head's entry says its own completion. A read records the entry's own fact and the snapshot it stores; the closure of a head's heads is read from the facts that the ancestor frames hold (`running()`), joined by time. The reseed is a view by role | 1, 2, 5, 8 | `CycleHeads` in the frame, `Anchored::resolve`'s lookup by name (`at_slot::memo_in` for heads), the collapse of `Found`, `CycleHead.removed`, `remove_all_except`, `Failed::defect` in `resolve`; the by-value adoption | `--lib`, `cycle*`, `fallible`, `dataflow`, `backtrace`, `persistence`, `salsa_flatten` |
+| 4.2 | `Hit` is the head's own fact in its frame, with the memo of its lap; `&mut Round` at the boundary, `Lap` a plain field | 3, 6 | `Round::read`, `mark_hit`, `Round::hit`'s search, the borrow in `last_provisional_memo_opt`, the chain search in `recover_in_cycle` | the same |
+| 4.3 | `Generation` and `Iteration`; the lend through `Outer`; `advance` | the iteration message | `set_iteration`, `store_iteration`, `AtomicIterationStamp`, the stamp in each head, `merge_stamp`, `max_iteration`, the cancellation asserts, the stale comment | the same, and `cycle_never_converges` |
+| 4.4 | A participant is placed by the round it runs under; a head is nested by the facts of the rounds above it | 4 | the filter by names in `Placed::outer`, `Defect` in `try_complete_query` if the test says it cannot happen | the same, and `parallel` (cycle tests), shuttle if claim code changes |
 | 4.5 | `Provenance`; the heads out of `QueryRevisions` | the flag by emptiness | `was_cycle_participant`'s reading of heads, the head names of settled memos | the same, `persistence`, `salsa_accumulator_persistence`, `salsa_accumulator_reuse`, `backtrace` |
 | 4.6 | One derivation of "reached by the last lap" for `absorb` and `settle` | 7 | the two filters | `cycle*` |
+| 4.0 | The round's arena by tags: a put is the use of a slot's tag, granted down the run; the owner's `take`, `forget`, `absorb` and `settle` need a `Quiescent`. Independent of the others, so it can go whenever the cycle's code is quiet | the put right that names no slot | `Unfinished<T>`, `Round.cells` (`OnceCell`), the chain walk in `push` | `--lib`, `cycle*`, `fallible`, `dataflow`, `persistence`, `salsa_flatten`, and `parallel` (cycle tests); shuttle if the arena is shared across threads |
 
 **Open, to be settled inside the step by reading and by a test, not by a guess:**
 
