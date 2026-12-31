@@ -880,3 +880,20 @@ What it asks, to be read: the place must cost nothing in a run that meets no cyc
 the kind of its owner, `Round<C>`, so that nothing is made until a fill, as `Unfinished` is today); how a reader of a claimed key
 reaches the place of *that* key through a chain of rounds of many kinds without a search that can mean "should not be"; and where
 the panic sites of this path are today (`ClaimGuard`'s drop on `thread::panicking`, the `Defect` arms), so that none is left.
+
+**The rule for what is left (user, 2026-12-31): if it is a fallible operation, like a file read, it is a `Result`; if it is an invalid
+state, it is designed away.** The engine's own panic and defect sites on the cycle path (claim, guard, round, execute, fetch, memo,
+specify, frames), counted outside tests at `8a6ccc0c`, are **eleven**, and each is one of the two:
+
+| Site | What it is | Becomes |
+|---|---|---|
+| `sync.rs:31` `expect("a thread's number is not zero")` | an invalid state | `ThreadNo` holds a `NonZeroU32`, so there is nothing to expect |
+| `execute.rs:1573`, `:1592` `Failed::defect` (the participant, the unknown head) | invalid states | designed away by the floor (the frame owns its round; the head's place is reserved) |
+| `specify.rs:113` "struct that is gone" | a fallible read of a struct that was deleted | `Result` (`Gone`) |
+| `specify.rs:149` "specify twice for the same key" | the caller's misuse | a once-token that `specify` consumes, so a second call does not compile; if the key is the caller's data, `Result` |
+| `active_query.rs:119` `assert!(input_outputs.is_empty())` | an invalid state: `Spare` is the proof that a frame is clean | `Spare` made only by a completion that takes the edges (`mem::take`), so `begin` has nothing to assert |
+| `fetched.rs:191-197` | compile-time size locks, evaluated when a kind is compiled | stay: they are compile errors, not panics |
+| `specify.rs:137` `debug_assert_eq!` | an invalid state | the key of the running query is the frame's, so it is not passed in twice |
+
+`ClaimGuard::drop`'s `thread::panicking()` is not a site of the engine's: it is a panic of the user's query body passing through, and
+what the guard must do for the tasks that wait on the claim. It stays, and it is not a state the engine can be in on its own.
