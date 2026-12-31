@@ -222,9 +222,9 @@ impl<'db, C: Inputs> Fetched<'db, C> {
     /// Records that the running query read the memo: a settled one makes the reader no cycle's, and an unsettled one makes it the cycle's,
     /// and the frame is told how the heads that it names completed.
     #[inline(always)]
-    pub(super) fn read(
+    pub(super) fn read<'r, N: crate::round::Standing<'r, C::DbView>>(
         self,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, C::DbView>,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, C::DbView, N>,
         key: crate::DatabaseKeyIndex,
         reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Told<'db, C> {

@@ -1246,7 +1246,7 @@ impl<'s, 'b, 'q, Db: Database, P: Role> Session<'s, 'b, 'q, Db, P> {
     {
         ingredient(self.db, self.zalsa).fetch_in(
             self.db,
-            self.zalsa_local.reborrow_beneath(),
+            self.zalsa_local.reborrow(),
             key.id,
             key.guard,
         )

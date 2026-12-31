@@ -691,20 +691,18 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
         &mut self,
         input: DatabaseKeyIndex,
         revisions: &QueryRevisions<Db>,
-        driver: Option<crate::round::Driven>,
+        driver: crate::round::Driven,
         reading: crate::reading::Reading<'_, Db>,
     ) {
         self.note_tracked_read(input, revisions);
         let heads = revisions.cycle_heads(reading);
         let in_cycle = !heads.is_empty();
+        let standing = self.round;
         let Some(frame) = self.running_mut() else {
             return;
         };
         frame.query.add_read(input, revisions, in_cycle, reading);
-        frame.waiting.reached.through(
-            crate::active_query::Door::Unsettled { heads, driver },
-            frame.query.database_key_index,
-        );
+        standing.unsettled(&mut frame.waiting.reached, heads, driver);
     }
 
     /// Records that the running query read the result that a head that is running made in the lap before: the reader is the cycle's, and
@@ -719,14 +717,12 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
         reading: crate::reading::Reading<'_, Db>,
     ) {
         self.note_tracked_read(input, revisions);
+        let standing = self.round;
         let Some(frame) = self.running_mut() else {
             return;
         };
         frame.query.add_read(input, revisions, true, reading);
-        frame.waiting.reached.through(
-            crate::active_query::Door::Head { head, driven },
-            frame.query.database_key_index,
-        );
+        standing.head(&mut frame.waiting.reached, head, driven);
     }
 
     /// Records that the running query was told how the heads in `heads` completed, which a run that it started made and that it did not

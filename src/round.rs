@@ -19,11 +19,11 @@ pub type Cells<Db> = <<Db as HasJars>::Jars as Jars<Db>>::Unfinished;
 pub type Made<C> = Unfinished<Entry<C>>;
 
 /// A memo that a round holds, with the key it is of, the lap it was put in, and what drove the query that made it: the proof that came
-/// with it when it was put, which whatever reads it is given. A memo of the head of the round itself has none.
+/// with it when it was put, which whatever reads it is given. A memo of the head of the round itself is driven by the round's owner.
 pub struct Entry<C: Configuration> {
     tag: Id<C::StructShape>,
     lap: Lap,
-    driver: Option<Driven>,
+    driver: Driven,
     memo: Valued<C>,
 }
 
@@ -84,34 +84,12 @@ pub enum Depends {
 }
 
 impl Depends {
-    /// Joined with a read of a memo that was put with `driver`, by the query `me`: a memo of its round's own head, or one that the
-    /// query's own owner drives, is the query reading itself.
-    pub(crate) fn after(self, driver: Option<Driven>, me: crate::cycle::FunctionKey) -> Self {
-        match driver {
-            Some(driven) if driven.head != me => Self::OnDriven(driven),
-            Some(_) | None => match self {
-                Self::Nothing => Self::OnItself,
-                already => already,
-            },
-        }
-    }
-
     /// What drives the query, if a round does.
     pub(crate) fn driven(self) -> Option<Driven> {
         match self {
             Self::OnDriven(driven) => Some(driven),
             Self::Nothing | Self::OnItself => None,
         }
-    }
-
-    /// What the memo of a query that read this is put with: what drives it, if anything does.
-    pub(crate) fn driver(self) -> Option<Driven> {
-        self.driven()
-    }
-
-    /// Whether it read anything that a round holds.
-    pub(crate) fn read_unsettled(self) -> bool {
-        !matches!(self, Self::Nothing)
     }
 }
 
@@ -148,7 +126,7 @@ impl<C: crate::function::Inputs> Copy for Held<'_, C> {}
 impl<'a, C: crate::function::Inputs> Reusable<'a, C> {
     /// What drove the query that made the memo, which reads of it are driven by: it was kept with the memo when the memo was put.
     #[inline(always)]
-    pub(crate) fn driver(self) -> Option<Driven> {
+    pub(crate) fn driver(self) -> Driven {
         self.0.driver()
     }
 
@@ -210,9 +188,10 @@ impl<'a, C: crate::function::Inputs> Unsettled<'a, C> {
         self.entry.memo.header()
     }
 
-    /// What drove the query that made it, as it was put: what reads it is driven by that. The memo of the round's own head has none.
+    /// What drove the query that made it, as it was put: what reads it is driven by that. The memo of the round's own head is driven by
+    /// the round's owner, which is what it was put with, so every memo has one.
     #[inline(always)]
-    pub(crate) fn driver(self) -> Option<Driven> {
+    pub(crate) fn driver(self) -> Driven {
         self.entry.driver
     }
 
@@ -296,6 +275,23 @@ pub trait Standing<'r, Db: HasJars>: Copy + standing_sealed::Sealed {
 
     /// What a query that does not recover stands as when this one runs it: beneath the round that this one runs under.
     fn beneath(self) -> Beneath<'r, Db>;
+
+    /// What the frame of a query of this standing is told when it reads a memo that a round holds, which was put with `driver` and names
+    /// `heads`: it is the cycle's, and depends on those heads. One row of the table for each standing.
+    fn unsettled(
+        self,
+        reached: &mut crate::active_query::Reached<Db>,
+        heads: &crate::cycle::CycleHeads<Db>,
+        driver: Driven,
+    );
+
+    /// What the frame is told when it reads the memo of a head that is running, which drives the reader: it depends on that head alone.
+    fn head(
+        self,
+        reached: &mut crate::active_query::Reached<Db>,
+        head: crate::cycle::HeadKey<Db>,
+        driven: Driven,
+    );
 }
 
 /// The standing of a query that recovers from cycles: it runs under the round that is its own, so it has one, and is the head of the cycle
@@ -350,6 +346,37 @@ impl<'r, Db: HasJars> Standing<'r, Db> for Heading<'r, Db> {
     fn beneath(self) -> Beneath<'r, Db> {
         Beneath(Some(self.0))
     }
+
+    /// A head reads itself when what drives the memo is its own iteration, and is driven by another head when that is what drives it.
+    #[inline(always)]
+    fn unsettled(
+        self,
+        reached: &mut crate::active_query::Reached<Db>,
+        heads: &crate::cycle::CycleHeads<Db>,
+        driver: Driven,
+    ) {
+        if driver.head() == self.0.owner() {
+            reached.itself();
+        } else {
+            reached.driven_by(driver);
+        }
+        reached.depends_on_all(heads);
+    }
+
+    #[inline(always)]
+    fn head(
+        self,
+        reached: &mut crate::active_query::Reached<Db>,
+        head: crate::cycle::HeadKey<Db>,
+        driven: Driven,
+    ) {
+        if driven.head() == self.0.owner() {
+            reached.itself();
+        } else {
+            reached.driven_by(driven);
+        }
+        reached.depends_on(head);
+    }
 }
 
 impl<'r, Db: HasJars> Standing<'r, Db> for Beneath<'r, Db> {
@@ -361,6 +388,30 @@ impl<'r, Db: HasJars> Standing<'r, Db> for Beneath<'r, Db> {
     #[inline(always)]
     fn beneath(self) -> Beneath<'r, Db> {
         self
+    }
+
+    /// What reads under a round is never the head of it: what drives the memo drives the reader, and a memo that nothing drives is the
+    /// reader's own round holding what the head made of itself.
+    #[inline(always)]
+    fn unsettled(
+        self,
+        reached: &mut crate::active_query::Reached<Db>,
+        heads: &crate::cycle::CycleHeads<Db>,
+        driver: Driven,
+    ) {
+        reached.driven_by(driver);
+        reached.depends_on_all(heads);
+    }
+
+    #[inline(always)]
+    fn head(
+        self,
+        reached: &mut crate::active_query::Reached<Db>,
+        head: crate::cycle::HeadKey<Db>,
+        driven: Driven,
+    ) {
+        reached.driven_by(driven);
+        reached.depends_on(head);
     }
 }
 
@@ -477,7 +528,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     pub(crate) fn put<C>(
         &self,
         right: crate::function::MayPut<C>,
-        driver: Option<Driven>,
+        driver: Driven,
         memo: Valued<C>,
     ) -> Reusable<'_, C>
     where
@@ -490,7 +541,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
 
     /// Writes `memo` of the struct `tag` at the end of what the query of `C` has made here, in this lap, and registers the query for
     /// settling: the one place either is done, so a memo is never in the round without its query being known to have put one.
-    fn push<C>(&self, tag: Id<C::StructShape>, driver: Option<Driven>, memo: Valued<C>) -> &Entry<C>
+    fn push<C>(&self, tag: Id<C::StructShape>, driver: Driven, memo: Valued<C>) -> &Entry<C>
     where
         C: crate::function::Inputs<DbView = Db>,
     {

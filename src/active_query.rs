@@ -256,25 +256,11 @@ pub(crate) struct Waiting<Db: crate::storage_layout::HasJars> {
     pub(crate) known: CycleHeads<Db>,
 }
 
-/// How a read found the memo that a round holds, which is what the frame is told of the read: the door is what says what the read makes
-/// of the reader.
-pub(crate) enum Door<'a, Db: crate::storage_layout::HasJars> {
-    /// A memo that a round holds, put with `driver`, which names the heads that it depends on: the reader depends on those.
-    Unsettled {
-        heads: &'a CycleHeads<Db>,
-        driver: Option<crate::round::Driven>,
-    },
-    /// The memo of a head that is running, which drives the reader: it depends on that head alone, whatever the memo depended on.
-    Head {
-        head: crate::cycle::HeadKey<Db>,
-        driven: crate::round::Driven,
-    },
-}
-
 /// What a running query has read of what rounds hold, so far, and the heads that it depends on for it: nothing is told of one without
-/// the other, because the only way in is [`Reached::through`], which a [`Door`] is the key of. What it read says whether what the query
+/// the other, because the only way in is the exchange of the standing that the reader has ([`Standing::unsettled`](crate::round::Standing::unsettled)
+/// and [`Standing::head`](crate::round::Standing::head)). What it read says whether what the query
 /// makes is final, and what drives it if it is not; the heads say which cycle it is in.
-pub(crate) struct Reached<Db: crate::storage_layout::HasJars> {
+pub struct Reached<Db: crate::storage_layout::HasJars> {
     heads: CycleHeads<Db>,
     depends: crate::round::Depends,
 }
@@ -289,21 +275,32 @@ impl<Db: crate::storage_layout::HasJars> Default for Reached<Db> {
 }
 
 impl<Db: crate::storage_layout::HasJars> Reached<Db> {
-    /// Told of a read through `door`, by the query `me`. Reading more can only add to what it has.
+    /// Told that the reader is driven by `driven`, which is what a read of a memo that it drives, or a head that is running, says.
     #[inline(always)]
-    pub(crate) fn through(&mut self, door: Door<'_, Db>, me: crate::cycle::FunctionKey) {
-        match door {
-            Door::Unsettled { heads, driver } => {
-                self.depends = self.depends.after(driver, me);
-                if !heads.is_empty() {
-                    self.heads.extend(heads);
-                }
-            }
-            Door::Head { head, driven } => {
-                self.depends = self.depends.after(Some(driven), me);
-                self.heads.insert(head);
-            }
+    pub(crate) fn driven_by(&mut self, driven: crate::round::Driven) {
+        self.depends = crate::round::Depends::OnDriven(driven);
+    }
+
+    /// Told that the reader reads itself: what its own round holds of it, which nothing drives.
+    #[inline(always)]
+    pub(crate) fn itself(&mut self) {
+        if matches!(self.depends, crate::round::Depends::Nothing) {
+            self.depends = crate::round::Depends::OnItself;
         }
+    }
+
+    /// Told that the reader depends on every head that a memo that it read does.
+    #[inline(always)]
+    pub(crate) fn depends_on_all(&mut self, heads: &CycleHeads<Db>) {
+        if !heads.is_empty() {
+            self.heads.extend(heads);
+        }
+    }
+
+    /// Told that the reader depends on `head`, which is running.
+    #[inline(always)]
+    pub(crate) fn depends_on(&mut self, head: crate::cycle::HeadKey<Db>) {
+        self.heads.insert(head);
     }
 
     /// The heads that the query depends on.

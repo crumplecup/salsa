@@ -402,9 +402,9 @@ fn verify_header<Db: Database>(
 /// on the type of the query.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-pub(super) fn verified_and_read<Db: Database>(
+pub(super) fn verified_and_read<'r, Db: Database, S: crate::round::Standing<'r, Db>>(
     zalsa: &Zalsa<Db>,
-    zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+    zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S>,
     header: &MemoHeader<Db>,
     key: DatabaseKeyIndex,
 ) -> bool {
@@ -418,9 +418,9 @@ pub(super) fn verified_and_read<Db: Database>(
 impl<Db: crate::Database> MemoHeader<Db> {
     /// Records that the running query read this memo, which a slot holds: see [`verified_and_read`].
     #[inline(always)]
-    pub(super) fn record_settled_read(
+    pub(super) fn record_settled_read<'r, S: crate::round::Standing<'r, Db>>(
         &self,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S>,
         key: DatabaseKeyIndex,
         reading: crate::reading::Reading<'_, Db>,
     ) {
@@ -430,11 +430,11 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// Records that the running query read this memo, which a round holds: the reader is the cycle's, and is driven by what that round
     /// says of its owner.
     #[inline(always)]
-    pub(super) fn record_unsettled_read(
+    pub(super) fn record_unsettled_read<'r, S: crate::round::Standing<'r, Db>>(
         &self,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S>,
         key: DatabaseKeyIndex,
-        driver: Option<crate::round::Driven>,
+        driver: crate::round::Driven,
         reading: crate::reading::Reading<'_, Db>,
     ) {
         zalsa_local.report_unsettled_read(key, &self.revisions, driver, reading);
@@ -443,9 +443,9 @@ impl<Db: crate::Database> MemoHeader<Db> {
     /// Records that the running query read this memo, which a round holds, of a head that is running: the reader is the cycle's, and
     /// depends on that head alone.
     #[inline(always)]
-    pub(super) fn record_head_read(
+    pub(super) fn record_head_read<'r, S: crate::round::Standing<'r, Db>>(
         &self,
-        zalsa_local: &mut crate::zalsa_local::Local<'_, '_, Db>,
+        zalsa_local: &mut crate::zalsa_local::Local<'_, 'r, Db, S>,
         key: DatabaseKeyIndex,
         head: crate::cycle::HeadKey<Db>,
         driven: crate::round::Driven,

@@ -52,7 +52,7 @@ impl<C: Inputs> Carried<C> {
         self,
         round: &'r crate::round::Round<'_, C::DbView>,
     ) -> Reusable<'r, C> {
-        round.put::<C>(self.right, None, self.memo)
+        round.put::<C>(self.right, round.drives(), self.memo)
     }
 }
 
@@ -116,7 +116,7 @@ pub trait Ending<'db, C: Configuration> {
 pub struct Unfinished<'db, Db: crate::Database> {
     round: &'db crate::round::Round<'db, Db>,
     /// What drove the run, which goes in the round with what it made: what reads it is driven by that.
-    driver: Option<crate::round::Driven>,
+    driver: crate::round::Driven,
 }
 
 /// Where a run is placed, which is established once, as it starts, and is what its end is made from: under a round, which is where
@@ -147,11 +147,19 @@ impl<'db, Db: crate::Database> Placed<'db, Db> {
     #[inline(always)]
     pub(super) fn alone(self, depends: crate::round::Depends) -> Alone<'db, Db> {
         match self {
-            Self::Under(round) if depends.read_unsettled() => Alone::Unfinished(Unfinished {
-                round,
-                driver: depends.driver(),
-            }),
-            Self::Under(_) | Self::Outside => Alone::Final,
+            Self::Under(round) => match depends {
+                crate::round::Depends::Nothing => Alone::Final,
+                // Only what its own round holds was read: the memo is put in that round, driven by its owner.
+                crate::round::Depends::OnItself => Alone::Unfinished(Unfinished {
+                    round,
+                    driver: round.drives(),
+                }),
+                crate::round::Depends::OnDriven(driven) => Alone::Unfinished(Unfinished {
+                    round,
+                    driver: driven,
+                }),
+            },
+            Self::Outside => Alone::Final,
         }
     }
 
@@ -166,7 +174,7 @@ impl<'db, Db: crate::Database> Placed<'db, Db> {
             head: driven.head(),
             member: Unfinished {
                 round,
-                driver: Some(driven),
+                driver: driven,
             },
         })
     }
@@ -309,11 +317,9 @@ impl<'db, C: Inputs> InCycle<'db, C> {
         memo: Valued<C>,
     ) -> Reusable<'r, C> {
         // What reads the head's initial value is driven by the head's round.
-        iterating.round.put::<C>(
-            MayPut { tag: self.at.tag },
-            Some(iterating.round.drives()),
-            memo,
-        )
+        iterating
+            .round
+            .put::<C>(MayPut { tag: self.at.tag }, iterating.round.drives(), memo)
     }
 
     /// The round of the key, if it is computed further down this handle's path and recovers from cycles: the round that was made under
@@ -424,7 +430,7 @@ impl<'db, C: Inputs> Keyed<'db, C> {
         &self,
         unlost: Unlost,
         round: &'r crate::round::Round<'_, C::DbView>,
-        driver: Option<crate::round::Driven>,
+        driver: crate::round::Driven,
         memo: Valued<C>,
     ) -> Reusable<'r, C> {
         round.put::<C>(unlost.into_put(self.tag), driver, memo)
@@ -573,7 +579,7 @@ impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
         &self,
         unlost: Unlost,
         round: &'r crate::round::Round<'_, C::DbView>,
-        driver: Option<crate::round::Driven>,
+        driver: crate::round::Driven,
         memo: Valued<C>,
     ) -> Reusable<'r, C>
     where
