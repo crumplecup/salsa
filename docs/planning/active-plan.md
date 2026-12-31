@@ -601,10 +601,14 @@ through one door (a read is `Mine`) and the rounds below through another (`Drive
 turning the owned round into one that is below, which is a move and not a lookup. One chain, so `Taking`, `made_under`, `driver_of`
 by name, `Round.owner` as a key to compare, the participant `Defect`, `Depends` and the key in `Driven` all go.
 
-**How it is carried is the open part, and is a measurement and a read, not a choice:** a second `Option<&Round>` in `Local` is a
-pointer more in a value passed by `&mut` everywhere; a zero-sized role on `Local` costs no bytes and touches 196 uses in 44 files.
+**How it is carried (decided, user: "ZSTs, we are using the compiler"): a zero-sized role in the types of `ActiveQueryGuard` and
+`Local`.** No pointer is added to what is passed everywhere; the compiler chooses the door. The role is `Owns` for the guard of a head
+(made by the one function that is given the round) and `Below` for every other, and what a `Local` reads of rounds is a method of
+its role: `Owns` has the round it owns and the rounds below it, `Below` has only rounds below. The cost is signatures (196 uses of
+`Local<'` in 44 files), to be moved by the compiler's errors, in an order that keeps the tree building at each commit.
+
 Not read yet: whether the lap's `Spare` frame and a round that outlives the lap fit in the guard (the guard is per lap, the round is
-per run), and what `Query`, which holds a `Local`, shows of it to users.
+per run), and what `Query`, which holds a `Local`, shows of the role to users.
 
 Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
 doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
