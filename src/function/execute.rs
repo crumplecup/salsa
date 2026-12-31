@@ -841,6 +841,8 @@ where
         // The struct the query is of is live while it runs: the slot it holds is the proof that makes the key a tag.
         let tag = claim.tag();
         let (guard, at) = claim.split();
+        // Which claim of the handle this run is under: the round it makes says so, and a reader that finds the key claimed is told which.
+        let taking = guard.taking();
         let outer = guard.round();
         // Where it is placed is established as it starts: a member of an outer cycle, or a head that one drives, hands what it made to
         // the round it runs under.
@@ -896,7 +898,7 @@ where
         }
 
         // What this iteration makes and does not settle is its own, in no slot: it is lent to what runs under it.
-        let mut round = crate::round::Round::of(function_key, outer, iteration);
+        let mut round = crate::round::Round::of(function_key, taking, outer, iteration);
 
         let outcome = loop {
             // The last of what the cycle was at, if it went round before: it is put in the round for the lap that reads it, and is the

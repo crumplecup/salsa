@@ -20,7 +20,7 @@ pub(super) fn found<Db: Database>(
     closing: FunctionKey,
 ) -> Stopped {
     crate::tracing::info!(
-        "a cycle closed on {closing:?}, which has no round to put a provisional value in: refused. \
+        "a cycle closed on {closing:?}, which has no round of this path to put a provisional value in: refused. \
         It runs under the rounds of {rounds:?}; the queries that run are {path:?}",
         rounds = zalsa_local
             .round()

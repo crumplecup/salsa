@@ -789,6 +789,15 @@ impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
         self.round?.iterating(owner)
     }
 
+    /// The round that was made under `claim`, which is the claim of a query that is computed further down this path, if that query runs
+    /// under one.
+    pub(crate) fn round_under(
+        &self,
+        claim: crate::function::custody::Taking,
+    ) -> Option<&'r crate::round::Round<'r, Db>> {
+        self.round?.made_under(claim)
+    }
+
     /// The state of the database handle, as it is borrowed.
     #[doc(hidden)]
     #[inline(always)]

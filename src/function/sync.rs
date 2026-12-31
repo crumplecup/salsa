@@ -8,7 +8,7 @@ use crate::zalsa_local::Local;
 use std::num::NonZeroU32;
 
 use crate::Database;
-use crate::function::custody::{self, Claimed, Claims, Mark, Stop, Want};
+use crate::function::custody::{self, Claimed, Claims, Cycled, Mark, Stop, Taking, Want};
 use crate::key::DatabaseKeyIndex;
 use crate::sync::atomic::AtomicU64;
 use crate::sync::{ThreadNo, thread};
@@ -46,9 +46,9 @@ pub struct SyncTable {
 /// What claiming a key comes to.
 pub enum ClaimResult<'s, 'r, Db: Database> {
     Claimed(ClaimGuard<'s, 'r, Db>),
-    /// The key is being computed further down the path, or by another handle of this thread: reading it is a cycle. The state that was
-    /// given to claim with is given back, as it was given.
-    Cycle(Local<'s, 'r, Db>),
+    /// The key is being computed by this task: reading it is a cycle, and which kind says whether it is further down this handle's path.
+    /// The state that was given to claim with is given back, as it was given.
+    Cycle(Cycled, Local<'s, 'r, Db>),
 }
 
 /// Whether a member of a cycle, whose claim is kept for its head, may be entered again.
@@ -138,13 +138,14 @@ fn guarded<'s, 'r, Db: Database>(
 ) -> ClaimResult<'s, 'r, Db> {
     let mark = match claimed {
         Claimed::Taken(mark) | Claimed::Again(mark) => mark,
-        Claimed::OnPath => return ClaimResult::Cycle(zalsa_local),
+        Claimed::Cycle(cycled) => return ClaimResult::Cycle(cycled, zalsa_local),
     };
     ClaimResult::Claimed(ClaimGuard {
         zalsa,
         zalsa_local,
         key,
         cell,
+        taking: mark.taking(),
         mark: Some(mark),
     })
 }
@@ -160,6 +161,8 @@ pub struct ClaimGuard<'s, 'r, Db: Database> {
     key: ClaimKey,
     /// The word of the claim.
     cell: &'r ClaimCell,
+    /// Which claim of the handle this is, from the one it was taken as: what a round that runs under it says it was made under.
+    taking: Taking,
     /// There until the guard is done with the claim.
     mark: Option<Mark>,
 }
@@ -191,6 +194,11 @@ impl<'s, 'r, Db: Database> ClaimGuard<'s, 'r, Db> {
 
     pub(crate) const fn database_key_index(&self) -> ClaimKey {
         self.key
+    }
+
+    /// Which claim of the handle this is.
+    pub(crate) const fn taking(&self) -> Taking {
+        self.taking
     }
 
     /// Whether the claim is still the handle's: an elder task may have taken it while this one waited for another.

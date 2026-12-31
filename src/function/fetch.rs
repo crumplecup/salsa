@@ -1,6 +1,7 @@
 use crate::cycle::CycleRecoveryStrategy;
 use crate::cycle::IterationStamp;
 use crate::function::claim::{InCycle, Keyed, Tried};
+use crate::function::custody::Cycled;
 use crate::function::custody::Stop;
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
@@ -544,7 +545,13 @@ where
         // check if there's a provisional value for this query
         // An existing provisional memo is reused as it is, whatever lap it is of.
         // The head is iterating below this read: its round is where its provisional memo is, and the only place.
-        let Some(round) = zalsa_local.round_of(database_key_index) else {
+        // The claim says whether the key is computed further down this handle's path, and which claim it is: the round made under it is the
+        // one that is looked for, and none was made if the query does not recover, or if what has the key is not on this path.
+        let round = match cycle.cycled() {
+            Cycled::OnPath(claim) => zalsa_local.round_under(claim),
+            Cycled::Kept | Cycled::Elsewhere => None,
+        };
+        let Some(round) = round else {
             return Err(crate::function::lesson::found(
                 zalsa,
                 zalsa_local,

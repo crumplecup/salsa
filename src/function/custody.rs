@@ -165,13 +165,37 @@ pub(crate) struct Mark {
     alone: bool,
 }
 
+impl Mark {
+    /// Which claim of the handle this is of: the number it was taken under.
+    pub(crate) fn taking(&self) -> Taking {
+        Taking(self.taking)
+    }
+}
+
+/// Which claim of a handle: the number that the handle's own counter gave it when it was taken (or taken up again). A handle's numbers
+/// are never given twice, so two claims of one handle are never the same, and what is made under a claim can say whose it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Taking(u64);
+
+/// Why reading a key that the task has claimed is a cycle: three states that the claim's own list tells apart.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Cycled {
+    /// This handle is computing it, further down its path: the claim is in its list, and what runs under that claim runs above the reader.
+    OnPath(Taking),
+    /// A member of a cycle, kept for its head, which may not be entered again where the reader asked not to.
+    Kept,
+    /// The task has it, and this handle does not: another handle of the same thread claimed it, so nothing of what that handle runs is
+    /// above this reader.
+    Elsewhere,
+}
+
 /// What claiming comes to, when it does not cost the handle what it had.
 pub(crate) enum Claimed {
     Taken(Mark),
     /// A member of a cycle, taken up again: it is kept for the head when this computation is done with it.
     Again(Mark),
-    /// The key is being computed further down, or by another handle of this thread: reading it is a cycle.
-    OnPath,
+    /// The key is being computed by the task already: reading it is a cycle.
+    Cycle(Cycled),
 }
 
 /// A key that a task asks for, with what it has at hand of it.
@@ -299,13 +323,20 @@ impl<K: Copy + PartialEq> Claims<K> {
         }
     }
 
-    /// Takes up a claim that the handle holds and that no computation on the path has: `None` if the key is on the path, or is
+    /// Takes up a claim that the handle holds and that no computation on the path has: why not, if the key is on the path, or is
     /// another handle's, or is a member of a cycle that may not be entered again.
-    fn take_up(&mut self, key: K, again: bool) -> Option<Claimed> {
-        let at = self.held.iter().rposition(|held| held.key == key)?;
+    fn take_up(&mut self, key: K, again: bool) -> Result<Claimed, Cycled> {
+        let at = self
+            .held
+            .iter()
+            .rposition(|held| held.key == key)
+            .ok_or(Cycled::Elsewhere)?;
         let kept = self.held[at].kept;
-        if kept == Kept::No || (kept == Kept::Member && !again) {
-            return None;
+        if kept == Kept::No {
+            return Err(Cycled::OnPath(Taking(self.held[at].taking)));
+        }
+        if kept == Kept::Member && !again {
+            return Err(Cycled::Kept);
         }
         self.takings += 1;
         let held = &mut self.held[at];
@@ -315,7 +346,7 @@ impl<K: Copy + PartialEq> Claims<K> {
             taking: self.takings,
             alone: true,
         };
-        Some(match kept {
+        Ok(match kept {
             Kept::Member => Claimed::Again(mark),
             _ => Claimed::Taken(mark),
         })
@@ -336,7 +367,7 @@ impl<K: Copy + PartialEq> Custody<K> {
         match word.compare_exchange(0, free, Ordering::Acquire, Ordering::Relaxed) {
             Ok(_) => Some(Claimed::Taken(claims.push(key, Kept::No))),
             Err(bits) if owner_in(bits) == Some(task) => {
-                Some(claims.take_up(key, again).unwrap_or(Claimed::OnPath))
+                Some(claims.take_up(key, again).unwrap_or_else(Claimed::Cycle))
             }
             Err(_) => None,
         }
@@ -525,13 +556,13 @@ impl<K: Copy + PartialEq> Custody<K> {
             // and is looked at again.
             let given = (owner(word) == Some(task))
                 .then(|| claims.take_up(key, false))
-                .flatten()
+                .and_then(Result::ok)
                 .map(|claimed| match claimed {
                     Claimed::Taken(mark) | Claimed::Again(mark) => Ok(Claimed::Taken(Mark {
                         alone: false,
                         ..mark
                     })),
-                    Claimed::OnPath => Ok(Claimed::OnPath),
+                    Claimed::Cycle(cycled) => Ok(Claimed::Cycle(cycled)),
                 });
             return (parked, given);
         }
@@ -658,7 +689,7 @@ mod test_support {
         pub(super) fn claim(&mut self, key: usize) -> Result<Mark, Stop> {
             self.claim_again(key, true).map(|claimed| match claimed {
                 Claimed::Taken(mark) | Claimed::Again(mark) => mark,
-                Claimed::OnPath => panic!("key {key} is on the path"),
+                Claimed::Cycle(cycled) => panic!("key {key} is on the path: {cycled:?}"),
             })
         }
 
@@ -734,10 +765,16 @@ mod tests {
         let (w, custody) = (words::<1>(), Custody::default());
         let mut task = Task::new(&custody, &w, 1);
         let mark = task.claim(0).unwrap();
-        assert!(matches!(task.claim_again(0, true), Ok(Claimed::OnPath)));
+        assert!(matches!(
+            task.claim_again(0, true),
+            Ok(Claimed::Cycle(Cycled::OnPath(_)))
+        ));
         // So is one that another handle of the same thread has.
         let mut other = Task::new(&custody, &w, 1);
-        assert!(matches!(other.claim_again(0, true), Ok(Claimed::OnPath)));
+        assert!(matches!(
+            other.claim_again(0, true),
+            Ok(Claimed::Cycle(Cycled::Elsewhere))
+        ));
         assert!(task.release(0, mark));
     }
 
@@ -749,7 +786,10 @@ mod tests {
         let member = task.claim(1).unwrap();
         task.claims.keep(member);
         // It may be entered again where that is allowed, and is kept again afterwards.
-        assert!(matches!(task.claim_again(1, false), Ok(Claimed::OnPath)));
+        assert!(matches!(
+            task.claim_again(1, false),
+            Ok(Claimed::Cycle(Cycled::Kept))
+        ));
         let Ok(Claimed::Again(again)) = task.claim_again(1, true) else {
             panic!("the member is taken up again");
         };

@@ -6,6 +6,7 @@
 //! A slot takes a memo only with a [`MayPublish`], which is made here alone: by a [`Claim`], and by an [`InCycle`], which is what
 //! trying to claim a key that is already claimed further down gives.
 
+use crate::function::custody::Cycled;
 use crate::function::execute::Converged;
 use crate::function::maybe_changed_after::settle_members;
 use crate::function::memo::{Memo, Valued};
@@ -279,12 +280,20 @@ pub(super) enum Tried<'s, 'db, C: Configuration> {
 /// A key that was found claimed further down, which is a cycle: the claim is held, and not by this frame.
 pub struct InCycle<'db, C: Configuration> {
     at: Keyed<'db, C>,
+    cycled: Cycled,
 }
 
 impl<'db, C: Configuration> InCycle<'db, C> {
     #[inline(always)]
     pub(super) fn tag(&self) -> Id<C::StructShape> {
         self.at.tag
+    }
+
+    /// Whether the key is being computed further down this handle's path, which is the claim that what runs there is above the reader, or
+    /// why it is not.
+    #[inline(always)]
+    pub(super) fn cycled(&self) -> Cycled {
+        self.cycled
     }
 }
 
@@ -421,7 +430,7 @@ impl<'db, C: Inputs> Keyed<'db, C> {
     fn tried<'s>(self, claimed: ClaimResult<'s, 'db, C::DbView>) -> Tried<'s, 'db, C> {
         match claimed {
             ClaimResult::Claimed(guard) => Tried::Claimed(Claim { guard, at: self }),
-            ClaimResult::Cycle(local) => Tried::Cycle(InCycle { at: self }, local),
+            ClaimResult::Cycle(cycled, local) => Tried::Cycle(InCycle { at: self, cycled }, local),
         }
     }
 }

@@ -9,6 +9,7 @@ use std::cell::OnceCell;
 use crate::Id;
 use crate::function::Configuration;
 use crate::function::Valued;
+use crate::function::custody::Taking;
 use crate::storage_layout::{HasJars, Jars};
 
 /// What a round keeps of the ingredients of `Db`.
@@ -199,6 +200,9 @@ impl<Db: HasJars> Driver<'_, '_, Db> {
 pub struct Round<'p, Db: HasJars> {
     /// The query whose iteration this is.
     owner: crate::cycle::FunctionKey,
+    /// The claim of the handle that the owner runs under: a reader that finds the owner claimed on its path is told which claim it is,
+    /// and the round that was made under that claim is this one.
+    claim: Taking,
     /// The round of the query that this one runs under, if it runs under one.
     parent: Option<&'p Round<'p, Db>>,
     cells: OnceCell<Box<Cells<Db>>>,
@@ -215,14 +219,16 @@ pub struct Round<'p, Db: HasJars> {
 }
 
 impl<'p, Db: HasJars> Round<'p, Db> {
-    /// The round of `owner`, which runs under `parent`.
+    /// The round of `owner`, which holds `claim` and runs under `parent`.
     pub(crate) fn of(
         owner: crate::cycle::FunctionKey,
+        claim: Taking,
         parent: Option<&'p Round<'p, Db>>,
         iteration: crate::cycle::IterationStamp,
     ) -> Self {
         Self {
             owner,
+            claim,
             parent,
             cells: OnceCell::new(),
             lap: Lap(0),
@@ -273,6 +279,12 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     /// that is running, and what it depended on in the lap before is not what anything that runs under it depends on of it.
     pub(crate) fn iterating(&self, owner: crate::cycle::FunctionKey) -> Option<&Round<'p, Db>> {
         self.chain().find(|round| round.owner() == owner)
+    }
+
+    /// The round that was made under `claim`, if it is this round or one it runs under: a query that is computed further down this
+    /// handle's path, and runs under no round if it does not recover from cycles.
+    pub(crate) fn made_under(&self, claim: Taking) -> Option<&Round<'p, Db>> {
+        self.chain().find(|round| round.claim == claim)
     }
 
     /// This round and those it runs under, innermost first.
