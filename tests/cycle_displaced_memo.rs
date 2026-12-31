@@ -125,7 +125,7 @@ fn displaced_memo() -> (
 
 #[salsa::tracked(returns(ref))]
 fn payload<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     _value: salsa::Branded<'db, 'b, Value<'db>>,
 ) -> Result<String, salsa::Stopped> {
     Ok(String::from("payload"))
@@ -133,7 +133,7 @@ fn payload<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn consumer<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Option<salsa::Detached<Value<'static>, TestDb>>, salsa::Stopped> {
     Ok(*producer::in_query(query, input)?)
@@ -141,7 +141,7 @@ fn consumer<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| true)]
 fn recursive_reader<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<bool, salsa::Stopped> {
     Ok(producer::in_query(query, input)?.is_some())
@@ -149,7 +149,7 @@ fn recursive_reader<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| None)]
 fn producer<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Option<salsa::Detached<Value<'static>, TestDb>>, salsa::Stopped> {
     condition::in_query(query, input)?;
@@ -162,7 +162,7 @@ fn producer<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| false)]
 fn condition<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<bool, salsa::Stopped> {
     Ok(!*outer::in_query(query, input)?)
@@ -170,7 +170,7 @@ fn condition<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| false)]
 fn outer<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<bool, salsa::Stopped> {
     if *condition::in_query(query, input)? {
@@ -181,7 +181,7 @@ fn outer<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn dependency<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<(), salsa::Stopped> {
     if Input::enabled_in(query.slotted(input), query) {

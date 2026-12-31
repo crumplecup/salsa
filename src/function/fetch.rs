@@ -5,6 +5,7 @@ use crate::function::custody::Stop;
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
 use crate::function::memo::{Memo, Previous, Valued};
+use crate::function::sync::Denied;
 use crate::function::{
     ColumnPages, Current, Fetched, IngredientImpl, Old, Reentrancy, Settled, start_again,
 };
@@ -28,7 +29,7 @@ where
     pub fn fetch(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
         if let Some(cancelled) = self.zalsa().check_cancellation(&zalsa_local) {
@@ -52,7 +53,7 @@ where
     pub fn fetch_in(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id<C::StructShape>,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
@@ -76,7 +77,7 @@ where
     fn read_slot(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id<C::StructShape>,
         slot: TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
@@ -145,7 +146,7 @@ where
     #[inline(always)]
     fn finish_read(
         self,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id<C::StructShape>,
         fetched: Fetched<'db, C>,
         memo_value: &'db C::Output,
@@ -187,7 +188,7 @@ where
     fn read_missed(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        mut zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<&'db C::Output, Stopped> {
         let this = self.ingredient();
@@ -195,7 +196,7 @@ where
         crate::statistics::note_fetch_cold(this.index.erase());
         let visits = || this.memo_slot_at(zalsa, id).ok().map(|slot| slot.visits());
         loop {
-            let memo = match self.refresh::<true>(db, zalsa_local, id) {
+            let memo = match self.refresh::<true>(db, zalsa_local.reborrow(), id) {
                 Ok(memo) => memo,
                 // The query that is reading gets no value, and so publishes none.
                 Err(stopped) => {
@@ -220,7 +221,11 @@ where
 
     #[cold]
     #[inline(never)]
-    fn refuse_cancelled(self, zalsa_local: Local<'_, C::DbView>, cancelled: Cancelled) -> Stopped {
+    fn refuse_cancelled(
+        self,
+        zalsa_local: Local<'_, '_, C::DbView>,
+        cancelled: Cancelled,
+    ) -> Stopped {
         zalsa_local.mark_stopped();
         zalsa_local.refused(Failed::cancelled(cancelled))
     }
@@ -256,7 +261,7 @@ where
     pub(super) fn refresh_accumulated_memo<'db>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<Fetched<'db, C>, Stopped> {
         Self::refresh_memo_for::<false>(bound, db, zalsa_local, id)
@@ -267,7 +272,7 @@ where
     fn refresh_memo_for<'db, const NEEDS_VALUE: bool>(
         this: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<Fetched<'db, C>, Stopped> {
         // Resolve the table once, but reload the pointer after acquiring the claim.
@@ -374,7 +379,7 @@ where
     fn refresh<const NEEDS_VALUE: bool>(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id<C::StructShape>,
     ) -> Result<Fetched<'db, C>, Stopped> {
         let depth = zalsa_local.claims().depth();
@@ -389,7 +394,7 @@ where
     pub(super) fn refresh_memo_cold<const NEEDS_VALUE: bool>(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        mut zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id<C::StructShape>,
         depth: usize,
     ) -> Result<Fetched<'db, C>, Stopped> {
@@ -403,18 +408,18 @@ where
                 super::lesson::enter_first(
                     db,
                     self.zalsa(),
-                    zalsa_local,
+                    zalsa_local.reborrow(),
                     self.ingredient().function_key(id),
                 )?;
             }
-            match self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, at) {
+            match self.fetch_cold::<NEEDS_VALUE>(zalsa_local.reborrow(), db, at) {
                 Ok(memo) => return Ok(memo),
                 Err(stopped) => {
                     // Claims taken for this read were lost, and none below it: it is asked again, of whoever has them now.
                     let lost = zalsa_local.claims().lost_above(depth);
                     if let Some(lost) = lost {
                         if depth == 0 {
-                            start_again(zalsa, zalsa_local, lost);
+                            start_again(zalsa, zalsa_local.reborrow(), lost);
                             zalsa_local.begin_attempt();
                         }
                         continue;
@@ -426,7 +431,7 @@ where
                     match zalsa_local.take_learnt() {
                         // What was made on the way is not final, so it is this attempt's, which is over.
                         Some(learnt) => {
-                            start_again(zalsa, zalsa_local, learnt);
+                            start_again(zalsa, zalsa_local.reborrow(), learnt);
                             zalsa_local.begin_again(learnt);
                         }
                         None => return Err(stopped),
@@ -438,19 +443,19 @@ where
 
     fn fetch_cold<const NEEDS_VALUE: bool>(
         self,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         db: &'db C::DbView,
         at: Keyed<'db, C>,
     ) -> Result<Fetched<'db, C>, Stopped> {
-        // Claim this query, waiting while another task has it.
-        let claim = match at.claim(self, zalsa_local, Reentrancy::Allow) {
+        // Claim this query, waiting while another task has it: the claim holds the state to run the query on, and a cycle gives it back.
+        let mut claim = match at.claim(self, zalsa_local, Reentrancy::Allow) {
             Ok(Tried::Claimed(claim)) => claim,
-            Ok(Tried::Cycle(cycle)) => {
+            Ok(Tried::Cycle(cycle, zalsa_local)) => {
                 return self.fetch_cold_cycle(zalsa_local, db, cycle);
             }
             // Claims of this handle were taken while it waited.
-            Err(Stop::Lost) => return Err(Stopped::new()),
-            Err(Stop::OwnerPanicked) => Cancelled::propagate_panic(),
+            Err(Denied(Stop::Lost, _)) => return Err(Stopped::new()),
+            Err(Denied(Stop::OwnerPanicked, _)) => Cancelled::propagate_panic(),
         };
 
         // Now that we've claimed the item, check again to see if there's a "hot" value.
@@ -470,7 +475,7 @@ where
                     if let Some(current) = settled.verified_by(|header| {
                         header.verify_memo(
                             db,
-                            claim.guard(),
+                            claim.guard_mut(),
                             C::CYCLE_STRATEGY,
                             #[cfg(feature = "detailed-trace")]
                             previous.holds_value(),
@@ -489,7 +494,7 @@ where
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
         if !NEEDS_VALUE
             && let Some(memo) =
-                IngredientImpl::matching_variant::<false>(self, db, &claim, opt_old_memo)
+                IngredientImpl::matching_variant::<false>(self, db, &mut claim, opt_old_memo)
         {
             return Ok(memo.into());
         }
@@ -504,7 +509,7 @@ where
     #[inline(never)]
     fn fetch_cold_cycle(
         self,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         db: &'db C::DbView,
         cycle: InCycle<'db, C>,
     ) -> Result<Fetched<'db, C>, Stopped> {
@@ -520,7 +525,7 @@ where
     /// inserted, from the initial value.
     pub(super) fn recover_in_cycle<R: super::Recovery<C>>(
         self,
-        zalsa_local: Local<'db, C::DbView>,
+        mut zalsa_local: Local<'_, 'db, C::DbView>,
         db: &'db C::DbView,
         cycle: InCycle<'db, C>,
     ) -> Result<Fetched<'db, C>, Stopped> {
@@ -578,7 +583,7 @@ where
             .unwrap_or_else(|| IterationStamp::initial(cancellation_count));
         // Record reads on the initial memo so every query using the provisional value
         // inherits them when flattening its dependencies.
-        let active_query = zalsa_local.push_query(database_key_index);
+        let mut active_query = zalsa_local.push_query(database_key_index);
         if !R::IMMEDIATE
             && let Some(previous) = last_provisional_memo
         {
@@ -587,7 +592,7 @@ where
         let initial_value = run_callback(
             db,
             zalsa,
-            zalsa_local,
+            active_query.local(),
             database_key_index.erase(),
             |query| {
                 R::initial(
@@ -599,14 +604,14 @@ where
             },
         );
         // A read of the callback gave no value, so there is no initial value to iterate from.
-        if zalsa_local.take_stopped() {
+        if active_query.local().take_stopped() {
             return Err(Stopped::new());
         }
 
-        let revisions =
-            complete_cycle_query(zalsa, zalsa_local, Some(round), active_query, iteration)?
-                .into_revisions()
-                .into_fixpoint_initial(crate::cycle::HeadKey::of::<C>(id), iteration);
+        let revisions = complete_cycle_query(zalsa, Some(round), active_query, iteration)
+            .map_err(|failed| zalsa_local.refused(failed))?
+            .into_revisions()
+            .into_fixpoint_initial(crate::cycle::HeadKey::of::<C>(id), iteration);
         #[cfg(feature = "persistence")]
         let revisions = {
             let mut revisions = revisions;

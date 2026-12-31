@@ -57,7 +57,7 @@ struct Node<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn node_of<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<Option<salsa::Detached<Node<'static>, TestDb>>, salsa::Stopped> {
     let value = *Cell::value_in(query.slotted(cell), query);
@@ -66,7 +66,7 @@ fn node_of<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn double<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*Cell::value_in(query.slotted(cell), query) * 2)

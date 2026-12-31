@@ -149,7 +149,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn maybe_changed_after(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult;
@@ -161,7 +161,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn fingerprint(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         _input: Id<Self::Key>,
     ) -> Option<u64> {
         None
@@ -287,7 +287,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn accumulated_revisions<'db>(
         &'db self,
         _db: &'db Db,
-        _zalsa_local: crate::zalsa_local::Local<'db, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, 'db, Db>,
         _key_index: Id<Self::Key>,
     ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<Db>>, crate::Stopped> {
         Ok(None)
@@ -499,7 +499,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn accumulated_in<'db>(
         &'db self,
         db: &'db Db,
-        zalsa_local: crate::zalsa_local::Local<'db, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, 'db, Db>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, Db> {
         self.accumulated(db, zalsa_local, key_index)
@@ -515,7 +515,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn accumulated<'db>(
         &'db self,
         db: &'db Db,
-        zalsa_local: crate::zalsa_local::Local<'db, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, 'db, Db>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, Db> {
         let _ = (db, zalsa_local, key_index);
@@ -549,7 +549,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn enter<'db>(
         &'db self,
         _db: &'db Db,
-        _zalsa_local: crate::zalsa_local::Local<'db, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, 'db, Db>,
         _key: Id<Self::Key>,
     ) -> Result<(), crate::Stopped> {
         Ok(())
@@ -746,7 +746,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn keep_variants(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         _pass: &crate::variants::KeepPass<Db>,
     ) -> (u64, u64) {
         (0, 0)
@@ -842,7 +842,7 @@ pub trait PersistIngredient<Db: Database> {
     fn verify_persisted_key(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         _input: Id,
     ) {
     }
@@ -906,7 +906,7 @@ pub trait PersistIngredient<Db: Database> {
     fn verify_persisted(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         _part: usize,
         _parts: usize,
     ) {
@@ -917,7 +917,7 @@ pub trait PersistIngredient<Db: Database> {
     fn verify_persisted_by_closure(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
     ) {
     }
     /// Whether a persisted memo's dependency on `input` is saved as the watermark edge instead:

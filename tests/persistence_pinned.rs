@@ -48,7 +48,7 @@ struct Parent<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn make<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Parent<'static>, Db>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
@@ -58,7 +58,7 @@ fn make<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn churn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);

@@ -135,7 +135,7 @@ mod tests {
 
     #[salsa::tracked]
     fn intern<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         source: salsa::Branded<'db, 'b, Source>,
     ) -> Result<salsa::Detached<Symbol<'static>, TestDb>, salsa::Stopped> {
         let text = Source::text_in(query.slotted(source), query).clone();

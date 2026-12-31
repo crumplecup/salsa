@@ -170,7 +170,7 @@ fn tree_of(value: u32) -> Tree {
 
 #[salsa::tracked(returns(clone), persist)]
 fn typed<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
 ) -> Result<Tree, salsa::Stopped> {
     Ok(tree_of(Node::value_in(query.slotted(node), query)))

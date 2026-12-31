@@ -36,7 +36,7 @@ struct Cell {
 
 #[salsa::tracked(returns(copy))]
 fn double<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(cell), query) * 2)
@@ -76,7 +76,7 @@ static CANCEL_ONCE: AtomicBool = AtomicBool::new(false);
 /// Takes the error of a cancelled read and returns a value all the same.
 #[salsa::tracked(returns(copy))]
 fn carries_on<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     if CANCEL_ONCE.swap(false, Ordering::SeqCst) {
@@ -87,7 +87,9 @@ fn carries_on<'db, 'b>(
 
 /// Asks whether it may go on, is told it may not, and returns a value all the same.
 #[salsa::tracked(returns(copy))]
-fn polls<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn polls<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     if CANCEL_ONCE.swap(false, Ordering::SeqCst) {
         query.db().cancellation_token().cancel();
     }

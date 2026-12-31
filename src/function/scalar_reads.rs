@@ -48,7 +48,7 @@ impl ReadTable {
     pub(crate) fn items<Db: Database>(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         pass: &KeepPass<Db>,
         through_contributors: bool,
         edges: Vec<QueryEdge>,
@@ -64,7 +64,7 @@ impl ReadTable {
                 &nodes,
                 zalsa,
                 db,
-                zalsa_local,
+                zalsa_local.reborrow(),
                 pass,
                 through_contributors,
                 edges,
@@ -102,7 +102,7 @@ impl ReadTable {
                     &nodes,
                     zalsa,
                     db,
-                    zalsa_local,
+                    zalsa_local.reborrow(),
                     pass,
                     through_contributors,
                     below,
@@ -166,7 +166,7 @@ impl ReadTable {
         nodes: &Nodes,
         zalsa: &Zalsa<Db>,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         pass: &KeepPass<Db>,
         through_contributors: bool,
         edges: Vec<QueryEdge>,
@@ -224,7 +224,7 @@ impl ReadTable {
             } else {
                 items.push(Raw::Item(ReadItem::Leaf(
                     key,
-                    pass.fingerprint(db, zalsa_local, key),
+                    pass.fingerprint(db, zalsa_local.reborrow(), key),
                 )));
             }
         }

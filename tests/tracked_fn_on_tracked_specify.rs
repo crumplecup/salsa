@@ -42,7 +42,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn tracked_fn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
@@ -55,7 +55,7 @@ fn tracked_fn<'db, 'b>(
 
 #[salsa::tracked(returns(copy), specify)]
 fn tracked_fn_extra<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     _input: salsa::Branded<'db, 'b, MyTracked<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(0)
@@ -67,9 +67,8 @@ fn run(field: u32) -> (u32, u32) {
     outside
         .session(&db, |session| {
             let input = MyInput::new_in(session, field).key();
-            let tracked = session
-                .attach::<MyTracked<'static>>(tracked_fn::in_session(session, input).unwrap())
-                .unwrap();
+            let detached = tracked_fn::in_session(session, input).unwrap();
+            let tracked = session.attach::<MyTracked<'static>>(detached).unwrap();
             (
                 MyTracked::field_in(session.slotted(tracked), session),
                 tracked_fn_extra::in_session(session, tracked).unwrap(),

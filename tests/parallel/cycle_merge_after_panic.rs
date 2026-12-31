@@ -60,7 +60,7 @@ const NUM_WORKERS: usize = 4;
     cycle_initial = |_, _, _, _, _, _| 0
 )]
 fn implicit_attribute_inner<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     scope: u32,
     index: u32,
     infer: bool,
@@ -89,7 +89,7 @@ fn implicit_attribute_inner<'db, 'b>(
     cycle_initial = |_, _, _, _, _| ()
 )]
 fn analyze_non_terminal_call_range<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     scope: u32,
     chunk: u32,
 ) -> Result<(), salsa::Stopped> {

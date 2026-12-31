@@ -23,22 +23,26 @@ where
     /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
     pub fn specify_made<M>(
         self,
-        query: &crate::session::Query<'db, '_, '_, C::DbView, M>,
+        query: &mut crate::session::Query<'db, '_, '_, C::DbView, M>,
         key: Id<C::StructShape>,
         value: C::Output,
     ) where
         C::Input<'db>: TrackedStructInDb<C::DbView>,
     {
         let zalsa = query.zalsa();
-        let zalsa_local = query.zalsa_local();
+        let running = query.running();
         #[cfg(feature = "persistence")]
-        let ownership = crate::ownership::resolve_ownership(
-            query.db(),
-            zalsa_local,
-            zalsa,
-            self.database_key_index(key),
-        );
-        let context = zalsa_local.running_context(query.running(), zalsa.current_revision());
+        let ownership = {
+            let db = query.db();
+            crate::ownership::resolve_ownership(
+                db,
+                query.zalsa_local(),
+                zalsa,
+                self.database_key_index(key),
+            )
+        };
+        let zalsa_local = query.zalsa_local();
+        let context = zalsa_local.running_context(running, zalsa.current_revision());
         self.specify_with(
             zalsa_local,
             key,
@@ -55,7 +59,7 @@ where
     #[allow(clippy::too_many_arguments)]
     fn specify_with(
         self,
-        zalsa_local: crate::zalsa_local::Local<'db, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, 'db, C::DbView>,
         key: Id<C::StructShape>,
         value: C::Output,
         (active_query_key, current_deps, cycle_heads): (
@@ -107,10 +111,10 @@ where
         let at = Keyed::open(this, key).unwrap_or_else(|gone| {
             panic!("cannot specify a value for a struct that is gone: {gone:?}")
         });
-        let placed = Placed::of(zalsa_local);
-        let claim = match at.try_claim(this, zalsa_local, Reentrancy::Deny) {
+        let placed = Placed::of(zalsa_local.round());
+        let mut claim = match at.try_claim(this, zalsa_local.reborrow(), Reentrancy::Deny) {
             Some(Tried::Claimed(claim)) => claim,
-            None | Some(Tried::Cycle(_)) => {
+            None | Some(Tried::Cycle(..)) => {
                 // The one-shot query is already running and therefore wins this revision.
                 return;
             }
@@ -131,7 +135,8 @@ where
             };
             debug_assert_eq!(owner, active_query_key);
 
-            let first_assignment_in_execution = zalsa_local.add_output(database_key_index);
+            let first_assignment_in_execution =
+                claim.guard().state().add_output(database_key_index);
             // Outputs from a prior provisional iteration are seeded into the active query,
             // so they don't count as duplicate calls in this execution.
             if cycle_heads.is_empty()
@@ -176,7 +181,7 @@ where
             );
             ingredient.backdate_if_appropriate(
                 zalsa,
-                zalsa_local,
+                claim.guard_mut().zalsa_local(),
                 previous,
                 database_key_index,
                 &mut completed_query.revisions,
@@ -191,7 +196,7 @@ where
             value,
             revision,
             completed_query.into_revisions(),
-            zalsa_local.publishing(zalsa),
+            claim.guard().state().publishing(zalsa),
         );
 
         crate::tracing::debug!(
@@ -201,10 +206,13 @@ where
         );
         // Nothing was waited for since the claim was made, so it is still held. What it made that read what a cycle has not
         // settled is the cycle's, as what any run makes is, and goes where the run's result goes.
-        if let Some(unlost) = claim.unlost() {
-            placed
-                .alone(is_provisional)
-                .publish(claim, unlost, this, memo);
+        match claim.unlost() {
+            Some(unlost) => {
+                placed
+                    .alone(is_provisional)
+                    .publish(claim, unlost, this, memo);
+            }
+            None => drop(claim),
         }
 
         // Record that the current query *specified* a value for this cell.

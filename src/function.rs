@@ -4,7 +4,9 @@ pub(crate) use memo::MemoHeader;
 pub(crate) use memo::MemoRef;
 #[cfg(feature = "persistence")]
 pub(crate) use memo::Shown;
-pub(crate) use sync::{ClaimGuard, Custody, HandleClaims, Reentrancy, SyncTable, start_again};
+#[cfg(feature = "persistence")]
+pub(crate) use sync::ClaimGuard;
+pub(crate) use sync::{Custody, HandleClaims, Reentrancy, SyncTable, start_again};
 
 use crate::Database;
 #[cfg(feature = "persistence")]
@@ -89,10 +91,10 @@ type InputOf<'db, C> = fn(
 
 /// What a query is run with: the fetch that runs it has found the slot of its key, so a body that wants its key as a proof is given it
 /// as one, and does not look for it again.
-pub struct Run<'db, C: Configuration> {
+pub struct Run<'db, 'q, C: Configuration> {
     db: &'db C::DbView,
     zalsa: &'db Zalsa<C::DbView>,
-    zalsa_local: crate::zalsa_local::Local<'db, C::DbView>,
+    zalsa_local: crate::zalsa_local::Local<'q, 'q, C::DbView>,
     running: DatabaseKeyIndex,
     guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     /// What finds the input from the key: it is the configuration's, which this one cannot name (it is not known here that the database
@@ -100,12 +102,12 @@ pub struct Run<'db, C: Configuration> {
     input_of: InputOf<'db, C>,
 }
 
-impl<'db, C: Inputs> Run<'db, C> {
+impl<'db, 'q, C: Inputs> Run<'db, 'q, C> {
     #[inline(always)]
     pub(crate) fn new(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: crate::zalsa_local::Local<'db, C::DbView>,
+        zalsa_local: crate::zalsa_local::Local<'q, 'q, C::DbView>,
         running: DatabaseKeyIndex,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     ) -> Self {
@@ -120,12 +122,12 @@ impl<'db, C: Inputs> Run<'db, C> {
     }
 }
 
-impl<'db, C: Configuration> Run<'db, C> {
+impl<'db, 'q, C: Configuration> Run<'db, 'q, C> {
     /// The body of a query that has no key, run as the running query.
     #[inline(always)]
     pub fn in_query_keyless<F, R>(
         self,
-        body: impl for<'b> FnOnce(&crate::session::Queries<'db, 'b, '_, C::DbView, F>) -> R,
+        body: impl for<'b> FnOnce(crate::session::Queries<'db, 'b, '_, C::DbView, F>) -> R,
     ) -> R {
         crate::session::run_query_keyless(self.db, self.zalsa, self.zalsa_local, self.running, body)
     }
@@ -148,7 +150,7 @@ impl<'db, C: Configuration> Run<'db, C> {
     pub fn in_query<F, R>(
         self,
         body: impl for<'b> FnOnce(
-            &crate::session::Queries<'db, 'b, '_, C::DbView, F>,
+            crate::session::Queries<'db, 'b, '_, C::DbView, F>,
             crate::session::Branded<'db, 'b, C::SalsaStruct<'db>>,
         ) -> R,
     ) -> R {
@@ -256,7 +258,7 @@ pub trait Configuration: Any + Sized {
     ///
     /// This invokes the function the user wrote, with what the fetch that is running it has: the database, the key, and the guard of
     /// the key's slot (see [`Run`]).
-    fn execute<'db>(run: Run<'db, Self>) -> Result<Self::Output, crate::Stopped>;
+    fn execute<'db, 'q>(run: Run<'db, 'q, Self>) -> Result<Self::Output, crate::Stopped>;
 
     /// Serialize the output type using `serde`.
     ///
@@ -935,7 +937,7 @@ where
     fn fingerprint(
         &self,
         db: &C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
         input: Id<Self::Key>,
     ) -> Option<u64> {
         let typed = input;
@@ -960,7 +962,7 @@ where
         let bound = Bound::of_own(db, self);
         // An empty slot (a flip's result that the swap took out) is filled from what was kept for it, if that matches: what a result read is the same whether or not
         // something else has asked for it first.
-        Self::give_back_into_empty_slot(bound, view, zalsa_local, typed.many());
+        Self::give_back_into_empty_slot(bound, view, zalsa_local.reborrow(), typed.many());
         // Up to date first: verified, or run. Not fetched as a reader would fetch it: the one comparing holds its claim, and a fetch that runs a query which reads it
         // back is a cycle. A slot that is still empty has nothing to run from and is taken as changed.
         Self::maybe_changed_after(bound, view, zalsa_local, input, zalsa.current_revision());
@@ -992,7 +994,7 @@ where
     fn maybe_changed_after(
         &self,
         db: &C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult {
@@ -1063,7 +1065,7 @@ where
     fn accumulated_revisions<'db>(
         &'db self,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         key_index: Id<Self::Key>,
     ) -> Result<Option<&'db crate::zalsa_local::QueryRevisions<C::DbView>>, crate::Stopped> {
         let view = db;
@@ -1111,7 +1113,7 @@ where
     fn enter<'db>(
         &'db self,
         db: &'db C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'db, C::DbView>,
+        zalsa_local: crate::zalsa_local::Local<'_, 'db, C::DbView>,
         key: Id<Self::Key>,
     ) -> Result<(), crate::Stopped> {
         let depth = zalsa_local.claims().depth();
@@ -1306,7 +1308,7 @@ where
     fn accumulated_in<'db>(
         &'db self,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, C::DbView> {
         let view = db;
@@ -1317,7 +1319,7 @@ where
     fn accumulated<'db>(
         &'db self,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         key_index: Id<Self::Key>,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'db, C::DbView> {
         let bound = Bound::of_own(db, self);
@@ -1595,7 +1597,7 @@ where
     fn keep_variants(
         &self,
         database: &C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
         pass: &crate::variants::KeepPass<C::DbView>,
     ) -> (u64, u64) {
         keep::keep_variants(self, database, zalsa_local, pass)
@@ -1822,7 +1824,7 @@ where
     fn verify_persisted_by_closure(
         &self,
         own: &C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
     ) {
         // Flattened value dependencies cannot update accumulator summaries. Use
         // native verification without running queries when accumulators are enabled.
@@ -1845,7 +1847,7 @@ where
     fn verify_persisted(
         &self,
         db: &C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
         part: usize,
         parts: usize,
     ) {
@@ -1885,7 +1887,7 @@ where
             match Self::maybe_changed_after(
                 Bound::of_own(own, self),
                 db,
-                zalsa_local,
+                zalsa_local.reborrow(),
                 entry.key_index(),
                 verified_at,
             ) {
@@ -1929,7 +1931,7 @@ where
     fn verify_persisted_key(
         &self,
         db: &C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
         input: Id,
     ) {
         let zalsa = db.zalsa();
@@ -2814,7 +2816,7 @@ mod persistence {
     pub(super) fn verify_by_closure<C: super::Inputs<DbView = Db>, Db: Database>(
         ingredient: &IngredientImpl<C>,
         database: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
     ) {
         if !C::PERSIST {
             return;
@@ -2858,7 +2860,7 @@ mod persistence {
             }
             let lap = std::time::Instant::now();
             if !own.iter().all(|edge| {
-                crate::flatten::edge_unchanged(database, zalsa_local, *edge, verified_at)
+                crate::flatten::edge_unchanged(database, zalsa_local.reborrow(), *edge, verified_at)
             }) {
                 continue;
             }
@@ -2867,7 +2869,12 @@ mod persistence {
                     .entry((Arc::as_ptr(set), verified_at))
                     .or_insert_with(|| {
                         flattener.all_hold_since(set, verified_at, &mut known, |edge| {
-                            crate::flatten::edge_unchanged(database, zalsa_local, edge, verified_at)
+                            crate::flatten::edge_unchanged(
+                                database,
+                                zalsa_local.reborrow(),
+                                edge,
+                                verified_at,
+                            )
                         })
                     })
             });

@@ -23,7 +23,7 @@ pub trait Recovery<C: Configuration>: 'static {
     /// cycle and becomes a new cycle head. It contains the query's previous provisional
     /// result. Otherwise, it is `None`.
     fn initial<'db>(
-        query: &crate::session::Query<'db, '_, '_, C::DbView>,
+        query: &mut crate::session::Query<'db, '_, '_, C::DbView>,
         id: Id,
         last_provisional_value: Option<crate::round::Provisional<'_, C::Output>>,
         input: C::Input<'db>,
@@ -61,7 +61,7 @@ pub trait Recovery<C: Configuration>: 'static {
     /// that was computed, or a different value (e.g., a fallback value). This cycle will continue
     /// iterating until the returned value equals the previous iteration's value.
     fn recover<'db>(
-        query: &crate::session::Query<'db, '_, '_, C::DbView>,
+        query: &mut crate::session::Query<'db, '_, '_, C::DbView>,
         cycle: &Cycle,
         last_provisional_value: crate::round::Provisional<'_, C::Output>,
         value: C::Output,
@@ -116,7 +116,7 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
-            claim: &mut Claim<'db, C>,
+            claim: &mut Claim<'_, 'db, C>,
         ) -> crate::function::execute::RunResult<'db, C, Self::Ending<'db>>
         where
             C: Inputs;
@@ -124,7 +124,7 @@ pub(crate) mod sealed {
         /// The memo that a read in a cycle is given.
         fn read_in_cycle<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
-            zalsa_local: Local<'db, C::DbView>,
+            zalsa_local: Local<'_, 'db, C::DbView>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
         ) -> Result<crate::function::Fetched<'db, C>, crate::Stopped>
@@ -140,7 +140,7 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
-            claim: &mut Claim<'db, C>,
+            claim: &mut Claim<'_, 'db, C>,
         ) -> crate::function::execute::RunResult<'db, C, Self::Ending<'db>>
         where
             C: Inputs,
@@ -150,7 +150,7 @@ pub(crate) mod sealed {
 
         fn read_in_cycle<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
-            zalsa_local: Local<'db, C::DbView>,
+            zalsa_local: Local<'_, 'db, C::DbView>,
             _db: &'db C::DbView,
             cycle: InCycle<'db, C>,
         ) -> Result<crate::function::Fetched<'db, C>, crate::Stopped>
@@ -174,7 +174,7 @@ pub(crate) mod sealed {
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
             db: &'db C::DbView,
             opt_old_memo: Option<Previous<'db, C>>,
-            claim: &mut Claim<'db, C>,
+            claim: &mut Claim<'_, 'db, C>,
         ) -> crate::function::execute::RunResult<'db, C, Self::Ending<'db>>
         where
             C: Inputs,
@@ -184,7 +184,7 @@ pub(crate) mod sealed {
 
         fn read_in_cycle<'db>(
             this: Bound<'db, crate::function::IngredientImpl<C>, C::DbView>,
-            zalsa_local: Local<'db, C::DbView>,
+            zalsa_local: Local<'_, 'db, C::DbView>,
             db: &'db C::DbView,
             cycle: InCycle<'db, C>,
         ) -> Result<crate::function::Fetched<'db, C>, crate::Stopped>

@@ -45,7 +45,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn create_tracked<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, Input>,
 ) -> Result<Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let made = MyTracked::new_in(query, Input::value_in(query.slotted(input), query));

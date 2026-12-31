@@ -21,7 +21,7 @@ struct Input {
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn head<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let most = Input::most_in(query.slotted(input), query);
@@ -30,7 +30,7 @@ fn head<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn member<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*head::in_query(query, input)?)

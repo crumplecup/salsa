@@ -7,7 +7,7 @@ use crate::Database;
 use crate::Id;
 use crate::function::layers::Layers;
 use crate::function::memo::MemoHeader;
-use crate::function::sync::{ClaimGuard, ClaimResult, Reentrancy};
+use crate::function::sync::{ClaimResult, Reentrancy};
 #[cfg(feature = "accumulator")]
 use crate::function::{accumulator_graph, contribution_snapshot};
 use crate::ingredient_cache::Bound;
@@ -43,22 +43,22 @@ pub(super) trait KeepSource<Db: Database> {
     fn owner_of_key(&self, zalsa: &Zalsa<Db>, key: Id) -> IngredientIndex;
     /// Claims the query at `key` if nothing is computing it, as [`SyncTable::try_claim`] does, or says that it is not to be had: the
     /// struct is gone, or the query is being computed.
-    fn try_claim<'db>(
+    fn try_claim<'s, 'db>(
         &'db self,
         zalsa: &'db Zalsa<Db>,
-        zalsa_local: Local<'db, Db>,
+        zalsa_local: Local<'s, 'db, Db>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<ClaimGuard<'db, Db>>>;
+    ) -> Option<ClaimResult<'s, 'db, Db>>;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
-    fn verify(&self, database: &Db, zalsa_local: Local<'_, Db>, id: Id);
+    fn verify(&self, database: &Db, zalsa_local: Local<'_, '_, Db>, id: Id);
     fn memo<'z>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Option<&'z Self::Memo>;
 }
 
-pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
-    source: &S,
-    own: &Db,
-    zalsa_local: Local<'_, Db>,
+pub(super) fn keep_variants<'db, Db: Database, S: KeepSource<Db>>(
+    source: &'db S,
+    own: &'db Db,
+    mut zalsa_local: Local<'_, 'db, Db>,
     pass: &crate::variants::KeepPass<Db>,
 ) -> (u64, u64) {
     let (persist, name, layers) = (source.persists(), source.name(), source.layers());
@@ -96,13 +96,13 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
         }
         // Verified, running nothing: a memo is kept as the answer to the values in force, and one computed before they were written, and not asked for since,
         // is the answer to the values before them.
-        source.verify(own, zalsa_local, id);
+        source.verify(own, zalsa_local.reborrow(), id);
         // A metadata-only native memo can be current while a scalar
         // reader still needs to reconstruct its value. Hold the creator's
         // claim while capturing fields, rather than assuming verification
         // alone prevents a concurrent reconstruction from writing them.
-        let Some(ClaimResult::Claimed(capture_claim)) =
-            source.try_claim(zalsa, zalsa_local, id, Reentrancy::Deny)
+        let Some(ClaimResult::Claimed(mut capture_claim)) =
+            source.try_claim(zalsa, zalsa_local.reborrow(), id, Reentrancy::Deny)
         else {
             continue;
         };
@@ -150,7 +150,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
             .then(|| {
                 accumulator_graph::AccumulatorGraph::capture_current(
                     database,
-                    zalsa_local,
+                    capture_claim.zalsa_local(),
                     memo.header(),
                     pass,
                 )
@@ -257,7 +257,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
         .then(|| {
             contribution_snapshot::ContributionSnapshot::capture(
                 database,
-                zalsa_local,
+                capture_claim.zalsa_local(),
                 DatabaseKeyIndex::new(index, id),
                 memo.header(),
                 pass,
@@ -288,7 +288,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
         let read = read.and_then(|mut read| {
             let items = pass
                 .reads()
-                .items(database, zalsa_local, pass, through_contributors, in_order)?;
+                .items(database, capture_claim.zalsa_local(), pass, through_contributors, in_order)?;
             read.set_items(items, bypassed);
             if read.is_keepable() {
                 Some(read)
@@ -312,7 +312,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
                         crate::key::DatabaseKeyIndex::new(index, held.erase()),
                         pass.fingerprint(
                             database,
-                            zalsa_local,
+                            capture_claim.zalsa_local(),
                             crate::key::DatabaseKeyIndex::new(index, held.erase()),
                         )?,
                     ));
@@ -409,19 +409,19 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
         &self.layers
     }
 
-    fn try_claim<'db>(
+    fn try_claim<'s, 'db>(
         &'db self,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'s, 'db, C::DbView>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<ClaimGuard<'db, C::DbView>>> {
+    ) -> Option<ClaimResult<'s, 'db, C::DbView>> {
         let (tag, slot) = self.memo_slot_tagged(zalsa, key).ok()?;
         self.sync_table
             .try_claim(zalsa, zalsa_local, tag.many(), slot.claim_cell(), reentrant)
     }
 
-    fn verify(&self, database: &C::DbView, zalsa_local: Local<'_, C::DbView>, id: Id) {
+    fn verify(&self, database: &C::DbView, zalsa_local: Local<'_, '_, C::DbView>, id: Id) {
         Self::maybe_changed_after(
             Bound::of_own(database, self),
             database,

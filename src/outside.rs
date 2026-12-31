@@ -36,7 +36,7 @@ impl<Db: HasJars> Outside<Db> {
     pub fn session<'s, D, R>(
         &'s mut self,
         db: &'s D,
-        job: impl for<'b> FnOnce(&Session<'s, 'b, '_, D>) -> R,
+        job: impl for<'b> FnOnce(&mut Session<'s, 'b, '_, D>) -> R,
     ) -> Result<R, Cancelled>
     where
         D: Database + crate::Identity<Is = Db>,
@@ -47,11 +47,15 @@ impl<Db: HasJars> Outside<Db> {
     #[cfg(any(feature = "persistence", test))]
     /// Runs `root` with the state of this `Outside`, lent for as long, for what the host asks of the engine that is not a session: it
     /// reads what a session reads, and is not cancelled by being asked.
-    pub(crate) fn root<'s, D, R>(&'s mut self, db: &'s D, root: impl FnOnce(Local<'s, D>) -> R) -> R
+    pub(crate) fn root<'s, D, R>(
+        &'s mut self,
+        db: &'s D,
+        root: impl for<'q> FnOnce(Local<'q, 'q, D>) -> R,
+    ) -> R
     where
         D: Database + crate::Identity<Is = Db>,
     {
-        let lent = self.lend(db);
+        let mut lent = self.lend(db);
         root(lent.local())
     }
 
@@ -60,7 +64,7 @@ impl<Db: HasJars> Outside<Db> {
     where
         D: Database + crate::Identity<Is = Db>,
     {
-        Lent::begin(db, D::of_is(&self.local))
+        Lent::begin(db, D::of_is(&mut self.local))
     }
 }
 
@@ -68,18 +72,18 @@ impl<Db: HasJars> Outside<Db> {
 /// the handle when this is dropped, however the session ends.
 pub(crate) struct Lent<'s, Db: Database> {
     db: &'s Db,
-    local: &'s DbLocal<Db>,
+    local: &'s mut DbLocal<Db>,
 }
 
 impl<'s, Db: Database> Lent<'s, Db> {
-    pub(crate) fn begin(db: &'s Db, local: &'s DbLocal<Db>) -> Self {
+    pub(crate) fn begin(db: &'s Db, local: &'s mut DbLocal<Db>) -> Self {
         let parked = db.parked();
         local.lend(parked.lend(), parked.cancelled());
         Self { db, local }
     }
 
-    pub(crate) fn local(&self) -> Local<'s, Db> {
-        Local::of(self.local)
+    pub(crate) fn local(&mut self) -> Local<'_, 's, Db> {
+        Local::of(&mut *self.local)
     }
 
     pub(crate) fn db(&self) -> &'s Db {

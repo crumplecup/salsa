@@ -21,7 +21,7 @@ mod producer {
     /// A copied result, for a public query.
     #[salsa::tracked(returns(copy))]
     pub fn double<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(Cell::value_in(query.slotted(cell), query) * 2)
@@ -30,7 +30,7 @@ mod producer {
     /// A borrowed result.
     #[salsa::tracked(returns(ref))]
     pub fn label<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
     ) -> Result<String, salsa::Stopped> {
         Ok(format!(
@@ -42,7 +42,7 @@ mod producer {
     /// A key that has the lifetime of the database.
     #[salsa::tracked(returns(copy))]
     pub(crate) fn make<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
     ) -> Result<salsa::Detached<Item<'static>, crate::TestDb>, salsa::Stopped> {
         let value = Cell::value_in(query.slotted(cell), query);
@@ -51,7 +51,7 @@ mod producer {
 
     #[salsa::tracked(returns(copy))]
     pub fn number_of<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         item: salsa::Branded<'db, 'b, Item<'db>>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(Item::number_in(query.slotted(item), query))
@@ -59,7 +59,7 @@ mod producer {
 
     #[salsa::tracked(returns(copy))]
     pub(crate) fn triple<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         cell: salsa::Branded<'db, 'b, Cell>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(Cell::value_in(query.slotted(cell), query) * 3)
@@ -71,7 +71,7 @@ mod producer {
 
         #[salsa::tracked(returns(copy))]
         pub(crate) fn quadruple<'db, 'b>(
-            query: &salsa::Query<'db, 'b, '_, impl Needs>,
+            query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
             cell: salsa::Branded<'db, 'b, Cell>,
         ) -> Result<u32, salsa::Stopped> {
             Ok(Cell::value_in(query.slotted(cell), query) * 4)
@@ -202,7 +202,7 @@ fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session(
 
 #[salsa::tracked(returns(copy))]
 fn reads_in_a_query<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     let doubled = double::in_query(query, cell)?;

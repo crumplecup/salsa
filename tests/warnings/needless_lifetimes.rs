@@ -18,7 +18,7 @@ pub struct SourceTree<'db> {}
 impl<'db> SourceTree<'db> {
     #[salsa::tracked(returns(ref))]
     pub fn all_items<'db, 'b>(
-        _query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        _query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         _tree: salsa::Branded<'db, 'b, SourceTree<'db>>,
     ) -> Result<Vec<Item>, salsa::Stopped> {
         todo!()
@@ -27,7 +27,7 @@ impl<'db> SourceTree<'db> {
 
 #[salsa::tracked(returns(ref))]
 fn use_tree<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     _tree: salsa::Branded<'db, 'b, SourceTree<'db>>,
 ) -> Result<(), salsa::Stopped> {
     Ok(())

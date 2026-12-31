@@ -40,7 +40,7 @@ static RUNS: AtomicUsize = AtomicUsize::new(0);
 /// Interns inside a query, which is what makes a value that can be reused.
 #[salsa::tracked(returns(copy))]
 fn make_link<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Value<'static>, GcDb>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
@@ -49,7 +49,7 @@ fn make_link<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn read_link<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let _ = Input::value_in(query.slotted(input), query);

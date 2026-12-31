@@ -230,7 +230,7 @@ impl DbMacro {
                 impl salsa::Identity for #db {
                     type Is = #db;
 
-                    fn of_is(local: &#zalsa::DbLocal<#db>) -> &#zalsa::DbLocal<#db> {
+                    fn of_is(local: &mut #zalsa::DbLocal<#db>) -> &mut #zalsa::DbLocal<#db> {
                         local
                     }
                 }

@@ -84,7 +84,9 @@ impl MyDb for MyDbImpl {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query_a<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     query_b::in_query(query)?;
     Ok(Input::value_in(
         query.slotted(query.attach(query.db().input()).unwrap()),
@@ -93,7 +95,7 @@ fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32
 }
 
 fn cycle_initial(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
 ) -> u32 {
@@ -107,11 +109,15 @@ struct Interned {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query_b<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     Ok(*query_c::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query_c<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     Ok(*query_a::in_query(query)?)
 }

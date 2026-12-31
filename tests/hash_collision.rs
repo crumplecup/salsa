@@ -27,7 +27,7 @@ fn hello() {
 
     #[salsa::tracked(returns(copy))]
     fn hello<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         bool: salsa::Branded<'db, 'b, Bool>,
     ) -> Result<(), salsa::Stopped> {
         if Bool::value_in(query.slotted(bool), query) {

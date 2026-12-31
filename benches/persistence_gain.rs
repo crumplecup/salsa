@@ -170,7 +170,7 @@ static RENDERED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
 fn render<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
     RENDERED.fetch_add(1, Ordering::Relaxed);
@@ -183,7 +183,7 @@ fn render<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn row_sum<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     row: salsa::Branded<'db, 'b, Row>,
 ) -> Result<usize, salsa::Stopped> {
     let first = Row::first_in(query.slotted(row), query);

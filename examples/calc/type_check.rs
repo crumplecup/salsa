@@ -11,7 +11,7 @@ use crate::ir::{
 // ANCHOR: parse_statements
 #[salsa::tracked(returns(copy))]
 pub fn type_check_program<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl crate::Db>,
+    query: &mut salsa::Query<'db, 'b, '_, impl crate::Db>,
     program: salsa::Branded<'db, 'b, Program<'db>>,
 ) -> Result<(), salsa::Stopped> {
     let kept = query.detach(query.slotted(program).key());
@@ -28,19 +28,22 @@ pub fn type_check_program<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 pub fn type_check_function<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl crate::Db>,
+    query: &mut salsa::Query<'db, 'b, '_, impl crate::Db>,
     function: Kept<Function<'static>>,
     program: Kept<Program<'static>>,
 ) -> Result<(), salsa::Stopped> {
     let function = query.slotted(query.attach(function).unwrap());
-    CheckExpression::new(query, program, Function::args_in(function, query))
-        .check(Function::body_in(function, query));
+    let (args, body) = (
+        Function::args_in(function, query),
+        Function::body_in(function, query),
+    );
+    CheckExpression::new(query, program, args).check(body);
     Ok(())
 }
 
 #[salsa::tracked(returns(copy))]
 pub fn find_function<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl crate::Db>,
+    query: &mut salsa::Query<'db, 'b, '_, impl crate::Db>,
     program: Kept<Program<'static>>,
     name: Kept<FunctionId<'static>>,
 ) -> Result<Option<Kept<Function<'static>>>, salsa::Stopped> {
@@ -58,15 +61,15 @@ pub fn find_function<'db, 'b>(
         .next())
 }
 
-struct CheckExpression<'input, 'q, 'db, 'b, Db: crate::Db> {
-    query: &'q salsa::Query<'db, 'b, 'q, Db>,
+struct CheckExpression<'input, 'q, 'r, 'db, 'b, Db: crate::Db> {
+    query: &'q mut salsa::Query<'db, 'b, 'r, Db>,
     program: Kept<Program<'static>>,
     names_in_scope: &'input [Kept<VariableId<'static>>],
 }
 
-impl<'input, 'q, 'db, 'b, Db: crate::Db> CheckExpression<'input, 'q, 'db, 'b, Db> {
+impl<'input, 'q, 'r, 'db, 'b, Db: crate::Db> CheckExpression<'input, 'q, 'r, 'db, 'b, Db> {
     pub fn new(
-        query: &'q salsa::Query<'db, 'b, '_, Db>,
+        query: &'q mut salsa::Query<'db, 'b, 'r, Db>,
         program: Kept<Program<'static>>,
         names_in_scope: &'input [Kept<VariableId<'static>>],
     ) -> Self {
@@ -78,7 +81,7 @@ impl<'input, 'q, 'db, 'b, Db: crate::Db> CheckExpression<'input, 'q, 'db, 'b, Db
     }
 }
 
-impl<Db: crate::Db> CheckExpression<'_, '_, '_, '_, Db> {
+impl<Db: crate::Db> CheckExpression<'_, '_, '_, '_, '_, Db> {
     fn text_of_variable(&self, v: Kept<VariableId<'static>>) -> &str {
         VariableId::text_in(
             self.query.slotted(self.query.attach(v).unwrap()),
@@ -93,7 +96,7 @@ impl<Db: crate::Db> CheckExpression<'_, '_, '_, '_, Db> {
         )
     }
 
-    fn check(&self, expression: &Expression) {
+    fn check(&mut self, expression: &Expression) {
         match &expression.data {
             crate::ir::ExpressionData::Op(left, _, right) => {
                 self.check(left);
@@ -128,11 +131,11 @@ impl<Db: crate::Db> CheckExpression<'_, '_, '_, '_, Db> {
         }
     }
 
-    fn find_function(&self, f: Kept<FunctionId<'static>>) -> Option<Kept<Function<'static>>> {
+    fn find_function(&mut self, f: Kept<FunctionId<'static>>) -> Option<Kept<Function<'static>>> {
         *find_function::in_query(self.query, self.program, f).unwrap()
     }
 
-    fn report_error(&self, span: Kept<Span<'static>>, message: String) {
+    fn report_error(&mut self, span: Kept<Span<'static>>, message: String) {
         let span = self.query.slotted(self.query.attach(span).unwrap());
         Diagnostic::new(
             Span::start_in(span, self.query),

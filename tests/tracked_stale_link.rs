@@ -56,7 +56,7 @@ impl Needs for TestDb {}
 /// Makes a child, and a holder of the link to it, while the input is not zero.
 #[salsa::tracked(returns(copy))]
 fn make<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Option<salsa::Detached<Holder<'static>, TestDb>>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
@@ -71,7 +71,7 @@ fn make<'db, 'b>(
 /// Reads a tracked field of the child through the link the holder keeps, and nothing else.
 #[salsa::tracked(returns(copy))]
 fn read_tracked<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let link = Holder::link_in(query.slotted(holder), query);
@@ -84,7 +84,7 @@ fn read_tracked<'db, 'b>(
 /// Reads an untracked field of the child through the link the holder keeps, and nothing else.
 #[salsa::tracked(returns(copy))]
 fn read_untracked<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let link = Holder::link_in(query.slotted(holder), query);

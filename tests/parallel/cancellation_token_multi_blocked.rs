@@ -20,12 +20,16 @@ crate::setup::knobs!(jars(query_a, query_b, query_c));
 impl Needs for Knobs {}
 
 #[salsa::tracked(returns(copy))]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query_a<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     Ok(*query_b::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query_b<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     // Signal that t1 has started computing query_b
     query.db().signal(1);
     // Wait for t2 and t3 to block on us
@@ -36,7 +40,9 @@ fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c<'db, 'b>(_query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query_c<'db, 'b>(
+    _query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     Ok(42)
 }
 

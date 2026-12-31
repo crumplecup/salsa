@@ -1,7 +1,7 @@
 error: lifetime may not live long enough
   --> tests/compile-fail/query_key_escapes.rs:11:40
    |
- 9 | fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<(), salsa::Stopped> {
+ 9 | fn leak<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>) -> Result<(), salsa::Stopped> {
    |         --- lifetime `'db` defined here
 10 |     // A key made in a query is of it, and is not kept past it: only data is.
 11 |     let kept: Box<dyn std::any::Any> = Box::new(Node::new_in(query, 1).key());
@@ -10,7 +10,7 @@ error: lifetime may not live long enough
 error: lifetime may not live long enough
   --> tests/compile-fail/query_key_escapes.rs:11:40
    |
- 9 | fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<(), salsa::Stopped> {
+ 9 | fn leak<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>) -> Result<(), salsa::Stopped> {
    |              -- lifetime `'b` defined here
 10 |     // A key made in a query is of it, and is not kept past it: only data is.
 11 |     let kept: Box<dyn std::any::Any> = Box::new(Node::new_in(query, 1).key());

@@ -6,11 +6,11 @@ error[E0277]: the trait bound `Detached<Cell, Db>: salsa::plumbing::Held<'_, '_,
    |                   |
    |                   required by a bound introduced by this call
    |
-help: the trait `salsa::plumbing::Held<'s, 'b, S, Is>` is implemented for `Seared<'s, 'b, Detached<<S as salsa::plumbing::Detachable>::Static, Is, B>, R>`
+help: the trait `salsa::plumbing::Held<'s, 'b, S, Is>` is implemented for `Seared<'a, 'b, Detached<<S as salsa::plumbing::Detachable>::Static, Is, B>, R>`
   --> src/session.rs
    |
-   | / impl<'s, 'b, S: Detachable + crate::salsa_struct::OpensFrom<B, R>, Is, B, R> Held<'s, 'b, S, Is>
-   | |     for Seared<'s, 'b, Detached<S::Static, Is, B>, R>
+   | / impl<'a, 's, 'b, S: Detachable + crate::salsa_struct::OpensFrom<B, R>, Is, B, R> Held<'s, 'b, S, Is>
+   | |     for Seared<'a, 'b, Detached<S::Static, Is, B>, R>
    | |_____________________________________________________^
 note: required by a bound in `Query::<'s, 'b, 'q, Db, M>::open`
   --> src/session.rs

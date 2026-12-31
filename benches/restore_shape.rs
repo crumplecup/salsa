@@ -183,7 +183,7 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
 fn total<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     node: salsa::Branded<'db, 'b, Node>,
 ) -> Result<usize, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::Relaxed);
@@ -205,7 +205,7 @@ fn nodes(shape: Shape) -> usize {
 
 fn build(outside: &mut salsa::Outside<TestDb>, db: &mut TestDb, shape: Shape) {
     fn grow(
-        session: &salsa::Session<'_, '_, '_, TestDb>,
+        session: &mut salsa::Session<'_, '_, '_, TestDb>,
         shape: Shape,
         level: usize,
         next: &mut usize,

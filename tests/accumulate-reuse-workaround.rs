@@ -39,7 +39,7 @@ struct Integers(u32);
 
 #[salsa::tracked(returns(copy))]
 fn compute<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, List>,
 ) -> Result<u32, salsa::Stopped> {
     let input = query.slotted(input);
@@ -59,7 +59,7 @@ fn compute<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn accumulated<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, List>,
 ) -> Result<Vec<u32>, salsa::Stopped> {
     query

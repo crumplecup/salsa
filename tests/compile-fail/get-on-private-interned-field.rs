@@ -8,7 +8,7 @@ mod a {
 }
 
 fn test<'db, 'b>(
-    session: &salsa::Session<'db, 'b, '_, impl Needs>,
+    session: &mut salsa::Session<'db, 'b, '_, impl Needs>,
     interned: salsa::Slotted<'db, 'b, a::MyInterned<'db>>,
 ) {
     a::MyInterned::field_in(interned, session);

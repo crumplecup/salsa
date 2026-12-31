@@ -33,7 +33,7 @@ struct Values(u32);
 
 #[salsa::tracked(returns(copy))]
 fn compute_single<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, List>,
 ) -> Result<(), salsa::Stopped> {
     Values(List::value_in(query.slotted(input), query)).accumulate_in(query);
@@ -42,7 +42,7 @@ fn compute_single<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn compute<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, List>,
 ) -> Result<(), salsa::Stopped> {
     compute_single::in_query(query, input)?;

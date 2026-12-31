@@ -48,7 +48,7 @@ struct Note(#[allow(dead_code)] usize);
 #[salsa::tracked]
 #[inline(never)]
 fn noting<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     seed: salsa::Branded<'db, 'b, Seed>,
     index: usize,
 ) -> Result<usize, salsa::Stopped> {

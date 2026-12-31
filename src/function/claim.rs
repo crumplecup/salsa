@@ -6,11 +6,10 @@
 //! A slot takes a memo only with a [`MayPublish`], which is made here alone: by a [`Claim`], and by an [`InCycle`], which is what
 //! trying to claim a key that is already claimed further down gives.
 
-use crate::function::custody::Stop;
 use crate::function::execute::Converged;
 use crate::function::maybe_changed_after::settle_members;
 use crate::function::memo::{Memo, Valued};
-use crate::function::sync::{ClaimGuard, ClaimResult, Reentrancy};
+use crate::function::sync::{ClaimGuard, ClaimResult, Denied, Reentrancy};
 use crate::function::{Configuration, Current, Fetched, IngredientImpl, Inputs};
 use crate::ingredient_cache::Bound;
 use crate::round::Unsettled;
@@ -38,7 +37,7 @@ impl MayPublish {
 /// still. Only [`Ending::publish`] makes one, after putting the head there: what judges members takes it, so members are neither
 /// judged against a provisional head nor once their claims are gone.
 pub struct Published<'g, 'db, Db: crate::Database> {
-    claim: &'g ClaimGuard<'db, Db>,
+    claim: &'g ClaimGuard<'g, 'db, Db>,
     /// What the cycle made and has not settled: its members, with what the head's rounds made on the way.
     round: crate::round::Round<'db, Db>,
 }
@@ -70,7 +69,7 @@ impl<'db, Db: crate::Database> Published<'_, 'db, Db> {
 pub trait Ending<'db, C: Configuration> {
     fn publish(
         self,
-        claim: Claim<'db, C>,
+        claim: Claim<'_, 'db, C>,
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Valued<C>,
@@ -106,8 +105,8 @@ impl<'db, Db: crate::Database> Copy for Placed<'db, Db> {}
 impl<'db, Db: crate::Database> Placed<'db, Db> {
     /// The placement of a run that is given `local`.
     #[inline(always)]
-    pub(super) fn of(local: Local<'db, Db>) -> Self {
-        local.round().map_or(Self::Outside, Self::Under)
+    pub(super) fn of(round: Option<&'db crate::round::Round<'db, Db>>) -> Self {
+        round.map_or(Self::Outside, Self::Under)
     }
 
     /// What a run that heads no cycle made, given whether it read what is unsettled.
@@ -170,7 +169,7 @@ impl<'db, C: Configuration> Ending<'db, C> for Alone<'db, C::DbView> {
     #[inline(always)]
     fn publish(
         self,
-        claim: Claim<'db, C>,
+        claim: Claim<'_, 'db, C>,
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Valued<C>,
@@ -196,7 +195,7 @@ impl<'db, C: Configuration> Ending<'db, C> for Ended<'db, C::DbView> {
     #[inline(always)]
     fn publish(
         self,
-        claim: Claim<'db, C>,
+        claim: Claim<'_, 'db, C>,
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Valued<C>,
@@ -239,7 +238,7 @@ impl Unlost {
     #[inline(always)]
     pub(super) fn after_run<T, Db: crate::Database>(
         handed_in: Result<T, Stopped>,
-        zalsa_local: Local<'_, Db>,
+        zalsa_local: Local<'_, '_, Db>,
     ) -> Result<(T, Unlost), Stopped> {
         let refused = zalsa_local.take_stopped();
         match handed_in {
@@ -250,10 +249,10 @@ impl Unlost {
 }
 
 /// What trying to claim a key comes to.
-pub(super) enum Tried<'db, C: Configuration> {
-    Claimed(Claim<'db, C>),
-    /// It is claimed further down the path, which is a cycle.
-    Cycle(InCycle<'db, C>),
+pub(super) enum Tried<'s, 'db, C: Configuration> {
+    Claimed(Claim<'s, 'db, C>),
+    /// It is claimed further down the path, which is a cycle. The state that was given to claim with is given back.
+    Cycle(InCycle<'db, C>, Local<'s, 'db, C::DbView>),
 }
 
 /// A key that was found claimed further down, which is a cycle: the claim is held, and not by this frame.
@@ -340,13 +339,24 @@ impl<'db, C: Inputs> Keyed<'db, C> {
         &self.slot
     }
 
+    /// Puts the memo of an iteration of a cycle of this key in its round: see [`Claim::put`].
+    #[inline(always)]
+    pub(super) fn put<'r>(
+        &self,
+        unlost: Unlost,
+        round: &'r crate::round::Round<'_, C::DbView>,
+        memo: Valued<C>,
+    ) -> Unsettled<'r, C> {
+        round.put::<C>(unlost.into_put(), self.tag, memo)
+    }
+
     /// Claims the query of this key if it can be had without waiting: `None` if another task has it.
-    pub(super) fn try_claim(
+    pub(super) fn try_claim<'s>(
         self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'s, 'db, C::DbView>,
         reentrant: Reentrancy,
-    ) -> Option<Tried<'db, C>> {
+    ) -> Option<Tried<'s, 'db, C>> {
         let claimed = ingredient.ingredient().sync_table.try_claim(
             ingredient.zalsa(),
             zalsa_local,
@@ -359,12 +369,12 @@ impl<'db, C: Inputs> Keyed<'db, C> {
 
     /// Claims the query of this key, waiting while another task has it.
     #[inline(always)]
-    pub(super) fn claim(
+    pub(super) fn claim<'s>(
         self,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'s, 'db, C::DbView>,
         reentrant: Reentrancy,
-    ) -> Result<Tried<'db, C>, Stop> {
+    ) -> Result<Tried<'s, 'db, C>, Denied<'s, 'db, C::DbView>> {
         let claimed = ingredient.ingredient().sync_table.claim(
             ingredient.zalsa(),
             zalsa_local,
@@ -376,28 +386,28 @@ impl<'db, C: Inputs> Keyed<'db, C> {
     }
 
     #[inline(always)]
-    fn tried(self, claimed: ClaimResult<ClaimGuard<'db, C::DbView>>) -> Tried<'db, C> {
+    fn tried<'s>(self, claimed: ClaimResult<'s, 'db, C::DbView>) -> Tried<'s, 'db, C> {
         match claimed {
             ClaimResult::Claimed(guard) => Tried::Claimed(Claim { guard, at: self }),
-            ClaimResult::Cycle => Tried::Cycle(InCycle { at: self }),
+            ClaimResult::Cycle(local) => Tried::Cycle(InCycle { at: self }, local),
         }
     }
 }
 
 /// The claim of a query, held, with the slot it is of.
-pub struct Claim<'db, C: Configuration> {
-    guard: ClaimGuard<'db, C::DbView>,
+pub struct Claim<'s, 'db, C: Configuration> {
+    guard: ClaimGuard<'s, 'db, C::DbView>,
     at: Keyed<'db, C>,
 }
 
-impl<'db, C: Configuration> Claim<'db, C> {
+impl<'s, 'db, C: Configuration> Claim<'s, 'db, C> {
     #[inline(always)]
-    pub(super) fn guard(&self) -> &ClaimGuard<'db, C::DbView> {
+    pub(super) fn guard(&self) -> &ClaimGuard<'s, 'db, C::DbView> {
         &self.guard
     }
 
     #[inline(always)]
-    pub(super) fn guard_mut(&mut self) -> &mut ClaimGuard<'db, C::DbView> {
+    pub(super) fn guard_mut(&mut self) -> &mut ClaimGuard<'s, 'db, C::DbView> {
         &mut self.guard
     }
 
@@ -410,9 +420,15 @@ impl<'db, C: Configuration> Claim<'db, C> {
     pub(super) fn slot(&self) -> &TypedSlot<'db, Memo<C>, C::StructShape> {
         &self.at.slot
     }
+
+    /// The guard, which lends the state the claim holds, and the slot, which is what the claim is of: they are borrowed apart.
+    #[inline(always)]
+    pub(super) fn split(&mut self) -> (&mut ClaimGuard<'s, 'db, C::DbView>, &Keyed<'db, C>) {
+        (&mut self.guard, &self.at)
+    }
 }
 
-impl<'db, C: Inputs> Claim<'db, C> {
+impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
     /// Looks whether the claim is still held: see [`Unlost`].
     #[inline]
     pub(super) fn unlost(&self) -> Option<Unlost> {
@@ -482,7 +498,7 @@ impl<'db, C: Inputs> Claim<'db, C> {
     where
         C: Inputs,
     {
-        round.put::<C>(unlost.into_put(), self.at.tag, memo)
+        self.at.put(unlost, round, memo)
     }
 
     /// Publishes a memo and keeps the claim: a kept result, whose claim its holder drops.

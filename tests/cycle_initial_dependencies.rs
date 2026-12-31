@@ -66,7 +66,7 @@ struct Interned<'db> {
 
 #[salsa::tracked(returns(copy), cycle_initial = initial)]
 fn head<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Interned<'static>, TestDb>, salsa::Stopped> {
     // The first read creates the cycle's initial value.
@@ -77,7 +77,7 @@ fn head<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn reader<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     // Start a subcycle before reading the head's initial value.
@@ -92,7 +92,7 @@ fn reader<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn consume<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
     value: salsa::Branded<'db, 'b, Interned<'db>>,
 ) -> Result<u32, salsa::Stopped> {
@@ -102,7 +102,7 @@ fn consume<'db, 'b>(
 }
 
 fn initial<D: Needs>(
-    query: &salsa::Query<'_, '_, '_, D>,
+    query: &mut salsa::Query<'_, '_, '_, D>,
     _id: salsa::Id,
     _last_provisional_value: Option<
         salsa::Provisional<'_, salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>>,

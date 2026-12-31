@@ -20,7 +20,7 @@ error[E0521]: borrowed data escapes outside of closure
    |                       ---------
    |                       |
    |                       `session_a` is only valid in the closure body
-   |                       has type `&Session<'_, '1, '_, TestDb>`
+   |                       has type `&mut Session<'_, '1, '_, TestDb>`
 ...
 46 |                 double::in_session(session_b, cell).unwrap();
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

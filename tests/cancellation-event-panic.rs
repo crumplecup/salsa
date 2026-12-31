@@ -45,7 +45,7 @@ struct Input {
 
 #[salsa::tracked(returns(copy))]
 fn read<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(Input::value_in(query.slotted(input), query))

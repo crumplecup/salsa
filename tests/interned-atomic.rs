@@ -255,7 +255,7 @@ fn database(on_discard: OnDiscard) -> (TestDb, salsa::Outside<TestDb>) {
 
 #[salsa::tracked(returns(copy))]
 fn intern<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Value<'static>, TestDb>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
@@ -264,7 +264,7 @@ fn intern<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn payload<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     value: salsa::Branded<'db, 'b, Value<'db>>,
 ) -> Result<Arc<str>, salsa::Stopped> {
     Ok(Value::value_in(query.slotted(value), query)
@@ -275,7 +275,7 @@ fn payload<'db, 'b>(
 
 #[salsa::tracked(returns(ref))]
 fn shared_payload<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     value: salsa::Branded<'db, 'b, Value<'db>>,
 ) -> Result<Arc<str>, salsa::Stopped> {
     Ok((*payload::in_query(query, value)?).clone())

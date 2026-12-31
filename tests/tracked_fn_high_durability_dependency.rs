@@ -29,7 +29,7 @@ struct MyInput {
 
 #[salsa::tracked(returns(copy))]
 fn tracked_fn<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query) * 2)

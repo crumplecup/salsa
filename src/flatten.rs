@@ -1713,7 +1713,7 @@ impl Known {
 #[cfg(feature = "persistence")]
 pub(crate) fn edge_unchanged<Db: Database>(
     db: &Db,
-    zalsa_local: crate::zalsa_local::Local<'_, Db>,
+    zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
     edge: QueryEdge,
     since: crate::Revision,
 ) -> bool {
@@ -1803,7 +1803,7 @@ impl EdgeFlattener {
 /// kept across a change: the answer is a fact about the inputs as they are in one revision.
 pub(crate) fn set_changed_after<Db: Database>(
     db: &Db,
-    zalsa_local: crate::zalsa_local::Local<'_, Db>,
+    mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
     id: RestoredSetId,
     since: crate::Revision,
 ) -> Option<QueryEdge> {
@@ -1897,7 +1897,8 @@ pub(crate) fn set_changed_after<Db: Database>(
             }
             if edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
                 && matches!(
-                    edge.key().maybe_changed_after(db, zalsa_local, since),
+                    edge.key()
+                        .maybe_changed_after(db, zalsa_local.reborrow(), since),
                     crate::function::VerifyResult::Changed
                 )
             {

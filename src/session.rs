@@ -80,8 +80,11 @@ where
 pub struct Session<'s, 'b, 'q, Db: Database> {
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'q, Db>,
+    zalsa_local: Local<'q, 'q, Db>,
     _brand: Brand<'b>,
+    /// What is read is read for the run, and the run is within the borrow of the storage: said once, here, so that whatever is given a session
+    /// knows it without being told.
+    _outlives: PhantomData<&'q &'s ()>,
 }
 
 /// A salsa struct that was found to be a live slot of the storage of a session, and the memos of
@@ -378,32 +381,37 @@ impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb> serde::Deserialize<'de> 
 #[cfg(feature = "persistence")]
 pub(crate) fn engine_session<'s, 'q, Db: Database, R>(
     db: &'s Db,
-    zalsa_local: Local<'q, Db>,
-    callback: impl for<'b> FnOnce(&Session<'s, 'b, 'q, Db>) -> R,
-) -> R {
+    zalsa_local: Local<'q, 'q, Db>,
+    callback: impl for<'b> FnOnce(&mut Session<'s, 'b, 'q, Db>) -> R,
+) -> R
+where
+    's: 'q,
+{
     let zalsa = crate::zalsa::ZalsaDatabase::zalsa(db);
-    callback(&Session {
+    callback(&mut Session {
         db,
         zalsa,
         zalsa_local,
         _brand: Brand(PhantomData),
+        _outlives: PhantomData,
     })
 }
 
 /// What [`Outside::session`](crate::Outside::session) does, whatever it is asked to show first.
 pub(crate) fn open_session<'s, R, Db: Database>(
-    lent: crate::outside::Lent<'s, Db>,
-    job: impl for<'b, 'q> FnOnce(&Session<'s, 'b, 'q, Db>) -> R,
+    mut lent: crate::outside::Lent<'s, Db>,
+    job: impl for<'b, 'q> FnOnce(&mut Session<'s, 'b, 'q, Db>) -> R,
 ) -> Result<R, Cancelled> {
     let db = lent.db();
     let mark = Cancelled::mark();
     let ran = Cancelled::catch(AssertUnwindSafe(|| {
         crate::attach::attach_query(db, lent.local(), |zalsa, zalsa_local| {
-            job(&Session {
+            job(&mut Session {
                 db,
                 zalsa,
                 zalsa_local,
                 _brand: Brand(PhantomData),
+                _outlives: PhantomData,
             })
         })
     }));
@@ -437,22 +445,23 @@ pub struct Query<'s, 'b, 'q, Db: Database, M = Anyone> {
 pub struct Queries<'s, 'b, 'q, Db: Database, F> {
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'q, Db>,
+    zalsa_local: Local<'q, 'q, Db>,
     running: crate::DatabaseKeyIndex,
     _by: PhantomData<fn() -> (F, Brand<'b>)>,
+    _outlives: PhantomData<&'q &'s ()>,
 }
 
 /// A form of the query of [`Queries`]: for the code that the macros write.
 #[doc(hidden)]
 pub trait PickQuery<Q> {
-    fn pick(&self) -> Q;
+    fn pick(self) -> Q;
 }
 
 impl<'s, 'b, 'q, Db: Database, F> PickQuery<Query<'s, 'b, 'q, Db, Anyone>>
     for Queries<'s, 'b, 'q, Db, F>
 {
     #[inline(always)]
-    fn pick(&self) -> Query<'s, 'b, 'q, Db, Anyone> {
+    fn pick(self) -> Query<'s, 'b, 'q, Db, Anyone> {
         self.query()
     }
 }
@@ -461,7 +470,7 @@ impl<'s, 'b, 'q, Db: Database, F> PickQuery<Query<'s, 'b, 'q, Db, By<F>>>
     for Queries<'s, 'b, 'q, Db, F>
 {
     #[inline(always)]
-    fn pick(&self) -> Query<'s, 'b, 'q, Db, By<F>> {
+    fn pick(self) -> Query<'s, 'b, 'q, Db, By<F>> {
         self.query()
     }
 }
@@ -469,7 +478,7 @@ impl<'s, 'b, 'q, Db: Database, F> PickQuery<Query<'s, 'b, 'q, Db, By<F>>>
 impl<'s, 'b, 'q, Db: Database, F> Queries<'s, 'b, 'q, Db, F> {
     /// The query in the form that `Q` is, which the signature of the body says.
     #[inline(always)]
-    pub fn pick<Q>(&self) -> Q
+    pub fn pick<Q>(self) -> Q
     where
         Self: PickQuery<Q>,
     {
@@ -483,17 +492,18 @@ impl<'s, 'b, 'q, Db: Database, F> Queries<'s, 'b, 'q, Db, F> {
     where
         S: Detachable + crate::salsa_struct::InDb<Db>,
     {
-        self.query::<Anyone>().reopen(key)
+        reopen_in(self.zalsa, key)
     }
 
     #[inline(always)]
-    fn query<M>(&self) -> Query<'s, 'b, 'q, Db, M> {
+    fn query<M>(self) -> Query<'s, 'b, 'q, Db, M> {
         Query {
             session: Session {
                 db: self.db,
                 zalsa: self.zalsa,
                 zalsa_local: self.zalsa_local,
                 _brand: Brand(PhantomData),
+                _outlives: PhantomData,
             },
             running: self.running,
             _by: PhantomData,
@@ -504,7 +514,7 @@ impl<'s, 'b, 'q, Db: Database, F> Queries<'s, 'b, 'q, Db, F> {
     fn new(
         db: &'s Db,
         zalsa: &'s Zalsa<Db>,
-        zalsa_local: Local<'q, Db>,
+        zalsa_local: Local<'q, 'q, Db>,
         running: crate::DatabaseKeyIndex,
     ) -> Self {
         Self {
@@ -513,6 +523,7 @@ impl<'s, 'b, 'q, Db: Database, F> Queries<'s, 'b, 'q, Db, F> {
             zalsa_local,
             running,
             _by: PhantomData,
+            _outlives: PhantomData,
         }
     }
 }
@@ -523,6 +534,13 @@ impl<'s, 'b, 'q, Db: Database, M> std::ops::Deref for Query<'s, 'b, 'q, Db, M> {
     #[inline(always)]
     fn deref(&self) -> &Session<'s, 'b, 'q, Db> {
         &self.session
+    }
+}
+
+impl<Db: Database, M> std::ops::DerefMut for Query<'_, '_, '_, Db, M> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.session
     }
 }
 
@@ -630,19 +648,7 @@ impl<'s, 'b, 'q, Db: Database, M> Query<'s, 'b, 'q, Db, M> {
     where
         S: Detachable + crate::salsa_struct::InDb<Db>,
     {
-        const {
-            assert!(
-                S::REOPENABLE,
-                "a tracked struct is not an argument of a query with several"
-            )
-        };
-        let guard = S::guard(self.session.zalsa, key.id);
-        Branded {
-            id: key.id,
-            guard,
-            _brand: Brand(PhantomData),
-            _of: PhantomData,
-        }
+        reopen_in(self.session.zalsa, key)
     }
 
     /// The value of the query of `C` for `key`, seared: kept with the proof that this query read it.
@@ -652,19 +658,44 @@ impl<'s, 'b, 'q, Db: Database, M> Query<'s, 'b, 'q, Db, M> {
     /// changes. A [`Seared`] cannot be made by anything but this, so one in hand was read by this query, and
     /// is used any number of times without being read again, which is what a loop over it needs.
     #[inline]
-    pub fn read<'me, C, F>(
-        &'me self,
+    pub fn read<C, F>(
+        &mut self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> Result<Seared<'me, 'b, C::Output, By<F>>, crate::Stopped>
+    ) -> Result<Seared<'q, 'b, C::Output, By<F>>, crate::Stopped>
     where
         C: Inputs<DbView = Db>,
+        's: 'q,
     {
         Ok(Seared {
             value: self.session.fetch::<C>(ingredient, key)?,
             _brand: Brand(PhantomData),
             _read: PhantomData,
         })
+    }
+}
+
+/// [`Query::reopen`], from the storage alone: nothing of the thread's state is read by it.
+#[inline]
+fn reopen_in<'s, 'b, S, Db: Database>(
+    zalsa: &'s Zalsa<Db>,
+    key: Keyed<S::Static>,
+) -> Branded<'s, 'b, S>
+where
+    S: Detachable + crate::salsa_struct::InDb<Db>,
+{
+    const {
+        assert!(
+            S::REOPENABLE,
+            "a tracked struct is not an argument of a query with several"
+        )
+    };
+    let guard = S::guard(zalsa, key.id);
+    Branded {
+        id: key.id,
+        guard,
+        _brand: Brand(PhantomData),
+        _of: PhantomData,
     }
 }
 
@@ -675,8 +706,8 @@ pub trait Held<'s, 'b, S: Detachable, Is> {
     fn id(self) -> Id<S::Shape>;
 }
 
-impl<'s, 'b, S: Detachable + crate::salsa_struct::OpensFrom<B, R>, Is, B, R> Held<'s, 'b, S, Is>
-    for Seared<'s, 'b, Detached<S::Static, Is, B>, R>
+impl<'a, 's, 'b, S: Detachable + crate::salsa_struct::OpensFrom<B, R>, Is, B, R> Held<'s, 'b, S, Is>
+    for Seared<'a, 'b, Detached<S::Static, Is, B>, R>
 {
     #[inline(always)]
     fn id(self) -> Id<S::Shape> {
@@ -756,13 +787,16 @@ impl<T: ?Sized + std::fmt::Debug, R> std::fmt::Debug for Seared<'_, '_, T, R> {
 pub(crate) fn run_query<'s, 'q, Db: Database, S: SalsaStructInDb, F, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'q, Db>,
+    zalsa_local: Local<'q, 'q, Db>,
     running: crate::DatabaseKeyIndex,
     guard: SlotGuard<'s, S::Shape>,
-    body: impl for<'b> FnOnce(&Queries<'s, 'b, 'q, Db, F>, Branded<'s, 'b, S>) -> R,
-) -> R {
+    body: impl for<'b> FnOnce(Queries<'s, 'b, 'q, Db, F>, Branded<'s, 'b, S>) -> R,
+) -> R
+where
+    's: 'q,
+{
     body(
-        &Queries::new(db, zalsa, zalsa_local, running),
+        Queries::new(db, zalsa, zalsa_local, running),
         Branded {
             id: running.key_index().of_guard(&guard),
             guard,
@@ -776,12 +810,15 @@ pub(crate) fn run_query<'s, 'q, Db: Database, S: SalsaStructInDb, F, R>(
 pub(crate) fn run_callback<'s, 'q, Db: Database, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'q, Db>,
+    zalsa_local: Local<'q, 'q, Db>,
     running: crate::DatabaseKeyIndex,
-    callback: impl for<'b> FnOnce(&Query<'s, 'b, 'q, Db>) -> R,
-) -> R {
+    callback: impl for<'b> FnOnce(&mut Query<'s, 'b, 'q, Db>) -> R,
+) -> R
+where
+    's: 'q,
+{
     run_query_keyless::<Db, (), R>(db, zalsa, zalsa_local, running, |queries| {
-        callback(&queries.pick())
+        callback(&mut queries.pick())
     })
 }
 
@@ -790,11 +827,14 @@ pub(crate) fn run_callback<'s, 'q, Db: Database, R>(
 pub(crate) fn run_query_keyless<'s, 'q, Db: Database, F, R>(
     db: &'s Db,
     zalsa: &'s Zalsa<Db>,
-    zalsa_local: Local<'q, Db>,
+    zalsa_local: Local<'q, 'q, Db>,
     running: crate::DatabaseKeyIndex,
-    body: impl for<'b> FnOnce(&Queries<'s, 'b, 'q, Db, F>) -> R,
-) -> R {
-    body(&Queries::new(db, zalsa, zalsa_local, running))
+    body: impl for<'b> FnOnce(Queries<'s, 'b, 'q, Db, F>) -> R,
+) -> R
+where
+    's: 'q,
+{
+    body(Queries::new(db, zalsa, zalsa_local, running))
 }
 
 /// A revision's worth of work, shared by the jobs that run for it: the conductor of its players.
@@ -1063,17 +1103,18 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
         &self,
         outside: &'h mut crate::Outside<<Db as crate::Identity>::Is>,
         handle: &'h Db,
-        player: impl FnOnce(&Session<'h, 'b, '_, Db>) -> R,
+        player: impl FnOnce(&mut Session<'h, 'b, '_, Db>) -> R,
     ) -> Result<R, Cancelled> {
-        let lent = outside.lend(handle);
+        let mut lent = outside.lend(handle);
         let mark = Cancelled::mark();
         let ran = Cancelled::catch(AssertUnwindSafe(|| {
             crate::attach::attach_query(handle, lent.local(), |zalsa, zalsa_local| {
-                player(&Session {
+                player(&mut Session {
                     db: handle,
                     zalsa,
                     zalsa_local,
                     _brand: Brand(PhantomData),
+                    _outlives: PhantomData,
                 })
             })
         }));
@@ -1132,15 +1173,21 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
     /// `ingredient` finds the query's ingredient in a storage; it is given this session's, so what it
     /// finds is bound to the storage that `key` was found in.
     #[inline]
-    pub fn fetch<'me, C>(
-        &'me self,
+    pub fn fetch<C>(
+        &mut self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> Result<&'me C::Output, crate::Stopped>
+    ) -> Result<&'q C::Output, crate::Stopped>
     where
         C: Inputs<DbView = Db>,
+        's: 'q,
     {
-        ingredient(self.db, self.zalsa).fetch_in(self.db, self.zalsa_local, key.id, key.guard)
+        ingredient(self.db, self.zalsa).fetch_in(
+            self.db,
+            self.zalsa_local.reborrow(),
+            key.id,
+            key.guard,
+        )
     }
 }
 
@@ -1525,28 +1572,34 @@ impl<'s, 'b, 'q, Db: Database> Session<'s, 'b, 'q, Db> {
         self.db
     }
 
-    /// The access to the thread's state, for what is read in the session.
+    /// The thread's state, as it is looked at: what is only read of it, and what its cells take.
     #[inline(always)]
-    pub fn zalsa_local(&self) -> Local<'q, Db> {
-        self.zalsa_local
+    pub fn state(&self) -> &Local<'q, 'q, Db> {
+        &self.zalsa_local
+    }
+
+    /// The access to the thread's state, for what is read in the session: lent for as long as it is held, which is the right to run on it.
+    #[inline(always)]
+    pub fn zalsa_local(&mut self) -> Local<'_, 'q, Db> {
+        self.zalsa_local.reborrow()
     }
 
     /// The queries that are running, innermost first, as this session sees them.
     pub fn backtrace(&self) -> Option<crate::Backtrace> {
-        crate::Backtrace::capture(self.zalsa, self.zalsa_local)
+        crate::Backtrace::capture(self.zalsa, &self.zalsa_local)
     }
 
     /// What the query that is running has read so far, by the name of what it read and how many times, most first: what the memo it
     /// will make depends on. Empty when no query is running. For saying, in the log, why a memo is not out of date when something it
     /// should have read has changed: the thing is not in this list.
     pub fn current_query_inputs(&self) -> Vec<(crate::IngredientIndex, u64)> {
-        crate::active_query::current_query_inputs(self.zalsa_local)
+        crate::active_query::current_query_inputs(&self.zalsa_local)
     }
 
     /// What the query that is running has read so far, in the order it read it, by the name of what it read and its number: the order
     /// a memo's dependencies are verified in, and verifying stops at the first that changed. Empty when no query is running.
     pub fn current_query_inputs_in_order(&self) -> Vec<(crate::IngredientIndex, u64)> {
-        crate::active_query::current_query_inputs_in_order(self.zalsa_local)
+        crate::active_query::current_query_inputs_in_order(&self.zalsa_local)
     }
 
     /// Reports that the query depends on some state unknown to salsa.

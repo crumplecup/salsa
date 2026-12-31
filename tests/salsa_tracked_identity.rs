@@ -73,7 +73,7 @@ const MODULES: usize = 8;
 /// Not saved. Makes the modules, in a query of its own, as a definition map makes its modules.
 #[salsa::tracked(returns(ref))]
 fn modules<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok((0..MODULES)
@@ -84,7 +84,7 @@ fn modules<'db, 'b>(
 /// Not saved, and makes the modules the same query makes, under the same identities.
 #[salsa::tracked(returns(ref))]
 fn the_same_modules<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok((0..MODULES)
@@ -95,7 +95,7 @@ fn the_same_modules<'db, 'b>(
 /// Not saved either, and makes modules under other names: other identities.
 #[salsa::tracked(returns(ref))]
 fn renamed_modules<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let source = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok((0..MODULES)
@@ -106,7 +106,7 @@ fn renamed_modules<'db, 'b>(
 /// Saved, and holds the id of one of the modules, as an index of impls holds a module's.
 #[salsa::tracked(persist, returns(copy))]
 fn mentions<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<Module<'static>, Db>, salsa::Stopped> {
     Ok(modules::in_query(query)?[3])
 }

@@ -1477,7 +1477,7 @@ where
     fn fingerprint(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         input: Id<Self::Key>,
     ) -> Option<u64> {
         let input = input.erase();
@@ -1541,7 +1541,7 @@ where
     fn maybe_changed_after(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         input: Id<Self::Key>,
         _revision: Revision,
     ) -> VerifyResult {
@@ -1986,37 +1986,39 @@ mod tests {
     #[test]
     #[cfg(not(shuttle))]
     fn tracked_struct_entries_can_be_dropped_or_finish_out_of_order() {
-        let zalsa_local =
+        let mut state =
             crate::zalsa_local::DbLocal::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new();
+        let mut running = crate::zalsa_local::Local::of(&mut state);
         let hash = IdentityHash {
             ingredient_index: IngredientIndex::new(0),
             hash: 17,
         };
-        let frame = zalsa_local.push_query(DatabaseKeyIndex::of_function(
+        let frame = running.push_query(DatabaseKeyIndex::of_function(
             IngredientIndex::of_function_made_with(IngredientIndex::new(1)),
             Id::from_bits(1).of_kind(),
         ));
+        let zalsa_local = frame.state();
         let old = Id::from_bits(1);
         frame.seed_tracked_struct_ids(&[(Identity::new(hash, Disambiguator(0)), old)]);
-        let (_, first) = TrackedStructEntry::reserve(&zalsa_local, hash);
+        let (_, first) = TrackedStructEntry::reserve(zalsa_local, hash);
         assert_eq!(first.existing_id, Some(old));
         let replacement = old.next_generation().unwrap();
-        first.insert(&zalsa_local, replacement);
+        first.insert(zalsa_local, replacement);
 
         // Replacing ID zero must preserve the counter. Abandon reservation one.
-        let _ = TrackedStructEntry::reserve(&zalsa_local, hash);
+        let _ = TrackedStructEntry::reserve(zalsa_local, hash);
 
         // Nested creations can grow the table before an outer one finishes.
         let entries: Vec<_> = (2..32)
             .map(|i| {
                 (
-                    TrackedStructEntry::reserve(&zalsa_local, hash).1,
+                    TrackedStructEntry::reserve(zalsa_local, hash).1,
                     Id::from_bits(i),
                 )
             })
             .collect();
         for (entry, id) in entries.into_iter().rev() {
-            entry.insert(&zalsa_local, id);
+            entry.insert(zalsa_local, id);
         }
 
         let pools =
@@ -2085,7 +2087,7 @@ mod slot_lifecycle_tests {
 
     #[salsa::tracked]
     fn original<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         source: salsa::Branded<'db, 'b, Source>,
     ) -> Result<Option<salsa::Detached<Output<'static>, TestDb>>, salsa::Stopped> {
         Ok(
@@ -2098,7 +2100,7 @@ mod slot_lifecycle_tests {
 
     #[salsa::tracked]
     fn replacement<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Stopped> {
         let output = Output::new_in(query, "replacement".into(), "second".into());
         Ok(query.detach(output.key()))
@@ -2106,7 +2108,7 @@ mod slot_lifecycle_tests {
 
     #[salsa::tracked(returns(clone))]
     fn text_of<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         output: salsa::Branded<'db, 'b, Output<'db>>,
     ) -> Result<String, salsa::Stopped> {
         Ok(Output::text_in(query.slotted(output), query).to_string())
@@ -2120,7 +2122,7 @@ mod slot_lifecycle_tests {
 
     #[salsa::tracked(returns(clone))]
     fn text_of_either<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         either: salsa::Branded<'db, 'b, Either<'db>>,
     ) -> Result<String, salsa::Stopped> {
         Ok(match Either::split(either, query) {

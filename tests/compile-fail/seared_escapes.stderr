@@ -1,7 +1,7 @@
 error: lifetime may not live long enough
   --> tests/compile-fail/seared_escapes.rs:20:40
    |
-16 | fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>, cell: Cell) {
+16 | fn leak<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>, cell: Cell) {
    |         --- lifetime `'db` defined here
 ...
 20 |     let kept: Box<dyn std::any::Any> = Box::new(read);
@@ -10,7 +10,7 @@ error: lifetime may not live long enough
 error: lifetime may not live long enough
   --> tests/compile-fail/seared_escapes.rs:20:40
    |
-16 | fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>, cell: Cell) {
+16 | fn leak<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>, cell: Cell) {
    |              -- lifetime `'b` defined here
 ...
 20 |     let kept: Box<dyn std::any::Any> = Box::new(read);
@@ -19,25 +19,16 @@ error: lifetime may not live long enough
 error: lifetime may not live long enough
   --> tests/compile-fail/seared_escapes.rs:20:40
    |
-16 | fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>, cell: Cell) {
-   |                         - let's call the lifetime of this reference `'1`
+16 | fn leak<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>, cell: Cell) {
+   |                  ----- has type `&mut Query<'_, '_, '1, impl Needs>`
 ...
 20 |     let kept: Box<dyn std::any::Any> = Box::new(read);
    |                                        ^^^^^^^^^^^^^^ coercion requires that `'1` must outlive `'static`
 
-error: lifetime may not live long enough
-  --> tests/compile-fail/seared_escapes.rs:20:40
-   |
-16 | fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>, cell: Cell) {
-   |                  ----- has type `&Query<'_, '_, '2, impl Needs>`
-...
-20 |     let kept: Box<dyn std::any::Any> = Box::new(read);
-   |                                        ^^^^^^^^^^^^^^ coercion requires that `'2` must outlive `'static`
-
 error: one or more lifetime errors were found in this item
   --> tests/compile-fail/seared_escapes.rs:16:4
    |
-16 | fn leak<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>, cell: Cell) {
+16 | fn leak<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>, cell: Cell) {
    |    ^^^^
    |
    = help: replace `'db` with `'static`

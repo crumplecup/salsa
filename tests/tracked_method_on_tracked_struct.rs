@@ -38,7 +38,7 @@ pub struct Input {
 impl Input {
     #[salsa::tracked(returns(copy))]
     fn source_tree<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<SourceTree<'static>, TestDb>, salsa::Stopped> {
         let name = Input::name_in(query.slotted(this), query).clone();
@@ -55,7 +55,7 @@ pub struct SourceTree<'db> {
 impl<'db1> SourceTree<'db1> {
     #[salsa::tracked(returns(ref))]
     pub fn inherent_item_name<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, SourceTree<'db>>,
     ) -> Result<String, salsa::Stopped> {
         Ok(SourceTree::name_in(query.slotted(this), query).clone())
@@ -68,7 +68,7 @@ pub trait ItemName {}
 impl<'db1> ItemName for SourceTree<'db1> {
     #[salsa::tracked(returns(ref))]
     fn trait_item_name<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, SourceTree<'db>>,
     ) -> Result<String, salsa::Stopped> {
         Ok(SourceTree::name_in(query.slotted(this), query).clone())
@@ -78,7 +78,7 @@ impl<'db1> ItemName for SourceTree<'db1> {
 /// What the method of the tracked struct that the input makes gives.
 fn name_of(
     run: impl for<'s, 'b> FnOnce(
-        &salsa::Session<'s, 'b, '_, TestDb>,
+        &mut salsa::Session<'s, 'b, '_, TestDb>,
         salsa::Branded<'s, 'b, SourceTree<'s>>,
     ) -> String,
 ) -> String {

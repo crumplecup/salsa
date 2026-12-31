@@ -68,7 +68,7 @@ struct Key<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn payload<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(setting_value(query) + Key::n_in(query.slotted(key), query))
@@ -97,7 +97,9 @@ impl salsa::Database for Db {}
 /// A query that interns a key and asks for the payload of it: the key has the durability of what the query read, which is the lowest, and a key of that durability is the one a
 /// later revision may reuse.
 #[salsa::tracked(returns(copy))]
-fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<usize, salsa::Stopped> {
+fn outer<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<usize, salsa::Stopped> {
     // What was read before the key is interned is what its durability is: the lowest, as a key made after reading any input is.
     let _read = setting_value(query);
     let key = Key::new_in(query, 5);
@@ -147,17 +149,17 @@ struct Cell<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn made<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<Cell<'static>, Db>, salsa::Stopped> {
-    Ok(query.detach(
-        Cell::new_in(query, 0, setting_value(query) / 10)
-            .slotted()
-            .key(),
-    ))
+    let tens = setting_value(query) / 10;
+    let made = Cell::new_in(query, 0, tens).slotted().key();
+    Ok(query.detach(made))
 }
 
 #[salsa::tracked(returns(copy))]
-fn tens<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<usize, salsa::Stopped> {
+fn tens<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<usize, salsa::Stopped> {
     let made = *made::in_query(query)?;
     Ok(*Cell::tens_in(
         query.slotted(query.attach::<Cell<'static>>(made).unwrap()),

@@ -44,7 +44,7 @@ struct Entity<'db> {
 
 #[salsa::tracked(returns(copy), persist)]
 fn maybe_entity<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Option<salsa::Detached<Entity<'static>, TestDb>>, salsa::Stopped> {
     Ok(Input::enabled_in(query.slotted(input), query).then(|| {
@@ -58,7 +58,7 @@ fn maybe_entity<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn consume<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     entity: salsa::Branded<'db, 'b, Entity<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Entity::value_in(query.slotted(entity), query).len())

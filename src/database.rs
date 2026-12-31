@@ -16,7 +16,9 @@ pub trait Identity {
     /// The proof that the database is the one it names: what the [`Outside`](crate::Outside) of a storage keeps for it, is kept for this
     /// type. It is written by `#[salsa::db]`, and compiles only where `Is` is `Self`.
     #[doc(hidden)]
-    fn of_is(local: &crate::zalsa_local::DbLocal<Self::Is>) -> &crate::zalsa_local::DbLocal<Self>
+    fn of_is(
+        local: &mut crate::zalsa_local::DbLocal<Self::Is>,
+    ) -> &mut crate::zalsa_local::DbLocal<Self>
     where
         Self: crate::storage_layout::HasJars;
 }
@@ -455,7 +457,7 @@ mod persistence {
             _outside: &mut crate::Outside<Self>,
             kind: u32,
             describe: for<'s, 'b> fn(
-                &crate::Session<'s, 'b, '_, Self>,
+                &mut crate::Session<'s, 'b, '_, Self>,
                 crate::Id,
                 crate::Id,
             ) -> Option<u64>,
@@ -512,13 +514,11 @@ mod persistence {
         ) {
             let started = std::time::Instant::now();
             let (mut kept, mut not_kept) = (0_u64, 0_u64);
-            outside.root(self, |zalsa_local| {
+            outside.root(self, |mut zalsa_local| {
                 crate::function::maybe_changed_after::running_nothing(|| {
-                    for (said, not) in self
-                        .zalsa()
-                        .ingredients()
-                        .map(|ingredient| ingredient.keep_variants(self, zalsa_local, pass))
-                    {
+                    for (said, not) in self.zalsa().ingredients().map(|ingredient| {
+                        ingredient.keep_variants(self, zalsa_local.reborrow(), pass)
+                    }) {
                         kept += said;
                         not_kept += not;
                     }
@@ -580,7 +580,7 @@ mod persistence {
             part: usize,
             parts: usize,
         ) {
-            outside.root(self, |zalsa_local| {
+            outside.root(self, |mut zalsa_local| {
                 for (index, ingredient) in self
                     .zalsa()
                     .ingredients()
@@ -590,7 +590,7 @@ mod persistence {
                     if index % parts.max(1) != part {
                         continue;
                     }
-                    ingredient.verify_persisted_by_closure(self, zalsa_local);
+                    ingredient.verify_persisted_by_closure(self, zalsa_local.reborrow());
                 }
             });
         }
@@ -605,13 +605,13 @@ mod persistence {
             part: usize,
             parts: usize,
         ) {
-            outside.root(self, |zalsa_local| {
+            outside.root(self, |mut zalsa_local| {
                 for ingredient in self
                     .zalsa()
                     .ingredients()
                     .filter(|ingredient| ingredient.is_persistable())
                 {
-                    ingredient.verify_persisted(self, zalsa_local, part, parts);
+                    ingredient.verify_persisted(self, zalsa_local.reborrow(), part, parts);
                 }
             });
         }
@@ -649,12 +649,12 @@ mod persistence {
             outside: &mut crate::Outside<<Self as crate::Identity>::Is>,
             memos: &[crate::DatabaseKeyIndex],
         ) {
-            outside.root(self, |zalsa_local| {
+            outside.root(self, |mut zalsa_local| {
                 crate::function::maybe_changed_after::running_nothing(|| {
                     for memo in memos {
                         self.zalsa()
                             .ingredient_at(memo.ingredient_index())
-                            .verify_persisted_key(self, zalsa_local, memo.key_index());
+                            .verify_persisted_key(self, zalsa_local.reborrow(), memo.key_index());
                     }
                 });
             });

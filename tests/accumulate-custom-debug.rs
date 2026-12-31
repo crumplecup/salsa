@@ -42,7 +42,7 @@ impl std::fmt::Debug for Log {
 
 #[salsa::tracked(returns(copy))]
 fn push_logs<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     for i in 0..MyInput::count_in(query.slotted(input), query) {

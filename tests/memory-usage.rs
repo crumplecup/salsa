@@ -58,7 +58,7 @@ struct MyInterned<'db> {
 
 #[salsa::tracked(returns(clone))]
 fn input_to_interned<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyInterned<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
@@ -67,7 +67,7 @@ fn input_to_interned<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn input_to_tracked<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
@@ -76,7 +76,7 @@ fn input_to_tracked<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn maybe_input_to_tracked<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<Option<salsa::Detached<MyTracked<'static>, TestDb>>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);
@@ -85,7 +85,7 @@ fn maybe_input_to_tracked<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn tracked_field_length<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(MyTracked::field_in(query.slotted(tracked), query).len())
@@ -93,7 +93,7 @@ fn tracked_field_length<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn interned_field_length<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     interned: salsa::Branded<'db, 'b, MyInterned<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(MyInterned::field_in(query.slotted(interned), query).len())
@@ -101,21 +101,21 @@ fn interned_field_length<'db, 'b>(
 
 #[salsa::tracked(returns(clone))]
 fn input_to_string<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<String, salsa::Stopped> {
     Ok("a".repeat(1000))
 }
 
 #[salsa::tracked(returns(clone), heap_size = string_size_of)]
 fn input_to_string_get_size<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<String, salsa::Stopped> {
     Ok("a".repeat(1000))
 }
 
 #[salsa::tracked(returns(copy))]
 fn input_to_length<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl LengthNeeds>,
+    query: &mut salsa::Query<'db, 'b, '_, impl LengthNeeds>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(MyInput::field_in(query.slotted(input), query).len())
@@ -123,7 +123,7 @@ fn input_to_length<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_fn = cycle_recover_length, cycle_initial = cycle_initial_length)]
 fn cycle_input_to_length<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<usize, salsa::Stopped> {
     Ok((*cycle_input_to_length::in_query(query, input)?)
@@ -131,7 +131,7 @@ fn cycle_input_to_length<'db, 'b>(
 }
 
 fn cycle_recover_length(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
     _last_provisional_value: salsa::Provisional<'_, usize>,
     value: usize,
@@ -141,7 +141,7 @@ fn cycle_recover_length(
 }
 
 fn cycle_initial_length(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, usize>>,
     _input: MyInput,
@@ -165,7 +165,7 @@ type TrackedPair = (
 
 #[salsa::tracked(returns(copy))]
 fn input_to_tracked_tuple<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<TrackedPair, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);

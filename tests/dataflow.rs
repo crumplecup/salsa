@@ -104,12 +104,13 @@ fn use_type(
 
 #[salsa::tracked(returns(clone), cycle_fn=use_cycle_recover, cycle_initial=use_cycle_initial)]
 fn infer_use<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     u: salsa::Branded<'db, 'b, Use>,
 ) -> Result<Type, salsa::Stopped> {
     let defs = Use::reaching_definitions_in(query.slotted(u), query);
-    let infer = |def: salsa::Detached<Definition, TestDb>| {
-        (*infer_definition::in_query(query, query.attach(def).unwrap()).unwrap()).clone()
+    let mut infer = |def: salsa::Detached<Definition, TestDb>| {
+        let def = query.attach(def).unwrap();
+        (*infer_definition::in_query(query, def).unwrap()).clone()
     };
     Ok(match defs[..] {
         [] => Type::Bottom,
@@ -120,7 +121,7 @@ fn infer_use<'db, 'b>(
 
 #[salsa::tracked(returns(clone), cycle_fn=def_cycle_recover, cycle_initial=def_cycle_initial)]
 fn infer_definition<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     def: salsa::Branded<'db, 'b, Definition>,
 ) -> Result<Type, salsa::Stopped> {
     let def = query.slotted(def);
@@ -134,7 +135,7 @@ fn infer_definition<'db, 'b>(
 }
 
 fn def_cycle_initial(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _def: Definition,
@@ -143,7 +144,7 @@ fn def_cycle_initial(
 }
 
 fn def_cycle_recover(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     cycle: &salsa::Cycle,
     last_provisional_value: salsa::Provisional<'_, Type>,
     value: Type,
@@ -157,7 +158,7 @@ fn def_cycle_recover(
 }
 
 fn use_cycle_initial(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Type>>,
     _use: Use,
@@ -166,7 +167,7 @@ fn use_cycle_initial(
 }
 
 fn use_cycle_recover(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     cycle: &salsa::Cycle,
     last_provisional_value: salsa::Provisional<'_, Type>,
     value: Type,

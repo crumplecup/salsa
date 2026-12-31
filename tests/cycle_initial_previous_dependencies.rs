@@ -41,7 +41,7 @@ struct Input {
 
 #[salsa::tracked(returns(copy), cycle_initial = |query, _, _, input: Input| initial_of(query, input))]
 fn choose<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     if *choose::in_query(query, input)? == 0 {
@@ -52,7 +52,7 @@ fn choose<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_value)]
 fn value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(if *choose::in_query(query, input)? == 0 {
@@ -63,12 +63,12 @@ fn value<'db, 'b>(
 }
 
 /// What a cycle callback reads of a key that it is given plain.
-fn initial_of(query: &salsa::Query<'_, '_, '_, impl Needs>, input: Input) -> u32 {
+fn initial_of(query: &mut salsa::Query<'_, '_, '_, impl Needs>, input: Input) -> u32 {
     Input::initial_in(query.slotted(query.adopt(input).unwrap()), query)
 }
 
 fn initial_value(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     previous: Option<salsa::Provisional<'_, u32>>,
     _input: Input,

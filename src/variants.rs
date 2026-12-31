@@ -86,7 +86,7 @@ impl<Db: crate::Database> KeepPass<Db> {
     pub(crate) fn fingerprint(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         key: DatabaseKeyIndex,
     ) -> Option<u64> {
         let known = self
@@ -246,7 +246,7 @@ pub(crate) struct TrackedOutputs {
 #[cfg(feature = "persistence")]
 impl TrackedOutputs {
     pub(crate) fn capture<Db: Database>(
-        claim: &crate::function::ClaimGuard<'_, Db>,
+        claim: &crate::function::ClaimGuard<'_, '_, Db>,
     ) -> Option<Self> {
         let outputs = crate::function::outputs::ClaimedOutputs::new(claim)?;
         if !outputs.is_current() {
@@ -288,7 +288,7 @@ impl TrackedOutputs {
 
     pub(crate) fn matches<Db: Database>(
         &self,
-        claim: &crate::function::ClaimGuard<'_, Db>,
+        claim: &crate::function::ClaimGuard<'_, '_, Db>,
     ) -> bool {
         let Some(outputs) = crate::function::outputs::ClaimedOutputs::new(claim) else {
             return false;

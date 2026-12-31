@@ -414,7 +414,7 @@ macro_rules! setup_tracked_struct {
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {
                     let this = $Configuration::ingredient_bound(query.zalsa()).new_struct(
-                        query.zalsa_local().local(),
+                        query.state(),
                         ($($field_id,)*)
                     );
                     query.made(this)
@@ -432,7 +432,7 @@ macro_rules! setup_tracked_struct {
                         $Db: $zalsa::Database,
                     {
                         let fields = $zalsa_struct::IngredientImpl::<$Configuration>::tracked_field_in(
-                            session.zalsa_local().local(),
+                            session.state(),
                             slot.id(),
                             slot.resolved(),
                             $relative_tracked_index,

@@ -27,13 +27,13 @@ struct Value<'db> {
 
 /// Gives back a link that says nothing of who interned the value.
 #[salsa::tracked(returns(copy))]
-fn give<'db, 'b>(query: &Query<'db, 'b, '_, impl Needs>) -> Result<Detached<Value<'static>, TestDb>, salsa::Stopped> {
+fn give<'db, 'b>(query: &mut Query<'db, 'b, '_, impl Needs>) -> Result<Detached<Value<'static>, TestDb>, salsa::Stopped> {
     Ok(query.detach(Value::new_in(query, 1).key()))
 }
 
 /// A value that is reclaimed is not opened with nothing looked at from a link that does not say which function interned it: its slot
 /// may be another value's by now. The link is attached, which looks.
-fn open_it<'db, 'b>(query: &Query<'db, 'b, '_, impl Needs>) {
+fn open_it<'db, 'b>(query: &mut Query<'db, 'b, '_, impl Needs>) {
     let link = give::in_query(query).unwrap();
     let _ = query.open::<Value<'static>>(link);
 }

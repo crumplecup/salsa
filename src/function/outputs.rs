@@ -12,12 +12,12 @@ use crate::{Id, Revision};
 use crate::tracked_struct::Identity;
 
 pub(crate) struct ClaimedOutputs<'claim, Db: Database> {
-    claim: &'claim ClaimGuard<'claim, Db>,
+    claim: &'claim ClaimGuard<'claim, 'claim, Db>,
     header: &'claim MemoHeader<Db>,
 }
 
 impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
-    pub(crate) fn new(claim: &'claim ClaimGuard<'_, Db>) -> Option<Self> {
+    pub(crate) fn new(claim: &'claim ClaimGuard<'_, '_, Db>) -> Option<Self> {
         let zalsa = claim.zalsa();
         let key = claim.database_key_index();
         zalsa.memo_key_input(key.erase())?;
@@ -74,7 +74,7 @@ impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
 /// Its constructor is private to the membership check above.
 #[doc(hidden)]
 pub struct ClaimedOutput<'claim, Db: Database> {
-    claim: &'claim ClaimGuard<'claim, Db>,
+    claim: &'claim ClaimGuard<'claim, 'claim, Db>,
     ingredient: crate::ingredient_at::IngredientAt<'claim, Db>,
     id: Id,
     stamps: Box<[Revision]>,
@@ -85,7 +85,7 @@ pub struct ClaimedOutput<'claim, Db: Database> {
 /// in, so the ingredient that receives it is the output's own and there is nothing to compare.
 #[doc(hidden)]
 pub struct OwnOutput<'claim, Db: Database> {
-    claim: &'claim ClaimGuard<'claim, Db>,
+    claim: &'claim ClaimGuard<'claim, 'claim, Db>,
     id: Id,
 }
 
@@ -154,7 +154,7 @@ mod tests {
 
     #[salsa::tracked]
     fn make<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         source: salsa::Branded<'db, 'b, Source>,
     ) -> Result<salsa::Detached<Output<'static>, TestDb>, salsa::Stopped> {
         let value = Source::value_in(query.slotted(source), query).clone();
@@ -219,9 +219,9 @@ mod tests {
 
     fn claim<'a>(
         db: &'a TestDb,
-        zalsa_local: crate::zalsa_local::Local<'a, TestDb>,
+        zalsa_local: crate::zalsa_local::Local<'a, 'a, TestDb>,
         source: salsa::Detached<Source, TestDb>,
-    ) -> ClaimGuard<'a, TestDb> {
+    ) -> ClaimGuard<'a, 'a, TestDb> {
         let function = make::fn_ingredient_(db, db.zalsa()).ingredient();
         let (tag, slot) = function.memo_slot_tagged(db.zalsa(), source.id()).unwrap();
         let Some(ClaimResult::Claimed(claim)) = function.sync_table.try_claim(

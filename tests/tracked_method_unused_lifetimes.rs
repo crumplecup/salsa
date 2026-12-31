@@ -34,7 +34,7 @@ struct Call {
 impl Call {
     #[salsa::tracked(returns(ref), persist)]
     fn big<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, Call>,
     ) -> Result<Vec<u32>, salsa::Stopped> {
         Ok(vec![*Call::id_in(query.slotted(this), query)])
@@ -42,7 +42,7 @@ impl Call {
 
     #[salsa::tracked(persist)]
     fn small<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, Call>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(*Call::id_in(query.slotted(this), query))

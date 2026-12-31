@@ -48,7 +48,7 @@ impl QueryOwnership {
 /// What says whom the payload of a key belongs to. The host's is given a session by the engine (see [`register_query_ownership`]), as the
 /// engine may be in the frame of a query, and this is that host's resolver with the session made for it.
 pub(crate) type Resolver<Db> = std::sync::Arc<
-    dyn Fn(&Db, crate::zalsa_local::Local<'_, Db>, Id) -> QueryOwnership + Send + Sync,
+    dyn Fn(&Db, crate::zalsa_local::Local<'_, '_, Db>, Id) -> QueryOwnership + Send + Sync,
 >;
 
 /// Why an argument resolver was not registered. What the registration is given is checked by the compiler where it can be (the jar is
@@ -80,7 +80,7 @@ pub fn register_query_ownership<
 >(
     outside: &mut crate::Outside<Db>,
     db: &mut Db,
-    resolver: for<'s, 'b> fn(&crate::Session<'s, 'b, '_, Db>, Id) -> QueryOwnership,
+    resolver: for<'s, 'b> fn(&mut crate::Session<'s, 'b, '_, Db>, Id) -> QueryOwnership,
 ) -> Result<(), OwnershipRegistrationError> {
     let zalsa = db.zalsa_mut(outside);
     let ingredient = <Db as crate::zalsa::StoresJar<Query>>::FIRST;
@@ -332,7 +332,7 @@ impl Drop for MemoOwnership {
 #[inline]
 pub(crate) fn resolve_ownership<Db: Database>(
     db: &Db,
-    zalsa_local: crate::zalsa_local::Local<'_, Db>,
+    zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
     zalsa: &Zalsa<Db>,
     key: DatabaseKeyIndex,
 ) -> Option<Box<MemoOwnership>> {
@@ -344,7 +344,7 @@ pub(crate) fn resolve_ownership<Db: Database>(
 
 fn resolve_registered_ownership<Db: Database>(
     db: &Db,
-    zalsa_local: crate::zalsa_local::Local<'_, Db>,
+    zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
     zalsa: &Zalsa<Db>,
     key: DatabaseKeyIndex,
 ) -> Option<Box<MemoOwnership>> {

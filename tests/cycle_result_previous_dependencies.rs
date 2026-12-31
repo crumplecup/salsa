@@ -22,9 +22,9 @@ struct Input {
     payload: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |query: &salsa::Query<'_, '_, '_, _>, _, _, input: Input| Input::initial_in(query.slotted(query.adopt(input).unwrap()), query))]
+#[salsa::tracked(returns(copy), cycle_initial = |query: &mut salsa::Query<'_, '_, '_, _>, _, _, input: Input| Input::initial_in(query.slotted(query.adopt(input).unwrap()), query))]
 fn choose<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     if *choose::in_query(query, input)? == 0 {
@@ -35,7 +35,7 @@ fn choose<'db, 'b>(
 
 #[salsa::tracked(returns(copy), cycle_result = |_, _, _: Input| 0)]
 fn value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().push_log("value".to_owned());

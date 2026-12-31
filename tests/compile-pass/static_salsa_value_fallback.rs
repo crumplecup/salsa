@@ -29,7 +29,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked]
 fn tracked_fn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
     _field: StaticField,
 ) -> Result<StaticQueryResult, salsa::Stopped> {

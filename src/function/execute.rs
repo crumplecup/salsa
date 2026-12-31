@@ -5,15 +5,16 @@ use indexmap::map::Entry;
 use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, HeadKey, IterationStamp};
 #[cfg(feature = "persistence")]
+use crate::function::ClaimGuard;
+#[cfg(feature = "persistence")]
 use crate::function::Current;
 use crate::function::claim::{Alone, Claim, Ended, Ending, Outer, Placed, Unfinished, Unlost};
 #[cfg(feature = "persistence")]
 use crate::function::claim::{Keyed, Tried};
 use crate::function::memo::{Memo, MemoHeader, Previous, Valued};
-use crate::function::{ClaimGuard, Fetched, IngredientImpl, Inputs, Old, Run};
+use crate::function::{Fetched, IngredientImpl, Inputs, Old, Run};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
 use crate::ingredient_cache::Bound;
-use crate::plumbing::ZalsaLocal;
 use crate::round::{Hit, Unsettled};
 use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
@@ -178,10 +179,10 @@ struct KeptView<'a, Db: crate::Database> {
 
 /// What the search is for, and what it is told of the query that asks.
 #[cfg(feature = "persistence")]
-struct Search<'a, 'db, Db: crate::Database> {
+struct Search<'a, 's, 'db, Db: crate::Database> {
     zalsa: &'a Zalsa<Db>,
     db: &'a Db,
-    claim: &'a ClaimGuard<'db, Db>,
+    claim: &'a mut ClaimGuard<'s, 'db, Db>,
     query_name: &'static str,
     id: Id<crate::table::column::Many>,
     persist: bool,
@@ -207,7 +208,7 @@ struct Searched<Db: crate::Database> {
 #[cold]
 #[inline(never)]
 fn search_kept<Db: Database>(
-    search: &Search<'_, '_, Db>,
+    search: Search<'_, '_, '_, Db>,
     kept: &[Option<KeptView<'_, Db>>],
 ) -> Searched<Db> {
     let Search {
@@ -219,12 +220,13 @@ fn search_kept<Db: Database>(
         persist,
         needs_value,
         old_has_outputs,
-    } = *search;
+    } = search;
     #[cfg(feature = "accumulator")]
     let mut accumulated_inputs = crate::accumulator::accumulated_map::InputAccumulatedValues::Empty;
     #[cfg(feature = "accumulator")]
     let mut matched_snapshot = None;
-    let value_matches = |&(key, held): &(DatabaseKeyIndex, u64)| {
+    let value_matches = |claim: &mut ClaimGuard<'_, '_, Db>,
+                         &(key, held): &(DatabaseKeyIndex, u64)| {
         let ingredient = zalsa.ingredient_at(key.ingredient_index());
         let current = db
             .zalsa()
@@ -287,7 +289,7 @@ fn search_kept<Db: Database>(
                 {
                     return false;
                 }
-                let outputs_match = || read.outputs.as_ref().is_none_or(|outputs| {
+                let outputs_match = |claim: &ClaimGuard<'_, '_, Db>| read.outputs.as_ref().is_none_or(|outputs| {
                     let matched = outputs.matches(claim);
                     if !matched {
                         crate::tracing::diag!(DEBUG, target: "salsa::variants", query = query_name, "a kept creator requires replay: its output guards no longer match");
@@ -296,7 +298,7 @@ fn search_kept<Db: Database>(
                 });
                 // Reject changed outputs before any child can read-lock their
                 // fields in this revision and prevent the creator's fallback update.
-                if !outputs_match() {
+                if !outputs_match(claim) {
                     return false;
                 }
                 #[cfg(feature = "accumulator")]
@@ -335,7 +337,7 @@ fn search_kept<Db: Database>(
                             false
                         }
                     }
-                }).all(&value_matches) {
+                }).all(|dependency| value_matches(claim, dependency)) {
                     return false;
                 }
                 if let Some(key) = not_a_slot {
@@ -378,7 +380,7 @@ fn search_kept<Db: Database>(
                         }
                     }
                 }
-                if !read.values().iter().all(&value_matches) {
+                if !read.values().iter().all(|dependency| value_matches(claim, dependency)) {
                     return false;
                 }
                 // Fingerprinting refreshes the values of child queries. Their
@@ -423,7 +425,7 @@ fn search_kept<Db: Database>(
                 // Child refreshes can affect outputs, so check the creator's
                 // ownership and field guards last. Layer restoration
                 // can rewind revisions: an older stamp is not an equal stamp.
-                outputs_match()
+                outputs_match(claim)
             })
         });
     Searched {
@@ -495,7 +497,7 @@ where
     pub(super) fn give_back_into_empty_slot<'db>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: Local<'_, C::DbView>,
+        zalsa_local: Local<'_, '_, C::DbView>,
         id: Id<crate::table::column::Many>,
     ) {
         let this = bound.ingredient();
@@ -513,13 +515,13 @@ where
         if at.slot().get().is_some() {
             return;
         }
-        let Some(Tried::Claimed(claim)) =
+        let Some(Tried::Claimed(mut claim)) =
             at.try_claim(bound, zalsa_local, crate::function::sync::Reentrancy::Deny)
         else {
             return;
         };
         if claim.slot().get().is_none() {
-            Self::matching_variant::<true>(bound, db, &claim, None);
+            Self::matching_variant::<true>(bound, db, &mut claim, None);
         }
     }
 
@@ -530,7 +532,7 @@ where
     pub(super) fn matching_variant<'db, const NEEDS_VALUE: bool>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        claim: &Claim<'db, C>,
+        claim: &mut Claim<'_, 'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
     ) -> Option<Current<'db, C>> {
         if !bound
@@ -551,7 +553,7 @@ where
     fn find_matching_variant<'db>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        claim: &Claim<'db, C>,
+        claim: &mut Claim<'_, 'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
         needs_value: bool,
     ) -> Option<Current<'db, C>> {
@@ -577,10 +579,10 @@ where
             })
             .collect();
         let searched = search_kept(
-            &Search {
+            Search {
                 zalsa,
                 db,
-                claim: claim.guard(),
+                claim: claim.guard_mut(),
                 query_name: C::DEBUG_NAME,
                 id,
                 persist: C::PERSIST,
@@ -680,7 +682,7 @@ where
     pub(super) fn execute(
         self,
         db: &'db C::DbView,
-        mut claim: Claim<'db, C>,
+        mut claim: Claim<'_, 'db, C>,
         opt_old_memo: Option<Previous<'db, C>>,
     ) -> Result<Fetched<'db, C>, Stopped> {
         let this = self.ingredient();
@@ -691,18 +693,15 @@ where
         crate::keyed::said_if_describing(C::DEBUG_NAME);
 
         // A query that was cancelled is not started. Its claim is dropped, and whoever waits for it claims it.
-        if let Some(cancelled) = zalsa.cancellation(&claim.guard().zalsa_local()) {
-            return Err(claim
-                .guard()
-                .zalsa_local()
-                .refused(Failed::cancelled(cancelled)));
+        if let Some(cancelled) = zalsa.cancellation(claim.guard().state()) {
+            return Err(claim.guard().state().refused(Failed::cancelled(cancelled)));
         }
 
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
         #[cfg(feature = "persistence")]
         {
             if let Some(memo) =
-                IngredientImpl::matching_variant::<true>(self, db, &claim, opt_old_memo)
+                IngredientImpl::matching_variant::<true>(self, db, &mut claim, opt_old_memo)
             {
                 return Ok(memo.into());
             }
@@ -715,7 +714,7 @@ where
         crate::tracing::info!(
             "{:?}: executing query (depth {})",
             database_key_index.named(zalsa),
-            claim.guard().zalsa_local().query_depth()
+            claim.guard().state().query_depth()
         );
         if C::PERSIST {
             crate::statistics::note_persisted_execution();
@@ -751,7 +750,7 @@ where
             // old value.
             this.backdate_if_appropriate(
                 zalsa,
-                claim.guard().zalsa_local(),
+                claim.guard_mut().zalsa_local(),
                 previous,
                 database_key_index,
                 &mut completed_query.revisions,
@@ -774,7 +773,7 @@ where
             new_value,
             zalsa.current_revision(),
             completed_query.into_revisions(),
-            claim.guard().zalsa_local().publishing(zalsa),
+            claim.guard_mut().zalsa_local().publishing(zalsa),
         );
         Ok(ending.publish(claim, unlost, self, new_memo))
     }
@@ -784,29 +783,29 @@ where
         self,
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
-        claim: &mut Claim<'db, C>,
+        claim: &mut Claim<'_, 'db, C>,
     ) -> RunResult<'db, C, Alone<'db, C::DbView>> {
         let function_key = claim.guard().database_key_index();
         let zalsa = self.zalsa();
-        let zalsa_local = claim.guard().zalsa_local();
         // Where it is placed is established as it starts: its reads look for what is unsettled in the round it runs under.
-        let placed = Placed::of(zalsa_local);
+        let placed = Placed::of(claim.guard().round());
+        let (guard, at) = claim.split();
+        let mut zalsa_local = guard.zalsa_local();
         let active_query = zalsa_local.push_query(function_key);
         #[cfg(feature = "persistence")]
         self.ingredient()
             .seed_held(zalsa, function_key.slot().erase(), &active_query);
-        let (new_value, active_query) = IngredientImpl::<C>::execute_query(
+        let (new_value, mut active_query) = IngredientImpl::<C>::execute_query(
             db,
             zalsa,
-            zalsa_local,
-            claim.slot(),
+            at.slot(),
             active_query,
             opt_old_memo.map(Previous::old),
         );
 
         // A read gave no value: what was computed without it is nobody's, and the frame is dropped unpublished. The mark is for a
         // body that went on all the same.
-        let (new_value, unlost) = Unlost::after_run(new_value, zalsa_local)?;
+        let (new_value, unlost) = Unlost::after_run(new_value, active_query.local())?;
 
         // What it read says whether what it made is final or a cycle's.
         let ended = placed.alone(active_query.has_cycle_heads());
@@ -825,11 +824,8 @@ where
         self,
         db: &'db C::DbView,
         opt_old_memo: Option<Previous<'db, C>>,
-        claim: &mut Claim<'db, C>,
+        claim: &mut Claim<'_, 'db, C>,
     ) -> RunResult<'db, C, Ended<'db, C::DbView>> {
-        let _cancellation_guard =
-            DisableLocalCancellationGuard::new(claim.guard().zalsa_local().local());
-
         let function_key = claim.guard().database_key_index();
         let database_key_index = function_key.erase();
         let zalsa = self.zalsa();
@@ -837,12 +833,14 @@ where
         let id = function_key.slot();
         // The struct the query is of is live while it runs: the slot it holds is the proof that makes the key a tag.
         let tag = claim.tag();
-        let zalsa_local = claim.guard().zalsa_local();
+        let (guard, at) = claim.split();
+        let outer = guard.round();
         // Where it is placed is established as it starts: a member of an outer cycle, or a head that one drives, hands what it made to
         // the round it runs under.
-        let placed = Placed::of(zalsa_local);
+        let placed = Placed::of(outer);
         // What this iteration makes and does not settle is its own, in no slot: it is lent to what runs under it.
-        let round = crate::round::Round::of(function_key, zalsa_local.round());
+        let round = crate::round::Round::of(function_key, outer);
+        let mut cancelled = DisableLocalCancellationGuard::new(guard.zalsa_local());
 
         // Our provisional value from the previous iteration, when doing fixpoint iteration.
         // This is different from `opt_old_memo` which might be from a different revision.
@@ -883,7 +881,8 @@ where
         }
 
         let outcome = loop {
-            let active_query = claim.guard().zalsa_local().push_query(function_key);
+            let mut zalsa_local = cancelled.local().under(&round);
+            let active_query = zalsa_local.push_query(function_key);
 
             // Tracked struct ids that existed in the previous revision
             // but weren't recreated in the last iteration. It's important that we seed the next
@@ -893,11 +892,10 @@ where
             // if they aren't recreated when reaching the final iteration.
             active_query.seed_tracked_struct_ids(&last_stale_tracked_ids);
 
-            let (new_value, active_query) = IngredientImpl::<C>::execute_query(
+            let (new_value, mut active_query) = IngredientImpl::<C>::execute_query(
                 db,
                 zalsa,
-                zalsa_local.under(&round),
-                claim.slot(),
+                at.slot(),
                 active_query,
                 last_provisional_memo_opt
                     .map(Old::Unsettled)
@@ -905,11 +903,10 @@ where
             );
 
             // A read of the body gave no value.
-            let (mut new_value, unlost) =
-                match Unlost::after_run(new_value, claim.guard().zalsa_local()) {
-                    Ok(handed_in) => handed_in,
-                    Err(stopped) => break Err(stopped),
-                };
+            let (mut new_value, unlost) = match Unlost::after_run(new_value, active_query.local()) {
+                Ok(handed_in) => handed_in,
+                Err(stopped) => break Err(stopped.into()),
+            };
 
             // Even queries that support cycle recovery usually finish their first iteration
             // without any cycle heads. Pop directly in this common case to avoid copying
@@ -925,16 +922,8 @@ where
             }
 
             let (mut active_query, cycle_heads, outer, cycle_iteration, hit) =
-                match try_complete_query::<C>(
-                    zalsa,
-                    claim.guard().zalsa_local(),
-                    &round,
-                    tag,
-                    placed,
-                    active_query,
-                    iteration,
-                ) {
-                    QueryExecutionOutcome::Stopped(stopped) => break Err(stopped),
+                match try_complete_query::<C>(zalsa, &round, tag, placed, active_query, iteration) {
+                    QueryExecutionOutcome::Stopped(stopped) => break Err(stopped.into()),
                     QueryExecutionOutcome::Completed(completed_query) => {
                         break Ok((new_value, completed_query, unlost, Finish::Final));
                     }
@@ -946,30 +935,31 @@ where
                         // For FallbackImmediate, use the fallback value instead of the computed value
                         // for all cycle participants. This ensures that the results don't depend on the query call order, see
                         // https://github.com/salsa-rs/salsa/pull/798#issuecomment-2812855285.
+                        let mut active_query = active_query;
                         if R::IMMEDIATE {
                             new_value = run_callback(
                                 db,
                                 zalsa,
-                                zalsa_local.under(&round),
+                                active_query.local(),
                                 function_key.erase(),
                                 |query| {
                                     R::initial(query, id.erase(), None, C::id_to_input(zalsa, tag))
                                 },
                             );
-                            if claim.guard().zalsa_local().take_stopped() {
-                                break Err(Stopped::new());
+                            if active_query.local().take_stopped() {
+                                break Err(Stopped::new().into());
                             }
                         }
 
                         let completed_query = match complete_cycle_participant(
                             &round,
                             active_query,
-                            claim.guard_mut(),
+                            zalsa,
                             cycle_heads,
                             iteration,
                         ) {
                             Ok(completed_query) => completed_query,
-                            Err(stopped) => break Err(stopped),
+                            Err(failed) => break Err(Halt::Refused(failed)),
                         };
 
                         break Ok((
@@ -1009,7 +999,7 @@ where
                 new_value = run_callback(
                     db,
                     zalsa,
-                    zalsa_local.under(&round),
+                    active_query.local(),
                     function_key.erase(),
                     |query| R::initial(query, id.erase(), None, C::id_to_input(zalsa, tag)),
                 );
@@ -1031,7 +1021,7 @@ where
                 new_value = run_callback(
                     db,
                     zalsa,
-                    zalsa_local.under(&round),
+                    active_query.local(),
                     function_key.erase(),
                     |query| {
                         R::recover(
@@ -1048,24 +1038,19 @@ where
             };
 
             // A read of the callback gave no value.
-            if claim.guard().zalsa_local().take_stopped() {
-                break Err(Stopped::new());
+            if active_query.local().take_stopped() {
+                break Err(Stopped::new().into());
             }
 
             let new_cycle_heads = active_query.take_cycle_heads();
-            if let Err(stopped) = no_new_cycle_heads(
-                claim.guard().zalsa_local(),
-                &cycle_heads,
-                new_cycle_heads,
-                function_key,
-            ) {
-                break Err(stopped);
+            if let Err(failed) = no_new_cycle_heads(&cycle_heads, new_cycle_heads, function_key) {
+                break Err(active_query.local().refused(failed).into());
             }
 
             let completed = try_complete_cycle_head(
                 &round,
                 active_query,
-                claim.guard_mut(),
+                zalsa,
                 cycle_heads,
                 &last_provisional_memo.revisions,
                 outer,
@@ -1075,7 +1060,7 @@ where
             );
             let (mut completed_query, turn) = match completed {
                 Ok(completed) => completed,
-                Err(stopped) => break Err(stopped),
+                Err(failed) => break Err(Halt::Refused(failed)),
             };
             // It iterates again, from the stamp it says, or it is done.
             match turn {
@@ -1094,16 +1079,13 @@ where
             }
 
             last_stale_tracked_ids = std::mem::take(&mut completed_query.stale_tracked_structs);
-            let new_memo = claim.put(
-                unlost,
-                &round,
-                Valued::new(
-                    new_value,
-                    current_revision,
-                    completed_query.into_revisions(),
-                    claim.guard().zalsa_local().publishing(zalsa),
-                ),
+            let memo = Valued::new(
+                new_value,
+                current_revision,
+                completed_query.into_revisions(),
+                zalsa_local.publishing(zalsa),
             );
+            let new_memo = at.put(unlost, &round, memo);
 
             last_provisional_memo_opt = Some(new_memo);
             // What the next iteration puts is of the lap that follows: what it does not put again was not reached by it.
@@ -1112,7 +1094,12 @@ where
             continue;
         };
 
-        let (new_value, completed_query, unlost, finish) = outcome?;
+        let (new_value, completed_query, unlost, finish) = match outcome {
+            Ok(done) => done,
+            Err(Halt::Stopped(stopped)) => return Err(stopped),
+            // The frame it was refused in is gone: it is given as refused by the state that ran it.
+            Err(Halt::Refused(failed)) => return Err(cancelled.local().refused(failed)),
+        };
         let converged = match finish {
             Finish::Final => Ended::Final,
             // What it made is the cycle's still: the round it ran under settles it.
@@ -1142,11 +1129,12 @@ where
     fn execute_query<'db, 'r>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: Local<'r, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        active_query: ActiveQueryGuard<'db, C::DbView>,
+        active_query: ActiveQueryGuard<'r, C::DbView>,
         opt_old: Option<Old<'_, C>>,
-    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'db, C::DbView>) {
+    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'r, C::DbView>) {
+        #[cfg(feature = "persistence")]
+        let mut active_query = active_query;
         if let Some(old) = opt_old {
             let old_header = old.header();
             // If we already executed this query once, then use the tracked-struct ids from the
@@ -1165,44 +1153,37 @@ where
 
         // Which owners the payload belongs to, resolved inside the query frame.
         #[cfg(feature = "persistence")]
-        if let Some(ownership) = crate::ownership::resolve_ownership(
-            db,
-            zalsa_local,
-            zalsa,
-            active_query.database_key_index.erase(),
-        ) {
-            active_query.set_ownership(ownership);
+        {
+            let running = active_query.database_key_index.erase();
+            if let Some(ownership) =
+                crate::ownership::resolve_ownership(db, active_query.local(), zalsa, running)
+            {
+                active_query.set_ownership(ownership);
+            }
         }
 
         // Query was not previously executed, or value is potentially
         // stale, or value is absent. Let's execute!
-        Self::execute_timed(
-            db,
-            zalsa,
-            zalsa_local,
-            slot,
-            active_query,
-            opt_old.is_some(),
-        )
+        Self::execute_timed(db, zalsa, slot, active_query, opt_old.is_some())
     }
 
     #[inline]
     fn execute_timed<'db, 'r>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: Local<'r, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        active_query: ActiveQueryGuard<'db, C::DbView>,
+        mut active_query: ActiveQueryGuard<'r, C::DbView>,
         again: bool,
-    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'db, C::DbView>) {
+    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'r, C::DbView>) {
         if crate::tracing::diag_enabled!(INFO, target: "salsa::execution") {
-            return Self::execute_and_say_time(db, zalsa, zalsa_local, slot, active_query, again);
+            return Self::execute_and_say_time(db, zalsa, slot, active_query, again);
         }
+        let running = active_query.database_key_index.erase();
         let new_value = C::execute(Run::new(
             db,
             zalsa,
-            zalsa_local,
-            active_query.database_key_index.erase(),
+            active_query.local(),
+            running,
             slot.guard(),
         ));
         (new_value, active_query)
@@ -1215,26 +1196,20 @@ where
     fn execute_and_say_time<'db, 'r>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
-        zalsa_local: Local<'r, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        active_query: ActiveQueryGuard<'db, C::DbView>,
+        mut active_query: ActiveQueryGuard<'r, C::DbView>,
         again: bool,
-    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'db, C::DbView>) {
+    ) -> (Result<C::Output, Stopped>, ActiveQueryGuard<'r, C::DbView>) {
         let run = TimedRun::begin();
+        let running = active_query.database_key_index.erase();
         let new_value = C::execute(Run::new(
             db,
             zalsa,
-            zalsa_local,
-            active_query.database_key_index.erase(),
+            active_query.local(),
+            running,
             slot.guard(),
         ));
-        run.say(
-            zalsa,
-            &zalsa_local,
-            C::DEBUG_NAME,
-            active_query.database_key_index.erase(),
-            again,
-        );
+        run.say(zalsa, &active_query.local(), C::DEBUG_NAME, running, again);
 
         (new_value, active_query)
     }
@@ -1416,17 +1391,31 @@ struct PreviousIteration {
     reuse_as_provisional: bool,
 }
 
-enum QueryExecutionOutcome<'db, 'r, C: Inputs> {
+/// Why a lap of the iteration did not come to a result.
+enum Halt {
+    /// It was already refused, where the state was in hand.
+    Stopped(Stopped),
+    /// It was refused after its frame had gone with the state that ran it, so whoever has the state again says so.
+    Refused(Failed),
+}
+
+impl From<Stopped> for Halt {
+    fn from(stopped: Stopped) -> Self {
+        Self::Stopped(stopped)
+    }
+}
+
+enum QueryExecutionOutcome<'db, 'r, 'f, C: Inputs> {
     Completed(CompletedQuery<'db, C::DbView>),
     /// The query gave no value: it was refused, and what it computed is nobody's.
     Stopped(Stopped),
     Participant {
-        active_query: ActiveQueryGuard<'db, C::DbView>,
+        active_query: ActiveQueryGuard<'f, C::DbView>,
         cycle_heads: CycleHeads<C::DbView>,
         outer: Outer<'db, C::DbView>,
     },
     CycleHead {
-        active_query: ActiveQueryGuard<'db, C::DbView>,
+        active_query: ActiveQueryGuard<'f, C::DbView>,
         cycle_heads: CycleHeads<C::DbView>,
         outer: Option<Outer<'db, C::DbView>>,
         cycle_iteration: IterationStamp,
@@ -1475,34 +1464,32 @@ impl<Db: crate::Database> MemoHeader<Db> {
 /// The stamp of the iteration after `stamp`, or the refusal of a cycle that has gone round as many times as it is let.
 fn next_iteration<Db: Database>(
     zalsa: &Zalsa<Db>,
-    zalsa_local: Local<'_, Db>,
     key: crate::cycle::FunctionKey,
     stamp: IterationStamp,
-) -> Result<IterationStamp, Stopped> {
+) -> Result<IterationStamp, crate::Failed> {
     stamp.increment_iteration().ok_or_else(|| {
         tracing::warn!(
             "{key:?}: execute: too many cycle iterations",
             key = key.named(zalsa)
         );
-        zalsa_local.refused(Failed::unsupported(
+        Failed::unsupported(
             crate::Unmet::NoConvergence,
             format!(
                 "{key:?}: the cycle did not converge in {} iterations",
                 crate::cycle::MAX_ITERATIONS
             ),
-        ))
+        )
     })
 }
 
-fn try_complete_query<'db, 'r, C: Inputs>(
+fn try_complete_query<'db, 'r, 'f, C: Inputs>(
     zalsa: &'db Zalsa<C::DbView>,
-    zalsa_local: Local<'db, C::DbView>,
     round: &'r crate::round::Round<'r, C::DbView>,
     tag: Id<C::StructShape>,
     placed: Placed<'db, C::DbView>,
-    mut active_query: ActiveQueryGuard<'db, C::DbView>,
+    mut active_query: ActiveQueryGuard<'f, C::DbView>,
     iteration: IterationStamp,
-) -> QueryExecutionOutcome<'db, 'r, C> {
+) -> QueryExecutionOutcome<'db, 'r, 'f, C> {
     let database_key_index = active_query.database_key_index;
 
     // Take the cycle heads to not-fight-rust's-borrow-checker.
@@ -1514,9 +1501,11 @@ fn try_complete_query<'db, 'r, C: Inputs>(
         let iteration = if iteration.is_initial_iteration() {
             IterationStamp::default()
         } else {
-            match next_iteration(zalsa, zalsa_local, database_key_index, iteration) {
+            match next_iteration(zalsa, database_key_index, iteration) {
                 Ok(next) => next,
-                Err(stopped) => return QueryExecutionOutcome::Stopped(stopped),
+                Err(failed) => {
+                    return QueryExecutionOutcome::Stopped(active_query.local().refused(failed));
+                }
             }
         };
 
@@ -1574,23 +1563,32 @@ fn try_complete_query<'db, 'r, C: Inputs>(
     }
 }
 
+/// For as long as it lives, a cancellation raised on this thread is not acted on: it holds the state that what runs under it is lent, and
+/// gives back what it was when it ends, however it ends.
 #[must_use]
-struct DisableLocalCancellationGuard<'a> {
-    zalsa_local: &'a ZalsaLocal,
+struct DisableLocalCancellationGuard<'s, 'r, Db: Database> {
+    zalsa_local: Local<'s, 'r, Db>,
     was_disabled: bool,
 }
 
-impl<'a> DisableLocalCancellationGuard<'a> {
+impl<'s, 'r, Db: Database> DisableLocalCancellationGuard<'s, 'r, Db> {
     #[inline]
-    fn new(zalsa_local: &'a ZalsaLocal) -> Self {
+    fn new(zalsa_local: Local<'s, 'r, Db>) -> Self {
+        let was_disabled = zalsa_local.set_cancellation_disabled(true);
         Self {
             zalsa_local,
-            was_disabled: zalsa_local.set_cancellation_disabled(true),
+            was_disabled,
         }
+    }
+
+    /// The state, lent for as long as this is borrowed.
+    #[inline(always)]
+    fn local(&mut self) -> Local<'_, 'r, Db> {
+        self.zalsa_local.reborrow()
     }
 }
 
-impl Drop for DisableLocalCancellationGuard<'_> {
+impl<Db: Database> Drop for DisableLocalCancellationGuard<'_, '_, Db> {
     #[inline]
     fn drop(&mut self) {
         self.zalsa_local
@@ -1706,28 +1704,15 @@ fn collect_all_cycle_heads<'r, Db: Database>(
 // in an outer cycle head (which doesn't depend on itself).
 fn complete_cycle_participant<'db, 'r, Db: Database>(
     round: &'r crate::round::Round<'r, Db>,
-    active_query: ActiveQueryGuard<'db, Db>,
-    claim_guard: &mut ClaimGuard<'db, Db>,
+    active_query: ActiveQueryGuard<'_, Db>,
+    zalsa: &'db Zalsa<Db>,
     cycle_heads: CycleHeads<Db>,
     iteration: IterationStamp,
-) -> Result<CompletedQuery<'db, Db>, Stopped> {
-    let zalsa = claim_guard.zalsa();
-
+) -> Result<CompletedQuery<'db, Db>, crate::Failed> {
     let database_key_index = active_query.database_key_index;
-    let iteration = next_iteration(
-        zalsa,
-        claim_guard.zalsa_local(),
-        database_key_index,
-        iteration,
-    )?;
+    let iteration = next_iteration(zalsa, database_key_index, iteration)?;
 
-    let mut completed_query = complete_cycle_query(
-        zalsa,
-        claim_guard.zalsa_local(),
-        Some(round),
-        active_query,
-        iteration,
-    )?;
+    let mut completed_query = complete_cycle_query(zalsa, Some(round), active_query, iteration)?;
     completed_query
         .revisions
         .set_cycle_heads(cycle_heads, iteration);
@@ -1741,25 +1726,18 @@ fn complete_cycle_participant<'db, 'r, Db: Database>(
 /// The completed query, and what the round came to.
 fn try_complete_cycle_head<'db, 'r, Db: Database>(
     round: &'r crate::round::Round<'r, Db>,
-    active_query: ActiveQueryGuard<'db, Db>,
-    claim_guard: &mut ClaimGuard<'db, Db>,
+    active_query: ActiveQueryGuard<'_, Db>,
+    zalsa: &'db Zalsa<Db>,
     mut cycle_heads: CycleHeads<Db>,
     last_provisional_revisions: &QueryRevisions<Db>,
     outer: Option<Outer<'db, Db>>,
     iteration: IterationStamp,
     max_iteration: IterationStamp,
     value_converged: bool,
-) -> Result<(CompletedQuery<'db, Db>, Turn<'db, Db>), Stopped> {
+) -> Result<(CompletedQuery<'db, Db>, Turn<'db, Db>), crate::Failed> {
     let me = active_query.database_key_index;
-    let zalsa = claim_guard.zalsa();
 
-    let mut completed_query = complete_cycle_query(
-        zalsa,
-        claim_guard.zalsa_local(),
-        Some(round),
-        active_query,
-        iteration,
-    )?;
+    let mut completed_query = complete_cycle_query(zalsa, Some(round), active_query, iteration)?;
 
     // It's important to force a re-execution of the cycle if `changed_at` or `durability` has changed
     // to ensure the reduced durability and changed propagates to all queries depending on this head.
@@ -1831,7 +1809,7 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
     }
 
     // The fixpoint iteration hasn't converged. Iterate again...
-    let iteration = next_iteration(zalsa, claim_guard.zalsa_local(), me, max_iteration)?;
+    let iteration = next_iteration(zalsa, me, max_iteration)?;
 
     zalsa.event(|| {
         Event::new(EventKind::WillIterateCycle {
@@ -1873,19 +1851,18 @@ fn try_complete_cycle_head<'db, 'r, Db: Database>(
 
 /// The function that recovers from a cycle reads no query that the cycle was not already waiting on: one that does is refused.
 fn no_new_cycle_heads<Db: Database>(
-    zalsa_local: Local<'_, Db>,
     cycle_heads: &CycleHeads<Db>,
     new_cycle_heads: CycleHeads<Db>,
     me: crate::cycle::FunctionKey,
-) -> Result<(), Stopped> {
+) -> Result<(), crate::Failed> {
     match new_cycle_heads.difference(cycle_heads).next() {
-        Some(head) => Err(zalsa_local.refused(crate::Failed::unsupported(
+        Some(head) => Err(crate::Failed::unsupported(
             crate::Unmet::RecoveryCycled,
             format!(
                 "Cycle recovery function for {me:?} introduced a cycle, depending on {:?}. This is not allowed.",
                 head.key()
             ),
-        ))),
+        )),
         None => Ok(()),
     }
 }
@@ -1899,11 +1876,10 @@ thread_local! {
 
 pub(super) fn complete_cycle_query<'db, 'r, Db: Database>(
     zalsa: &'db Zalsa<Db>,
-    zalsa_local: Local<'_, Db>,
     round: Option<&'r crate::round::Round<'r, Db>>,
-    active_query: ActiveQueryGuard<'db, Db>,
+    active_query: ActiveQueryGuard<'_, Db>,
     iteration: IterationStamp,
-) -> Result<CompletedQuery<'db, Db>, Stopped> {
+) -> Result<CompletedQuery<'db, Db>, crate::Failed> {
     let (mut flattened, mut seen) = FLATTEN_MAPS.take().unwrap_or_default();
 
     debug_assert!(flattened.is_empty());
@@ -1920,12 +1896,8 @@ pub(super) fn complete_cycle_query<'db, 'r, Db: Database>(
     );
 
     seen.clear();
-    let lanes = detached_query.lanes();
-    let completion = detached_query.pop_completion(iteration, true);
-    let completed_query = completion.finish(
-        &mut flattened,
-        (&zalsa.store.pools, &mut lanes.borrow_mut()),
-    );
+    let completed_query =
+        detached_query.complete(iteration, true, &mut flattened, &zalsa.store.pools);
     FLATTEN_MAPS.set(Some((flattened, seen)));
     #[cfg(feature = "accumulator")]
     if !completed_query
@@ -1934,11 +1906,11 @@ pub(super) fn complete_cycle_query<'db, 'r, Db: Database>(
         .load()
         .is_empty()
     {
-        return Err(zalsa_local.refused(crate::Failed::unsupported(
+        return Err(crate::Failed::unsupported(
             crate::Unmet::Accumulated,
             "Fixpoint iteration doesn't support accumulated values because it doesn't preserve the original query dependency tree."
                 .to_owned(),
-        )));
+        ));
     }
     Ok(completed_query)
 }

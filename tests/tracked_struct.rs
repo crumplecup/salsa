@@ -50,7 +50,7 @@ struct MyInput {
 
 #[salsa::tracked(returns(copy))]
 fn intermediate<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<Tracked<'static>, TestDb>, salsa::Stopped> {
     let input = query.slotted(input);
@@ -64,7 +64,7 @@ fn intermediate<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn accumulate<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<(usize, usize), salsa::Stopped> {
     let tracked = *intermediate::in_query(query, input)?;
@@ -76,7 +76,7 @@ fn accumulate<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn read_tracked_1<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     tracked: salsa::Branded<'db, 'b, Tracked<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Tracked::untracked_1_in(query.slotted(tracked), query))
@@ -84,7 +84,7 @@ fn read_tracked_1<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn read_tracked_2<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     tracked: salsa::Branded<'db, 'b, Tracked<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Tracked::untracked_2_in(query.slotted(tracked), query))

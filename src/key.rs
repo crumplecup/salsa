@@ -105,7 +105,7 @@ impl DatabaseKeyIndex {
     pub(crate) fn maybe_changed_after<Db: crate::Database>(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         last_verified_at: crate::Revision,
     ) -> VerifyResult {
         db.zalsa()

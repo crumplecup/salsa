@@ -68,7 +68,7 @@ struct Setting {
 
 #[salsa::tracked]
 fn intermediate<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     calls_of(query.db())
         .0
@@ -77,7 +77,7 @@ fn intermediate<'db, 'b>(
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn read<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn read<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
     Ok(*intermediate::in_query(query)? + 1)
 }
 
@@ -1203,7 +1203,7 @@ struct Node<'db> {
 }
 #[salsa::tracked(persist, returns(copy))]
 fn node<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     entry: salsa::Branded<'db, 'b, Entry>,
 ) -> Result<salsa::Id, salsa::Stopped> {
     let value = Entry::value_in(query.slotted(entry), query);
@@ -1215,7 +1215,7 @@ fn node<'db, 'b>(
 struct LruCalls(std::sync::atomic::AtomicUsize);
 #[salsa::tracked(lru = 8, returns(clone))]
 fn lru_value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     entry: salsa::Branded<'db, 'b, Entry>,
 ) -> Result<String, salsa::Stopped> {
     lru_calls_of(query.db())

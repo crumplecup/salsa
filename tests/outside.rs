@@ -27,7 +27,7 @@ struct Name<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn length<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     name: salsa::Branded<'db, 'b, Name<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Name::text_in(query.slotted(name), query).len())

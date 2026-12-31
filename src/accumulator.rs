@@ -144,7 +144,7 @@ impl<A: Accumulator> IngredientImpl<A> {
 
     pub fn push<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>>(
         &self,
-        zalsa_local: Local<'_, Db>,
+        zalsa_local: Local<'_, '_, Db>,
         value: A,
     ) {
         if let Err(()) = zalsa_local.accumulate(value) {
@@ -158,7 +158,7 @@ impl<A: Accumulator> IngredientImpl<A> {
         query: &crate::Query<'_, '_, '_, Db, M>,
         value: A,
     ) {
-        query.zalsa_local().accumulate_by(query.running(), value);
+        query.state().accumulate_by(query.running(), value);
     }
 
     pub fn index(&self) -> IngredientIndex {
@@ -201,7 +201,7 @@ impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
     fn maybe_changed_after(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         _input: Id<Self::Key>,
         _revision: Revision,
     ) -> VerifyResult {

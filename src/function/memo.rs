@@ -182,10 +182,9 @@ impl<'db, C: super::Inputs> Previous<'db, C> {
     /// The memo of the claimed key as what runs under the claim's rounds sees it: the newest that an iteration of a cycle made and has
     /// not settled, in the innermost round that has one; and the memo the slot holds, if it holds one, when no round has.
     #[inline(always)]
-    pub(super) fn under(claim: &Claim<'db, C>) -> Option<Self> {
+    pub(super) fn under(claim: &Claim<'_, 'db, C>) -> Option<Self> {
         claim
             .guard()
-            .zalsa_local()
             .round()
             .and_then(|round| {
                 round
@@ -1667,7 +1666,7 @@ mod publication_tests {
 
     #[salsa::tracked(returns(ref))]
     fn payload<'db, 'b>(
-        _query: &crate::Query<'db, 'b, '_, impl Needs>,
+        _query: &mut crate::Query<'db, 'b, '_, impl Needs>,
         _key: crate::Branded<'db, 'b, Key>,
     ) -> Result<String, salsa::Stopped> {
         Ok("original".to_owned())
@@ -1841,7 +1840,7 @@ mod _memory_usage {
         }
 
         fn execute<'db>(
-            _: crate::function::Run<'db, Self>,
+            _: crate::function::Run<'db, '_, Self>,
         ) -> Result<Self::Output, crate::Stopped> {
             unimplemented!()
         }

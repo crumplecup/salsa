@@ -26,7 +26,7 @@ struct Item<'db> {
 
 #[salsa::tracked(returns(copy), specify)]
 fn specified<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     item: salsa::Branded<'db, 'b, Item<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     Item::value_in(query.slotted(item), query);
@@ -35,7 +35,7 @@ fn specified<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn read_specified<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     item: salsa::Branded<'db, 'b, Item<'db>>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*specified::in_query(query, item)?)
@@ -45,7 +45,7 @@ fn read_specified<'db, 'b>(
 /// is not what the cycle converges on.
 #[salsa::tracked(returns(copy), cycle_initial = initial)]
 fn cycle<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     let _ = cycle::in_query(query)?;
     let item = Item::new_in(query, ());
@@ -54,7 +54,7 @@ fn cycle<'db, 'b>(
 }
 
 fn initial(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Option<u32>>>,
 ) -> Option<u32> {

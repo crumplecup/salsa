@@ -71,7 +71,7 @@ impl Database for Db {}
 
 #[salsa::tracked(returns(ref))]
 fn modules<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     switch: salsa::Branded<'db, 'b, Switch>,
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let mut found = vec![query.detach(Module::new_in(query, "a".to_owned()).slotted().key())];
@@ -85,7 +85,7 @@ fn modules<'db, 'b>(
 /// the module its id holds.
 #[salsa::tracked(persist)]
 fn describe<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     item: salsa::Branded<'db, 'b, Item<'db>>,
 ) -> Result<String, salsa::Stopped> {
     let _ = Switch::on_in(Switch::get_in(query).unwrap(), query);
@@ -233,7 +233,7 @@ fn a_query_says_which_keys_it_holds_a_memo_for() {
 /// What does not read the switch.
 #[salsa::tracked(persist, returns(copy))]
 fn stable<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     item: salsa::Branded<'db, 'b, Item<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Item::n_in(query.slotted(item), query) * 10)

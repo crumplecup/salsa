@@ -69,7 +69,7 @@ static ALONE_RUNS: AtomicUsize = AtomicUsize::new(0);
 /// Makes a child while the number is not zero, and gives the link in its own result.
 #[salsa::tracked(persist, returns(copy))]
 fn make<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs, By<make>>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, By<make>>,
     number: salsa::Branded<'db, 'b, Number>,
 ) -> Result<Option<Detached<Child<'static>, Db, By<make>>>, salsa::Stopped> {
     let value = Number::value_in(query.slotted(number), query);
@@ -79,7 +79,7 @@ fn make<'db, 'b>(
 /// Opens the link in what it read from `make`.
 #[salsa::tracked(persist, returns(copy))]
 fn use_made<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     number: salsa::Branded<'db, 'b, Number>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     MADE_RUNS.fetch_add(1, Ordering::Relaxed);
@@ -93,7 +93,7 @@ fn use_made<'db, 'b>(
 /// Makes a child, and keeps the link to it in the field of an interned struct, which is what it gives.
 #[salsa::tracked(persist, returns(copy))]
 fn make_holder<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs, By<make_holder>>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, By<make_holder>>,
     number: salsa::Branded<'db, 'b, Number>,
 ) -> Result<Option<Detached<Holder<'static>, Db>>, salsa::Stopped> {
     let value = Number::value_in(query.slotted(number), query);
@@ -106,7 +106,7 @@ fn make_holder<'db, 'b>(
 /// Reads the holder from `make_holder`, and attaches the link it keeps: a link read from a field, which nothing says is live.
 #[salsa::tracked(persist, returns(copy))]
 fn use_loose<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     number: salsa::Branded<'db, 'b, Number>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     LOOSE_RUNS.fetch_add(1, Ordering::Relaxed);
@@ -124,7 +124,7 @@ fn use_loose<'db, 'b>(
 /// Depends on nothing but the link the holder keeps and the child it names: only the dependency on the struct says that it is gone.
 #[salsa::tracked(persist, returns(copy))]
 fn use_link_alone<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     holder: salsa::Branded<'db, 'b, Holder<'db>>,
 ) -> Result<Option<u32>, salsa::Stopped> {
     ALONE_RUNS.fetch_add(1, Ordering::Relaxed);

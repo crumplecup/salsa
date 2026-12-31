@@ -12,19 +12,21 @@ impl Needs for DatabaseWithValue {}
 
 #[salsa::tracked(returns(copy))]
 fn fallback_value<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*self::query::in_query(query)? + query.db().get_value())
 }
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=cycle_initial)]
-fn query<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     let val = *self::query::in_query(query)?;
     Ok(if val < 5 { val + 1 } else { val })
 }
 
 fn cycle_initial(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
 ) -> u32 {
@@ -32,7 +34,7 @@ fn cycle_initial(
 }
 
 fn cycle_fn(
-    query: &salsa::Query<'_, '_, '_, impl Needs>,
+    query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
     last_provisional_value: salsa::Provisional<'_, u32>,
     value: u32,

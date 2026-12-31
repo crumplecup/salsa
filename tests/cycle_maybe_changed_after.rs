@@ -28,7 +28,7 @@ struct Output<'db> {
 
 #[salsa::tracked(returns(copy), cycle_initial=query_a_initial)]
 fn query_c<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*query_d::in_query(query, input)?)
@@ -36,7 +36,7 @@ fn query_c<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn query_d<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let value = *query_c::in_query(query, input)?;
@@ -53,7 +53,7 @@ fn query_d<'db, 'b>(
 }
 
 fn query_a_initial(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
     _input: Input,
@@ -76,7 +76,7 @@ fn first_iteration_input_only() {
 
     #[salsa::tracked(returns(copy), cycle_initial=query_a_initial)]
     fn query_a<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(*query_b::in_query(query, input)?)
@@ -84,7 +84,7 @@ fn first_iteration_input_only() {
 
     #[salsa::tracked(returns(copy))]
     fn query_b<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let value = *query_a::in_query(query, input)?;
@@ -180,7 +180,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     impl<'db> ClassLiteral<'db> {
         #[salsa::tracked(returns(copy))]
         fn context<'db, 'b>(
-            query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+            query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
             this: salsa::Branded<'db, 'b, Self>,
         ) -> Result<u32, salsa::Stopped> {
             let scope = ClassLiteral::scope_in(query.slotted(this), query);
@@ -200,7 +200,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
 
     #[salsa::tracked(returns(copy))]
     fn create_interned<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         scope: salsa::Branded<'db, 'b, Scope<'db>>,
     ) -> Result<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>, salsa::Stopped> {
         let scope = query.detach(scope);
@@ -214,7 +214,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
 
     #[salsa::tracked(returns(copy), cycle_initial=head_initial)]
     fn cycle_head<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>>, salsa::Stopped>
     {
@@ -236,7 +236,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     type Head<D> = Option<salsa::Detached<ClassLiteral<'static>, <D as salsa::Identity>::Is>>;
 
     fn head_initial<D: LocalNeeds>(
-        _query: &salsa::Query<'_, '_, '_, D>,
+        _query: &mut salsa::Query<'_, '_, '_, D>,
         _id: salsa::Id,
         _last_provisional_value: Option<salsa::Provisional<'_, Head<D>>>,
         _input: Input,
@@ -246,7 +246,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
 
     #[salsa::tracked(returns(copy))]
     fn cycle_outer<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>>, salsa::Stopped>
     {
@@ -255,7 +255,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
 
     #[salsa::tracked(returns(copy))]
     fn cycle_participant<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>>, salsa::Stopped>
     {
@@ -273,7 +273,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
 
     #[salsa::tracked(returns(ref))]
     fn index<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<Index, salsa::Stopped> {
         let value = Input::value_in(query.slotted(input), query);
@@ -285,7 +285,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
 
     #[salsa::tracked(returns(copy))]
     fn entry<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let _ = Input::value_in(query.slotted(input), query);

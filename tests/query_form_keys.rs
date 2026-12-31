@@ -33,7 +33,7 @@ struct N {
 
 #[salsa::tracked(returns(copy))]
 fn add3<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     a: Branded<'db, 'b, N>,
     b: Branded<'db, 'b, N>,
     c: Branded<'db, 'b, N>,
@@ -44,7 +44,7 @@ fn add3<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn add<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     a: Branded<'db, 'b, N>,
     b: Branded<'db, 'b, N>,
 ) -> Result<u32, salsa::Stopped> {

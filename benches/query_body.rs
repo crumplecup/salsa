@@ -61,7 +61,7 @@ struct Cells {
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn root<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(input), query) + 1)
@@ -72,7 +72,7 @@ fn root<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn nested_proof<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cells: salsa::Branded<'db, 'b, Cells>,
 ) -> Result<usize, salsa::Stopped> {
     let cells = query.slotted(cells);
@@ -88,7 +88,7 @@ fn nested_proof<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn nested_kept<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cells: salsa::Branded<'db, 'b, Cells>,
 ) -> Result<usize, salsa::Stopped> {
     let cells = query.slotted(cells);

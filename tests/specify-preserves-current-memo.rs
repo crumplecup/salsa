@@ -57,7 +57,7 @@ struct Child<'db> {
 
 #[salsa::tracked(returns(copy), specify)]
 fn overridable<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     owner: salsa::Branded<'db, 'b, Owner<'db>>,
 ) -> Result<salsa::Detached<Child<'static>, DiscardLoggerDatabase>, salsa::Stopped> {
     let value = Owner::value_in(query.slotted(owner), query);
@@ -72,7 +72,7 @@ type Children = (
 
 #[salsa::tracked(returns(copy))]
 fn specify_over_derived_memo<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<Children, salsa::Stopped> {
     let owner = Owner::new_in(query, 1);
@@ -97,7 +97,7 @@ type OwnerAndChild = (
 
 #[salsa::tracked(returns(copy))]
 fn assign_before_later_input<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, AssignInput>,
 ) -> Result<OwnerAndChild, salsa::Stopped> {
     let owner = Owner::new_in(query, 2);
@@ -109,7 +109,7 @@ fn assign_before_later_input<'db, 'b>(
 
 /// The value of a child that a query kept.
 fn value_of(
-    session: &salsa::Session<'_, '_, '_, DiscardLoggerDatabase>,
+    session: &mut salsa::Session<'_, '_, '_, DiscardLoggerDatabase>,
     child: salsa::Detached<Child<'static>, DiscardLoggerDatabase>,
 ) -> u32 {
     Child::value_in(

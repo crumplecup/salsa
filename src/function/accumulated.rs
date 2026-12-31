@@ -18,7 +18,7 @@ where
     pub fn accumulated_by<A>(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        mut zalsa_local: Local<'_, 'db, C::DbView>,
         key: Id<C::StructShape>,
     ) -> Result<Vec<&'db A>, AccumulatorReadError>
     where
@@ -48,7 +48,7 @@ where
         let mut output = vec![];
 
         #[cfg(feature = "persistence")]
-        if let Some(snapshot) = self.retained_contributions(db, zalsa_local, key) {
+        if let Some(snapshot) = self.retained_contributions(db, zalsa_local.reborrow(), key) {
             // This read proves contributions only, not the current scalar memo
             // or any tracked fields it owns. Enclosing queries remain untracked.
             zalsa_local.report_retained_contributions_read(
@@ -63,13 +63,14 @@ where
         // Diagnostics remain available even when an unrelated spilled value
         // cannot be read or decoded. Keep the native query edge as well as the
         // untracked read above: enclosing queries inherit this contributor graph.
-        let memo = match IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key) {
-            Ok(memo) => memo,
-            Err(stopped) => {
-                zalsa_local.mark_stopped();
-                return Err(AccumulatorReadError::stopped(stopped));
-            }
-        };
+        let memo =
+            match IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local.reborrow(), key) {
+                Ok(memo) => memo,
+                Err(stopped) => {
+                    zalsa_local.mark_stopped();
+                    return Err(AccumulatorReadError::stopped(stopped));
+                }
+            };
         self.record_memo_read(zalsa, &zalsa_local, key, memo, zalsa.reading(), || {
             self.memo_slot_at(zalsa, key).ok().map(|slot| slot.visits())
         });
@@ -101,7 +102,7 @@ where
             #[cfg(feature = "persistence")]
             let revisions = match zalsa
                 .ingredient_at(k.ingredient_index())
-                .accumulated_revisions(db, zalsa_local, k.key_index())
+                .accumulated_revisions(db, zalsa_local.reborrow(), k.key_index())
             {
                 Ok(revisions) => revisions,
                 Err(stopped) => {
@@ -122,7 +123,7 @@ where
             );
             #[cfg(not(feature = "persistence"))]
             let (accumulated_map, input) =
-                match ingredient.accumulated(db, zalsa_local, k.key_index()) {
+                match ingredient.accumulated(db, zalsa_local.reborrow(), k.key_index()) {
                     Ok(accumulated) => accumulated,
                     Err(stopped) => {
                         zalsa_local.mark_stopped();
@@ -183,7 +184,7 @@ where
     pub(super) fn accumulated_map(
         self,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        zalsa_local: Local<'_, 'db, C::DbView>,
         key: Id<C::StructShape>,
         reading: crate::reading::Reading<'db, C::DbView>,
     ) -> ReadAccumulated<'db, C::DbView> {
@@ -198,7 +199,7 @@ where
     fn retained_contributions(
         self,
         db: &'db C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, C::DbView>,
         key: Id<C::StructShape>,
     ) -> Option<&'db super::contribution_snapshot::ContributionSnapshot<C::DbView>> {
         if !self
@@ -227,7 +228,7 @@ where
         };
         let snapshot = candidates
             .into_iter()
-            .find(|snapshot| snapshot.matches(db, zalsa_local))?;
+            .find(|snapshot| snapshot.matches(db, zalsa_local.reborrow()))?;
         {
             let mut variants = this
                 .variants

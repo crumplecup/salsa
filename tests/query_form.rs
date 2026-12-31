@@ -37,7 +37,7 @@ struct Cell {
 
 #[salsa::tracked(returns(copy))]
 fn double<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     cell: Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     DOUBLED.fetch_add(1, Ordering::SeqCst);
@@ -47,7 +47,7 @@ fn double<'db, 'b>(
 /// Reads `double` once, as the query that is running, and uses what it read a thousand times: it is never asked for the database.
 #[salsa::tracked(returns(copy))]
 fn many_doubles<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     cell: Branded<'db, 'b, Cell>,
 ) -> Result<u32, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::SeqCst);
@@ -82,7 +82,7 @@ fn a_function_written_for_a_query_is_called_as_any_is_and_is_run_with_the_proof(
 }
 
 #[salsa::tracked(returns(copy))]
-fn answer<'db, 'b>(query: &Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn answer<'db, 'b>(query: &mut Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
     let _ = query.running();
     Ok(42)
 }

@@ -71,7 +71,7 @@ type NameKey = salsa::Detached<Name<'static>, TestDb>;
 #[salsa::tracked(returns(clone))]
 #[inline(never)]
 fn make<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     seed: salsa::Branded<'db, 'b, Seed>,
 ) -> Result<Vec<salsa::Detached<Made<'static>, TestDb>>, salsa::Stopped> {
     let value = Seed::value_in(query.slotted(seed), query);
@@ -84,7 +84,7 @@ fn make<'db, 'b>(
 #[salsa::tracked(returns(clone))]
 #[inline(never)]
 fn make_some<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     seed: salsa::Branded<'db, 'b, Seed>,
 ) -> Result<Vec<salsa::Detached<Made<'static>, TestDb>>, salsa::Stopped> {
     Ok((0..Seed::value_in(query.slotted(seed), query))
@@ -96,7 +96,7 @@ fn make_some<'db, 'b>(
 #[salsa::tracked(returns(clone))]
 #[inline(never)]
 fn make_names<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs, salsa::By<make_names>>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs, salsa::By<make_names>>,
     seed: salsa::Branded<'db, 'b, Seed>,
 ) -> Result<Vec<salsa::Detached<Name<'static>, TestDb, salsa::By<make_names>>>, salsa::Stopped> {
     let _ = Seed::value_in(query.slotted(seed), query);
@@ -108,7 +108,7 @@ fn make_names<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn read_made<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     made: salsa::Branded<'db, 'b, Made<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Made::value_in(query.slotted(made), query) + 1)
@@ -117,7 +117,7 @@ fn read_made<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn read_name<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     name: salsa::Branded<'db, 'b, Name<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Name::value_in(query.slotted(name), query) + 1)
@@ -129,7 +129,7 @@ fn read_name<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn read_links<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     trigger: salsa::Branded<'db, 'b, Seed>,
     seed: salsa::Branded<'db, 'b, Seed>,
     held: bool,

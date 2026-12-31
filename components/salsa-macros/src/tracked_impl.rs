@@ -44,7 +44,7 @@ impl Macro {
                 if !self.is_query_form(fn_item) {
                     return Err(syn::Error::new_spanned(
                         &fn_item.sig,
-                        "a tracked method takes the `Query` that proves the running query as its first argument: `fn name(query: &Query<..>, ..)`",
+                        "a tracked method takes the `Query` that proves the running query as its first argument: `fn name(query: &mut Query<..>, ..)`",
                     ));
                 }
                 let trait_ = match &impl_item.trait_ {

@@ -21,7 +21,7 @@ struct Input {
 
 #[salsa::tracked(returns(copy), no_eq)]
 fn abs_float<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, Input>,
 ) -> Result<f32, salsa::Stopped> {
     let number = Input::number_in(query.slotted(input), query);
@@ -31,7 +31,7 @@ fn abs_float<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn derived<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let x = *abs_float::in_query(query, input)?;

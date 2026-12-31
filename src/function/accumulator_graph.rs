@@ -177,7 +177,7 @@ impl AccumulatorGraph {
     /// The database supplies the ingredient, registry and revision-protected reader.
     pub(crate) fn current_header<'db, Db: Database>(
         db: &'db Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         key: DatabaseKeyIndex,
     ) -> Option<&'db MemoHeader<Db>> {
         let zalsa = db.zalsa();
@@ -225,7 +225,7 @@ impl AccumulatorGraph {
     /// execution may replace the live forwarding memos.
     pub(crate) fn capture_current<Db: Database>(
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         header: &MemoHeader<Db>,
         pass: &crate::variants::KeepPass<Db>,
     ) -> Option<CapturedContributors> {
@@ -251,7 +251,7 @@ impl AccumulatorGraph {
         let edges = graph.inputs(
             zalsa,
             header.revisions.accumulator_origin(zalsa.reading()),
-            &mut |key| Self::current_header(db, zalsa_local, key),
+            &mut |key| Self::current_header(db, zalsa_local.reborrow(), key),
             &mut below,
         )?;
         let has_native = below.has_native

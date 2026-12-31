@@ -592,25 +592,20 @@ pub struct DbLocal<Db: crate::storage_layout::HasJars> {
 /// What a running query is given of the thread's state, and the round it runs under: the `DbLocal` of the database handle, borrowed for
 /// as long as the query runs, and the memos that a cycle's iteration has made and not settled, which the query that iterates owns
 /// and lends to what runs under it.
-pub struct Local<'r, Db: crate::storage_layout::HasJars> {
-    local: &'r DbLocal<Db>,
+///
+/// The two lifetimes are the two things it is given: `'s` is for as long as the state is lent to this one, which what it calls is lent it
+/// again for less, and `'r` is for as long as what it reads is its own, which is the frame's, and the round's if it runs under one, and
+/// is not shortened by calling. What is read is bound to `'r`, and so is not given up when the state is lent on.
+pub struct Local<'s, 'r, Db: crate::storage_layout::HasJars> {
+    local: &'s mut DbLocal<Db>,
     round: Option<&'r crate::round::Round<'r, Db>>,
 }
 
-impl<Db: crate::storage_layout::HasJars> Clone for Local<'_, Db> {
-    #[inline(always)]
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<Db: crate::storage_layout::HasJars> Copy for Local<'_, Db> {}
-
-impl<'r, Db: Database> Local<'r, Db> {
+impl<'s, 'r, Db: Database> Local<'s, 'r, Db> {
     /// Reads the stack of the running queries, if it is not being written at this moment.
     #[inline]
     pub(crate) fn try_with_query_stack<R>(
-        self,
+        &self,
         f: impl UnwindSafe + FnOnce(&QueryStack) -> R,
     ) -> Option<R> {
         self.local.core.try_with_query_stack(f)
@@ -618,24 +613,50 @@ impl<'r, Db: Database> Local<'r, Db> {
 
     /// The state of a database handle, outside every round: a query that is run from outside every query.
     #[inline(always)]
-    pub(crate) fn of(local: &'r DbLocal<Db>) -> Self {
+    pub(crate) fn of(local: &'s mut DbLocal<Db>) -> Self {
         Self { local, round: None }
+    }
+
+    /// The same right to run, lent for as long as the borrow of this lasts: what is given to a callee, which gives it back by ending.
+    #[inline(always)]
+    pub(crate) fn reborrow(&mut self) -> Local<'_, 'r, Db> {
+        Local {
+            local: &mut *self.local,
+            round: self.round,
+        }
     }
 
     /// Starts running `database_key_index`, as [`DbLocal::push_query`] does: what is lent is lent for as long as the state is borrowed, and not
     /// for as long as this handle to it lives.
     #[inline]
     pub(crate) fn push_query(
-        self,
+        &mut self,
         database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
-    ) -> ActiveQueryGuard<'r, Db> {
-        self.local.push_query(database_key_index)
+    ) -> ActiveQueryGuard<'_, Db> {
+        #[cfg(debug_assertions)]
+        let push_len = self.local.core.with_query_stack_mut(|stack| {
+            stack.push_new_query(database_key_index);
+            stack.len()
+        });
+        #[cfg(not(debug_assertions))]
+        self.local
+            .core
+            .with_query_stack_mut(|stack| stack.push_new_query(database_key_index));
+        ActiveQueryGuard {
+            local_state: self.reborrow(),
+            database_key_index,
+            #[cfg(debug_assertions)]
+            push_len,
+        }
     }
 
     /// The round that runs the query under it lend: this one, with `round` as the innermost.
     #[inline(always)]
-    pub(crate) fn under(self, round: &'r crate::round::Round<'r, Db>) -> Self {
-        Self {
+    pub(crate) fn under<'n>(self, round: &'n crate::round::Round<'n, Db>) -> Local<'s, 'n, Db>
+    where
+        'r: 'n,
+    {
+        Local {
             local: self.local,
             round: Some(round),
         }
@@ -643,13 +664,13 @@ impl<'r, Db: Database> Local<'r, Db> {
 
     /// The round of the query that is running, if it runs under one.
     #[inline(always)]
-    pub(crate) fn round(self) -> Option<&'r crate::round::Round<'r, Db>> {
+    pub(crate) fn round(&self) -> Option<&'r crate::round::Round<'r, Db>> {
         self.round
     }
 
     /// The round of `owner`, if it is iterating under this one.
     pub(crate) fn round_of(
-        self,
+        &self,
         owner: crate::cycle::FunctionKey,
     ) -> Option<&'r crate::round::Round<'r, Db>> {
         self.round?.chain().find(|round| round.owner() == owner)
@@ -658,17 +679,17 @@ impl<'r, Db: Database> Local<'r, Db> {
     /// The state of the database handle, as it is borrowed.
     #[doc(hidden)]
     #[inline(always)]
-    pub fn local(self) -> &'r DbLocal<Db> {
+    pub fn local(self) -> &'s DbLocal<Db> {
         self.local
     }
 }
 
-impl<Db: Database> std::ops::Deref for Local<'_, Db> {
+impl<Db: Database> std::ops::Deref for Local<'_, '_, Db> {
     type Target = DbLocal<Db>;
 
     #[inline(always)]
     fn deref(&self) -> &DbLocal<Db> {
-        self.local
+        &*self.local
     }
 }
 
@@ -818,23 +839,6 @@ impl<Db: crate::storage_layout::HasJars> Parked<Db> {
 }
 
 impl<Db: Database> DbLocal<Db> {
-    #[inline]
-    pub(crate) fn push_query(
-        &self,
-        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
-    ) -> ActiveQueryGuard<'_, Db> {
-        self.core.with_query_stack_mut(|stack| {
-            stack.push_new_query(database_key_index);
-
-            ActiveQueryGuard {
-                local_state: self,
-                database_key_index,
-                #[cfg(debug_assertions)]
-                push_len: stack.len(),
-            }
-        })
-    }
-
     /// The heads that the frame at `depth` depends on, taken: none if it depends on none.
     #[inline]
     pub(crate) fn take_heads(&self, depth: usize) -> CycleHeads<Db> {
@@ -3649,13 +3653,27 @@ pub(crate) fn output_edges(
 /// the query from the stack -- in the case of unwinding, the guard's
 /// destructor will also remove the query.
 pub(crate) struct ActiveQueryGuard<'me, Db: Database> {
-    local_state: &'me DbLocal<Db>,
+    /// The state the frame runs on, held for as long as the frame is: the body is lent it, and gets it back when it ends.
+    local_state: Local<'me, 'me, Db>,
     #[cfg(debug_assertions)]
     push_len: usize,
     pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
 }
 
 impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
+    /// The state of the frame, lent for as long as this is borrowed: what the query that runs in it is given to run on.
+    #[inline(always)]
+    pub(crate) fn local(&mut self) -> Local<'_, 'me, Db> {
+        self.local_state.reborrow()
+    }
+
+    /// The state of the frame, as it is looked at: what its cells take, while the frame is held.
+    #[inline(always)]
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> &DbLocal<Db> {
+        &self.local_state
+    }
+
     /// Runs `f` on the frame this guard pushed, which must still be on top of the stack.
     ///
     /// # Panics
@@ -3667,9 +3685,11 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
     /// from its depth when this guard was created.
     #[inline(always)]
     fn with_frame_mut<R>(&self, f: impl UnwindSafe + FnOnce(&mut ActiveQuery) -> R) -> R {
+        #[cfg(debug_assertions)]
+        let push_len = self.push_len;
         self.local_state.with_query_stack_mut(|stack| {
             #[cfg(debug_assertions)]
-            assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
+            assert_eq!(stack.len(), push_len, "mismatched push and pop");
             f(stack.last_mut().unwrap())
         })
     }
@@ -3752,15 +3772,19 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
         iteration: IterationStamp,
         pools: &'p crate::reading::Pools<Db>,
     ) -> CompletedQuery<'p, Db> {
-        let query = self.local_state.with_query_stack_mut(|stack| {
-            let waiting = self.local_state.take_waiting(stack.len());
-            let mut lanes = self.local_state.lanes.borrow_mut();
+        let local: &DbLocal<Db> = &self.local_state;
+        let database_key_index = self.database_key_index;
+        #[cfg(debug_assertions)]
+        let push_len = self.push_len;
+        let query = local.with_query_stack_mut(|stack| {
+            let waiting = local.take_waiting(stack.len());
+            let mut lanes = local.lanes.borrow_mut();
             stack.pop_into_revisions::<Db>(
-                self.database_key_index,
+                database_key_index,
                 iteration,
                 (pools, &mut lanes),
                 #[cfg(debug_assertions)]
-                self.push_len,
+                push_len,
                 waiting,
             )
         });
@@ -3780,26 +3804,29 @@ impl<'me, Db: Database> ActiveQueryGuard<'me, Db> {
         self.complete(iteration, pools)
     }
 
+    /// Pops the frame, which is done with by the caller, which forgets this: nothing is left to the drop.
     fn pop_detached_completion(
-        self,
+        &self,
         iteration: IterationStamp,
         detached_input_outputs: DetachedInputOutputs,
         force_extra: bool,
     ) -> QueryCompletion<Db> {
-        let completion = self.local_state.with_query_stack_mut(move |stack| {
-            let waiting = self.local_state.take_waiting(stack.len());
+        let local: &DbLocal<Db> = &self.local_state;
+        let database_key_index = self.database_key_index;
+        #[cfg(debug_assertions)]
+        let push_len = self.push_len;
+        local.with_query_stack_mut(move |stack| {
+            let waiting = local.take_waiting(stack.len());
             stack.pop_detached_completion::<Db>(
-                self.database_key_index,
+                database_key_index,
                 iteration,
                 detached_input_outputs,
                 force_extra,
                 #[cfg(debug_assertions)]
-                self.push_len,
+                push_len,
                 waiting,
             )
-        });
-        std::mem::forget(self);
-        completion
+        })
     }
 }
 
@@ -3813,21 +3840,24 @@ impl<'me, Db: Database> DetachedQuery<'me, Db> {
         self.input_outputs.input_outputs()
     }
 
-    /// The slots of the pools of lists that this thread has been dealt, which the edges of the query are written to.
-    pub(crate) fn lanes(&self) -> &'me RefCell<crate::reading::Lanes> {
-        &self.guard.local_state.lanes
-    }
-
-    pub(crate) fn pop_completion(
+    /// Pops the frame and builds the completed query from `edges`, written to the slots of the pools of lists that this thread has been
+    /// dealt.
+    pub(crate) fn complete<'p>(
         self,
         iteration: IterationStamp,
         force_extra: bool,
-    ) -> QueryCompletion<Db> {
+        edges: &mut crate::hash::FxIndexSet<QueryEdge>,
+        pools: &'p crate::reading::Pools<Db>,
+    ) -> CompletedQuery<'p, Db> {
         let Self {
             guard,
             input_outputs,
         } = self;
-        guard.pop_detached_completion(iteration, input_outputs, force_extra)
+        let completion = guard.pop_detached_completion(iteration, input_outputs, force_extra);
+        let completed =
+            completion.finish(edges, (pools, &mut guard.local_state.lanes.borrow_mut()));
+        std::mem::forget(guard);
+        completed
     }
 }
 
@@ -4551,19 +4581,19 @@ mod tests {
     #[test]
     #[cfg(not(shuttle))]
     fn active_query_ignores_popped_frames() {
-        let local = super::DbLocal::<TestDb>::new();
-        let outer = local.push_query(function_key(1, 0, 0));
-        let inner = local.push_query(function_key(2, 0, 0));
+        let mut state = super::DbLocal::<TestDb>::new();
+        let mut local = super::Local::of(&mut state);
+        let mut outer = local.push_query(function_key(1, 0, 0));
+        let outer_key = outer.database_key_index.erase();
+        let mut running = outer.local();
+        let inner = running.push_query(function_key(2, 0, 0));
         assert_eq!(
-            local.active_query().unwrap().0,
+            inner.state().active_query().unwrap().0,
             inner.database_key_index.erase()
         );
 
         drop(inner);
-        assert_eq!(
-            local.active_query().unwrap().0,
-            outer.database_key_index.erase()
-        );
+        assert_eq!(running.active_query().unwrap().0, outer_key);
         drop(outer);
         assert!(local.active_query().is_none());
     }
@@ -4573,8 +4603,10 @@ mod tests {
     fn reentrant_stack_access_checks_both_borrows() {
         use std::panic::catch_unwind;
 
-        let local = super::DbLocal::<TestDb>::new();
-        let frame = local.push_query(function_key(1, 0, 0));
+        let mut state = super::DbLocal::<TestDb>::new();
+        let mut running = super::Local::of(&mut state);
+        let frame = running.push_query(function_key(1, 0, 0));
+        let local = frame.state();
         let revision = crate::Revision::start();
 
         local.with_query_stack(|_| {

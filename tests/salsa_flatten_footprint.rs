@@ -40,7 +40,7 @@ impl Database for Db {}
 /// Not persisted: what the persisted query reads goes through it.
 #[salsa::tracked(returns(copy))]
 fn reads<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(cell), query))
@@ -48,7 +48,7 @@ fn reads<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn total<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(*reads::in_query(query, cell)? + 1)

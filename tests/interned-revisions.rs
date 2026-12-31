@@ -167,7 +167,7 @@ struct PanickingInterned<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn intern_panicking<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Id, salsa::Stopped> {
     let field1 = Input::field1_in(query.slotted(input), query);
@@ -219,7 +219,7 @@ fn test_intern_new() {
 
     #[salsa::tracked(returns(copy))]
     fn function<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({
@@ -275,7 +275,7 @@ fn test_reintern() {
 
     #[salsa::tracked(returns(copy))]
     fn function<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({
@@ -332,7 +332,7 @@ fn test_durability() {
 
     #[salsa::tracked(returns(copy))]
     fn function<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         _input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({ Interned::new_in(query, BadHash(0)).key() }))
@@ -382,7 +382,7 @@ fn test_non_reusable_new_value_does_not_record_dependency() {
 
     #[salsa::tracked(returns(copy))]
     fn function<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({
@@ -434,7 +434,7 @@ fn test_non_reusable_existing_value_does_not_record_dependency() {
 
     #[salsa::tracked(returns(copy))]
     fn function<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({
@@ -495,7 +495,7 @@ fn test_non_reusable_value_still_updates_query_stamp() {
 
     #[salsa::tracked(returns(copy))]
     fn outer<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<bool, salsa::Stopped> {
         let _ = Input::field1_in(query.slotted(input), query);
@@ -505,7 +505,7 @@ fn test_non_reusable_value_still_updates_query_stamp() {
 
     #[salsa::tracked(returns(copy))]
     fn intern_from_input<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({
@@ -580,7 +580,7 @@ fn test_revisions_above_inline_capacity() {
 
     #[salsa::tracked(returns(copy))]
     fn function<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<SpilledInterned<'static>, EventLoggerDatabase>, salsa::Stopped>
     {
@@ -634,7 +634,7 @@ fn test_immortal() {
 
     #[salsa::tracked(returns(copy))]
     fn function<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Immortal<'static>, EventLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({
@@ -683,7 +683,7 @@ fn test_reuse() {
 
     #[salsa::tracked(returns(copy))]
     fn function<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({
@@ -812,7 +812,7 @@ fn reuse_discards_memos_for_old_generation() {
 
     #[salsa::tracked(returns(copy))]
     fn intern<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, DiscardLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({
@@ -826,7 +826,7 @@ fn reuse_discards_memos_for_old_generation() {
 
     #[salsa::tracked(returns(copy))]
     fn read<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         interned: salsa::Branded<'db, 'b, Interned<'db>>,
     ) -> Result<usize, salsa::Stopped> {
         Ok(Interned::field1_in(query.slotted(interned), query).0)
@@ -877,7 +877,7 @@ fn enumerated_entries_remain_live_during_interning() {
 
     #[salsa::tracked(returns(copy))]
     fn intern<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, LoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({
@@ -939,7 +939,7 @@ fn test_reuse_indirect() {
 
     #[salsa::tracked(returns(copy))]
     fn intern<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
         value: usize,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
@@ -948,7 +948,7 @@ fn test_reuse_indirect() {
 
     #[salsa::tracked(returns(copy))]
     fn intern_inner<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
         value: usize,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
@@ -1018,7 +1018,7 @@ fn test_reuse_interned_input() {
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
     fn create_interned<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({
@@ -1032,7 +1032,7 @@ fn test_reuse_interned_input() {
 
     #[salsa::tracked(returns(copy))]
     fn use_interned<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         interned: salsa::Branded<'db, 'b, Interned<'db>>,
     ) -> Result<usize, salsa::Stopped> {
         Ok(Interned::field1_in(query.slotted(interned), query).0)
@@ -1108,7 +1108,7 @@ fn test_reuse_multiple_interned_input() {
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
     fn create_interned<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({
@@ -1123,7 +1123,7 @@ fn test_reuse_multiple_interned_input() {
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
     fn create_nested_interned<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         interned: salsa::Branded<'db, 'b, Interned<'db>>,
     ) -> Result<salsa::Detached<NestedInterned<'static>, EventLoggerDatabase>, salsa::Stopped> {
         Ok(query.detach({ NestedInterned::new_in(query, query.detach(interned)).key() }))
@@ -1131,7 +1131,7 @@ fn test_reuse_multiple_interned_input() {
 
     #[salsa::tracked(returns(copy))]
     fn use_interned<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         interned: salsa::Branded<'db, 'b, Interned<'db>>,
     ) -> Result<usize, salsa::Stopped> {
         Ok(Interned::field1_in(query.slotted(interned), query).0)
@@ -1140,7 +1140,7 @@ fn test_reuse_multiple_interned_input() {
     // A query that reads an interned value.
     #[salsa::tracked(returns(copy))]
     fn use_nested_interned<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         nested_interned: salsa::Branded<'db, 'b, NestedInterned<'db>>,
     ) -> Result<usize, salsa::Stopped> {
         let kept = NestedInterned::interned_in(query.slotted(nested_interned), query);
@@ -1220,7 +1220,7 @@ fn test_durability_increase() {
 
     #[salsa::tracked(returns(copy))]
     fn intern<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
         value: usize,
     ) -> Result<salsa::Detached<Interned<'static>, EventLoggerDatabase>, salsa::Stopped> {

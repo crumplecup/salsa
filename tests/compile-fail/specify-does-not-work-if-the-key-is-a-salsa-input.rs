@@ -33,7 +33,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(specify)]
 fn tracked_fn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, TestDb>, salsa::Stopped> {
     let doubled = *MyInput::field_in(query.slotted(input), query) * 2;

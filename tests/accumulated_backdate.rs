@@ -34,7 +34,7 @@ struct Log(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(copy))]
 fn compile<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, File>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*parse::in_query(query, input)?)
@@ -42,7 +42,7 @@ fn compile<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn parse<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, File>,
 ) -> Result<u32, salsa::Stopped> {
     let value: Result<u32, _> = File::content_in(query.slotted(input), query).parse();

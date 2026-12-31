@@ -9,7 +9,7 @@ use crate::ir::{
 // ANCHOR: parse_statements
 #[salsa::tracked(returns(copy))]
 pub fn parse_statements<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl crate::Db>,
+    query: &mut salsa::Query<'db, 'b, '_, impl crate::Db>,
     source: salsa::Branded<'db, 'b, SourceProgram>,
 ) -> Result<salsa::Detached<Program<'static>, crate::db::CalcDatabaseImpl>, salsa::Stopped> {
     // Get the source text from the database

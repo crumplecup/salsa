@@ -27,7 +27,7 @@ struct Input {
 impl Input {
     #[salsa::tracked(returns(deref))]
     fn test<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         this: salsa::Branded<'db, 'b, Input>,
     ) -> Result<Vec<String>, salsa::Stopped> {
         Ok((0..Input::number_in(query.slotted(this), query))

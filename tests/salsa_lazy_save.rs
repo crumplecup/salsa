@@ -44,7 +44,7 @@ struct Untouched {
 
 #[salsa::tracked(returns(copy), persist)]
 fn of_the_edited<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<usize, salsa::Stopped> {
     RUNS.fetch_add(1, Ordering::Relaxed);
     Ok(Edited::value_in(Edited::get_in(query).unwrap(), query) * 10)
@@ -52,7 +52,7 @@ fn of_the_edited<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn of_the_untouched<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<usize, salsa::Stopped> {
     RUNS.fetch_add(1, Ordering::Relaxed);
     Ok(Untouched::value_in(Untouched::get_in(query).unwrap(), query) * 10)
@@ -231,32 +231,29 @@ struct Made<'db> {
 /// What a maker reads the setting by, as cfgs are read: a query, which the swap that ends a flip puts back as it was.
 #[salsa::tracked(returns(copy), persist)]
 fn setting<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Edited::value_in(Edited::get_in(query).unwrap(), query))
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn make<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<salsa::Detached<Made<'static>, Db>, salsa::Stopped> {
-    Ok(query.detach(
-        Made::new_in(query, 0, *setting::in_query(query)?)
-            .slotted()
-            .key(),
-    ))
+    let setting = *setting::in_query(query)?;
+    let made = Made::new_in(query, 0, setting).slotted().key();
+    Ok(query.detach(made))
 }
 
 static READS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
 fn what_it_says<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<usize, salsa::Stopped> {
     READS.fetch_add(1, Ordering::Relaxed);
-    let made = query
-        .attach::<Made<'static>>(*make::in_query(query)?)
-        .unwrap();
+    let detached = *make::in_query(query)?;
+    let made = query.attach::<Made<'static>>(detached).unwrap();
     Ok(*Made::says_in(query.slotted(made), query))
 }
 
@@ -264,9 +261,8 @@ fn what_it_says<'db, 'b>(
 fn says_of_made(outside: &mut salsa::Outside<Db>, db: &Db) -> usize {
     outside
         .session(db, |session| {
-            let made = session
-                .attach::<Made<'static>>(make::in_session(session).unwrap())
-                .unwrap();
+            let detached = make::in_session(session).unwrap();
+            let made = session.attach::<Made<'static>>(detached).unwrap();
             *Made::says_in(session.slotted(made), session)
         })
         .unwrap()

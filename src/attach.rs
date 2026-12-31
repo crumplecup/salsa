@@ -131,10 +131,10 @@ pub fn attach<R, Db: Database>(db: &Db, op: impl FnOnce() -> R) -> R {
 /// Attach a tracked function using the storage references needed by the query.
 #[cfg(not(feature = "persistence"))]
 #[inline(always)]
-pub fn attach_query<'db, R, Db: Database>(
+pub fn attach_query<'db, 'q, R, Db: Database>(
     db: &'db Db,
-    local: Local<'db, Db>,
-    op: impl FnOnce(&'db Zalsa<Db>, Local<'db, Db>) -> R,
+    local: Local<'q, 'q, Db>,
+    op: impl FnOnce(&'db Zalsa<Db>, Local<'q, 'q, Db>) -> R,
 ) -> R {
     let _guard = ATTACHED.with(|a| a.attach(db.cancellation()));
     op(db.zalsa(), local)
@@ -146,10 +146,10 @@ pub fn attach_query<'db, R, Db: Database>(
 /// out of line, so that it is not copied into every tracked function.
 #[cfg(feature = "persistence")]
 #[inline(always)]
-pub fn attach_query<'db, R, Db: Database>(
+pub fn attach_query<'db, 'q, R, Db: Database>(
     db: &'db Db,
-    local: Local<'db, Db>,
-    op: impl FnOnce(&'db Zalsa<Db>, Local<'db, Db>) -> R,
+    local: Local<'q, 'q, Db>,
+    op: impl FnOnce(&'db Zalsa<Db>, Local<'q, 'q, Db>) -> R,
 ) -> R {
     // The thread-local is read once: `attach_root` is given what was read.
     let _guard = ATTACHED.with(|a| {

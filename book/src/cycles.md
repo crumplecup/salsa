@@ -12,12 +12,12 @@ In order to support fixed-point iteration for a query, provide the `cycle_fn` an
 
 ```rust
 #[salsa::tracked(cycle_fn=cycle_fn, cycle_initial=cycle_initial)]
-fn query<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
     // ...
 }
 
 fn cycle_fn(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _cycle: &salsa::Cycle,
     _last_provisional_value: salsa::Provisional<'_, u32>,
     value: u32,
@@ -26,7 +26,7 @@ fn cycle_fn(
 }
 
 fn cycle_initial(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     last_provisional_value: Option<salsa::Provisional<'_, u32>>,
 ) -> u32 {
@@ -75,7 +75,7 @@ fn query(db: &dyn salsa::Database) -> u32 {
     // ...
 }
 
-fn cycle_result(_query: &salsa::Query<'_, '_, '_, impl Needs>, _id: salsa::Id) -> u32 {
+fn cycle_result(_query: &mut salsa::Query<'_, '_, '_, impl Needs>, _id: salsa::Id) -> u32 {
     42
 }
 ```

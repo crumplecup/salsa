@@ -16,7 +16,7 @@ use crate::{Database, Failed, Stopped};
 #[inline(never)]
 pub(super) fn found<Db: Database>(
     zalsa: &Zalsa<Db>,
-    zalsa_local: Local<'_, Db>,
+    zalsa_local: Local<'_, '_, Db>,
     closing: FunctionKey,
 ) -> Stopped {
     crate::tracing::info!(
@@ -55,14 +55,14 @@ pub(super) fn found<Db: Database>(
 pub(super) fn enter_first<'db, Db: Database>(
     db: &'db Db,
     zalsa: &'db Zalsa<Db>,
-    zalsa_local: Local<'_, Db>,
+    mut zalsa_local: Local<'_, '_, Db>,
     key: FunctionKey,
 ) -> Result<(), Stopped> {
     for head in zalsa_local.enter_before(key) {
         if !zalsa_local.claims().is_on_path(head) {
             zalsa.ingredient_at(head.ingredient_index().erase()).enter(
                 db,
-                zalsa_local,
+                zalsa_local.reborrow(),
                 head.key_index(),
             )?;
         }

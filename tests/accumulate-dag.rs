@@ -47,7 +47,7 @@ struct Log(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(copy))]
 fn push_logs<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     push_a_logs::in_query(query, input)?;
@@ -57,7 +57,7 @@ fn push_logs<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn push_a_logs<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     let count = MyInput::field_a_in(query.slotted(input), query);
@@ -69,7 +69,7 @@ fn push_a_logs<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn push_b_logs<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     // Note that b calls a

@@ -135,7 +135,7 @@ struct Unrelated {
 
 #[salsa::tracked(returns(copy), persist)]
 fn render<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(cell), query) * 3)
@@ -143,7 +143,7 @@ fn render<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn row_sum<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     row: salsa::Branded<'db, 'b, Row>,
 ) -> Result<usize, salsa::Stopped> {
     let first = Row::first_in(query.slotted(row), query);

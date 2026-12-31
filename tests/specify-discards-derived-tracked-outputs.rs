@@ -87,7 +87,7 @@ struct Child<'db> {
 
 #[salsa::tracked(returns(copy), specify)]
 fn overridable<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     owner: salsa::Branded<'db, 'b, Owner<'db>>,
 ) -> Result<salsa::Detached<Child<'static>, EventDatabase>, salsa::Stopped> {
     let value = Owner::value_in(query.slotted(owner), query);
@@ -96,7 +96,7 @@ fn overridable<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn specify_over_derived_memo<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Child<'static>, EventDatabase>, salsa::Stopped> {
     let owner = Owner::new_in(query, 1);

@@ -112,7 +112,7 @@ where
     fn fingerprint(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         input: Id<Self::Key>,
     ) -> Option<u64> {
         let input = input.erase();
@@ -131,7 +131,7 @@ where
     fn maybe_changed_after(
         &self,
         db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult {

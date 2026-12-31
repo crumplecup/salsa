@@ -10,7 +10,7 @@ use crate::ingredient::Ingredient;
 #[cfg(feature = "persistence")]
 use crate::ingredient::Location;
 use crate::ingredient::OwnZalsa;
-use crate::storage_layout::{Absent, Dispatch, HasJars, Jars};
+use crate::storage_layout::{Absent, Dispatch, DispatchLocal, HasJars, Jars};
 #[cfg(feature = "persistence")]
 use crate::zalsa::JarKind;
 use crate::zalsa::{IngredientIndex, Zalsa};
@@ -1185,14 +1185,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn maybe_changed_after(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db,
-            zalsa_local: crate::zalsa_local::Local<'o, Db>,
+            zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
             input: Id,
             revision: Revision,
             _o: Marker<'o, Db>,
@@ -1240,13 +1240,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn fingerprint(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         _input: Id,
     ) -> Option<u64> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
+            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
             _input: Id,
             _o: Marker<'o, Db>,
         }
@@ -1481,32 +1481,34 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn accumulated_revisions(
         &self,
         db: &'z Db,
-        zalsa_local: crate::zalsa_local::Local<'z, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, 'z, Db>,
         key_index: Id,
     ) -> Result<Option<&'z crate::zalsa_local::QueryRevisions<Db>>, crate::Stopped> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db,
-            zalsa_local: crate::zalsa_local::Local<'o, Db>,
             key_index: Id,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, Db: Database> DispatchLocal<Db> for Op<'o, Db> {
             type Out<'a>
                 = Result<Option<&'a crate::zalsa_local::QueryRevisions<Db>>, crate::Stopped>
             where
                 Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            fn ingredient<'a, I: Ingredient<Db>>(
+                self,
+                ingredient: &'a I,
+                zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+            ) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                ingredient.accumulated_revisions(
-                    self.db,
-                    self.zalsa_local,
-                    self.key_index.of_kind(),
-                )
+                ingredient.accumulated_revisions(self.db, zalsa_local, self.key_index.of_kind())
             }
-            fn absent<'a>(self) -> Self::Out<'a>
+            fn absent<'a>(
+                self,
+                _zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+            ) -> Self::Out<'a>
             where
                 Self: 'a,
             {
@@ -1514,15 +1516,15 @@ impl<'z, Db: Database> Placed<'z, Db> {
             }
         }
         match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch_local(
                 self.jars,
                 slot,
                 Op {
                     db,
-                    zalsa_local,
                     key_index,
                     _o: ::std::marker::PhantomData,
                 },
+                zalsa_local,
             ),
             None => Ok(None),
         }
@@ -2099,28 +2101,34 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn accumulated_in(
         &self,
         db: &'z Db,
-        zalsa_local: crate::zalsa_local::Local<'z, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, 'z, Db>,
         key_index: Id,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'z, Db> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db,
-            zalsa_local: crate::zalsa_local::Local<'o, Db>,
             key_index: Id,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, Db: Database> DispatchLocal<Db> for Op<'o, Db> {
             type Out<'a>
                 = crate::accumulator::accumulated_map::ReadAccumulated<'a, Db>
             where
                 Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            fn ingredient<'a, I: Ingredient<Db>>(
+                self,
+                ingredient: &'a I,
+                zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+            ) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                ingredient.accumulated_in(self.db, self.zalsa_local, self.key_index.of_kind())
+                ingredient.accumulated_in(self.db, zalsa_local, self.key_index.of_kind())
             }
-            fn absent<'a>(self) -> Self::Out<'a>
+            fn absent<'a>(
+                self,
+                _zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+            ) -> Self::Out<'a>
             where
                 Self: 'a,
             {
@@ -2131,15 +2139,15 @@ impl<'z, Db: Database> Placed<'z, Db> {
             }
         }
         match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch_local(
                 self.jars,
                 slot,
                 Op {
                     db,
-                    zalsa_local,
                     key_index,
                     _o: ::std::marker::PhantomData,
                 },
+                zalsa_local,
             ),
             None => Ok(<(
                 Option<&'z crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
@@ -2153,28 +2161,34 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn accumulated(
         &self,
         db: &'z Db,
-        zalsa_local: crate::zalsa_local::Local<'z, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, 'z, Db>,
         key_index: Id,
     ) -> crate::accumulator::accumulated_map::ReadAccumulated<'z, Db> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db,
-            zalsa_local: crate::zalsa_local::Local<'o, Db>,
             key_index: Id,
             _o: Marker<'o, Db>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, Db: Database> DispatchLocal<Db> for Op<'o, Db> {
             type Out<'a>
                 = crate::accumulator::accumulated_map::ReadAccumulated<'a, Db>
             where
                 Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            fn ingredient<'a, I: Ingredient<Db>>(
+                self,
+                ingredient: &'a I,
+                zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+            ) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                ingredient.accumulated(self.db, self.zalsa_local, self.key_index.of_kind())
+                ingredient.accumulated(self.db, zalsa_local, self.key_index.of_kind())
             }
-            fn absent<'a>(self) -> Self::Out<'a>
+            fn absent<'a>(
+                self,
+                _zalsa_local: crate::zalsa_local::Local<'_, 'a, Db>,
+            ) -> Self::Out<'a>
             where
                 Self: 'a,
             {
@@ -2185,15 +2199,15 @@ impl<'z, Db: Database> Placed<'z, Db> {
             }
         }
         match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch_local(
                 self.jars,
                 slot,
                 Op {
                     db,
-                    zalsa_local,
                     key_index,
                     _o: ::std::marker::PhantomData,
                 },
+                zalsa_local,
             ),
             None => Ok(<(
                 Option<&'z crate::accumulator::accumulated_map::AccumulatedMap<Db>>,
@@ -2281,13 +2295,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn enter(
         &self,
         db: &'z Db,
-        _zalsa_local: crate::zalsa_local::Local<'z, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, 'z, Db>,
         _key: Id,
     ) -> Result<(), crate::Stopped> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
+            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
             _key: Id,
             _o: Marker<'o, Db>,
         }
@@ -2893,13 +2907,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn keep_variants(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         _pass: &crate::variants::KeepPass<Db>,
     ) -> (u64, u64) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
+            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
             _pass: &'o crate::variants::KeepPass<Db>,
             _o: Marker<'o, Db>,
         }
@@ -3018,13 +3032,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn verify_persisted_key(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         _input: Id,
     ) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
+            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
             _input: Id,
             _o: Marker<'o, Db>,
         }
@@ -3203,14 +3217,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn verify_persisted(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         _part: usize,
         _parts: usize,
     ) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
+            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
             _part: usize,
             _parts: usize,
             _o: Marker<'o, Db>,
@@ -3253,12 +3267,12 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn verify_persisted_by_closure(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
     ) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
-            _zalsa_local: crate::zalsa_local::Local<'o, Db>,
+            _zalsa_local: crate::zalsa_local::Local<'o, 'o, Db>,
             _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {

@@ -19,7 +19,7 @@ error: tracked functions must have at least a database argument
 20 |     fn no_args() -> Result<(), salsa::Stopped> {
    |        ^^^^^^^
 
-error: a tracked method takes the `Query` that proves the running query as its first argument: `fn name(query: &Query<..>, ..)`
+error: a tracked method takes the `Query` that proves the running query as its first argument: `fn name(query: &mut Query<..>, ..)`
   --> tests/compile-fail/tracked_method_not_query_form.rs:12:5
    |
 12 |     fn with_receiver(self, db: &impl salsa::Database) -> Result<(), salsa::Stopped> {

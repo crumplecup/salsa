@@ -196,7 +196,7 @@ fn library_value(outside: &mut salsa::Outside<Db>, db: &Db) -> usize {
 /// A chain of queries that are not persisted, each reading the one below and the input.
 #[salsa::tracked(returns(copy))]
 fn layer<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     depth: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     let source = single!(query, Source, value_in);
@@ -209,14 +209,14 @@ fn layer<'db, 'b>(
 /// Two queries that call each other and settle: a cycle between queries not persisted.
 #[salsa::tracked(returns(copy), cycle_initial = ping_initial)]
 fn ping<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok((*pong::in_query(query, key)?).max(single!(query, Source, value_in)))
 }
 
 fn ping_initial<'db>(
-    _query: &salsa::Query<'db, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, usize>>,
     _key: Key<'db>,
@@ -226,14 +226,14 @@ fn ping_initial<'db>(
 
 #[salsa::tracked(returns(copy), cycle_initial = pong_initial)]
 fn pong<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok((*ping::in_query(query, key)?).min(single!(query, Source, value_in)))
 }
 
 fn pong_initial<'db>(
-    _query: &salsa::Query<'db, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, usize>>,
     _key: Key<'db>,
@@ -247,7 +247,7 @@ const CLUSTER: usize = 14;
 
 #[salsa::tracked(returns(copy), cycle_initial = cluster_initial)]
 fn cluster<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     let me = *Key::n_in(query.slotted(key), query);
@@ -259,7 +259,7 @@ fn cluster<'db, 'b>(
 }
 
 fn cluster_initial<'db>(
-    _query: &salsa::Query<'db, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'db, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, usize>>,
     _key: Key<'db>,
@@ -272,7 +272,7 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 /// Persisted, and reads the chain and the cycle.
 #[salsa::tracked(returns(copy), persist)]
 fn persisted<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     k: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
@@ -453,7 +453,7 @@ struct Library {
 /// Reads the input that changes (workspace) and the one that rarely does (library).
 #[salsa::tracked(returns(copy), persist)]
 fn reads_both<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     EXECUTED_BOTH.fetch_add(1, Ordering::SeqCst);
@@ -465,7 +465,7 @@ fn reads_both<'db, 'b>(
 /// Reads only the workspace's input.
 #[salsa::tracked(returns(copy), persist)]
 fn reads_workspace<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     EXECUTED_WORKSPACE.fetch_add(1, Ordering::SeqCst);
@@ -552,7 +552,7 @@ struct Unrelated {
 /// Not persisted, keyed by an interned value.
 #[salsa::tracked(returns(copy))]
 fn keyed_by_plain<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     key: salsa::Branded<'db, 'b, Plain<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(single!(query, Source, value_in) + *Plain::n_in(query.slotted(key), query))
@@ -578,7 +578,7 @@ struct Mode {
 
 #[salsa::tracked(returns(copy), persist)]
 fn reads_keyed_by_plain<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<usize, salsa::Stopped> {
     if single!(query, Mode, read_before_interning_in) {
         let _ = single!(query, Unrelated, value_in);
@@ -673,7 +673,9 @@ struct SideB {
 
 /// Not persisted; which input it reads depends on the switch, and its answer is the same either way.
 #[salsa::tracked(returns(copy))]
-fn middle<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<usize, salsa::Stopped> {
+fn middle<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<usize, salsa::Stopped> {
     Ok(if single!(query, Switch, value_in) == 0 {
         single!(query, SideA, value_in)
     } else {
@@ -684,7 +686,9 @@ fn middle<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<usiz
 static EXECUTED_OUTER: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<usize, salsa::Stopped> {
+fn outer<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<usize, salsa::Stopped> {
     EXECUTED_OUTER.fetch_add(1, Ordering::SeqCst);
     Ok(*middle::in_query(query)? + 1)
 }
@@ -801,7 +805,7 @@ static EXECUTED_READERS: AtomicUsize = AtomicUsize::new(0);
 /// Persisted, and reads every page, as a function of a crate reads the files of every crate.
 #[salsa::tracked(returns(copy), persist)]
 fn reader<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     k: salsa::Branded<'db, 'b, Key<'db>>,
 ) -> Result<usize, salsa::Stopped> {
     EXECUTED_READERS.fetch_add(1, Ordering::SeqCst);
@@ -895,7 +899,7 @@ struct Group {
 /// group's queries all flatten to the same set of edges, one for each cell and the library.
 #[salsa::tracked(returns(copy))]
 fn total<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
 ) -> Result<usize, salsa::Stopped> {
     let mut cells = 0;
@@ -910,7 +914,7 @@ static MEMBER_EXECUTIONS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::
 /// Persisted, and reads its group's cells (through `total`) and its own number.
 #[salsa::tracked(returns(copy), persist)]
 fn member<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
     key: salsa::Detached<Key<'static>, Db>,
 ) -> Result<usize, salsa::Stopped> {
@@ -1744,7 +1748,7 @@ fn what_flattening_shows_verifies_a_memo_only_when_nothing_it_covers_changed() {
 /// Not persisted: how many cells of a group are large. A cell changing rarely changes this.
 #[salsa::tracked(returns(copy))]
 fn shape<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Group::cells_in(query.slotted(group), query)
@@ -1761,7 +1765,7 @@ static SHAPE_FINGERPRINTED: AtomicUsize = AtomicUsize::new(0);
 /// Persisted, and what `shape` is a fingerprint of: its value, a number being its own fingerprint.
 #[salsa::tracked(returns(copy), persist)]
 fn shape_fingerprint<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
 ) -> Result<usize, salsa::Stopped> {
     SHAPE_FINGERPRINTED.fetch_add(1, Ordering::SeqCst);
@@ -1773,7 +1777,7 @@ static SIZED_EXECUTIONS: AtomicUsize = AtomicUsize::new(0);
 /// Persisted, and reads only the shape of its group: not the cells.
 #[salsa::tracked(returns(copy), persist)]
 fn sized<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
     key: salsa::Detached<Key<'static>, Db>,
 ) -> Result<usize, salsa::Stopped> {
@@ -1984,7 +1988,7 @@ struct Shaped<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn shaped<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
 ) -> Result<salsa::Detached<Shaped<'static>, Db>, salsa::Stopped> {
     let count = *shape::in_query(query, group)?;
@@ -1993,12 +1997,11 @@ fn shaped<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn shaped_fingerprint<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
 ) -> Result<usize, salsa::Stopped> {
-    let shaped = query
-        .attach::<Shaped<'static>>(*shaped::in_query(query, group)?)
-        .unwrap();
+    let detached = *shaped::in_query(query, group)?;
+    let shaped = query.attach::<Shaped<'static>>(detached).unwrap();
     Ok(*Shaped::count_in(query.slotted(shaped), query))
 }
 
@@ -2007,15 +2010,14 @@ static READ_THROUGH_A_STRUCT: AtomicUsize = AtomicUsize::new(0);
 /// Persisted, and reads the field of the tracked struct `shaped` makes.
 #[salsa::tracked(returns(copy), persist)]
 fn sized_through_a_struct<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     group: salsa::Branded<'db, 'b, Group>,
     key: salsa::Detached<Key<'static>, Db>,
 ) -> Result<usize, salsa::Stopped> {
     let key = query.attach::<Key<'static>>(key).unwrap();
     READ_THROUGH_A_STRUCT.fetch_add(1, Ordering::SeqCst);
-    let shaped = query
-        .attach::<Shaped<'static>>(*shaped::in_query(query, group)?)
-        .unwrap();
+    let detached = *shaped::in_query(query, group)?;
+    let shaped = query.attach::<Shaped<'static>>(detached).unwrap();
     Ok(*Shaped::count_in(query.slotted(shaped), query) + *Key::n_in(query.slotted(key), query))
 }
 

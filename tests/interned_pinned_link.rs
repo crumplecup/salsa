@@ -58,7 +58,7 @@ impl Needs for TestDb {}
 /// Interns inside a query, which is what makes a child that can be reused, and a parent that names it.
 #[salsa::tracked(returns(copy))]
 fn make<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Parent<'static>, TestDb>, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);
@@ -69,7 +69,7 @@ fn make<'db, 'b>(
 /// Interns children that nothing reads, so that slots are reused.
 #[salsa::tracked(returns(copy))]
 fn churn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     let value = Input::value_in(query.slotted(input), query);

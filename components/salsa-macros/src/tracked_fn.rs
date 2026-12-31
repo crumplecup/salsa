@@ -446,7 +446,7 @@ fn generic_args_of<'ty>(
 
 /// The ordinary function that a function written for the proof stands for, or `None` if the function is not written for it.
 ///
-/// `fn f<'db, 'b>(query: &Query<'db, 'b, '_, impl Db>, key: Branded<'db, 'b, S<'db>>) -> T` is `fn f<'db>(query: &'db impl Db, key: S<'db>) -> T`
+/// `fn f<'db, 'b>(query: &mut Query<'db, 'b, '_, impl Db>, key: Branded<'db, 'b, S<'db>>) -> T` is `fn f<'db>(query: &'db impl Db, key: S<'db>) -> T`
 /// to everything but its body: the database is what the key is looked for in, and the key is what a query is of. Its body is given the
 /// proof (that a query is running, and that the key is a live slot of this storage) by the fetch that runs it, which has both.
 fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
@@ -459,7 +459,14 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
     let Some(args) = generic_args_of(&reference.elem, "Query") else {
         return Ok(None);
     };
-    let shape = "must be `&Query<'db, 'b, '_, impl Db>` (or `&Query<'db, 'b, '_, impl Db, By<f>>` for the function `f` itself), where `Db` is some Salsa Database trait";
+    // The query is given to the body to run on: it is the one that has the right to, and a shared reference to it has not.
+    if reference.mutability.is_none() {
+        return Err(syn::Error::new_spanned(
+            &first.ty,
+            "a `Query` is lent to its function to run on, so it is `&mut Query<'db, 'b, '_, impl Db>`",
+        ));
+    }
+    let shape = "must be `&mut Query<'db, 'b, '_, impl Db>` (or `&mut Query<'db, 'b, '_, impl Db, By<f>>` for the function `f` itself), where `Db` is some Salsa Database trait";
     let (
         Some(syn::GenericArgument::Lifetime(db_lt)),
         Some(syn::GenericArgument::Lifetime(brand)),

@@ -4,7 +4,7 @@
 fn takes_a_settled_value(_value: &u32) {}
 
 fn recover(
-    _query: &salsa::Query<'_, '_, '_, impl salsa::Database>,
+    _query: &mut salsa::Query<'_, '_, '_, impl salsa::Database>,
     _cycle: &salsa::Cycle,
     last: salsa::Provisional<'_, u32>,
     value: u32,

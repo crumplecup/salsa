@@ -797,7 +797,7 @@ impl ActiveQuery {
 /// the memo it will make depends on. Empty when no query is running. For saying, in the log, why a memo is not out of
 /// date when something it should have read has changed: the thing is not in this list.
 pub(crate) fn current_query_inputs<Db: crate::Database>(
-    local: crate::zalsa_local::Local<'_, Db>,
+    local: &crate::zalsa_local::Local<'_, '_, Db>,
 ) -> Vec<(crate::IngredientIndex, u64)> {
     local
         .try_with_query_stack(|stack| {
@@ -819,7 +819,7 @@ pub(crate) fn current_query_inputs<Db: crate::Database>(
 /// the order a memo's dependencies are verified in, and verifying stops at the first that changed. Empty when no query is
 /// running.
 pub(crate) fn current_query_inputs_in_order<Db: crate::Database>(
-    local: crate::zalsa_local::Local<'_, Db>,
+    local: &crate::zalsa_local::Local<'_, '_, Db>,
 ) -> Vec<(crate::IngredientIndex, u64)> {
     local
         .try_with_query_stack(|stack| {
@@ -847,7 +847,7 @@ impl Backtrace {
     /// The queries that are running, innermost first, as the running query sees them: `None` if the stack is being written.
     pub(crate) fn capture<Db: crate::Database>(
         zalsa: &crate::zalsa::Zalsa<Db>,
-        local: crate::zalsa_local::Local<'_, Db>,
+        local: &crate::zalsa_local::Local<'_, '_, Db>,
     ) -> Option<Self> {
         local.try_with_query_stack(|stack| {
             Backtrace(

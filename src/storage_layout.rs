@@ -48,6 +48,29 @@ pub trait Dispatch<Db: Database>: Sized {
         Self: 'a;
 }
 
+/// [`Dispatch`], for an operation that runs on the state of the thread: it is given with the ingredient, and not held by the operation,
+/// so what the operation gives back is bound to the lifetime the state's reads are valid for (`'r`), and not to how long the state is lent.
+pub trait DispatchLocal<Db: Database>: Sized {
+    /// What the dispatch gives back: it can borrow from the ingredient it was given, and from what the state reads.
+    type Out<'r>
+    where
+        Self: 'r;
+
+    /// The operation, given the ingredient as the type it is, and the state it runs on.
+    fn ingredient<'r, I: Ingredient<Db>>(
+        self,
+        ingredient: &'r I,
+        local: crate::zalsa_local::Local<'_, 'r, Db>,
+    ) -> Self::Out<'r>
+    where
+        Self: 'r;
+
+    /// The answer for a slot that holds no ingredient.
+    fn absent<'r>(self, local: crate::zalsa_local::Local<'_, 'r, Db>) -> Self::Out<'r>
+    where
+        Self: 'r;
+}
+
 /// [`Dispatch`], for an operation that changes the ingredient.
 pub trait DispatchMut<Db: Database>: Sized {
     /// What the dispatch gives back.
@@ -135,6 +158,14 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
     /// Gives the ingredient at `slot` to `visitor`.
     fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a>;
 
+    /// Gives the ingredient at `slot` to `visitor`, with the state it runs on.
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+        &'r self,
+        slot: Self::Slot,
+        visitor: V,
+        local: crate::zalsa_local::Local<'_, 'r, Db>,
+    ) -> V::Out<'r>;
+
     /// Gives the ingredient at `slot` to `visitor`, to change.
     fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out;
 
@@ -186,6 +217,15 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
 
     fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, (): (), visitor: V) -> V::Out<'a> {
         visitor.ingredient(self)
+    }
+
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+        &'r self,
+        (): (),
+        visitor: V,
+        local: crate::zalsa_local::Local<'_, 'r, Db>,
+    ) -> V::Out<'r> {
+        visitor.ingredient(self, local)
     }
 
     fn dispatch_mut<V: DispatchMut<Db>>(&mut self, (): (), visitor: V) -> V::Out {
@@ -320,6 +360,18 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
         }
     }
 
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+        &'r self,
+        slot: Self::Slot,
+        visitor: V,
+        local: crate::zalsa_local::Local<'_, 'r, Db>,
+    ) -> V::Out<'r> {
+        match slot {
+            Either::First(a) => self.0.dispatch_local(a, visitor, local),
+            Either::Second(b) => self.1.dispatch_local(b, visitor, local),
+        }
+    }
+
     fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out {
         match slot {
             Either::First(a) => self.0.dispatch_mut(a, visitor),
@@ -402,6 +454,16 @@ pub trait Jars<Db>: Send + Sync + Sized + 'static {
 
     /// Gives the ingredient at `slot` to `visitor`.
     fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a>
+    where
+        Db: Database;
+
+    /// Gives the ingredient at `slot` to `visitor`, with the state it runs on.
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+        &'r self,
+        slot: Self::Slot,
+        visitor: V,
+        local: crate::zalsa_local::Local<'_, 'r, Db>,
+    ) -> V::Out<'r>
     where
         Db: Database;
 
@@ -630,6 +692,15 @@ impl<Db: Database, N: Nested<Db> + Construct<Db>> Jars<Db> for Layout<N> {
         self.0.dispatch(slot, visitor)
     }
 
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+        &'r self,
+        slot: Self::Slot,
+        visitor: V,
+        local: crate::zalsa_local::Local<'_, 'r, Db>,
+    ) -> V::Out<'r> {
+        self.0.dispatch_local(slot, visitor, local)
+    }
+
     fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out {
         self.0.dispatch_mut(slot, visitor)
     }
@@ -703,6 +774,18 @@ impl<Db: Database, I: Ingredient<Db> + Counted> IngredientSet<Db> for Fields<I> 
         match self.0.get(slot.0 as usize) {
             Some(ingredient) => visitor.ingredient(ingredient),
             None => visitor.absent(),
+        }
+    }
+
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+        &'r self,
+        slot: FieldSlot,
+        visitor: V,
+        local: crate::zalsa_local::Local<'_, 'r, Db>,
+    ) -> V::Out<'r> {
+        match self.0.get(slot.0 as usize) {
+            Some(ingredient) => visitor.ingredient(ingredient, local),
+            None => visitor.absent(local),
         }
     }
 
@@ -857,6 +940,21 @@ impl<Db: Database> IngredientSet<Db> for Universal {
         }
     }
 
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+        &'r self,
+        slot: UniversalSlot,
+        visitor: V,
+        local: crate::zalsa_local::Local<'_, 'r, Db>,
+    ) -> V::Out<'r> {
+        let _ = (&visitor, &local);
+        match slot {
+            #[cfg(feature = "persistence")]
+            UniversalSlot::Keyed => visitor.ingredient(&self.keyed, local),
+            #[cfg(feature = "persistence")]
+            UniversalSlot::Rows => visitor.ingredient(&self.rows, local),
+        }
+    }
+
     fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: UniversalSlot, visitor: V) -> V::Out {
         let _ = &visitor;
         match slot {
@@ -957,6 +1055,18 @@ impl<Db> Jars<Db> for Empty {
         Db: Database,
     {
         <Universal as IngredientSet<Db>>::dispatch(&self.0, slot, visitor)
+    }
+
+    fn dispatch_local<'r, V: DispatchLocal<Db> + 'r>(
+        &'r self,
+        slot: Self::Slot,
+        visitor: V,
+        local: crate::zalsa_local::Local<'_, 'r, Db>,
+    ) -> V::Out<'r>
+    where
+        Db: Database,
+    {
+        <Universal as IngredientSet<Db>>::dispatch_local(&self.0, slot, visitor, local)
     }
 
     fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out

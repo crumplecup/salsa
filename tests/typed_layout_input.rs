@@ -70,7 +70,7 @@ impl Db for TestDb {}
 
 #[salsa::tracked]
 fn double<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Db>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Db>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(*Input::x_in(query.slotted(input), query) * 2)
@@ -78,7 +78,7 @@ fn double<'db, 'b>(
 
 #[salsa::tracked]
 fn sum<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Db>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Db>,
     a: salsa::Branded<'db, 'b, Input>,
     b: salsa::Branded<'db, 'b, Input>,
 ) -> Result<u32, salsa::Stopped> {
@@ -87,7 +87,7 @@ fn sum<'db, 'b>(
 
 #[salsa::tracked]
 fn answer<'db, 'b>(
-    _query: &salsa::Query<'db, 'b, '_, impl salsa::Has<Input>>,
+    _query: &mut salsa::Query<'db, 'b, '_, impl salsa::Has<Input>>,
 ) -> Result<u32, salsa::Stopped> {
     Ok(42)
 }
@@ -128,7 +128,7 @@ struct Out<'db> {
 
 #[salsa::tracked]
 fn make_out<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Db>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Db>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<salsa::Detached<Out<'static>, TestDb>, salsa::Stopped> {
     let doubled = *double::in_query(query, input)?;

@@ -59,7 +59,7 @@ struct Group {
 /// Reads every input of the group.
 #[salsa::tracked(returns(copy))]
 fn group_sum<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Group::nodes_in(Group::get_in(query).unwrap(), query)
         .iter()
@@ -71,7 +71,7 @@ fn group_sum<'db, 'b>(
 /// reaches (all of the group and a node of its own), a set of its own, and not an edge to this.
 #[salsa::tracked(returns(copy))]
 fn reach<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     own: salsa::Branded<'db, 'b, Node>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(*group_sum::in_query(query)? + Node::value_in(query.slotted(own), query))
@@ -82,7 +82,7 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
 fn member<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     own: salsa::Branded<'db, 'b, Node>,
 ) -> Result<usize, salsa::Stopped> {
     RAN.fetch_add(1, Ordering::Relaxed);

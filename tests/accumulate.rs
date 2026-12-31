@@ -35,7 +35,7 @@ struct Log(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(copy))]
 fn push_logs<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     let slot = query.slotted(input);
@@ -59,7 +59,7 @@ fn push_logs<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn push_a_logs<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     let field_a = MyInput::field_a_in(query.slotted(input), query);
@@ -73,7 +73,7 @@ fn push_a_logs<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn push_b_logs<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     let field_a = MyInput::field_b_in(query.slotted(input), query);

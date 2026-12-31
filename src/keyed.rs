@@ -128,7 +128,7 @@ fn say_describer_ran(query: &'static str) {
 /// A number for what a key, read under a scope, holds now: for a key that nothing holds too.
 #[cfg(feature = "persistence")]
 pub(crate) type Describer<Db> =
-    dyn Fn(&Db, crate::zalsa_local::Local<'_, Db>, Id, Id) -> Option<u64> + Send + Sync;
+    dyn Fn(&Db, crate::zalsa_local::Local<'_, '_, Db>, Id, Id) -> Option<u64> + Send + Sync;
 
 /// For each kind of key, what says a number for what a key holds now (see `PersistenceExt::describe_keys`).
 #[cfg(feature = "persistence")]
@@ -174,7 +174,7 @@ impl KeyedIngredient {
     fn holds<Db: Database>(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         key: Id,
     ) -> Option<u64> {
         let (scope, kind) = {
@@ -279,7 +279,7 @@ pub fn read<Db: Database, M>(
     durability: Durability,
 ) {
     READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (zalsa, zalsa_local) = (query.zalsa(), query.zalsa_local());
+    let (zalsa, zalsa_local) = (query.zalsa(), query.state());
     let ingredient = KeyedIngredient::of(zalsa);
     zalsa_local.report_tracked_read_simple(
         DatabaseKeyIndex::new(ingredient.index, key),
@@ -297,7 +297,7 @@ pub fn unrecorded<R, Db: Database>(
     session: &crate::Session<'_, '_, '_, Db>,
     read: impl FnOnce() -> R,
 ) -> (R, Durability) {
-    let zalsa_local = session.zalsa_local();
+    let zalsa_local = session.state();
     let scope = zalsa_local.unrecorded_scope();
     let read = read();
     let durability = zalsa_local.unrecorded_durability();
@@ -372,7 +372,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     fn fingerprint(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         input: Id,
     ) -> Option<u64> {
         self.holds(db, zalsa_local, input)
@@ -394,7 +394,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     fn maybe_changed_after(
         &self,
         _db: &Db,
-        _zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        _zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         input: Id<Self::Key>,
         revision: Revision,
     ) -> VerifyResult {

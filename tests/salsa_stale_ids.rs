@@ -60,7 +60,7 @@ impl Database for Db {}
 /// Saved: its memo lists the module `1`, and runs again whenever the source changes.
 #[salsa::tracked(persist, returns(ref))]
 fn owner<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let value = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok(vec![
@@ -72,7 +72,7 @@ fn owner<'db, 'b>(
 /// saved state gave it, and when it stops making it the module is deleted.
 #[salsa::tracked(returns(ref))]
 fn thief<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     Ok(
         if Source::value_in(Source::get_in(query).unwrap(), query) == 1 {
@@ -86,7 +86,7 @@ fn thief<'db, 'b>(
 /// Not saved. Makes another module, which takes the slot the deleted one left.
 #[salsa::tracked(returns(ref))]
 fn other<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
 ) -> Result<Vec<salsa::Detached<Module<'static>, Db>>, salsa::Stopped> {
     let _ = Source::value_in(Source::get_in(query).unwrap(), query);
     Ok(vec![

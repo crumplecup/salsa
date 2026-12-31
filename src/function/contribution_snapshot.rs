@@ -243,7 +243,7 @@ impl<Db: Database> SnapshotTable<Db> {
     fn scan(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         pass: &crate::variants::KeepPass<Db>,
         key: DatabaseKeyIndex,
         header: &MemoHeader<Db>,
@@ -262,7 +262,7 @@ impl<Db: Database> SnapshotTable<Db> {
         if let Some(snapshot) = header
             .revisions
             .contribution_snapshot(zalsa.reading())
-            .filter(|snapshot| snapshot.matches_in(db, zalsa_local, pass))
+            .filter(|snapshot| snapshot.matches_in(db, zalsa_local.reborrow(), pass))
         {
             // A reused child owns historical descendants whose live memo
             // slots may now belong to another execution. Import its graph,
@@ -327,7 +327,7 @@ impl<Db: Database> SnapshotTable<Db> {
             if ingredient.answers_without_a_revision() && !ingredient.is_persistable() {
                 native.push(key);
             } else {
-                leaves.push((key, pass.fingerprint(db, zalsa_local, key)));
+                leaves.push((key, pass.fingerprint(db, zalsa_local.reborrow(), key)));
             }
         }
         let accumulated = header.revisions.shared_accumulated(zalsa.reading());
@@ -370,7 +370,7 @@ impl<Db: Database> SnapshotTable<Db> {
         &self,
         nodes: &mut Nodes<Db>,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         pass: &crate::variants::KeepPass<Db>,
         root: DatabaseKeyIndex,
         header: &MemoHeader<Db>,
@@ -382,7 +382,7 @@ impl<Db: Database> SnapshotTable<Db> {
         let mut next = Some((root, header));
         loop {
             if let Some((key, header)) = next.take() {
-                match self.scan(db, zalsa_local, pass, key, header) {
+                match self.scan(db, zalsa_local.reborrow(), pass, key, header) {
                     Some(Scanned::<Db>::Imported(node)) => {
                         nodes.insert(key, Some(node));
                     }
@@ -405,7 +405,7 @@ impl<Db: Database> SnapshotTable<Db> {
                             return Self::fail(nodes, &stack, child);
                         }
                         let Some(child_header) =
-                            AccumulatorGraph::current_header(db, zalsa_local, child)
+                            AccumulatorGraph::current_header(db, zalsa_local.reborrow(), child)
                         else {
                             return Self::fail(nodes, &stack, child);
                         };
@@ -445,7 +445,7 @@ impl<Db: Database> SnapshotTable<Db> {
     fn capture(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         pass: &crate::variants::KeepPass<Db>,
         root: DatabaseKeyIndex,
         header: &MemoHeader<Db>,
@@ -478,7 +478,7 @@ impl<Db: Database> SnapshotTable<Db> {
 impl<Db: Database> ContributionSnapshot<Db> {
     pub(crate) fn capture(
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         root: DatabaseKeyIndex,
         header: &MemoHeader<Db>,
         pass: &crate::variants::KeepPass<Db>,
@@ -487,7 +487,7 @@ impl<Db: Database> ContributionSnapshot<Db> {
         if let Some(snapshot) = header
             .revisions
             .contribution_snapshot(reading)
-            .filter(|snapshot| snapshot.matches_in(db, zalsa_local, pass))
+            .filter(|snapshot| snapshot.matches_in(db, zalsa_local.reborrow(), pass))
         {
             return Some(snapshot.clone());
         }
@@ -540,7 +540,11 @@ impl<Db: Database> ContributionSnapshot<Db> {
         self.root.below.persistable
     }
 
-    pub(crate) fn matches(&self, db: &Db, zalsa_local: crate::zalsa_local::Local<'_, Db>) -> bool {
+    pub(crate) fn matches(
+        &self,
+        db: &Db,
+        zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
+    ) -> bool {
         self.matches_in(db, zalsa_local, &crate::variants::KeepPass::begin())
     }
 
@@ -548,14 +552,14 @@ impl<Db: Database> ContributionSnapshot<Db> {
     pub(crate) fn matches_in(
         &self,
         db: &Db,
-        zalsa_local: crate::zalsa_local::Local<'_, Db>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, '_, Db>,
         pass: &crate::variants::KeepPass<Db>,
     ) -> bool {
         self.native_keys()
             .iter()
             .all(|&key| AccumulatorGraph::validate_key(db, key))
             && self.reads(db.zalsa()).iter().all(|&(key, held)| {
-                held.is_some() && pass.fingerprint(db, zalsa_local, key) == held
+                held.is_some() && pass.fingerprint(db, zalsa_local.reborrow(), key) == held
             })
     }
 

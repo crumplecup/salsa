@@ -42,7 +42,7 @@ struct Tracked<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn query_tracked<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<Tracked<'static>, TestDb>, salsa::Stopped> {
     let value = MyInput::value_in(query.slotted(input), query);
@@ -53,7 +53,7 @@ fn query_tracked<'db, 'b>(
 /// when a key that names it is run again, so it is attached where the query runs, which checks that it is there.
 #[salsa::tracked(returns(clone))]
 fn join<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     tracked: salsa::Detached<Tracked<'static>, TestDb>,
     with: String,
 ) -> Result<String, salsa::Stopped> {

@@ -40,7 +40,7 @@ struct MyInput {
 
 #[salsa::tracked(returns(copy))]
 fn final_result_depends_on_x<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     query
@@ -53,7 +53,7 @@ fn final_result_depends_on_x<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn final_result_depends_on_y<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     query
@@ -76,7 +76,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn intermediate_result<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, LoggerDatabase>, salsa::Stopped> {
     let field = MyInput::field_in(query.slotted(input), query);

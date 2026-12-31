@@ -30,16 +30,15 @@ struct MyInput {
 
 #[salsa::tracked(returns(copy))]
 fn final_result<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<u32, salsa::Stopped> {
     query.db().push_log(format!(
         "final_result({:?})",
         MyInput::debug_in(query.slotted(input), query)
     ));
-    let tracked = query
-        .attach::<MyTracked<'static>>(*intermediate_result::in_query(query, input)?)
-        .unwrap();
+    let detached = *intermediate_result::in_query(query, input)?;
+    let tracked = query.attach::<MyTracked<'static>>(detached).unwrap();
     Ok(MyTracked::field_in(query.slotted(tracked), query) * 2)
 }
 
@@ -51,7 +50,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn intermediate_result<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<salsa::Detached<MyTracked<'static>, LoggerDatabase>, salsa::Stopped> {
     let input = query.slotted(input);

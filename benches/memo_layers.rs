@@ -132,7 +132,7 @@ struct Item {
 
 #[salsa::tracked(returns(copy))]
 fn scaled<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     item: salsa::Branded<'db, 'b, Item>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Item::value_in(query.slotted(item), query)
@@ -145,7 +145,7 @@ static REPORTED: AtomicUsize = AtomicUsize::new(0);
 /// The expensive work downstream of the setting, which a layer spares.
 #[salsa::tracked(returns(ref))]
 fn report<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     item: salsa::Branded<'db, 'b, Item>,
 ) -> Result<String, salsa::Stopped> {
     REPORTED.fetch_add(1, Ordering::Relaxed);

@@ -65,7 +65,7 @@ enum EnumOfEnum<'db> {
 
 #[salsa::tracked(returns(clone))]
 fn tracked_fn<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     enum_: salsa::Branded<'db, 'b, Enum<'db>>,
 ) -> Result<String, salsa::Stopped> {
     Ok(match Enum::split(enum_, query) {
@@ -79,7 +79,7 @@ fn tracked_fn<'db, 'b>(
 
 #[salsa::tracked(returns(clone))]
 fn tracked_fn2<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     enum_: salsa::Branded<'db, 'b, EnumOfEnum<'db>>,
 ) -> Result<String, salsa::Stopped> {
     Ok(match EnumOfEnum::split(enum_, query) {
@@ -99,11 +99,15 @@ fn execute() {
             let age = session.detach(Age::new_in(session, 123).key());
             let input = session.detach(Input::new_in(session, "Hello world!".to_string()).key());
 
-            let ask = |key: salsa::Detached<Enum<'static>, TestDb>| {
-                tracked_fn::in_session(session, session.attach(key).unwrap()).unwrap()
+            let ask = |session: &mut salsa::Session<'_, '_, '_, TestDb>,
+                       key: salsa::Detached<Enum<'static>, TestDb>| {
+                let key = session.attach(key).unwrap();
+                tracked_fn::in_session(session, key).unwrap()
             };
-            let ask2 = |key: salsa::Detached<EnumOfEnum<'static>, TestDb>| {
-                tracked_fn2::in_session(session, session.attach(key).unwrap()).unwrap()
+            let ask2 = |session: &mut salsa::Session<'_, '_, '_, TestDb>,
+                        key: salsa::Detached<EnumOfEnum<'static>, TestDb>| {
+                let key = session.attach(key).unwrap();
+                tracked_fn2::in_session(session, key).unwrap()
             };
             let of_enum = |key: salsa::Detached<Enum<'static>, TestDb>| {
                 key.widen::<EnumOfEnum<'static>>().any()
@@ -113,15 +117,15 @@ fn execute() {
             let age_of = age.widen::<Enum<'static>>().any();
             // Asked twice, so that the second is a hit.
             for _ in 0..2 {
-                assert_eq!(ask(name_of), "Salsa");
-                assert_eq!(ask(name_and_age_of), "Salsa 3");
-                assert_eq!(ask(age_of), "123");
+                assert_eq!(ask(session, name_of), "Salsa");
+                assert_eq!(ask(session, name_and_age_of), "Salsa 3");
+                assert_eq!(ask(session, age_of), "123");
 
-                assert_eq!(ask2(of_enum(name_of)), "Salsa");
-                assert_eq!(ask2(of_enum(name_and_age_of)), "Salsa 3");
-                assert_eq!(ask2(of_enum(age_of)), "123");
+                assert_eq!(ask2(session, of_enum(name_of)), "Salsa");
+                assert_eq!(ask2(session, of_enum(name_and_age_of)), "Salsa 3");
+                assert_eq!(ask2(session, of_enum(age_of)), "123");
                 assert_eq!(
-                    ask2(input.widen::<EnumOfEnum<'static>>().any()),
+                    ask2(session, input.widen::<EnumOfEnum<'static>>().any()),
                     "Hello world!"
                 );
             }

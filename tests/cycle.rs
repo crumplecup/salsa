@@ -77,7 +77,7 @@ macro_rules! make_inputs {
 
 /// The values of the inputs, as a query reads them.
 fn values<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
 ) -> Result<Vec<Value>, salsa::Stopped> {
     Inputs::inputs_in(query.slotted(inputs), query)
@@ -118,7 +118,7 @@ impl Input {
     /// The value, as a query body gets it.
     fn eval_in<'db, 'b>(
         &self,
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     ) -> Result<Value, salsa::Stopped> {
         Ok(match *self {
             Self::Value(value) => value,
@@ -162,7 +162,7 @@ impl Input {
 
     fn eval_of<'s, 'b, Database: Needs>(
         &self,
-        session: &salsa::Session<'s, 'b, '_, Database>,
+        session: &mut salsa::Session<'s, 'b, '_, Database>,
     ) -> Result<Value, salsa::Stopped> {
         Ok(match *self {
             Self::Value(value) => value,
@@ -240,7 +240,7 @@ const MAX_ITERATIONS: u32 = 3;
 /// `Value::TooManyIterations` if we've iterated more than `MAX_ITERATIONS` times, or else
 /// returning the computed value to continue iterating.
 fn cycle_recover(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     cycle: &salsa::Cycle,
     last_provisional_value: salsa::Provisional<'_, Value>,
     value: Value,
@@ -287,14 +287,14 @@ where
 /// Query minimum value of inputs, with cycle recovery.
 #[salsa::tracked(returns(copy), cycle_fn=cycle_recover, cycle_initial=min_initial)]
 fn min_iterate<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
 ) -> Result<Value, salsa::Stopped> {
     Ok(fold_values(values(query, inputs)?, u8::min))
 }
 
 fn min_initial(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Value>>,
     _inputs: Inputs,
@@ -305,14 +305,14 @@ fn min_initial(
 /// Query maximum value of inputs, with cycle recovery.
 #[salsa::tracked(returns(copy), cycle_fn=cycle_recover, cycle_initial=max_initial)]
 fn max_iterate<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
 ) -> Result<Value, salsa::Stopped> {
     Ok(fold_values(values(query, inputs)?, u8::max))
 }
 
 fn max_initial(
-    _query: &salsa::Query<'_, '_, '_, impl Needs>,
+    _query: &mut salsa::Query<'_, '_, '_, impl Needs>,
     _id: salsa::Id,
     _last_provisional_value: Option<salsa::Provisional<'_, Value>>,
     _inputs: Inputs,
@@ -323,7 +323,7 @@ fn max_initial(
 /// Query minimum value of inputs, without cycle recovery.
 #[salsa::tracked(returns(copy))]
 fn min_panic<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
 ) -> Result<Value, salsa::Stopped> {
     Ok(fold_values(values(query, inputs)?, u8::min))
@@ -332,7 +332,7 @@ fn min_panic<'db, 'b>(
 /// Query maximum value of inputs, without cycle recovery.
 #[salsa::tracked(returns(copy))]
 fn max_panic<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     inputs: salsa::Branded<'db, 'b, Inputs>,
 ) -> Result<Value, salsa::Stopped> {
     Ok(fold_values(values(query, inputs)?, u8::max))
@@ -1065,7 +1065,7 @@ fn repeat_query_participating_in_cycle() {
 
     #[salsa::tracked(returns(copy), cycle_initial=initial)]
     fn head<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let a = *query_a::in_query(query, input)?;
@@ -1074,7 +1074,7 @@ fn repeat_query_participating_in_cycle() {
     }
 
     fn initial(
-        _query: &salsa::Query<'_, '_, '_, impl LocalNeeds>,
+        _query: &mut salsa::Query<'_, '_, '_, impl LocalNeeds>,
         _id: salsa::Id,
         _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
         _input: Input,
@@ -1084,7 +1084,7 @@ fn repeat_query_participating_in_cycle() {
 
     #[salsa::tracked(returns(copy))]
     fn query_a<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let _ = *query_b::in_query(query, input)?;
@@ -1094,7 +1094,7 @@ fn repeat_query_participating_in_cycle() {
 
     #[salsa::tracked(returns(copy))]
     fn query_b<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let _ = *query_c::in_query(query, input)?;
@@ -1104,7 +1104,7 @@ fn repeat_query_participating_in_cycle() {
 
     #[salsa::tracked(returns(copy))]
     fn query_c<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let _ = *query_d::in_query(query, input)?;
@@ -1114,7 +1114,7 @@ fn repeat_query_participating_in_cycle() {
 
     #[salsa::tracked(returns(copy))]
     fn query_d<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(*query_hot::in_query(query, input)?)
@@ -1122,7 +1122,7 @@ fn repeat_query_participating_in_cycle() {
 
     #[salsa::tracked(returns(copy))]
     fn query_hot<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let value = *head::in_query(query, input)?;
@@ -1231,7 +1231,7 @@ fn repeat_query_participating_in_cycle2() {
 
     #[salsa::tracked(returns(copy), cycle_initial=initial)]
     fn head<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let a = *query_a::in_query(query, input)?;
@@ -1240,7 +1240,7 @@ fn repeat_query_participating_in_cycle2() {
     }
 
     fn initial(
-        _query: &salsa::Query<'_, '_, '_, impl LocalNeeds>,
+        _query: &mut salsa::Query<'_, '_, '_, impl LocalNeeds>,
         _id: salsa::Id,
         _last_provisional_value: Option<salsa::Provisional<'_, u32>>,
         _input: Input,
@@ -1250,7 +1250,7 @@ fn repeat_query_participating_in_cycle2() {
 
     #[salsa::tracked(returns(copy), cycle_initial=initial)]
     fn query_a<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let _ = *query_hot::in_query(query, input)?;
@@ -1259,7 +1259,7 @@ fn repeat_query_participating_in_cycle2() {
 
     #[salsa::tracked(returns(copy))]
     fn query_b<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let _ = *query_hot::in_query(query, input)?;
@@ -1268,7 +1268,7 @@ fn repeat_query_participating_in_cycle2() {
 
     #[salsa::tracked(returns(copy))]
     fn query_c<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let _ = *query_hot::in_query(query, input)?;
@@ -1277,7 +1277,7 @@ fn repeat_query_participating_in_cycle2() {
 
     #[salsa::tracked(returns(copy))]
     fn query_d<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let _ = *query_hot::in_query(query, input)?;
@@ -1290,7 +1290,7 @@ fn repeat_query_participating_in_cycle2() {
 
     #[salsa::tracked(returns(copy))]
     fn query_hot<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl LocalNeeds>,
+        query: &mut salsa::Query<'db, 'b, '_, impl LocalNeeds>,
         input: salsa::Branded<'db, 'b, Input>,
     ) -> Result<u32, salsa::Stopped> {
         let _ = Input::stable_in(query.slotted(input), query);

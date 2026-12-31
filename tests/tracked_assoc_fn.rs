@@ -71,7 +71,7 @@ struct MyOutput<'db> {
 impl MyInput {
     #[salsa::tracked(returns(copy))]
     fn tracked_fn<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         input: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(2 * MyInput::field_in(query.slotted(input), query))
@@ -79,7 +79,7 @@ impl MyInput {
 
     #[salsa::tracked(returns(ref))]
     fn tracked_fn_ref<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         input: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(3 * MyInput::field_in(query.slotted(input), query))
@@ -92,7 +92,7 @@ impl<'db> TrackedTrait<'db> for MyOutput<'db> {
 
     #[salsa::tracked(returns(copy))]
     fn tracked_trait_fn<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         input: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<u32, salsa::Stopped> {
         let made = MyOutput::new_in(query, 4 * MyInput::field_in(query.slotted(input), query));
@@ -109,7 +109,7 @@ impl<'db> TrackedTrait<'db> for UntrackedHelper {
 
     #[salsa::tracked(returns(copy))]
     fn tracked_trait_fn<'db, 'b>(
-        query: &salsa::Query<'db, 'b, '_, impl Needs>,
+        query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
         input: salsa::Branded<'db, 'b, MyInput>,
     ) -> Result<u32, salsa::Stopped> {
         Ok(*MyOutput_TrackedTrait_tracked_trait_fn::in_query(

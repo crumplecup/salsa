@@ -48,15 +48,15 @@ struct Integers(u32);
 
 #[salsa::tracked(returns(copy))]
 fn compute<'db, 'b>(
-    query: &Query<'db, 'b, '_, impl Needs>,
+    query: &mut Query<'db, 'b, '_, impl Needs>,
     input: Branded<'db, 'b, List>,
 ) -> Result<(), salsa::Stopped> {
     let slot = query.slotted(input);
     let (value, next) = (List::value_in(slot, query), List::next_in(slot, query));
     eprintln!("{:?}(value={value:?}, next={next:?})", slot.id());
     let result = if let Some(next) = next {
-        let next_integers =
-            compute::accumulated_in::<Integers, _>(query, query.attach(next).unwrap()).unwrap();
+        let next = query.attach(next).unwrap();
+        let next_integers = compute::accumulated_in::<Integers, _>(query, next).unwrap();
         eprintln!("{next_integers:?}");
         let v = value + next_integers.iter().map(|a| a.0).sum::<u32>();
         eprintln!("input={value:?} v={v:?}");

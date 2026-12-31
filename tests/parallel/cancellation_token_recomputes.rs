@@ -16,19 +16,25 @@ crate::setup::knobs!(jars(query_a, query_b, query_c));
 impl Needs for Knobs {}
 
 #[salsa::tracked(returns(copy))]
-fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query_a<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     Ok(*query_b::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query_b<'db, 'b>(
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     query.db().signal(1);
     query.db().wait_for(3);
     Ok(*query_c::in_query(query)?)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c<'db, 'b>(_query: &salsa::Query<'db, 'b, '_, impl Needs>) -> Result<u32, salsa::Stopped> {
+fn query_c<'db, 'b>(
+    _query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
+) -> Result<u32, salsa::Stopped> {
     Ok(1)
 }
 

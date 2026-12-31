@@ -81,7 +81,7 @@ impl Database for Db {}
 
 #[salsa::tracked(persist, returns(ref))]
 fn saved<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
 ) -> Result<Vec<u32>, salsa::Stopped> {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
@@ -90,7 +90,7 @@ fn saved<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn transient<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
 ) -> Result<u32, salsa::Stopped> {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
@@ -99,7 +99,7 @@ fn transient<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn composite<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     source: salsa::Branded<'db, 'b, Source>,
     offset: u32,
 ) -> Result<u32, salsa::Stopped> {

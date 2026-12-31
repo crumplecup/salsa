@@ -59,7 +59,7 @@ struct Nodes {
 /// What `member` reads through: not saved, so that what `member` is saved as reading is the edges this reaches, as a set.
 #[salsa::tracked(returns(copy))]
 fn reach<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
 ) -> Result<usize, salsa::Stopped> {
@@ -74,7 +74,7 @@ fn reach<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn member<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
 ) -> Result<usize, salsa::Stopped> {
@@ -84,7 +84,7 @@ fn member<'db, 'b>(
 /// What `wide` reads through: every input of the group.
 #[salsa::tracked(returns(copy))]
 fn group_sum<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
 ) -> Result<usize, salsa::Stopped> {
     // Read in an order that is not the order the inputs were made in, so the numbers a save gives edges as it reaches them are not in the
@@ -102,7 +102,7 @@ fn group_sum<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn wide_reach<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
 ) -> Result<usize, salsa::Stopped> {
@@ -113,7 +113,7 @@ fn wide_reach<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn wide<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
 ) -> Result<usize, salsa::Stopped> {
@@ -122,7 +122,7 @@ fn wide<'db, 'b>(
 
 #[salsa::tracked(returns(copy), persist)]
 fn plain<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     nodes: salsa::Branded<'db, 'b, Nodes>,
     own: usize,
 ) -> Result<usize, salsa::Stopped> {
@@ -152,7 +152,11 @@ fn each(
     db: &Db,
     nodes: salsa::Detached<Nodes, Db>,
     count: usize,
-    ask: impl for<'db, 'b> Fn(&salsa::Session<'db, 'b, '_, Db>, salsa::Branded<'db, 'b, Nodes>, usize),
+    ask: impl for<'db, 'b> Fn(
+        &mut salsa::Session<'db, 'b, '_, Db>,
+        salsa::Branded<'db, 'b, Nodes>,
+        usize,
+    ),
 ) {
     outside
         .session(db, |session| {

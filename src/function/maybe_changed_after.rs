@@ -5,7 +5,7 @@ use crate::cycle::CycleRecoveryStrategy;
 use crate::function::claim::{Keyed, Published, Tried};
 use crate::function::custody::Stop;
 use crate::function::memo::{MemoHeader, MemoRef, Previous, Shown};
-use crate::function::sync::ClaimGuard;
+use crate::function::sync::{ClaimGuard, Denied};
 use crate::function::{Fetched, IngredientImpl, Reentrancy, start_again};
 use crate::ingredient_cache::Bound;
 use crate::zalsa_local::Local;
@@ -122,7 +122,7 @@ where
     pub(super) fn maybe_changed_after<'db>(
         bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
-        zalsa_local: Local<'db, C::DbView>,
+        mut zalsa_local: Local<'_, 'db, C::DbView>,
         id: Id,
         revision: Revision,
     ) -> VerifyResult {
@@ -172,7 +172,7 @@ where
             }
 
             if let Some(result) =
-                Self::maybe_changed_after_cold(bound, zalsa_local, db, at, revision)
+                Self::maybe_changed_after_cold(bound, zalsa_local.reborrow(), db, at, revision)
             {
                 return result;
             }
@@ -181,7 +181,7 @@ where
 
     fn maybe_changed_after_cold<'db>(
         bound: Bound<'db, Self, C::DbView>,
-        zalsa_local: Local<'db, C::DbView>,
+        mut zalsa_local: Local<'_, 'db, C::DbView>,
         db: &'db C::DbView,
         at: Keyed<'db, C>,
         revision: Revision,
@@ -197,7 +197,7 @@ where
         /// the memo as the header it is, not as the memo of its query.
         fn verify<'db, Db: Database>(
             db: &'db Db,
-            claim_guard: &ClaimGuard<'db, Db>,
+            claim_guard: &mut ClaimGuard<'_, 'db, Db>,
             old_memo: Option<MemoRef<'db, Db>>,
             database_key_index: DatabaseKeyIndex,
             zalsa: &'db Zalsa<Db>,
@@ -241,15 +241,15 @@ where
         if depth == 0 {
             zalsa_local.begin_attempt();
         }
-        let claim = match at.claim(bound, zalsa_local, Reentrancy::Deny) {
+        let mut claim = match at.claim(bound, zalsa_local.reborrow(), Reentrancy::Deny) {
             Ok(Tried::Claimed(claim)) => claim,
             // A cycle in what was read is not one in what runs: take it as changed, and let the run meet it if it is. A query that
             // recovers from cycles reads no query of its own cycle once it has finished, so a cycle met here is a new one, and
             // running it is what makes its initial value.
-            Ok(Tried::Cycle(_)) => return Some(VerifyResult::changed()),
+            Ok(Tried::Cycle(..)) => return Some(VerifyResult::changed()),
             // Claims taken for this walk were lost: it is made again if none below it was, and otherwise what asked is told it
             // changed, and finds its own claim gone when it comes to run.
-            Err(Stop::Lost) => {
+            Err(Denied(Stop::Lost, zalsa_local)) => {
                 let Some(lost) = zalsa_local.claims().lost_above(depth) else {
                     return Some(VerifyResult::changed());
                 };
@@ -258,11 +258,11 @@ where
                 }
                 return None;
             }
-            Err(Stop::OwnerPanicked) => Cancelled::propagate_panic(),
+            Err(Denied(Stop::OwnerPanicked, _)) => Cancelled::propagate_panic(),
         };
         match verify(
             db,
-            claim.guard(),
+            claim.guard_mut(),
             at.slot().get().map(MemoRef::of),
             database_key_index.erase(),
             zalsa,
@@ -348,7 +348,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     pub(super) fn verify_memo(
         &self,
         db: &Db,
-        claim_guard: &ClaimGuard<'_, Db>,
+        claim_guard: &mut ClaimGuard<'_, '_, Db>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> bool {
@@ -457,7 +457,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
     fn deep_verify_memo(
         &self,
         db: &Db,
-        claim_guard: &ClaimGuard<'_, Db>,
+        claim_guard: &mut ClaimGuard<'_, '_, Db>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> VerifyResult {
@@ -587,7 +587,7 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
 fn deep_verify_edges<Db: Database>(
     db: &Db,
-    zalsa_local: Local<'_, Db>,
+    mut zalsa_local: Local<'_, '_, Db>,
     #[allow(unused)] old_revisions: &QueryRevisions<Db>,
     old_verified_at: Revision,
     edges: QueryEdges<'_>,
@@ -621,7 +621,7 @@ fn deep_verify_edges<Db: Database>(
         #[cfg(feature = "persistence")]
         if let Some(id) = edge.restored_set() {
             if let Some(changed) =
-                crate::flatten::set_changed_after(db, zalsa_local, id, old_verified_at)
+                crate::flatten::set_changed_after(db, zalsa_local.reborrow(), id, old_verified_at)
             {
                 crate::flatten::stale_event(zalsa, changed, database_key_index, old_verified_at);
                 return VerifyResult::changed();
@@ -632,8 +632,11 @@ fn deep_verify_edges<Db: Database>(
         match edge.kind() {
             QueryEdgeKind::Input => {
                 let dependency_index = edge.key();
-                let input_result =
-                    dependency_index.maybe_changed_after(db, zalsa_local, old_verified_at);
+                let input_result = dependency_index.maybe_changed_after(
+                    db,
+                    zalsa_local.reborrow(),
+                    old_verified_at,
+                );
 
                 match input_result {
                     VerifyResult::Changed => {

@@ -62,7 +62,7 @@ struct Cells {
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn middle<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cell: salsa::Branded<'db, 'b, Cell>,
 ) -> Result<usize, salsa::Stopped> {
     Ok(Cell::value_in(query.slotted(cell), query) + 1)
@@ -71,7 +71,7 @@ fn middle<'db, 'b>(
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
 fn top<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     cells: salsa::Branded<'db, 'b, Cells>,
 ) -> Result<usize, salsa::Stopped> {
     Cells::list_in(query.slotted(cells), query)

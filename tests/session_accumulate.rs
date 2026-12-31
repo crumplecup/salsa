@@ -36,7 +36,7 @@ struct Note(u32);
 /// Accumulates by the token of the query that is running.
 #[salsa::tracked(returns(copy))]
 fn notes<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<(), salsa::Stopped> {
     for i in 0..MyInput::count_in(query.slotted(input), query) {
@@ -46,7 +46,7 @@ fn notes<'db, 'b>(
 }
 
 fn accumulated<'s, 'b>(
-    session: &salsa::Session<'s, 'b, '_, TestDb>,
+    session: &mut salsa::Session<'s, 'b, '_, TestDb>,
     input: salsa::Branded<'s, 'b, MyInput>,
 ) -> Vec<u32> {
     notes::accumulated_in::<Note, _>(session, input)

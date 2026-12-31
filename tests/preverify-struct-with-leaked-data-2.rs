@@ -44,7 +44,7 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn function<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
 ) -> Result<(usize, usize), salsa::Stopped> {
     let slot = query.slotted(input);
@@ -71,7 +71,7 @@ fn function<'db, 'b>(
 
 #[salsa::tracked(returns(copy))]
 fn counter_field<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, MyInput>,
     tracked: salsa::Detached<MyTracked<'static>, EventLoggerDatabase>,
 ) -> Result<usize, salsa::Stopped> {

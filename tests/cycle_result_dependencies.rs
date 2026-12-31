@@ -27,13 +27,17 @@ struct Input {
 
 #[salsa::tracked(returns(copy), cycle_result=cycle_result)]
 fn has_cycle<'db, 'b>(
-    query: &salsa::Query<'db, 'b, '_, impl Needs>,
+    query: &mut salsa::Query<'db, 'b, '_, impl Needs>,
     input: salsa::Branded<'db, 'b, Input>,
 ) -> Result<i32, salsa::Stopped> {
     Ok(*has_cycle::in_query(query, input)?)
 }
 
-fn cycle_result(query: &salsa::Query<'_, '_, '_, impl Needs>, _id: salsa::Id, input: Input) -> i32 {
+fn cycle_result(
+    query: &mut salsa::Query<'_, '_, '_, impl Needs>,
+    _id: salsa::Id,
+    input: Input,
+) -> i32 {
     Input::value_in(query.slotted(query.adopt(input).unwrap()), query)
 }
 
