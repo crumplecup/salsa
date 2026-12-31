@@ -563,33 +563,40 @@ because a read of the head makes both. It is named, and is the same alarm as `Hi
 
 ### The floor under the cycle's lookups (4.F: to be designed before anything above it is built)
 
-Every alarm that is left in the cycle's code is one lookup from an **erased chain** to a **typed entry** whose result is an `Option`
-that the types cannot make total:
+Every alarm that is left in the cycle's code is one lookup of a typed thing **by a name** that returns an `Option` the types cannot
+make total:
 
-- `Local::round_under(claim)` and `InCycle::iterating` (the round made under a claim, in a chain of rounds of many kinds);
-- `Round::hit` (the head's own memo in the arena, found by its key after a reader far below made it);
+- `Local::round_under(claim)` and `InCycle::iterating`: the round of a head, found in one chain that holds the rounds of every kind
+  by an owner's `FunctionKey` or a claim's `Taking`;
+- `Round::hit`: the head's own memo, found by its key after a reader far below made it;
 - through those, the participant `Defect` in `try_complete_query` (a frame that holds heads and nothing that drives it, which is
   also a state that two hand-synced fields, the frame's heads and its `Depends`, can hold), `Anchored`'s `unknown` at the outermost
   head, and `lesson::found`'s "no round" for a recovering query.
 
-I took these one at a time from above, and each time the arm moved. They stand on one missing floor, and it has to be designed
-before the arms are: **a lookup from what a claim names to what that claim's run holds, that cannot fail while the claim is held.**
+I took these one at a time from above, and each time the arm moved. They stand on one missing floor: **what a claim names is found
+by the claim, and not by a name that a second source has to agree with.**
 
-What is known:
+The code is monomorphic where it was designed to be (`Ingredient::Unfinished` is an associated type per ingredient and `Cells<Db>`
+is their composition, so `C::unfinished(cells)` is total) and it is not where a round was made a single type for every kind. The
+reader of a head is always of the head's own kind, because the head is the query that is read: the kind is known to the reader and
+needs no name.
 
-- The brand in `prototypes/brand` and in the code (`Session<'s, 'b, Db>`) is a *session* brand: which database a handle belongs to.
-  It does not type a round, and a lifetime brand cannot by itself, because the chain mixes kinds: a head of one query under a head of
-  another under a third. No static type lists them, since the depth is a run-time fact.
-- So the lookup is a dynamic one by nature, and what can be made total is the *proof that it will succeed*: an identity that is issued
-  once, by the claim, while the thing it names cannot be taken away (the claim's guard holds the round's life; a child cannot outlive
-  the borrow of its parent). `Taking` is the beginning of that and is not enough: it is a plain number that outlives the borrow.
-- The head's own entry is the same problem one level down: made by a reader far below, found by the head by its key.
+Direction to read and weigh against the code before building:
 
-Candidates to read and weigh, not to build yet: (a) the rounds live in an owned stack in `Local` and a claim's proof is an index
-branded by that stack's borrow, so it cannot outlive the round; (b) the head reserves its own entry when its round is born, so it
-holds it by value for the lap, and a reader fills it through a proof that the head issued; (c) a proof that holds a reference, lent
-down the frames' links as the `Link` chain already is, so that finding is a walk of what was lent and the claim's proof is a position
-in it.
+- **A round is of its kind.** `Round<C>` is made by the head's run, on its stack, and each ingredient says what is lent of it by an
+  associated type, as `Unfinished` is said (a recovering ingredient lends `Option<&'r Round<C>>` of its own kind, an ingredient that
+  does not recover lends `()`), composed by the jars. A reader of kind `C` finds the rounds of kind `C` by `C`, with no key.
+- **Being on the path is being in that chain.** For a recovering kind, the claim of a key *is* a node in the kind's chain, so "this
+  handle is computing it further down" and "here is its round" are one fact, found once, and the claim table's thread-wide word
+  only says that it is this task's. What is found is a sum with both outcomes valid (a round of this tag, or none on this path:
+  another handle's, or not recovering), and the join between two sources that I have been guarding goes.
+- **The head's own entry** is in the round of its kind, reached through the same proof, so the head holds what the reader made and
+  not a lookup of it.
+
+What has to be read first: the cost of rebuilding a `Local` that lends one slot per recovering kind where a recovering query starts
+(it is done by `Local::under` today with one slot), how `Claims`' `Held` list is used for kinds that do not recover and for kept
+members, and whether `Round`'s `parent` chain across kinds is still needed once each kind has its own (`absorb` and the lap-scope
+borrow rely on it).
 
 Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
 doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
