@@ -539,6 +539,21 @@ the order is by what each guarantee stands on, and not by what is nearest to han
 - What is left of the name match: the chain search for the round made under a claim, whose `None` in a recovering query is
   unrepresentable only by a brand (the generative brand in `prototypes/brand`), which is the step after this one, not part of it.
 
+9. **A query that is entered tells its frame how its heads completed** (`d098a39c`): `enter` (the run that `enter_first` makes of a
+   head that a cycle said is to be entered before another) dropped what it came to, so a nested head that was entered that way and
+   completed in the lap stayed named as running by the memos made while it ran. It now reports the run's facts to the frame
+   (`report_known`), as the verification path does. `Anchored::resolve` returns the heads no fact accounts for (`unknown`) and the
+   outermost head, which decides whether the cycle converged, refuses with a defect if there is one; a head that another drives does
+   not ask. The alarm is where silence would be unsound, and `cycle_nested_deep_panic` is what showed that the delivery was missing.
+
+**Read while doing 4.4, and why the join is not changed:** `Fetched::Unsettled` is only ever made from a `Reusable` (the reuse of a
+memo put in this lap, and `put_initial`), so the lap proof could reach the join. But what the participant arm needs is that a driving
+round is in the reader's chain, which is true by borrow structure (a memo put in round R was put with an `Outer`, whose round is R or
+an ancestor of R, and every reader runs under R). To carry it the arena's entries would hold the driver as a `Taking`, and getting
+the round back from a `Taking` is a search that returns `Option`: the arm moved, not removed. A round cannot hold a reference to
+itself in its own cells, so only the brand makes that search total. The participant `Defect` in `try_complete_query` stays, named,
+until the brand.
+
 Left, in the order of what stands on what:
 
 Still named alarms: `Failed::defect` in `try_complete_query` (a participant with no outer head), and `Hit`'s two sources.
