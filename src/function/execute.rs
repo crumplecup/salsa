@@ -1583,6 +1583,18 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
         };
     };
 
+    // The outermost head decides whether the cycle converged, and a head that it depends on and that no fact accounts for could be one
+    // that has not: what it was told of the heads it depends on is not all that the cycle did.
+    if outer.is_none()
+        && let Some(unknown) = anchored.unknown().first()
+    {
+        return QueryExecutionOutcome::Stopped(active_query.local().refused(
+            crate::Failed::defect(format!(
+                "the cycle head {unknown:?} is neither running below {database_key_index:?} nor known to have completed by what it runs under, and {database_key_index:?} drives the cycle"
+            )),
+        ));
+    }
+
     // If this is the outermost cycle, use the maximum iteration count of all cycles.
     // This is important for when later iterations introduce new cycle heads (that then
     // become the outermost cycle). We want to ensure that the iteration count keeps increasing

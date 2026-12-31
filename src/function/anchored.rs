@@ -4,8 +4,11 @@
 //! cycle that something else drives says how ([`Completion`](crate::cycle::Completion)), and what reads its memo collects that. A head
 //! that was read while it ran, and completed after, is known to the frames that were running when it completed, which are lent down to
 //! what runs after. So what a query depends on of its heads is read from its own set and from the sets of the frames below it, and no
-//! memo is looked up by a name: [`Anchored::resolve`] finds each head's completion where the facts are, and fails only where a head is
-//! named that is neither running below the query nor completed under a frame that it runs under, which no frame's facts account for.
+//! memo is looked up by a name: [`Anchored::resolve`] finds each head's completion where the facts are, and says which heads it could
+//! not: those named that are neither running below the query nor completed under a frame that it runs under. What that means is the
+//! role of the query to say. A head that another drives does not decide whether the cycle converged, so what is unknown to it is
+//! the outermost head's to classify; the outermost head decides it, and a head that none of the facts that reached it account for
+//! could be one that has not converged.
 
 use crate::Database;
 use crate::cycle::{CycleHeads, FunctionKey, HeadKey, IterationStamp};
@@ -22,6 +25,8 @@ struct Anchor<Db: Database> {
 /// the query runs under knew when it last read what makes it depend on them.
 pub(crate) struct Anchored<Db: Database> {
     anchors: Vec<Anchor<Db>>,
+    /// The heads that are named and that no fact accounts for: not running below the query, and not known to have completed.
+    unknown: Vec<FunctionKey>,
 }
 
 impl<Db: Database> Anchored<Db> {
@@ -48,7 +53,8 @@ impl<Db: Database> Anchored<Db> {
     ///
     /// A head that is iterating below the query is a head of it and of what it depends on of that head: nothing more. A head that is not
     /// is known to have completed by the set of the query, or by the set of a frame below it that read its completion, or it is not known
-    /// to have: it was a head when the memo that names it was made, and is left as it is named.
+    /// to have, and is said to be unknown: the memo that names it was made while it ran, and nothing that reached the query says how it
+    /// ended.
     pub(crate) fn resolve(
         round: Option<&crate::round::Round<'_, Db>>,
         local: &crate::zalsa_local::Local<'_, '_, Db>,
@@ -58,6 +64,7 @@ impl<Db: Database> Anchored<Db> {
     ) -> (Self, IterationStamp) {
         let mut anchors: FxIndexMap<FunctionKey, Anchor<Db>> = FxIndexMap::default();
         let mut max_iteration = iteration;
+        let mut unknown = Vec::new();
         let mut pending: Vec<FunctionKey> = heads.iter().map(|head| head.key()).collect();
         while let Some(key) = pending.pop() {
             if key == me || anchors.contains_key(&key) {
@@ -80,9 +87,8 @@ impl<Db: Database> Anchored<Db> {
                         .find(|head| head.completion().is_some())
                         .cloned()
                 });
-            // A head that is named and is neither running below nor known to have completed was a head when what names it was made, and
-            // ran in this lap as one of the members: what it depended on came with the memos that name it, and there is nothing to learn.
             let Some(known) = known else {
+                unknown.push(key);
                 continue;
             };
             heads.learn(&known);
@@ -106,6 +112,7 @@ impl<Db: Database> Anchored<Db> {
         (
             Self {
                 anchors: anchors.into_values().collect(),
+                unknown,
             },
             max_iteration,
         )
@@ -122,6 +129,11 @@ impl<Db: Database> Anchored<Db> {
             }
             anchor.converged
         })
+    }
+
+    /// The heads that are named and that no fact accounts for.
+    pub(crate) fn unknown(&self) -> &[FunctionKey] {
+        &self.unknown
     }
 
     /// The heads that the query depends on but itself: what the round of the head that drives them lends the iteration to.

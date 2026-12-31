@@ -1114,13 +1114,23 @@ where
     fn enter<'db>(
         &'db self,
         db: &'db C::DbView,
-        zalsa_local: crate::zalsa_local::Local<'_, 'db, C::DbView>,
+        mut zalsa_local: crate::zalsa_local::Local<'_, 'db, C::DbView>,
         key: Id<Self::Key>,
     ) -> Result<(), crate::Stopped> {
         let depth = zalsa_local.claims().depth();
-        Bound::of_own(db, self)
-            .refresh_memo_cold::<true>(db, zalsa_local, key, depth)
-            .map(drop)
+        let bound = Bound::of_own(db, self);
+        let fetched = bound.refresh_memo_cold::<true>(db, zalsa_local.reborrow(), key, depth)?;
+        // What the run came to is not a read of the query that entered it, and the facts that it made are the frame's: how each head it
+        // depends on completed is what the frame is told by the run that it started.
+        if fetched.is_unsettled() {
+            zalsa_local.report_known(
+                fetched
+                    .header()
+                    .revisions
+                    .cycle_heads(bound.zalsa().reading()),
+            );
+        }
+        Ok(())
     }
 
     fn claim_word<'db>(
