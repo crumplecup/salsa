@@ -931,3 +931,21 @@ a slice that can be out of range is not in it, and is not yet counted.
   from `Spare`, so the edges are empty. The state "seeded after a read" is representable because the guard is one type from push to pop.
   It is designed away by a state in the guard's type (`Fresh`, which seeds and is spent into the guard that runs), which is the same
   change as the role in the guard's type, and is to be done with it, not alone.
+
+**The role and user code (2026-12-31, found reading `Session` and `Query` before building it):** a role as a type parameter of `Local` does
+not survive the body of a query. User code is written against `Query<'s, 'b, 'q, Db, M>`, and the engine re-enters through it, so
+anything that is to be known statically on the way back in has to be a parameter of `Query`, chosen by the macro. `M` (`Anyone` |
+`By<F>`) is that, today, and is a ZST chosen by the macro for the function's signature. Two consequences, which change the plan above:
+
+1. **`Fresh` and `Running` (`125fb520`) were right for the guard, because the guard never crosses user code.** The role is not like
+   it.
+2. **Whether a run owns the round that it runs under is a fact of its kind, not of the run.** Every run of a recovering kind goes
+   through `execute_maybe_iterate`, which makes a round and runs under it, so the innermost round of a recovering kind's body *is its
+   own*; a kind that does not recover runs under whatever round it was called under (or none), so the innermost round is never its
+   own. So `Owns` is `C: Recovers`, known to the macro, and is the second ZST parameter of `Query` beside `M`. The reader of a head
+   reads the innermost round through `Owns`'s door (`Mine`, with no `Option`: a recovering run has its round) and the rounds below
+   through the other (`Driven`). In a kind that does not recover, "under a round or under none" is a runtime fact that two valid
+   states answer, so its `Option` stays and is a valid state, not an alarm.
+
+Not read yet: how `Queries::pick` and the `Run` the macro makes would carry the second parameter, and whether the engine's own
+callbacks (`Cycle`, `cycle_initial`) are given a `Query` of the role of the kind that runs them.
