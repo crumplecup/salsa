@@ -498,7 +498,21 @@ the order is by what each guarantee stands on, and not by what is nearest to han
 2. **A running head is read as itself alone**, a view by role (`Fetched::Head`, `Round::iterating`), and `removed` is gone (`8be6d347`).
 3. **What a lap came to is derived once** (`round::reached`, `d47351ca`).
 
+4. **The iteration is lent** (`1af15177`, `fdf45591`): the round of the head that drives holds the iteration and the heads it found it
+   drives, said only at the turn, where it has the round to itself; a head that starts under it asks (`Round::driver_of`). The
+   per-head stamps and `set_iteration` are gone.
+5. **How a head completed is a fact** (`b6f91c1a`): the entry of a head in a set of heads is `Running` or `Completed` (converged,
+   iteration, the heads it depended on), goes up with the memo, is collected by what reads it, and is read down the frames that
+   lend. A frame also holds what a run it started told it completed without being read (`Waiting::known`): the verification of a
+   query that executes a head is such a run, and it was a dropped exchange that the old by-name lookup had hidden.
+   `Anchored::resolve` reads those, looks up no memo, and has no failure: a head named by a memo that is neither running below nor
+   known to have completed was a head when the memo was made and ran in this lap as a member, so there is nothing more to learn of
+   it. `extra.cycle_converged`, `at_slot::memo_in` and `Found`'s use in the closure are gone.
+
 Left, in the order of what stands on what:
+
+Still named alarms: `Failed::defect` in `try_complete_query` (a participant with no outer head), and `Hit`'s two sources.
+
 
 - **The iteration is lent** (4.3): held by the round of the driving head, which is now `&mut` at the boundary, and read by the heads
   that run under it. `set_iteration`, `store_iteration`, the stamp in each head, `merge_stamp`, `max_iteration` and the asserts go.
