@@ -156,6 +156,12 @@ impl<C: Inputs> Clone for Head<'_, C> {
 impl<C: Inputs> Copy for Head<'_, C> {}
 
 impl<'db, C: Inputs> Head<'db, C> {
+    /// What the head says of itself to what reads it: it drives the reader. It is made of the memo of the head that was found.
+    #[inline(always)]
+    pub(super) fn drives(self) -> crate::round::Driven<C::DbView> {
+        crate::round::Driven::of(self.unsettled, self.head)
+    }
+
     /// The memo of the head that was read, and the entry that it holds of the head.
     #[inline(always)]
     pub(super) fn read(
@@ -242,12 +248,11 @@ impl<'db, C: Inputs> Fetched<'db, C> {
                 reusable.driver(),
                 reading,
             ),
-            Found::Head(head) => head.unsettled.header().record_head_read(
-                zalsa_local,
-                key,
-                crate::round::Driven::by(head.head),
-                reading,
-            ),
+            Found::Head(head) => {
+                head.unsettled
+                    .header()
+                    .record_head_read(zalsa_local, key, head.drives(), reading)
+            }
         }
         Told(self.0)
     }

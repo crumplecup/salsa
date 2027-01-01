@@ -15,7 +15,7 @@ use crate::function::memo::{Memo, MemoHeader, Previous, Valued};
 use crate::function::{Fetched, IngredientImpl, Inputs, Old, Run};
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient_cache::Bound;
-use crate::round::{Last, Unsettled};
+use crate::round::{Last, Start, Unsettled};
 use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
@@ -930,16 +930,20 @@ where
             let carried_entry = carried
                 .take()
                 .map(|carried| carried.put_in(&round).unsettled());
-            let last_provisional_memo_opt = carried_entry.or(first_provisional.take());
-            // What the reads of this lap are given of the head, if they are given one as it is: the memo that the lap carried in, which
-            // the head holds, or in the first lap one of a lap of a round above that names the head, by the rule that the reads ask.
-            let adopted = carried_entry.or_else(|| {
-                crate::function::memo::verified_head::<C>(&round, tag, zalsa)
-                    .and_then(|unsettled| {
-                        crate::function::memo::adoptable(unsettled, &function_key, zalsa)
-                    })
-                    .map(|(unsettled, _)| unsettled)
-            });
+            // How the lap starts says what the body runs from and what the reads of it are given of the head as it is: the memo that the
+            // lap carried in, which the head holds, or in the first lap what a round above left, and one of a lap of a round above that
+            // names the head, by the rule that the reads ask.
+            let start = match carried_entry {
+                Some(held) => Start::Carried(held),
+                None => Start::First {
+                    reused: first_provisional.take(),
+                    above: crate::function::memo::verified_head::<C>(&round, tag, zalsa)
+                        .and_then(|unsettled| {
+                            crate::function::memo::adoptable(unsettled, &function_key, zalsa)
+                        })
+                        .map(|(unsettled, _)| unsettled),
+                },
+            };
             let mut zalsa_local = cancelled.local().under(&round);
             let mut active_query = zalsa_local.push_own_query(function_key);
 
@@ -956,7 +960,8 @@ where
                 zalsa,
                 at.slot(),
                 active_query,
-                last_provisional_memo_opt
+                start
+                    .runs_from()
                     .map(Old::Earlier)
                     .or(opt_old_memo.map(Previous::old)),
             );
@@ -987,7 +992,7 @@ where
                     &round,
                     tag,
                     placed,
-                    Last::of(adopted),
+                    start.last(),
                     active_query,
                     iteration,
                 ) {
@@ -1616,8 +1621,6 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
         iteration,
     );
 
-    let caught = caught.resolved(&cycle_heads, database_key_index);
-
     // What drives it, from what it read and where it runs: under a round, the head that a read said drives it, which finishes what it
     // made later. Under none, nothing drives it: what it read of rounds is its own, by the rows of its standing.
     let outer = match (placed, caught.driven()) {
@@ -1628,7 +1631,8 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
     // Whether it is the head of a cycle of its own, which is said by what the lap started from: a head that holds the memo of the lap
     // before says it by what the body read of it, and one that holds none says it by whether a reader put the value to start from in its
     // round. Nothing is asked of both, so the two cannot disagree.
-    let seed = last.seed(caught.is_head(), round, tag);
+    let read = caught.is_head() || cycle_heads.head_of(&database_key_index).is_some();
+    let seed = last.seed(read, round, tag);
     let Some(seed) = seed else {
         return match outer {
             // Not the head of a cycle, and driven: a member of the cycle of the head that drives it, which finishes it later.

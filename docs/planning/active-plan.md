@@ -548,7 +548,7 @@ the order is by what each guarantee stands on, and not by what is nearest to han
 
 10. **What drove a query is kept with the memo it made** (`604272b0`): `hand_up` spent the `Outer` of a run and kept nothing of it, so a
     reader of the memo had only the names in the heads to find the round that drives it, and `Placed::outer` searched the chain for
-    one. The arena's entry (`Entry`) now keeps the driver (`Driven`, which only a round makes of itself, `Round::drives`), a read gives
+    one. The arena's entry (`Entry`) now keeps the driver (`Driven`, which only a memo that a round holds makes, `Driven::of` and `Round::put_own`), a read gives
     it to the frame (`Depends`: `Nothing`, `OnItself`, `OnDriven`), and the completion spends it for the `Outer`. A read of a head gives
     the round of the head that `Iterating` found by the claim, not the round that holds its memo (an outer round may hold an earlier
     lap). `Fetched::Unsettled` holds a `Reusable`, so the lap proof reaches the read; the boolean "read something unsettled" is gone
@@ -930,6 +930,19 @@ it depends on" (two writes that must agree). Order from here, each standing on n
    lap made a cycle (`tests/cycle_nested_head_above.rs`: `b` goes round with `c` in the first lap of `a` and not after, its memo is above
    in the laps after, and it runs once in each, as a member of `a`). The arm "a head with no memo"
    is then "not a head", and it is driven (a participant) or not (final). `resolved` is the fact's transition for `Adopted` only.
+   **What was left of it, and what was done (2026-12-31):** (1) `Driven` is made only of a memo a round holds: `Driven::of(unsettled, head)`
+   for a read of a head that was found (`Head::drives`) and `Round::put_own` for the owner's own writes (`Carried::put_in`,
+   `put_initial`). `Round::drives()`, the unconditional mint, is gone. (2) `Reach::Itself` and `Both` hold the head's own `Driven`, so a
+   frame's "I read my own round" carries the memo that says so, and `Caught::Head` gives `Placed::alone` its driver from the fact and not
+   from the round. (3) `Caught::resolved` is not a separate transition any more: the completion asks once whether the body read the head
+   (`is_head`) or the heads that it completed with name it, and gives that to `Last::seed`. (4) `Start` (`Carried | First{reused, above}`)
+   is the one value that says what a lap runs from (`runs_from`) and what the reads of it compare with (`last`), where the loop built the
+   two in two places from the same three sources. **Not done:** the cell (`Unseeded`, a fact of `Itself`, own round holds no entry) still
+   finishes as final with the frame's heads dropped. With (1) and (2) a fact of `Itself` cannot be written with no memo behind it, but
+   the entry it names is found again by the round's list, and the type does not say it is still there (the round's lifetime is not in the
+   frame); that is the arena's (plan 4.0). `tests/cycle_nested_head_above.rs` does not pin the comparison: with `Start::last` made to
+   always answer `Unseeded` it still passes, and `cycle_unchanged_nested`, `cycle_unchanged_nested_intertwined` and
+   `cycle_nested_converge_early` fail; those are what pin it.
    *Currency of facts* needs no `admit`: a fact lives in a frame, which is made again for every lap, or in a memo that a read is given only
    if it is `Reusable`, which is the lap in its type, so an earlier lap's completion cannot be read in this one. That rests on those two
    facts, and whoever changes either revisits it. The first version of the slot (the chain's newest entry, any lap) disagreed with the

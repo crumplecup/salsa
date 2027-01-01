@@ -52,7 +52,7 @@ impl<C: Inputs> Carried<C> {
         self,
         round: &'r crate::round::Round<'_, C::DbView>,
     ) -> Reusable<'r, C> {
-        round.put::<C>(self.right, round.drives(), self.memo)
+        round.put_own::<C>(self.right, self.memo)
     }
 }
 
@@ -149,13 +149,10 @@ impl<'db, Db: crate::Database> Placed<'db, Db> {
         match self {
             Self::Under(round) => match caught {
                 None => Alone::Final,
-                // Only what its own round holds was read: the memo is put in that round, driven by its owner.
-                Some(crate::round::Caught::Head) => Alone::Unfinished(Unfinished {
-                    round,
-                    driver: round.drives(),
-                }),
+                // Only what its own round holds was read: the memo is put in that round, driven by its owner, which the fact says.
                 Some(
-                    crate::round::Caught::Participant(driven)
+                    crate::round::Caught::Head(driven)
+                    | crate::round::Caught::Participant(driven)
                     | crate::round::Caught::HeadDriven(driven),
                 ) => Alone::Unfinished(Unfinished {
                     round,
@@ -322,7 +319,7 @@ impl<'db, C: Inputs> InCycle<'db, C> {
         // What reads the head's initial value is driven by the head's round.
         iterating
             .round
-            .put::<C>(MayPut { tag: self.at.tag }, iterating.round.drives(), memo)
+            .put_own::<C>(MayPut { tag: self.at.tag }, memo)
     }
 
     /// The round of the key, if it is computed further down this handle's path and recovers from cycles: the round that was made under

@@ -76,8 +76,13 @@ impl<Db: HasJars> std::fmt::Debug for Driven<Db> {
 }
 
 impl<Db: HasJars> Driven<Db> {
-    /// What the head that a read found running says of itself: it drives the reader.
-    pub(crate) fn by(head: crate::cycle::HeadKey<Db>) -> Self {
+    /// What the head that a read found running says of itself: it drives the reader. It is made from the memo of the head that was found,
+    /// which is a memo that a round holds: a head that no round holds a memo of drives nothing.
+    #[inline(always)]
+    pub(crate) fn of<C: crate::function::Inputs<DbView = Db>>(
+        _memo: Unsettled<'_, C>,
+        head: crate::cycle::HeadKey<Db>,
+    ) -> Self {
         Self { head }
     }
 
@@ -95,25 +100,27 @@ impl<Db: HasJars> Driven<Db> {
 /// What a running query has read of what rounds hold, so far, and the heads that it depends on for it: the two facts that it can be, that it
 /// read its own round, which makes it a head of the cycle that the round holds, and that something drives it, which makes it the cycle's of
 /// what drives it. The four states are all of them, and the heads are in the states that have any, so a query with heads and no fact of
-/// why it has them is not a thing that can be held. Reading more can only add a fact, so it is joined and not set. Only the standing of the
-/// reader writes it (see [`Standing`]), and what completes the query is a match on it.
+/// why it has them is not a thing that can be held. The fact that it read its own round holds the `Driven` of the query, which is made
+/// only from a memo of it that a round holds (see [`Driven`]), so it is not a fact that can be written with no memo behind it. Reading
+/// more can only add a fact, so it is joined and not set. Only the standing of the reader writes it (see [`Standing`]), and what
+/// completes the query is a match on it.
 #[derive(Default)]
 pub enum Reach<Db: HasJars> {
     /// Nothing that a round holds was read.
     #[default]
     Clear,
     /// What its own round holds was read, and nothing that drives it: the query is a head, and the head of nothing outside it.
-    Itself(crate::cycle::CycleHeads<Db>),
+    Itself(Driven<Db>, crate::cycle::CycleHeads<Db>),
     /// What something drives was read, and not its own round: the query is a participant of the cycle that is driven.
     Driven(Driven<Db>, crate::cycle::CycleHeads<Db>),
     /// Both: the query is a head, and is a participant of a cycle that something outside it drives.
-    Both(Driven<Db>, crate::cycle::CycleHeads<Db>),
+    Both(Driven<Db>, Driven<Db>, crate::cycle::CycleHeads<Db>),
 }
 
 /// What a query that read what rounds hold is, without the heads: the part of [`Reach`] that is a fact of the query and not of the cycle.
 pub enum Caught<Db: HasJars> {
-    /// A head, of nothing outside it.
-    Head,
+    /// A head, of nothing outside it, which is driven by itself: the `Driven` says so, and it is what its memo is put with.
+    Head(Driven<Db>),
     /// A participant of what the driver drives, and no head.
     Participant(Driven<Db>),
     /// A head that the driver drives.
@@ -130,32 +137,17 @@ impl<Db: HasJars> Clone for Caught<Db> {
 impl<Db: HasJars> Copy for Caught<Db> {}
 
 impl<Db: HasJars> Caught<Db> {
-    /// What drives the query, if a round does.
+    /// What drives the query from outside, if a round does.
     pub(crate) fn driven(self) -> Option<Driven<Db>> {
         match self {
-            Self::Head => None,
+            Self::Head(_) => None,
             Self::Participant(driven) | Self::HeadDriven(driven) => Some(driven),
         }
     }
 
-    /// Whether the body read the head itself again, which is what makes it the head of a cycle when it held the memo of the lap before.
+    /// Whether the body read the head itself: what makes it the head of a cycle, when it holds the memo that a read of it is given.
     pub(crate) fn is_head(self) -> bool {
-        matches!(self, Self::Head | Self::HeadDriven(_))
-    }
-
-    /// What it is once the heads that it depends on are resolved: the heads that completed say of their own heads that they depend on
-    /// `me`, which a read of what drives it did not say, and then what it read was driven by a query that depends on it, and it is a head
-    /// of that cycle too. It is the one transition that no read makes, because it is the completion of another head that brings it.
-    #[inline(always)]
-    pub(crate) fn resolved(
-        self,
-        heads: &crate::cycle::CycleHeads<Db>,
-        me: crate::cycle::FunctionKey,
-    ) -> Self {
-        match self {
-            Self::Participant(driven) if heads.head_of(&me).is_some() => Self::HeadDriven(driven),
-            Self::Participant(_) | Self::Head | Self::HeadDriven(_) => self,
-        }
+        matches!(self, Self::Head(_) | Self::HeadDriven(_))
     }
 }
 
@@ -163,9 +155,9 @@ impl<Db: HasJars> Clone for Reach<Db> {
     fn clone(&self) -> Self {
         match self {
             Self::Clear => Self::Clear,
-            Self::Itself(heads) => Self::Itself(heads.clone()),
+            Self::Itself(me, heads) => Self::Itself(*me, heads.clone()),
             Self::Driven(driven, heads) => Self::Driven(*driven, heads.clone()),
-            Self::Both(driven, heads) => Self::Both(*driven, heads.clone()),
+            Self::Both(me, driven, heads) => Self::Both(*me, *driven, heads.clone()),
         }
     }
 }
@@ -174,31 +166,28 @@ impl<Db: HasJars> std::fmt::Debug for Reach<Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Clear => f.write_str("Clear"),
-            Self::Itself(heads) => f.debug_tuple("Itself").field(heads).finish(),
+            Self::Itself(me, heads) => f.debug_tuple("Itself").field(me).field(heads).finish(),
             Self::Driven(driven, heads) => {
                 f.debug_tuple("Driven").field(driven).field(heads).finish()
             }
-            Self::Both(driven, heads) => f.debug_tuple("Both").field(driven).field(heads).finish(),
+            Self::Both(me, driven, heads) => f
+                .debug_tuple("Both")
+                .field(me)
+                .field(driven)
+                .field(heads)
+                .finish(),
         }
     }
 }
 
 impl<Db: HasJars> Reach<Db> {
-    /// The heads that the query depends on, if it depends on any.
-    pub(crate) fn heads(&self) -> Option<&crate::cycle::CycleHeads<Db>> {
-        match self {
-            Self::Clear => None,
-            Self::Itself(heads) | Self::Driven(_, heads) | Self::Both(_, heads) => Some(heads),
-        }
-    }
-
     /// What the query is, if it read what a round holds.
     pub(crate) fn caught(&self) -> Option<Caught<Db>> {
         match self {
             Self::Clear => None,
-            Self::Itself(_) => Some(Caught::Head),
+            Self::Itself(me, _) => Some(Caught::Head(*me)),
             Self::Driven(driven, _) => Some(Caught::Participant(*driven)),
-            Self::Both(driven, _) => Some(Caught::HeadDriven(*driven)),
+            Self::Both(_, driven, _) => Some(Caught::HeadDriven(*driven)),
         }
     }
 
@@ -206,9 +195,9 @@ impl<Db: HasJars> Reach<Db> {
     pub(crate) fn into_caught(self) -> Option<(Caught<Db>, crate::cycle::CycleHeads<Db>)> {
         match self {
             Self::Clear => None,
-            Self::Itself(heads) => Some((Caught::Head, heads)),
+            Self::Itself(me, heads) => Some((Caught::Head(me), heads)),
             Self::Driven(driven, heads) => Some((Caught::Participant(driven), heads)),
-            Self::Both(driven, heads) => Some((Caught::HeadDriven(driven), heads)),
+            Self::Both(_, driven, heads) => Some((Caught::HeadDriven(driven), heads)),
         }
     }
 
@@ -219,30 +208,27 @@ impl<Db: HasJars> Reach<Db> {
             .unwrap_or_default()
     }
 
-    /// Told that the query read what its own round holds, a memo that names `memo_heads`: it is a head, and depends on itself.
+    /// Told that the query read what its own round holds, by a memo that `me` drove and that names `memo_heads`: it is a head, and depends
+    /// on itself. `me` is the `Driven` of the query, which is made from a memo of it.
     #[inline(always)]
-    pub(crate) fn itself(
-        &mut self,
-        own: crate::cycle::HeadKey<Db>,
-        memo_heads: &crate::cycle::CycleHeads<Db>,
-    ) {
+    pub(crate) fn itself(&mut self, me: Driven<Db>, memo_heads: &crate::cycle::CycleHeads<Db>) {
         let add = |heads: &mut crate::cycle::CycleHeads<Db>| {
             heads.extend(memo_heads);
-            heads.insert(own);
+            heads.insert(me.head_key());
         };
         *self = match std::mem::take(self) {
             Self::Clear => {
                 let mut heads = crate::cycle::CycleHeads::default();
                 add(&mut heads);
-                Self::Itself(heads)
+                Self::Itself(me, heads)
             }
-            Self::Itself(mut heads) => {
+            Self::Itself(_, mut heads) => {
                 add(&mut heads);
-                Self::Itself(heads)
+                Self::Itself(me, heads)
             }
-            Self::Driven(driven, mut heads) | Self::Both(driven, mut heads) => {
+            Self::Driven(driven, mut heads) | Self::Both(_, driven, mut heads) => {
                 add(&mut heads);
-                Self::Both(driven, heads)
+                Self::Both(me, driven, heads)
             }
         };
     }
@@ -269,11 +255,21 @@ impl<Db: HasJars> Reach<Db> {
                 add(&mut heads);
                 Self::Driven(driven, heads)
             }
-            Self::Itself(mut heads) | Self::Both(_, mut heads) => {
+            Self::Itself(me, mut heads) | Self::Both(me, _, mut heads) => {
                 add(&mut heads);
-                Self::Both(driven, heads)
+                Self::Both(me, driven, heads)
             }
         };
+    }
+
+    /// The heads that the query depends on, if it depends on any.
+    pub(crate) fn heads(&self) -> Option<&crate::cycle::CycleHeads<Db>> {
+        match self {
+            Self::Clear => None,
+            Self::Itself(_, heads) | Self::Driven(_, heads) | Self::Both(_, _, heads) => {
+                Some(heads)
+            }
+        }
     }
 }
 
@@ -351,6 +347,40 @@ impl<'a, C: crate::function::Inputs> Held<'a, C> {
 pub enum Last<'a, C: crate::function::Inputs> {
     Adopted(Unsettled<'a, C>),
     Unseeded,
+}
+
+/// How a lap of a head starts, which is the one place that says what the lap runs from and what it compares with. The two are not the same
+/// memo in the first lap: a run that an earlier lap of a round above left is what the body runs from, and what the reads of the body are
+/// given as it is is what they find by the rule that they ask. Nothing else makes either.
+pub enum Start<'a, C: crate::function::Inputs> {
+    /// The lap after one that did not converge: what it made is the head's own, and the head holds it, so it is both.
+    Carried(Unsettled<'a, C>),
+    /// The first lap: what a lap of a round above left of the head and the head runs from (`reused`), and what a round above holds of it
+    /// that names it (`above`).
+    First {
+        reused: Option<Unsettled<'a, C>>,
+        above: Option<Unsettled<'a, C>>,
+    },
+}
+
+impl<'a, C: crate::function::Inputs> Start<'a, C> {
+    /// What the body runs from, if it runs from a memo of the head that an iteration made.
+    #[inline(always)]
+    pub(crate) fn runs_from(&self) -> Option<Unsettled<'a, C>> {
+        match self {
+            Self::Carried(held) => Some(*held),
+            Self::First { reused, .. } => *reused,
+        }
+    }
+
+    /// What the reads of the lap are given of the head as it is, as the completion says of it.
+    #[inline(always)]
+    pub(crate) fn last(&self) -> Last<'a, C> {
+        Last::of(match self {
+            Self::Carried(held) => Some(*held),
+            Self::First { above, .. } => *above,
+        })
+    }
 }
 
 impl<'a, C: crate::function::Inputs> Last<'a, C> {
@@ -557,13 +587,8 @@ impl<'r, Db: HasJars> Standing<'r, Db> for Heading<'r, Db> {
         heads: &crate::cycle::CycleHeads<Db>,
         driver: Driven<Db>,
     ) {
-        let me = self.0.head();
-        let mine = driver.head() == me.key();
-        if mine || heads.head_of(&me.key()).is_some() {
-            reach.itself(me, heads);
-            if !mine {
-                reach.driven_by(driver, &crate::cycle::CycleHeads::default());
-            }
+        if driver.head() == self.0.owner() {
+            reach.itself(driver, heads);
         } else {
             reach.driven_by(driver, heads);
         }
@@ -571,10 +596,9 @@ impl<'r, Db: HasJars> Standing<'r, Db> for Heading<'r, Db> {
 
     #[inline(always)]
     fn head(self, reach: &mut Reach<Db>, driven: Driven<Db>) {
-        let me = self.0.head();
         let none = crate::cycle::CycleHeads::default();
-        if driven.head() == me.key() {
-            reach.itself(me, &none);
+        if driven.head() == self.0.owner() {
+            reach.itself(driven, &none);
         } else {
             reach.driven_by(driven, &none);
         }
@@ -679,16 +703,6 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         self.driving = driving;
     }
 
-    /// What this round says of its owner to what reads a memo that it holds: the owner is iterating, and drives the reader.
-    pub(crate) fn drives(&self) -> Driven<Db> {
-        Driven { head: self.head }
-    }
-
-    /// The query whose iteration this is, as the heads of what it drives name it.
-    pub(crate) fn head(&self) -> crate::cycle::HeadKey<Db> {
-        self.head
-    }
-
     /// The query whose iteration this is.
     pub(crate) fn owner(&self) -> crate::cycle::FunctionKey {
         self.head.key()
@@ -722,6 +736,19 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     /// This round and those it runs under, innermost first.
     pub(crate) fn chain(&self) -> impl Iterator<Item = &Round<'p, Db>> {
         std::iter::successors(Some(self), |round| round.parent)
+    }
+
+    /// Puts the memo of the owner of this round, which the owner drives: what reads it is driven by the owner. It is the one place a
+    /// round makes a `Driven` of its owner, and it makes it as it writes the memo that says so.
+    pub(crate) fn put_own<C>(
+        &self,
+        right: crate::function::MayPut<C>,
+        memo: Valued<C>,
+    ) -> Reusable<'_, C>
+    where
+        C: crate::function::Inputs<DbView = Db>,
+    {
+        self.put::<C>(right, Driven { head: self.head }, memo)
     }
 
     /// Puts a memo that is made and not settled: `key` is of the struct `tag` tags, which the claim of the query that made it says.
