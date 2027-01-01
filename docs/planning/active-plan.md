@@ -57,7 +57,7 @@ row is in "The work from here, researched against the code", which follows, with
 |---|---|---|---|
 | 1 | Step 1, the session token | Done in code: the old doors are deleted (`with_query(`: 0 uses), every writer takes `&mut Outside`. **Left:** the book, and the uses of the public `salsa::attach` (11) | W8 |
 | 2 | Step 2, an unfinished value is its round's | Built. **Open, not researched:** the tracked structs, accumulated values and persistence layers of a round | W8 |
-| 0 | **The floor, as a safe allocator** (table, ids, the claim, the memo slot, interned's slots) | Read as exchanges: 5 gaps, F1 to F5, which are mostly one allocator missing pillars (growth, allocation, reclamation, index). **Done first, in the order of "The allocator".** The allocator is specified (2027-01-01: hung tags, one keeper, one machine, two kinds of names) and the memo path is read; **next: read the struct slot's allocator (`OwnedPages`, `Table`, interned's key map, `Id`)** | F1 to F5, the allocator section |
+| 0 | **The floor, as a safe allocator** (table, ids, the claim, the memo slot, interned's slots) | Read as exchanges: 5 gaps, F1 to F5, which are mostly one allocator missing pillars (growth, allocation, reclamation, index). **Done first, in the order of "The allocator".** The allocator is specified (2027-01-01: hung tags, one keeper, one machine, two kinds of names) and the memo path is read; the struct slot's allocator is read (2027-01-01: two `UnsafeCell`s in the crate, both the in-place rewrite; a proof ledger of the types that name without proof); **next: read `update_fields`, the identity map, the save and restore of the three kinds, and who has only an id; then design the struct slot as a cell** | F1 to F5, the allocator section |
 | 3 | Step 4, a cycle's proofs | Built, with A (a driver is a position). **Held by an invariant, not a type:** the cell of the census (step 4, "B"). **Left:** the small sites, the frame as a type, provenance | W1, W2, W3, W4, W5 |
 | 4 | Step 3, proofs are handed on | `holds` and `lost_above` are done (they are `Unlost` and `Lost`). **Left:** the typed engine (`Many` searches and panics), typed edges, the audit of the public surface | W7, W2b |
 | 5 | After these | A memo owned and not a raw pointer (38 `unsafe` lines in 15 files; **no longer blocked: a cell of the query's pool, in the allocator section's order (step 5)**, W6); `async`; jung and Cordial notes; the book | W6, W8 |
@@ -517,6 +517,120 @@ scan for an earlier equal key, the deepest equal key wins; deletion and the reha
 | **Deferral.** `DeletedEntries<T>` (`ErasedQueue` of `AtomicPtr<()>`, `Log`, `Holds<T>`); `SharedBox<T>` with `publication: Option<(Nonce, Revision)>`; `Expired` has four proofs: `of(&mut queue)`, `of_own_log(OwnReclamation)`, `by_revision` (a compare), `by_never_published` | `function/delete.rs` |
 | **Exclusive tokens that exist.** `ExclusiveMemos` (`&mut Zalsa`), `MemoInspection` (`Quiescent`), `MemoReclamation`, `OwnReclamation`, `MemoMutation`, `OwnMemo` | `zalsa/exclusive.rs` |
 
+### The struct slot's allocator, as read (2027-01-01; the second reading, after the memo path)
+
+**Read:** `table/owned.rs` (all), `table.rs` (all), `id.rs` (all), `interned.rs` 98-1437 and 1771-1925 (the type, the intern paths, the key map, the
+shard lock, the LRU scan, retention, the revision queue), `interned/slot.rs`, `interned/lru.rs`, `tracked_struct.rs` 196-280, 537-700, 778-1227
+(the ingredient, the slot, make, allocate, update, deferral, delete), `tracked_struct/slot.rs` and `protected.rs` (all), `existence.rs`,
+`ingredient_cache.rs` 1-115, `input.rs` 170-240, `zalsa_local.rs` 133-190 (`allocate`), `zalsa.rs` 335-360 (`CurrentRevision`).
+**Not read:** the `Ingredient` impls of the three kinds (interned 1437-1770; tracked 1419-1860) and their save and restore; `IdentityMap` and
+`TrackedStructEntry` (tracked_struct 400-536: the tracked struct's index); `Configuration::update_fields` (macro-generated); where a `Local`
+gives its pages back on drop; input's mutators after `set_field`'s head; who calls `Table::ingredient_index(id)` with nothing but an id.
+
+#### What is there, by kind
+
+| | Input | Tracked struct | Interned |
+|---|---|---|---|
+| **Growth** | the same for all three: a page header is pushed on `Table.pages` (`boxcar`) by **whichever thread needs a page** (`fetch_or_push_owned_writer`, cold); the body is made by `OwnedPages::page_or_insert` in a three-level tree of `OnceLock`s (1024 flat cells, then levels of 512) that **writers of different pages race to fill** | | |
+| **Allocation** | a thread's `PageWriter` per ingredient (`Local::most_recent_pages`); a bump of `header.allocated` (Release) after the slot is set; a full page is replaced by a new one; an unfilled page goes back to `non_full_pages: Mutex<FxHashMap>` | first `pop_free` of `free_list: SegQueue<RetiredSlot>` (lock-free), else as input | as input, but once the revision queue is primed, under the shard `Mutex`, the oldest stale slot is **rewritten in place** first |
+| **Reclamation** | none: a slot is never freed (input ids have generation 0, `input.rs:468`) | `WriteSlot::retire`: clear the memos, push the id on the free list; `FreeSlot::reuse` makes the next generation; a struct that was read in this revision is not deleted: `deferred_deletions: Mutex<Vec>` holds it for a later one | stale = not interned in the last R revisions (`RevisionQueue`, a `Mutex` to record); `clear_memos`, `replace_fields`, `set_id`; a slot at generation `u32::MAX` or a pin count of `u8::MAX` is leaked |
+| **Index** | none: the id is the name | the creating query's identity map (not read) | `KeyMap` (`hashbrown::HashTable<KeyEntry{hash, slot: Id}>`) per shard, under the shard lock; an LRU list whose links are ids in the values |
+| **Who may read** | `&self` reads; a write is `set_field(&mut self, ..)`: the borrow excludes readers | the **revision stamp** (`Protected.stamp`, an atomic `Option<Revision>`): a reader CASes it to the current revision (`ReadSlot`), a writer CASes it to none (`Claim`) and is refused if it is the current revision | `last_interned_at >= current revision`, or a durability that is never reused, or a pin (`is_retained`); made under the shard lock (`ValidatedSlot`) or by the intern itself |
+| **Generation** | none | `Value.generation: AtomicU32` (and in the id) | in `LruEntry.id: AtomicId` |
+| **`unsafe` here** | none | `protected.rs`: 1 `impl Sync` + 5 derefs of `UnsafeCell` | `interned.rs`: 1 `impl Sync`, derefs at 205, 398, 1174, 1200, a `mem::replace` at 1388, `get_unchecked` at 487 |
+
+#### What the reading changes in the allocator specification
+
+1. **The slot allocator already has the shape, and the differences are the two that the specification names.** A `PageWriter` is a lane that
+   holds a hung range (a segment of 128); `pop_free` on the tracked free list is a dealer taking a hung tag; retire is bury. What the
+   code does that the specification does not: **consumers grow** (the header push, and `page_or_insert`'s racing `OnceLock`s on the levels and
+   leaves, which are shared by 512 pages), and **an unfilled page is returned through a `Mutex`**. Under the specification the keeper
+   hangs pages ahead (`tend`), and a writer whose page is full takes the next hung page or gets `Full`: today a full table is
+   `PageIndex::pushed`'s `assert!` (`table.rs:126`), a panic at about 2^32 slots, which is `Full` as a crash.
+2. **There are two ways to know that no one holds a cell, and the specification names one.** "Swept under `&mut Pool`" is the global one. The
+   tracked struct and the interned value **reuse slots during a revision, with no exclusive point**, on the slot's own stamp: a reader
+   registers by stamping the current revision (tracked: a CAS; interned: a store under the lock), and a writer is refused if the stamp is the
+   current revision, so a slot that is not stamped now has no reader, and none can come that is not stamped first. Derived correction: **Dead →
+   Vacant (or the in-place rewrite) needs a `Quiet` proof, and a `Quiet` has two issuers**: `&mut Pool` (the sweep) and the slot's own claim of
+   a stamp that is older than the current revision. The reader's side is `CurrentRevision` with the borrow of the storage: the revision cannot
+   end while `'db` is held, because ending one takes the storage exclusively. (So the keeper's `tend` does not have to be the only reclaimer:
+   the free list is a dealer's stock, filled by the claim.)
+3. **`Live<'db>` exists twice, and it is a trait.** `ReadSlot` (tracked: a generation check, the stamp, and the generation check again, giving
+   `Result<_, Gone>` by way of `Option` in `ReadSlot::new` and `Gone` in `Protected::read`) and `Resolved` with `ValidatedSlot` (interned:
+   `retain` gives `Option`). `Gone` already has the four answers the specification gives `validate` (`Deleted`, `Replaced`, `Unretained`,
+   `Absent`). What is missing is one trait, `retain(Id, CurrentRevision) -> Result<Live<'db>, Gone>`, and that `Live` cannot be made from a bare
+   `&Value`: `Resolved::retained(&'db Value)` takes no proof, and `resolve` checks the generation only in `debug_assert_eq!` (`interned.rs:994`)
+   and `assert_validated` panics (`:1829`). The proof that does hold today is the **`'db` lifetime of the user's handle** (`Foo<'db>`), which
+   is a sidecar proof that the struct was retained in a revision that has not ended; the internal tag `Id<One<Value<C>>>` carries none.
+4. **Where a cell is rewritten in place is the whole reason for the `UnsafeCell`.** Two sites: the tracked `update` (`C::update_fields(.., data.fields: &mut ..)`
+   under a `Claim`) and the interned reuse (`replace_fields`). Safe std has no cell that is read shared for a span and then mutated without a
+   lock, except through `&mut` of its owner, which a query does not have. **Derived direction: a rewrite is a publication.** Grant a new cell
+   for the fields, write it, name it by an atomic word in the slot, and the old cell is Dead and is swept at the next exclusive point (readers
+   of the old one are gone: the revision that could read it has ended, and none that reads in this one can be present at the claim). What
+   stays in the slot is what is already atomic (generation, stamp, durability, per-field revisions, flags) plus one word. Gone: `Protected`'s
+   `UnsafeCell`, its `unsafe impl Sync`, `Claim::contents_mut`, and interned's `fields` cell. **Not verified, and the edit is not safe to
+   claim until it is:** `update_fields` is macro-generated and takes the old fields by `&mut` and the new by value; the published form
+   needs it to take the old by `&` and say keep or install. What it costs (a cell per changed update, one more load per field read) is parked.
+5. **The table's header is there because an `Id` carries nothing.** `Table.pages[n]` holds `ingredient`, `allocated`, `meta` (a `TypeId`),
+   `columns`, `local`, because an `Id` names a page by number and nothing in it says whose. `foreign_handle` (`table.rs:440`),
+   `initialized_*`, `owned_guard_if_of`, `OtherType` are the checks that this costs. An id that names a word of its own ingredient's pool
+   needs none of them for its own ingredient. `owned.rs`'s header says the header exists so that "what has only an id (the memos of a slot, a
+   save) still finds the owner": **which callers have only an id is not read**, and it decides whether the header goes or becomes the pool's
+   directory of classes.
+6. **The stamp is two states in one encoding.** `None` is both "deleted" and "write-locked" (`protected.rs:5`), which is why `claim_deleted`
+   needs a `ReuseRight` to tell them apart and then checks anyway. They are states of the machine (Dead; Granted or Written) and get
+   two encodings.
+
+7. **`UnsafeCell` is an antipattern and goes (user, 2027-01-01).** There are exactly two in the crate (`grep UnsafeCell src`): interned's
+   `Value.fields` (`interned.rs:251`) and `Protected.contents` (`protected.rs:21`), with the 13 `unsafe` sites of the census below between
+   them, and each exists for the in-place rewrite of item 4. So **the rewrite is a publication is not one option among several: it is what
+   removes the last `UnsafeCell`**, and a design that keeps a cell that is written while shared fails this criterion. What remains is
+   atomics of `Copy` data and `OnceLock`-style cells that are set once.
+8. **The test of the foundation (user, 2027-01-01: the ice).** A state machine that was designed correctly should lock onto the allocator
+   with no adaptation; where one has to be bent, the machine or the foundation is wrong, and that is a finding and not a cost. Against
+   this reading: the memo's machine (Made, Published, Dead, Free) and the tracked slot's (Idle, Read, Write, Deleted, with a generation
+   issued at reuse) map onto Vacant, Granted, Written, Named, Dead one for one, with the stamp as the per-slot `Quiet` issuer. **These lock
+   in.** The ones that do not: the interned slot's reuse in place (a slot is Named and Vacant at once, under a lock: it needs the
+   Dead state it skips), the stamp's `None` (Dead and Granted in one encoding), and the table header (a second record of what the pool
+   knows). Those are the defects this layer has, and each is a missing state or a missing exchange, not a shape to keep.
+
+#### The proof ledger: types that name something and do not carry the proof (the red flags)
+
+| Type | What it names | What it carries | What it does not, and where that shows |
+|---|---|---|---|
+| `Id` (erased) | an index and a generation | nothing | made from any number: `from_bits` (pub; `expect` on a zero index, `id.rs:97`) and **`Deserialize` calls it (`:326`), so a saved file with a zero index panics**; `from_index`, `with_generation`, `next_generation`, `as_bits` are pub |
+| `Id<One<T>>` (the tag) | a slot that was once a `T` | the slot's type, by `of_owned(&OwnedPage<T>)` at allocation | generation currency, storage, liveness. It is made by `of_kind`, `of_guard`, `of_restored`, `in_generation_of` from any `Id`. Read by `pages.at`, whose miss is `tag_names_no_slot`'s `unreachable!` (`owned.rs:47`); `resolve` checks the generation in debug only |
+| `PageIndex(usize)`, `SlotIndex(usize)` | a position | a bound, by the constructor that was used (`pushed` asserts, `existing` debug-asserts, `masked` masks, `restored` checks) | `split_id` makes both from any `Id`, including one no page has |
+| `PageWriter { page }` | the right to write a page | uniqueness (not `Clone`) | which table: the doc says "for that table". `allocate_owned(&Table, &OwnedPages<T>, &mut PageWriter)` takes three values that nothing ties together; `Err(value)` if the header is missing |
+| `OwnedMeta { slot_type_id: TypeId, .. }` | a page's slot type | a runtime `TypeId` | erasure as data: every `owned_guard_if_of`, `OtherType`, `foreign_handle` compares it |
+| `SlotPos`, `SlotGuard`, `SlotGuardMut` | a slot by numbers, for its memos | numbers, and a promise (`SlotGuardMut` says "the holder holds the claim") | `SlotGuard::new(pos)` is `pub(crate)` from any `pos`; `inspected_guard` ends in `unreachable!` (`table.rs:350`) |
+| `Link::To(Id)`, `KeyEntry.slot: Id` | a member of a shard | an index, **with an old generation by design** (`lru.rs:17`) | found by `pages.get(id)?`; a miss is taken as "not a member" without saying so; `forget` asserts it is there (`interned.rs:1371`) |
+| `Resolved<'db, C>` | a retained interned value | the lifetime | `Resolved::retained(&Value)` asks for no proof; `resolve` panics on an unretained slot |
+| `Value.shard: u16` | the shard that holds the value | a raw number | indexes `ingredient.shards[value.shard as usize]` (`slot.rs:66`); `ShardIndex` is the checked type, not what the value stores |
+| `RetiredSlot { id }`, `FreeSlot` | a deleted slot, and the right to reuse it | `FreeSlot` holds a `Bound` (real) and `ReuseRight` (a ZST from the pop) | `reuse` still checks `matches` and `updated_at`, and `allocate` ends in `expect("a deleted slot of the free list is free to be reused")` (`tracked_struct.rs:931`): the pop does not carry "it is Dead at this generation" |
+| `Protected.stamp`, `Claim` | a slot's reader or writer | the CAS | two states in one encoding (6 above); `Claim::publish` and `give_up` end in `expect("the claim holds the slot's lock")`: the claim holds the value, so it is a `store` |
+| `deferred_deletions: Vec<(Id, Revision)>`, `KeptFields.generation`, `restored_pins: Vec<Id>`, `restored: FxHashMap<Identity, Id>` | ids held across time | nothing | shared names kept in a lock; each use re-validates by comparing a generation |
+
+**What does carry its proof, and is the pattern to extend:** `Bound` (this ingredient is in this storage), `CurrentRevision` (private field; only
+the storage makes one), `Member<'g,'db>` and `Stale<'g,'db>` (branded by the lifetime of one shard lock, so one lock's member cannot be used with
+another's), `ReuseRight`, `Existence` and `Gone` (answers as data), `Reading<'z, Db>`, `SlotExclusion`.
+
+#### Census of this layer, at this commit
+
+- `unsafe`: `protected.rs` 6 (26, 74, 131, 141, 164, 170); `interned.rs` 7 (161, 205, 398, 487, 1174, 1200, 1388). None in `owned.rs`, `table.rs`, `id.rs`,
+  `slot.rs`, `lru.rs`.
+- Locks: `table.rs:66` `non_full_pages`; `interned.rs:119` the shard, `:133` `restored_pins`, `:1840` the revision queue; `tracked_struct.rs:221`
+  `deferred_deletions`, `:240` `restored`, `:255` `kept`. A `SegQueue` (`:217`, lock-free, with its own allocation inside crossbeam). Racing
+  `OnceLock`s: `owned.rs` levels, leaves, pages.
+- Panics and asserts outside tests: `table.rs:126, 175, 350, 460`; `owned.rs:47`; `id.rs:97`; `protected.rs:178, 186`; `interned.rs:1329, 1371, 1400, 1829`;
+  `tracked_struct.rs:931, 1060, 1312, 1381, 1893` (and `:514, :528, :531`, seen in a grep, the code around them not read).
+
+#### What this leaves open
+
+The tracked struct's index (the identity map) and the interned key map's concurrency (the index pillar); `update_fields`; the three kinds'
+persistence; which callers have only an id; what `Id`'s 32-bit generation does at restore (`in_generation_of`, `OutOfOrder`). **Not decided:**
+whether the header survives as the pool's directory.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
@@ -752,8 +866,7 @@ copy of the edges (new slots, so the old memo's are given back on their own); **
 
 ### Not read, and so not claimed
 
-`OwnedPages` and `Table` bodies (the struct slot's allocator); the interned key map and its removal; `Id`'s layout and generation
-width, and what save and restore do with them; `function/claim.rs` after line 330; `function.rs` 600-900 (publish for `specify`);
+(The struct slot's allocator, the interned key map, `Id` and the tracked slot were read on 2027-01-01: see the section above; what of it is not read is listed there.) What remains from the memo path: `function/claim.rs` after line 330; `function.rs` 600-900 (publish for `specify`);
 `function/memo.rs` after 1474; `OriginAndExtra`'s extras methods; how `OwnMemo` is made for every caller. That `&mut` on the
 ingredient would be accepted by the borrow checker in `ExclusiveMemos::mutation` is read off the destructure and **not compiled**.
 
@@ -761,15 +874,21 @@ ingredient would be accepted by the borrow checker in `ExclusiveMemos::mutation`
 
 Cost is not a constraint on the shape at this stage (user, 2027-01-01): the shape is made right first, and counted after.
 
-1. **Read the struct slot's allocator**: `OwnedPages`'s `Level`/`Leaf` and `PageWriter`; `Table` and what `non_full_pages` does that a
-   tag pool does not; the interned key map, LRU and removal; `Id`'s layout, generation and `from_bits`; what persistence does with ids.
+1. **Read the struct slot's allocator. Done 2027-01-01** (section above): `OwnedPages`, `Table`, `Id`, the interned key map, LRU and
+   retention, the tracked slot and its stamp. **Still to read before step 4 is designed:** `update_fields` (macro), the tracked
+   struct's identity map, the three kinds' save and restore, who has only an id, and the `Ingredient` impls.
 2. **Write the allocator as a trait whose associated types are the tokens** (class, `Tag`, `Grant`, `Held`, `Dead`, `Full`, the name
    kinds), so the implementations are a closed set and dispatch is monomorphized. This is the exchange semantics written once, which
-   forces every user to take the same route.
+   forces every user to take the same route. Two things the slot reading added to it: a `Quiet` proof with **two issuers** (`&mut Pool`
+   and a slot's own claim of an older stamp), and `retain(Id, CurrentRevision) -> Result<Live<'db>, Gone>` as one trait for the tracked
+   and the interned slot.
 3. **Close the pool to this section**: `tend` as the only growth, handles whose `Drop` is their exchange, no doors, no spare cells, a
    `Result` from every deal, the sweep's closure, one `Quiescent`.
 4. **The struct slot as a cell of a pool**: the tracked struct's `Protected` states and the interned states as states over the one
-   machine; the two kinds of names decide how each is read; interned's index is the hard one and is researched last.
+   machine; the two kinds of names decide how each is read; interned's index is the hard one and is researched last. **Criteria (user,
+   2027-01-01): no `UnsafeCell`** (both go: a rewrite in place is a publication), **and the machines that were already built lock in
+   without adaptation**; what has to be bent is a defect and is recorded as one (the interned reuse in place, the stamp's `None`, the
+   table header).
 5. **The memo in the slot**: one cell per query in the ingredient's pool, its word in the column entry or the slot (which one is
    decided by step 4); what a publisher holds on `Full`; the layers' two states; the owner index as an index with its cell; the spill
    read as a `Result`. This is F4, and `Entry<M>`, the 7 `unsafe` sites of `column.rs`, and `delete.rs:139` dissolve into it.
