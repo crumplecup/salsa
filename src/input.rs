@@ -721,7 +721,7 @@ mod persistence {
         {
             let zalsa = self.inspection.storage();
 
-            let form = self.form;
+            let mut writer = crate::blob::Writer::new(self.form);
             let entries: Vec<(Id, &Value<C>)> = self
                 ._ingredient
                 .pages
@@ -781,13 +781,7 @@ mod persistence {
                     continue;
                 }
                 let (id, value) = entries[at];
-                crate::blob::serialize_entry(
-                    &mut map,
-                    form,
-                    &id.as_bits(),
-                    value,
-                    serde::ser::Error::custom,
-                )?;
+                writer.entry(&mut map, &id.as_bits(), value, serde::ser::Error::custom)?;
             }
 
             map.end()

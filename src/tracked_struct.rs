@@ -2715,7 +2715,7 @@ mod persistence {
                 form,
                 ingredient,
             } = self;
-            let form = *form;
+            let mut writer = crate::blob::Writer::new(*form);
             let zalsa = inspection.storage();
 
             // Deleted values remain allocated for reuse with `updated_at == None`, and a live value may sit in a slot
@@ -2777,9 +2777,8 @@ mod persistence {
                         continue;
                     }
                 }
-                crate::blob::serialize_entry(
+                writer.entry(
                     &mut map,
-                    form,
                     key,
                     &SerializeValue(value, inspection),
                     serde::ser::Error::custom,

@@ -13,18 +13,10 @@
 //! and gives to each ingredient it saves or restores: it is carried in the call, and is nowhere else.
 
 use std::borrow::Cow;
-use std::cell::Cell;
 use std::fmt;
 
 use serde::de::{self, DeserializeOwned};
 use serde::ser::{self, SerializeMap};
-
-thread_local! {
-    /// The bytes of the entry being saved.
-    static ENTRY: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
-    /// The bytes of a value being saved within an entry.
-    static VALUE: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
-}
 
 /// How the entries of the ingredients of a state are, which the state says in its format number: as bytes of their own, or as the
 /// fields they are. There are two, and each is a state of a save or of a restore, so a value that says which is not a flag.
@@ -43,64 +35,47 @@ impl Form {
     }
 }
 
-/// Writes an entry of `map`: as bytes of its own in the form of blobs, or else as it is. `failed` says what an
-/// encoding error becomes, which is where a save keeps the error it was given.
-pub(crate) fn serialize_entry<M, K, V>(
-    map: &mut M,
+/// What the save of an ingredient writes its entries with: the [`Form`] the state says, and the bytes of the entry being written, which
+/// are put in the buffer the last was, so that it is not grown from nothing for each., and is the ingredient's for the length of its save.
+pub(crate) struct Writer {
     form: Form,
-    key: &K,
-    value: &V,
-    failed: impl FnOnce(rmp_serde::encode::Error) -> M::Error,
-) -> Result<(), M::Error>
-where
-    M: SerializeMap,
-    K: ?Sized + serde::Serialize,
-    V: ?Sized + serde::Serialize,
-{
-    if form == Form::Fields {
-        return map.serialize_entry(key, value);
-    }
-    // The bytes of each entry are written into the buffer the last was, so that it is not grown from nothing for each.
-    // It is taken while it is used, so that an entry that is saved within another has a buffer of its own.
-    let mut bytes = ENTRY.take();
-    bytes.clear();
-    let written = rmp_serde::encode::write(&mut bytes, value)
-        .map_err(failed)
-        .and_then(|()| map.serialize_entry(key, &Bytes(&bytes)));
-    ENTRY.set(bytes);
-    written
+    bytes: Vec<u8>,
 }
 
-/// A buffer for the bytes of a value saved within an entry, which is the one the last such value was written into:
-/// it is not grown from nothing for each. It is taken while it is held, so a value saved within another has one of its own.
-pub(crate) struct ValueBytes(Vec<u8>);
-
-impl ValueBytes {
-    pub(crate) fn take() -> Self {
-        let mut bytes = VALUE.take();
-        bytes.clear();
-        Self(bytes)
+impl Writer {
+    pub(crate) const fn new(form: Form) -> Self {
+        Self {
+            form,
+            bytes: Vec::new(),
+        }
     }
-}
 
-impl std::ops::Deref for ValueBytes {
-    type Target = Vec<u8>;
-
-    fn deref(&self) -> &Vec<u8> {
-        &self.0
+    /// The form of the entries written.
+    pub(crate) const fn form(&self) -> Form {
+        self.form
     }
-}
 
-impl std::ops::DerefMut for ValueBytes {
-    fn deref_mut(&mut self) -> &mut Vec<u8> {
-        &mut self.0
-    }
-}
-
-impl Drop for ValueBytes {
-    fn drop(&mut self) {
-        // The thread may be ending: then there is nothing to keep it for.
-        let _ = VALUE.try_with(|cell| cell.set(std::mem::take(&mut self.0)));
+    /// Writes an entry of `map`: as bytes of its own in the form of blobs, or else as it is. `failed` says what an
+    /// encoding error becomes, which is where a save keeps the error it was given.
+    pub(crate) fn entry<M, K, V>(
+        &mut self,
+        map: &mut M,
+        key: &K,
+        value: &V,
+        failed: impl FnOnce(rmp_serde::encode::Error) -> M::Error,
+    ) -> Result<(), M::Error>
+    where
+        M: SerializeMap,
+        K: ?Sized + serde::Serialize,
+        V: ?Sized + serde::Serialize,
+    {
+        if self.form == Form::Fields {
+            return map.serialize_entry(key, value);
+        }
+        self.bytes.clear();
+        rmp_serde::encode::write(&mut self.bytes, value)
+            .map_err(failed)
+            .and_then(|()| map.serialize_entry(key, &Bytes(&self.bytes)))
     }
 }
 
@@ -392,8 +367,9 @@ mod tests {
     impl serde::Serialize for Saving<'_> {
         fn serialize<S: ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             let mut map = serializer.serialize_map(Some(self.0.0.len()))?;
+            let mut writer = Writer::new(self.1);
             for (key, entry) in &self.0.0 {
-                serialize_entry(&mut map, self.1, key, entry, ser::Error::custom)?;
+                writer.entry(&mut map, key, entry, ser::Error::custom)?;
             }
             map.end()
         }

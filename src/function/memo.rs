@@ -1514,14 +1514,26 @@ pub(crate) mod persistence {
         }
     }
 
-    impl<C> serde::Serialize for MappedMemo<'_, C>
+    /// A memo whose value is bytes, which is what a state holds of it: the result of [`MappedMemo::encode`], and the only
+    /// memo that is written.
+    pub(crate) struct EncodedMemo<'bytes, 'memo, Db: crate::Database> {
+        value: std::borrow::Cow<'bytes, [u8]>,
+        verified_at: usize,
+        revisions: &'bytes MappedQueryRevisions<'memo, Db>,
+    }
+
+    impl<'memo, C> MappedMemo<'memo, C>
     where
         C: Configuration,
     {
-        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-        where
-            S: serde::Serializer,
-        {
+        /// The memo with its value as bytes, as the value is saved so that a restore can keep them until a query asks for it.
+        ///
+        /// A value that is spilled or was restored is as it is, and any other is encoded into `scratch`, which the save of the
+        /// ingredient lends to each memo in turn so that it is not grown from nothing for each.
+        pub(crate) fn encode<'bytes, E: serde::ser::Error>(
+            &'bytes self,
+            scratch: &'bytes mut Vec<u8>,
+        ) -> Result<EncodedMemo<'bytes, 'memo, C::DbView>, E> {
             struct SerializeValue<'me, 't, C: Configuration>(
                 &'me C::Output,
                 &'me crate::rows::RowWriter<'t>,
@@ -1539,17 +1551,6 @@ pub(crate) mod persistence {
                 }
             }
 
-            struct AsBytes<'a>(&'a [u8]);
-
-            impl serde::Serialize for AsBytes<'_> {
-                fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-                where
-                    S: serde::Serializer,
-                {
-                    serializer.serialize_bytes(self.0)
-                }
-            }
-
             let MappedMemo {
                 memo,
                 verified_at,
@@ -1562,39 +1563,62 @@ pub(crate) mod persistence {
             let encoded = memo
                 .try_encoded(spill)
                 .map_err(|source| crate::save::spill_error(*errors, source))?;
-            // The value is saved as bytes of its own, so that a restore can keep them until a query
-            // asks for the value.
-            let mut owned = crate::blob::ValueBytes::take();
-            let bytes: &[u8] = match (encoded.as_deref(), memo.value.as_ref()) {
-                _ if !C::PERSIST => &[],
+            let value = match (encoded, memo.value.as_ref()) {
+                _ if !C::PERSIST => std::borrow::Cow::Borrowed(&[][..]),
                 (Some(encoded), _) => encoded,
                 (None, Some(value)) => {
+                    scratch.clear();
                     // A value may name rows where the save of an ingredient gave a table, and is written in full where it did not.
                     let writer = crate::rows::RowWriter::new(rows.map(|table| &**table));
-                    SerializeValue::<C>(value, &writer)
-                        .serialize(&mut rmp_serde::Serializer::new(&mut *owned))
-                        .map_err(|source| {
-                            crate::save::encode_error(
-                                *errors,
-                                crate::SaveErrorKind::Memo {
-                                    query: C::DEBUG_NAME,
-                                },
-                                source,
-                            )
-                        })?;
-                    &owned
+                    serde::Serialize::serialize(
+                        &SerializeValue::<C>(value, &writer),
+                        &mut rmp_serde::Serializer::new(&mut *scratch),
+                    )
+                    .map_err(|source| {
+                        crate::save::encode_error(
+                            *errors,
+                            crate::SaveErrorKind::Memo {
+                                query: C::DEBUG_NAME,
+                            },
+                            source,
+                        )
+                    })?;
+                    std::borrow::Cow::Borrowed(&scratch[..])
                 }
                 (None, None) => {
-                    return Err(<S::Error as serde::ser::Error>::custom(
+                    return Err(E::custom(
                         "the memo saves nothing (`Memo::should_serialize` is `false`)",
                     ));
                 }
             };
+            Ok(EncodedMemo {
+                value,
+                verified_at: *verified_at,
+                revisions,
+            })
+        }
+    }
+
+    impl<Db: crate::Database> serde::Serialize for EncodedMemo<'_, '_, Db> {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            struct AsBytes<'a>(&'a [u8]);
+
+            impl serde::Serialize for AsBytes<'_> {
+                fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+                where
+                    S: serde::Serializer,
+                {
+                    serializer.serialize_bytes(self.0)
+                }
+            }
 
             let mut s = serializer.serialize_struct("Memo", 3)?;
-            s.serialize_field("value", &AsBytes(bytes))?;
-            s.serialize_field("verified_at", &verified_at)?;
-            s.serialize_field("revisions", &revisions)?;
+            s.serialize_field("value", &AsBytes(&self.value))?;
+            s.serialize_field("verified_at", &self.verified_at)?;
+            s.serialize_field("revisions", &self.revisions)?;
             s.end()
         }
     }

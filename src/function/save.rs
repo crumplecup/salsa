@@ -755,7 +755,7 @@ pub(super) fn variant_parts<Db: Database>(
 /// The list of edges the sets are positions in, and the sets: both, when they were made; else the chunks of the last state they are in, and what was added to those.
 pub(super) fn write_table<M: serde::ser::SerializeMap>(
     map: &mut M,
-    form: crate::blob::Form,
+    entries: &mut crate::blob::Writer,
     table: Option<&crate::flatten::LocalSets>,
     table_taken: Option<&(Vec<usize>, usize)>,
     appended: Option<&crate::flatten::LocalSets>,
@@ -764,20 +764,13 @@ pub(super) fn write_table<M: serde::ser::SerializeMap>(
         (Some((universe, table)), _) => {
             // As bytes of their own, as the memos are: read from them with the format, and not an element at a time
             // through the erasure of the restore.
-            crate::blob::serialize_entry(
+            entries.entry(map, "universe", universe, serde::ser::Error::custom)?;
+            entries.entry(
                 map,
-                form,
-                "universe",
-                universe,
-                serde::ser::Error::custom,
-            )?;
-            crate::blob::serialize_entry(
-                map,
-                form,
                 "sets",
                 &crate::set_table::Table {
                     sets: table,
-                    packed: form == crate::blob::Form::Blobs,
+                    packed: entries.form() == crate::blob::Form::Blobs,
                 },
                 serde::ser::Error::custom,
             )?;
@@ -787,20 +780,18 @@ pub(super) fn write_table<M: serde::ser::SerializeMap>(
                 map.serialize_entry(&format!("{}{index}", crate::chunks::REUSED_PREFIX), &())?;
             }
             if let Some((universe, table)) = appended {
-                crate::blob::serialize_entry(
+                entries.entry(
                     map,
-                    form,
                     &format!("universe+{}", chunks.len()),
                     universe,
                     serde::ser::Error::custom,
                 )?;
-                crate::blob::serialize_entry(
+                entries.entry(
                     map,
-                    form,
                     &format!("sets+{}", chunks.len()),
                     &crate::set_table::Table {
                         sets: table,
-                        packed: form == crate::blob::Form::Blobs,
+                        packed: entries.form() == crate::blob::Form::Blobs,
                     },
                     serde::ser::Error::custom,
                 )?;

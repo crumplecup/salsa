@@ -910,7 +910,7 @@ impl serde::Serialize for PageBytes<'_> {
 impl serde::Serialize for SerializeRows {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        let form = self.form;
+        let mut writer = crate::blob::Writer::new(self.form);
         let keys: Vec<String> = self
             .pages
             .iter()
@@ -955,9 +955,8 @@ impl serde::Serialize for SerializeRows {
                 continue;
             }
             let (first, bytes) = &self.pages[at];
-            crate::blob::serialize_entry(
+            writer.entry(
                 &mut map,
-                form,
                 &u64::from(*first),
                 &PageBytes(bytes),
                 serde::ser::Error::custom,

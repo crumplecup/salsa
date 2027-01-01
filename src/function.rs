@@ -2300,7 +2300,9 @@ mod persistence {
                 form,
                 errors,
             } = self;
-            let form = *form;
+            let mut writer_of_entries = crate::blob::Writer::new(*form);
+            // What the value of each memo is encoded into before its entry is written: the same buffer for each, so it is not grown from nothing for each.
+            let mut scratch = Vec::new();
             let reader = crate::zalsa::MemoReader::snapshot(inspection);
             let zalsa = reader.storage();
 
@@ -2399,7 +2401,7 @@ mod persistence {
             // The list of edges the sets are positions in, then the sets.
             super::save::write_table(
                 &mut map,
-                form,
+                &mut writer_of_entries,
                 table.as_ref(),
                 table_taken.as_ref(),
                 appended.as_ref(),
@@ -2466,14 +2468,16 @@ mod persistence {
                 };
                 writing[1] += lap.elapsed();
                 let lap = std::time::Instant::now();
-                let written = crate::blob::serialize_entry(map, form, key, &mapped, |source| {
-                    crate::save::encode_error(
-                        *errors,
-                        crate::SaveErrorKind::Memo {
-                            query: C::DEBUG_NAME,
-                        },
-                        source,
-                    )
+                let written = mapped.encode(&mut scratch).and_then(|encoded| {
+                    writer_of_entries.entry(map, key, &encoded, |source| {
+                        crate::save::encode_error(
+                            *errors,
+                            crate::SaveErrorKind::Memo {
+                                query: C::DEBUG_NAME,
+                            },
+                            source,
+                        )
+                    })
                 });
                 writing[2] += lap.elapsed();
                 written
@@ -2599,6 +2603,8 @@ mod persistence {
             let memo = memo.with_contribution_snapshot(read.contribution_snapshot.clone());
             // Old variants use a two-element tuple. Append value guards
             // only for creators; revision stamps must not cross a restart.
+            let mut scratch = Vec::new();
+            let memo = memo.encode::<rmp_serde::encode::Error>(&mut scratch)?;
             match &read.outputs {
                 Some(outputs) => rmp_serde::to_vec(&(said, memo, outputs.saved_fingerprints())),
                 None => rmp_serde::to_vec(&(said, memo)),

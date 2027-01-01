@@ -2254,6 +2254,7 @@ mod persistence {
             };
 
             // Each slot, and each run that stands for a chunk, is an entry; the length is not known before the runs are.
+            let mut writer = crate::blob::Writer::new(form);
             let mut map = serializer.serialize_map(None)?;
             let (mut reused_chunks, mut reused_slots) = (0_u64, 0_u64);
             let mut at = 0;
@@ -2280,13 +2281,7 @@ mod persistence {
                         continue;
                     }
                 }
-                crate::blob::serialize_entry(
-                    &mut map,
-                    form,
-                    key,
-                    value,
-                    serde::ser::Error::custom,
-                )?;
+                writer.entry(&mut map, key, value, serde::ser::Error::custom)?;
                 at += 1;
             }
             crate::tracing::diag!(DEBUG, target: "salsa::persistence",
