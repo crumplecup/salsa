@@ -57,6 +57,7 @@ row is in "The work from here, researched against the code", which follows, with
 |---|---|---|---|
 | 1 | Step 1, the session token | Done in code: the old doors are deleted (`with_query(`: 0 uses), every writer takes `&mut Outside`. **Left:** the book, and the uses of the public `salsa::attach` (11) | W8 |
 | 2 | Step 2, an unfinished value is its round's | Built. **Open, not researched:** the tracked structs, accumulated values and persistence layers of a round | W8 |
+| 0 | **The floor** (table, ids, the claim, the memo slot) | Read as exchanges; 5 gaps found: the claim of the process, untrusted bits, the `Many` guard, the memo slot's deref, the thread's attachment. **Done first** | F1 to F5 |
 | 3 | Step 4, a cycle's proofs | Built, with A (a driver is a position). **Held by an invariant, not a type:** the cell of the census (step 4, "B"). **Left:** the small sites, the frame as a type, provenance | W1, W2, W3, W4, W5 |
 | 4 | Step 3, proofs are handed on | `holds` and `lost_above` are done (they are `Unlost` and `Lost`). **Left:** the typed engine (`Many` searches and panics), typed edges, the audit of the public surface | W7, W2b |
 | 5 | After these | A memo owned and not a raw pointer (38 `unsafe` lines in 15 files; design blocked, W6); `async`; jung and Cordial notes; the book | W6, W8 |
@@ -64,6 +65,195 @@ row is in "The work from here, researched against the code", which follows, with
 
 What I will not do again: build above a floor that the plan says is missing, and call a guarantee closed when it is held by how the
 functions happen to be called. Where that is all that can be had, the item says so, once, with the invariant.
+
+## The floor: exchanges from the bottom of the call stack (2026-12-31, at `1a7f108b`)
+
+Added after the user said to start at the bottom of the call stack and to find each gap as a missing exchange, not as a panic to
+patch. **This is the order of the work: F1 to F5 come before W1 to W5 below** (which are upper floors), and F3 and F4 replace W7 and W6.
+The census at this commit (`python3 -I benches/safety_census.py src`): **28 unsafe sites** (24 blocks, 4 `Send`/`Sync` impls), **116 panic
+sites** (81 in release: 26 `assert!`, 27 `expect`, 19 explicit, 9 `unwrap`; 35 `debug_assert!`). The floor (`id`, `table`, `table/column`,
+`table/owned`, `wishing_tree`, `nonce`, `revision`, `sync`) has 9 of the unsafe (7 in `column.rs`) and 17 of the panic sites.
+
+### The exchanges as they are
+
+| # | Exchange | Have → gives | What makes the proof | Status |
+|---|---|---|---|---|
+| 1 | process → storage | `Storage::open()` → `(Storage, Outside)` | `claim_the_process::<Db>()`, a `static Mutex<Option<&str>>` that panics on a second | **Gap F1** |
+| 2 | storage → `Outside` | `Outside::born()` is `pub(crate)`; only `open` and `another(&mut self)` call it | private constructor | closed |
+| 3 | `Outside` + `&Db` → session | `lend` → `attach_query`, which panics "Cannot change database mid-query" | a thread-local identity | **F5, not decided** |
+| 4 | page → slot → `Id<One<T>>` | `PageWriter` (made only by `push_writer`, not `Clone`, `&mut` to allocate) → `allocate_owned` → `(Id<One<T>>, &T)` | token, `OnceCell` slots, no `unsafe` | closed |
+| 5 | `Id` + table → `SlotGuard` | `owned_guard_if_of`, `get_guarded` → `Option` (a stale id is a real case) | the table, after the slot's protocol | closed for typed ids; **Gap F2** at the untrusted edge |
+| 6 | guard + column → `&'db M` | `SlotPage::get` | the guard's `'db` | by an `unsafe` deref: **F4** |
+| 7 | publish, displace, free | `publish` → `(&M, Option<Displaced>)` → `DeletedEntries` → `Expired` (needs `&mut`) → `Box` freed | `Displaced`, `Retiring`, `Expired` | tokens, closed; the `unsafe` is in 6 and the `Box::from_raw` |
+| 8 | exclusive slot | `SlotExclusion` (made after a lock protocol) or `&mut Table` → `SlotGuardMut` → `take`, `replace`, `map` | `SlotGuardMut::new` is private to the table | closed |
+| 9 | `One<T>` guard → `Many` guard → `Dir` | `many(guard)` drops which variant; `typed_dir` searches by number | none | **Gap F3** |
+| 10 | restore | a staged `Zalsa` with no claim is swapped in by `commit_restore` (one `Store`) | the swap | closed; the one place the claim is bypassed, by design |
+
+### F1. The claim of the process is global state and a panic, not a value (exchange 1)
+
+**Three answers.** (1) A second storage in a process, so that a `Detached` or an `Id` names the wrong storage. (2) A value that says
+"this process's storage is this one", which only the one that took it holds. (3) `Storage::open`; nothing else, and a `&db` gives none.
+
+*Code now:*
+
+```rust
+// src/database.rs:2032
+static CLAIMED: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+pub(crate) fn claim_the_process<Db: 'static>() {
+    let mut claimed = CLAIMED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(first) = *claimed {
+        panic!("a second storage was made in this process (`{}`, after `{first}`): a handle names its storage by there being only one", ...);
+    }
+    *claimed = Some(std::any::type_name::<Db>());
+}
+// src/zalsa.rs:588: taken in with_jars, except for a restore's staged storage and the test-only new_unleased
+        if claim { crate::database::claim_the_process::<Db>(); }
+// src/database.rs:2063: a proof that costs nothing, because of it
+    pub fn sole(&self) -> Sole<'_> { Sole { _borrow: std::marker::PhantomData } }
+```
+
+*What rests on it* (each says "a process has one storage" in its comment): `Table::page_of` (a page that is not there was "made up",
+`table.rs:209`), `foreign_handle` (`:431`), `Exclusive::sole` (`database.rs:2059`), `Database::existence` (`:228`), `Detached`'s doc
+("the lease taken where a storage is made", `session.rs:155`: the word "lease" is in no code), the statics of `restoring.rs` (`ANY_PINNED`,
+`DECODING`, `PINNED`), `variants.rs:734`, `Expired::of_own_log` (`delete.rs:173`: "there is no other storage to give, and nothing to
+compare"). **A cost it has today, found by the probe (2026-12-31, deleted):** two storages in one process, of the same type or not,
+panic at the second `open`; so the tests run one to a process (nextest), and `cargo test` and the justfile's Miri lines that run
+several tests in a process (`--test-threads=1`) cannot pass. I have not run the Miri lines.
+
+*The missing exchange.* "Taking the process" is a fallible step that happens once, and after it everything is typed. The shape that
+the code already uses for the same thing (`PageWriter`, `Outside::born`, `Unlost`): the fallible step is the only `Result`, and what it
+gives is consumed:
+
+```rust
+/// The storage of this process, made once: what every id and every handle is of. Not `Clone`.
+pub(crate) struct Process(());                       // in the Storage's handle; `Sole` is made from `&Process`, not from nothing
+static TAKEN: AtomicBool = AtomicBool::new(false);
+impl Process { fn take() -> Result<Process, SecondStorage> { if TAKEN.swap(true, AcqRel) { Err(SecondStorage) } else { Ok(Process(())) } } }
+impl<Db: HasStorage> Storage<Db> { pub fn open() -> Result<(Self, Outside<Db>), SecondStorage> { let p = Process::take()?; ... } }
+```
+
+`Storage::open` has 234 call sites in 223 files (`tests`, `benches`, `examples`, `components`, the book); the rust-analyzer fork has
+none yet. A test helper `open()` that `unwrap`s is the mechanical change. The restore's staged storage takes no `Process` (it becomes
+the storage's contents): `with_events(None, .., false)` at `zalsa.rs:644` stays a private door, as now, and `new_unleased` (test
+only) goes when a test can hold a second `Process`-less storage by the same private door. **The decision for the user:** the signature
+of `Storage::open`, a `Result`. **Gate:** `--lib`, `--test salsa_*`, compile-fail; the 234 call sites by the tool of step 1.
+**Known:** the whole chain, the 234 count. **Not known:** whether shuttle runs reach `claim` (the claim has no `cfg(shuttle)`).
+**Code understood: 85%.**
+
+### F2. Untrusted bits reach an `Id` by a door that panics (exchange 5)
+
+**Three answers.** (1) A saved file, or a caller's number, that makes the process panic. (2) `Option<Id>` from `try_from_bits`, then
+the table's `Option` guard: two fallible exchanges, which exist. (3) `try_from_bits` is `pub(crate)` and used by `restore.rs:382`,
+`function/restore.rs:43,125`, `keep.rs:463`, `lru.rs:38`, `singleton.rs:59`, `zalsa_local.rs:3911`: the untrusted boundary is already
+fallible. **Two production callers of the panicking `from_bits` are not:**
+
+```rust
+// src/id.rs:321: a serde Deserialize of an Id, for whatever saved data holds one
+        serde::Deserialize::deserialize(deserializer).map(Self::from_bits)     // from_bits: try_from_bits(bits).expect("attempted to create invalid `Id`")
+// src/tracked_struct.rs:2894: the keys of a tracked struct's saved map
+                let id = Id::from_bits(id.parse::<u64>().map_err(|error| { de::Error::custom(...) })?);   // the parse is a Result; the next step is not
+```
+
+A key whose low 32 bits are zero (`"0"`, `"4294967296"`) panics the process on restore. By reading, not run: no test in
+`persistence_restore_errors.rs` covers a tracked struct's key (the four tests there are memo keys, zero memo ids, ranges, manifests).
+*What it becomes:* both use `try_from_bits(..).ok_or_else(|| de::Error::custom(..))`, and `from_bits` is deleted from non-test code
+(every other caller of it is in a test). The public `#[doc(hidden)] Id::from_bits` is then test-only. **Gate:** a new test per
+site (a saved state with the key `"0"`), `--test persistence_restore_errors`.
+
+*The other half of this gap, and the reason it is an exchange and not a check:* `Id::of_kind::<K>()` is a free promotion of a bare id to
+a typed one (47 uses in `src` and `components`), and `Table::page_of` is the door that then panics when it was "made up". With F1 the
+claim "an id this storage made always names a page" is true of ids the table made, and only of those. The missing exchange is a
+typed id made by the table and nothing else (`Id<One<T>>` is: `of_owned(page)` takes the page, exchange 4); `Id<Many>` and `Id<Erased>`
+are made by `of_kind`, `many`, `of_guard`. **Not known:** which of the 47 `of_kind` sites take an id that came from outside the table
+(the method: read each for where its id came from; the restore ones are validated by `initialized_owner`, `zalsa.rs:418`).
+*Also at this gap, small and certain:* `foreign_handle`'s `wanted: Option<..>` parameter is `None` at its only call (`table.rs:215`), so
+its two branches are dead; `inspected_guard`'s `unreachable!("an inspected slot is an initialized one")` (`table.rs:350`) is `checked_pos`
+returning `None` for an id that an inspection gave, which the inspection should only ever give as a guard. **Code understood: 70%.**
+
+### F3. The `Many` guard drops the variant and a search finds it again (exchange 9)
+
+**Three answers.** (1) A supertype's query reading a slot through the wrong variant's directory, found by a search that can come up
+empty and panics. (2) A guard that says which variant in its type. (3) The variant's own `guard_if_of` (`session.rs:1603`, and the
+macro's per-variant code), which has the variant in hand.
+
+*Code now:*
+
+```rust
+// src/table/column.rs:153: a typed guard becomes a Many guard: the variant is dropped
+    fn many(guard: SlotGuard<'_, Self>) -> SlotGuard<'_, Many> { SlotGuard::new(guard.pos) }
+// src/table/column.rs:177: and is found again, by a search over the variants by number, with a panic
+    type Dirs<M> = Box<[(IngredientIndex, Dir<M>)]>;
+    fn dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> Option<&Dir<M>> { dirs.iter().find(|(s, _)| s.as_u32() == pos.ingredient_number()).map(|(_, dir)| dir) }
+    fn typed_dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> &Dir<M> { match Self::dir(dirs, pos) { Some(dir) => dir, None => not_of_a_struct(pos) } }
+// src/table/column.rs:156: the same for a query of one struct, at the other end
+    fn dirs<M>(structs: &[IngredientIndex]) -> OneDir<M> { let [ingredient] = *structs else { panic!("a query of the slots of one type is of one struct ingredient, not {structs:?}") }; ... }
+// components/salsa-macros/src/supertype.rs:196-200 (and :206, :216): a Many tag is turned into a variant's by a chain of tests, the last assumed
+    if let Some(tag) = zalsa.tag_if_a::<#init_types>(tag.erase()) { return ...::many(...guard(zalsa, tag)); }
+    <#last_type>::many(<#last_type as InDb<__SalsaDb>>::guard(zalsa, zalsa.tag_of_the_rest::<#last_type>(tag)))   // tag_of_the_rest: a debug_assert only
+```
+
+*The missing exchange:* the `Many` guard has the page's ingredient number (data: `pos`) and not the variant (type). The directories of
+a supertype's column are one for each variant, in the order of the variants; a guard that carries the ordinal (a zero-sized `Is<V>`, as
+`Detached` already does: `Is<V>` from `widen`) selects the directory by type and not by search, and the two panics (`not_of_a_struct`,
+`One::dirs`'s) have nothing to refuse. **The constraint stands from the measurement** (step 3, "Next: the engine keeps the case"): the
+engine must not be generic over the case (19 KB of code a query); the case is exchanged at the door, and the engine is given the
+directory. **Not compiled yet; the first step is a standalone file that selects a directory of a tuple by `Is<V>` with one `impl` per
+variant written by the macro** (so no overlap), as W3's was. 21 places name the searching doors. **Code understood: 45%.**
+
+### F4. The memo slot's deref: the one place the floor is `unsafe` for a reason (exchange 6)
+
+`column.rs` has 7 of the floor's 9 `unsafe` sites, and they are one fact: a memo is a leaked `Box<M>` in an `AtomicPtr`, so that a
+reader holds `&'db M` while a writer swaps the word.
+
+```rust
+// src/table/column.rs:403
+    pub(crate) fn get(&self) -> Option<&'db M> {
+        let memo = self.page.entry(self.slot).load(Ordering::Acquire);
+        // SAFETY: A non-null entry is a `Box<M>` leaked by `publish`. A memo is freed only under exclusive access to the storage ...
+        unsafe { memo.as_ref() }
+    }
+// :548, the way out by value, under SlotGuardMut: the persistence layers take a memo out of a slot owned
+        let old = page.entry(guard.pos.slot).swap(std::ptr::null_mut(), Ordering::AcqRel);
+        (!old.is_null()).then(|| Slotted::taken(unsafe { Box::from_raw(old) }, pools))
+```
+
+What is typed already (exchange 7): a displaced memo goes to `DeletedEntries` and is freed only with an `Expired`, which needs `&mut`.
+So the deferral is a token chain. What is not: the borrow out of the word. It would be safe if a publication never overwrote what a
+reader can hold, which is **an append-only cell for each publication** (as `Unfinished<T>` is: `push(&self) -> &T`, drained by `&mut`),
+with the slot's word naming the current cell. The one requirement that breaks it is the way out by value: `take` and `replace` hand the
+memo to a layer owned, under `SlotGuardMut`, with only `&Column`. Append-only cells cannot give a cell's content out by value under
+`&self` without an atomic or a lock on the cell. **So this is not a missing exchange but a question about what the slot is**, and it is
+the one to talk about, not to design: what does `SlotGuardMut` give, a `&mut` to the slot's cells (then the cells can be
+`Option<Box<M>>` and `take` is safe), or only a promise? `exclusive_guard(&'a self, &'a mut impl SlotExclusion)` borrows the table
+shared, so today it is a promise. **Code understood: 40%.**
+
+### F5. The thread's attachment is a second check on a fact the types might carry (exchange 3)
+
+`attach_query` panics "Cannot change database mid-query" if the thread is attached to another handle (`attach.rs`, `attach_unattached`), and resets the
+cancellation token when the outermost attachment ends. `Attached` holds only an identity (`Cell<Option<usize>>`): no pointer, nothing
+is read through it. The public `salsa::attach(db, op)` and `attach_allow_change` set it and give no `Local`, so they give no read; they
+are used by 11 lines in `tests/cancellation_token.rs`, and by the rust-analyzer fork in 6 lines (its global-database cache is built
+on them: `interner.rs:2375`, `:2381`), so removing them is a migration item of jung. **Not known:** whether the panic is reachable
+without a second `Outside` on the same thread opening a nested session (a query body has none). If it is not, the exchange that
+replaces it is "one session at a time on a thread", and the proof would be the `&mut Outside` itself, plus that `another()` tokens
+are on other threads, which `another(&mut self) -> Self` does not say. **Not researched beyond this. 30%.**
+
+### Small and certain, at the floor
+
+| Site | Code | Fix |
+|---|---|---|
+| `wishing_tree.rs:253,257` | `cells.into_boxed_slice().try_into().unwrap_or_else(\|_\| unreachable!("there are CH of them"))` | build the array with `std::array::from_fn`: no `Vec`, no conversion, no panic |
+| `nonce.rs:43` | `Nonce(NonZeroU32::new(value).unwrap(), ..)` after `value` started at 1 and only grows | the counter's loaded value is non-zero by construction: keep it as a `NonZeroU32` |
+| `revision.rs:37` | `Revision::from(g: usize)` does `NonZeroUsize::new(g).unwrap()`; `from_opt` exists | take a `NonZeroUsize`, or have callers use `from_opt` |
+| `sync.rs:122` | `panic!("more threads run at once than a thread number can name")` | a resource limit: a `Result` at thread registration if anything can be done; otherwise stays |
+| `table.rs:126,175` | `assert!(idx < MAX_PAGES)`, `assert!(idx < PAGE_LEN)` | resource limits at the cold allocation: stay, said once |
+
+### The order
+
+F1 (the claim as an exchange) → F2 (two `from_bits` sites and their tests; the `of_kind` reading) → F3 (compile the selection first) →
+the small table, each one line → **talk about F4 and F5** → then W1 to W5. Each item: three answers heard, targeted tests, clippy ×4, no
+`unsafe` added.
+
 
 ## The work from here, researched against the code (2026-12-31, at `4cc19ef4`)
 
@@ -307,6 +497,8 @@ Each read, each with its answer; none stands on anything open.
 
 ### W6. A memo owned and not a raw pointer: the census, and the design that is blocked
 
+**Superseded by F4 (2026-12-31): read F4 first; what follows is the first reading.**
+
 `unsafe` in `src`, counted at `4cc19ef4` (lines, without comments, tests apart): `column.rs` 9 (`AtomicPtr<M>` slots: `get`, `publish`, `replace`,
 `take`, `map`, drop), `delete.rs` 9 (the queue of displaced memos, `Box::from_raw` of an erased allocation), `interned.rs` 7
 (`UnsafeCell` fields), `protected.rs` 5 (`UnsafeCell` of a tracked struct's contents), `frozen.rs` 1 (`transmute` of a lifetime),
@@ -334,6 +526,8 @@ understood: 35%.** This item is after the cycle work and before the book; it is 
 measurement of `claim_path` says what a hit costs.
 
 ### W7. Step 3's typed engine: what is built, what is not
+
+**Superseded by F3 (2026-12-31): read F3 first; what follows is the first reading.**
 
 `Shape` is already the typed directory for a query of one struct kind (`One<T>`: no search, `typed_dir` returns the one `Dir`) and the
 search for a supertype (`Many`), which has the last panic of the family:
