@@ -1293,6 +1293,15 @@ clamped by the smaller space (caught by the persistence tests), so it holds its 
 tests, the trybuild cases, clippy both sets, fmt, `--no-default-features`, `--features persistence`; new `tests/supertype_arms.rs` (every leaf of a nested supertype found from its own tag; a forged arm refused).
 **Not yet:** `Many` dirs are still found by the owner in the guard; eviction (`sieve`) reconstructs a slot id without its arm (it finds memos by physical slot, which the global space allows); both go with the per-ingredient id spaces.
 
+**Finding (2027-01-01) that orders what follows the arms: the global id space is load-bearing for persistence, not only for `Many`.** A persisted value writes each struct handle it holds as a
+bare `Id` (`Serialize for Id`, which says the id to a thread-local, `variants::said_id`); `ids_written` then asks the *table* which ingredient owns each one (`zalsa.ingredient_index(id)`, `keep.rs`), and a
+restore routes a saved id to its owner the same way (`initialized_owner`, `initialized_ingredient_index`). So per-ingredient id spaces cannot come before **a handle is written with its owner**: the
+serialized form of a handle of a struct (and the `written` ids that `keep` reads) must carry `(ingredient, id)`, which is a change of the save format, of the derive of each struct's `Serialize`/`Deserialize`
+(the type knows which ingredient only through the database it is saved in, so the door is the serializer's context, a typed one and not the thread-local), and of the restore's validation. Until then the
+header stays for exactly that, and nothing else needs it: **what the header is still asked for, and by whom, is the list to remove, in this order:** (1) `owner_of_key` of a function (now `struct_indices[arm]`, no table);
+(2) the three `initialized_ingredient_index(id) != Some(self.ingredient_index)` checks of a tracked struct (its own pages say whether an id is its slot); (3) `id_struct_type_id`, `initialized_slot_type`, `pos_of`,
+`ingredient_and_guard_mut` for a key that carries its arm; (4) the persistence pair above, with the handle's owner written. Only (4) needs the format to change.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
