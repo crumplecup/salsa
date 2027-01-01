@@ -1332,6 +1332,22 @@ exchange, and pass the proof as a value (a parameter, a field of the value that 
 become values that the traversal carries); this is what lets a handle name its owner and unblocks the id spaces. (2) The engine-state cells and the lock census, each by states-as-types. (3) Then
 per-ingredient id spaces, the table header and `OwnedPages`. The arm commit (`e1abcb07`) stands; what was built on top of it in the working tree (owners of keys from `struct_indices[arm]`) waits.
 
+**Floor 1, read (2027-01-01): `Persist` already is the typed traversal; the gap is what still goes through plain serde and ambience.** `src/persist.rs`: `Persist::save(&self, &RowWriter, S)` / `load(&RowReader, D)` is "serde's two traits with the context in the call",
+with `Saving`/`Loading` carrying it through containers and `Serde<T>` as the fallback for types that name no rows; the output of a persisted query is `Persist` (the macros choose `SaveByPersist`/`SaveBySerde`). What is **not** on it: (a) the *handles* (the macros
+emit `impl Serialize for $Struct` that writes `AsId::as_id(self)` and `impl Deserialize` that reads an `Id` and asks `Restoring::current()`); (b) the fields of the salsa-owned formats (`SerializeFields`/`DeserializeFields` of input, tracked and interned
+structs), which are plain serde over the user's field types; (c) the salsa-owned wire types (stamps, sets, errors, blobs). Each ambient cell by **who reads it**, which says how it becomes a value:
+- *Between salsa's own types only (these become fields or seeds of salsa's own serializers, no user type is involved):* `stamps::RESTORED` (set in four restore entries of `database.rs`; read by the interned `DeserializeFields` and `function/memo.rs`: carry the
+  save's revision in the restore's context value); `blob::{WRITING, READING}` (set in `database.rs`/`blob.rs`, read inside `blob.rs`: the choice is a field of the entry writer/reader, and a two-state type `Blobs`/`Inline`, not `Option<bool>`); `blob::{ENTRY, VALUE}` (reused
+  scratch buffers: owned by the writer context as a buffer it lends, not taken and put back from a cell); `flatten::SAVED_SETS` (installed per ingredient, read while the memo values of that ingredient are decoded: the decoding context of the ingredient);
+  `keyed::DESCRIBING` + `DESCRIBER_EXECUTIONS` (a describer running is the type of the verifier the query runs under, so the execute path is told and there is nothing to ask); `restore::{FAILURE, DECODING}` (the typed restore failure that serde's
+  `Display`-only error cannot carry: the restore's `Deserializer` is salsa's adapter over the format's, so its error type carries the kind, and the context is the adapter).
+- *Across user code (the handles in user values and fields):* `variants::WRITTEN` (ids said by `Serialize for Id`), `restoring::DECODING` (the evidence `Restoring`), `restoring::{PINNED, ANY_PINNED}` (pinned links noted by `Pinned`'s `Deserialize`). These cannot be fixed
+  by a field, because a user's derived serde passes nothing down. They become the methods of `Persist` that a handle implements: `save` writes `(owner, id)` with the owner that the writer context knows, `load` reads it with the `RowReader` that **is** the evidence
+  that a restore is running (so `Restoring` is a borrow of the reader, not a thread fact), and a value **reports the handles it holds** by a typed visit (`Persist::held(&self, &mut impl Holds)`), so `ids_written` is a return and not a capture of bytes; a load that meets
+  a pinned link returns it in the value's `Loaded` report and the restore takes the pins from that, so `PINNED` and `ANY_PINNED` are not kept. The fields of a struct are `Persist` like outputs (the `SaveByPersist`/`SaveBySerde` choice already exists for outputs).
+- *Order inside floor 1:* first the salsa-owned ones (each is small and closes a cell for good, and none needs a user type to change); then the handle `Persist` with the visit; last the `Serialize for Id` and `Restoring::current` are deleted, which is the test that no ambient path is left.
+  **Forbidden at the end:** `thread_local!` and process-global atomics under `src/persist*`, `restore*`, `restoring*`, `stamps*`, `blob*`, `variants*`, `flatten*`, `keyed*`; checked by a grep that the plan end runs.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
