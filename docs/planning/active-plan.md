@@ -259,6 +259,92 @@ the small table, each one line → **talk about F4 and F5** → then W1 to W5. E
 `unsafe` added.
 
 
+## The four antipatterns, and the unsafe as tokens (user, 2026-12-31; read at `4c2ce540`)
+
+### U. The four remedies, and the unsafe as tokens (user, 2026-12-31)
+
+The four rules, as given, and how they sort what the floor has:
+
+- **Locks: the wishing-tree pattern.** Lock-free by forethought and pre-allocation: tags are hung out, a holder of one is the only one
+  who can use its slot, and when there are none the grant says `Full` (its only failure, at the grant, where a caller can do something).
+  Candidates seen in the code: `Table.non_full_pages: Mutex<FxHashMap<IngredientIndex, Vec<PageWriter>>>` (a pile of writers that a
+  thread takes and gives back: a tag pool), `Coordinate.clones: Mutex<usize>` with a `Condvar` (`cancel_others` waits for every other
+  handle), the interned shards. **Not decided, to talk about at length:** interned's key lookup, because a tag is a slot and a lookup by
+  key is a map; the shape of "no tag, no child" for a map is a fixed set of cells that a key hashes to.
+- **Erasure: generics and monomorphization**, so that the value and proof combinations are a closed set that can be enumerated. Seen:
+  the table's pages (different slot types in one `boxcar::Vec<Page>`, re-typed by a `TypeId` compare in `owned_guard_if_of`); `ErasedQueue`
+  (`AtomicPtr<()>`, then `Box::from_raw(ptr.cast::<T>())`); `Many`'s search. **Measured against it:** the queue was erased so that one
+  `push` stays warm and the entries stay a pointer; the closed set here is the memo types of the queries (`DeletedEntries<T>` is
+  already typed and wraps the erased queue), so the test is the checkpoint method, one bench, before and after.
+- **Panics: a `Result` if the operation is irreducibly fallible, otherwise no state to occupy.** At the floor the irreducible ones are
+  all one thing, **a resource that is spent**, and the wishing tree's answer is that it is a `Result` at the grant (`Full`): `PageIndex::pushed`
+  (`assert!(idx < MAX_PAGES)`), `SlotIndex::new`, `Nonce` (`expect("storage nonce exhausted")`), the thread number (`sync.rs:122`), and
+  F1's second storage. The rest (`from_bits`, `foreign_handle`, `inspected_guard`, the `NonZero` unwraps, `wishing_tree`'s array
+  conversion, `not_of_a_struct`) are states that should not exist: F2, F3 and the small table.
+- **Unsafe: each cluster is its own case, and the beginning is to turn each `SAFETY` comment into a zero-sized type that an exchange can
+  name.**
+
+#### Every `unsafe` in `src`, and the fact its comment states
+
+(Production code, at `8caedf21`: 24 blocks and 4 `Send`/`Sync` impls. "Token" is what already exists in the tree; "missing" is a ZST
+or a newtype that would have to be made. The pattern in the last column is the same throughout: the `unsafe` goes **inside one type**
+that takes the token as an argument, and every caller is safe code.)
+
+| Site (file:line) | The comment says | Token that exists | Missing | Island |
+|---|---|---|---|---|
+| `column.rs:340` Drop of a page | a non-null entry is a `Box<M>` leaked when published; drop needs `&mut`, so no reader | `&mut` | "the word is a leaked `Box<M>`": `Entry<M>` | **Entry** |
+| `column.rs:404` `get` | as above, and a memo is freed only under exclusive access, which the guard's `'db` excludes | `SlotGuard<'db, Sh>` | `Entry<M>` | Entry |
+| `column.rs:523` `publish` | the column owns the allocation from here on | `SlotGuard` | `Entry<M>` | Entry |
+| `column.rs:549`, `:574` `replace`, `take` | a non-null entry is a `Box<M>`; the guard says no reader has a reference | `SlotGuardMut<'_>` | `Entry<M>` | Entry |
+| `column.rs:559` `get_checked` | "as in `get`" | `SlotGuard<'db, Erased>` | `Entry<M>` | Entry |
+| `column.rs:586` `map` | a `Box<M>`, and no other reference is live | `SlotGuardMut` | `Entry<M>` | Entry |
+| `delete.rs:139` `Expired::reclaim` | `Retiring` is the allocation of a `Box<T>` handed over by its only owner; `self` is the proof that no alias is alive | `Retiring<T>`, `Expired` | none: the comment is the two tokens | **Retire** |
+| `delete.rs:513` `Owned::as_ref` | the owner keeps the allocation alive and exposes shared access only | `Owned<T>` | none | Retire |
+| `delete.rs:431,433` `Send`/`Sync` for `Owned<T>` | as `Box<T>` | the type | none | Retire |
+| `interned.rs:161` `Sync for Value` | five facts: the shard is immutable; ids are under the lock; revision and durability are atomic; fields are mutated only under the lock on a stale slot; fields are read under the lock or after validation | `Locked`, `Stale`, `Resolved` | the writer's tag (see 2 below) | **Interned fields** |
+| `interned.rs:205` `Resolved::fields` | only `resolve` makes a `Resolved`, which validates in the current revision, so not reused while read | `Resolved` | | Interned fields |
+| `interned.rs:398` `internal_fields` | an `Inspected` is made with an inspection | `Inspected`, `Quiescent` | | Interned fields |
+| `interned.rs:1174`, `:1200` | the lock of the shard is held, since `self` (`Locked`) is it | `Locked<'g,'db,C>` | | Interned fields |
+| `interned.rs:1388` `replace_fields` | a stale value has no references, and none can be made under the lock | `Stale` + `&mut Locked` | | Interned fields |
+| `interned.rs:2326` | an `Inspected` holds the storage's exclusive guard | `Quiescent` | | Interned fields |
+| `interned.rs:487` `get_unchecked` | a `ShardIndex` is made only by `shard`, below the number of shards | `ShardIndex` | the range, by type: an array of a fixed length, indexed by a masked number | none: no `unsafe` |
+| `protected.rs:26` `Sync` | a shared reference only while the stamp is current, an exclusive one only by the holder of the stamp's none | the stamp | | **Protected** |
+| `protected.rs:74` `read` | the stamp is `current`: a read lock that nothing writes until the revision is over | `CurrentRevision` | | Interned fields |
+| `protected.rs:131` `peek` | `Quiescent`: nothing writes any slot | `Quiescent` | | Interned fields |
+| `protected.rs:141` `exclusive` | `Exclusive`: the table is borrowed exclusively | `Exclusive` | | Interned fields |
+| `protected.rs:164`, `:170` `contents`, `contents_mut` | the stamp is none because of this claim, the only one | the claim guard | | Interned fields |
+| `frozen.rs:252` `shrink` | `F::At<'l>` and `F::At<'d>` are one type but for lifetimes, neither can be written through `&`, and `'l: 'd` | `NoInteriorMutability<T>`, `'l: 'd` | none | **Shrink** |
+| `scratch.rs:84` `with` | `At<'static>` and `At<'db>` are one type; the value was made in the epoch of the database, which ends when the database is reached by `&mut`, and `'db` excludes that while `f` runs; the cell is empty while `f` runs | `'db` (a borrow) | **the epoch, which is a plain `u64` argument**: `Epoch<'db>`, made only from `&'db Zalsa` | **Scratch** |
+| `execute.rs:1436` `clock_gettime` | `time` is a `timespec` that the call writes | none (FFI) | none: an external call | FFI |
+
+**What the table says.** In the rows above, the comment of every site but the memo word (`column.rs`) and the scratch's epoch names a token that exists in the tree (a guard, `Quiescent`, `Exclusive`, `Expired`, `CurrentRevision`): the comment is the token restated, in prose. The missing ZSTs are
+three: **`Entry<M>`** (the memo word as a leaked `Box<M>`, which only `publish` and `replace` write), **`Epoch<'db>`** (the scratch's
+epoch, a number today), and the **range of a shard index** (by an array type). The islands are seven: **Entry**, **Retire**, **Protected** (tracked structs, 6 sites, already one module), **Interned fields** (8 sites, not yet one),
+**Shrink**, **Scratch**, **FFI**, and the work is to make each a module whose public surface takes the token and returns a reference.
+
+1. **`Entry<M>`** (`column.rs`, 7 sites → one type): `Entry::read(&self, &SlotGuard<'db,_>) -> Option<&'db M>`,
+   `publish(&self, Box<M>, &SlotGuard<'db,_>) -> (&'db M, Option<Displaced<M>>)`, `take(&self, &mut SlotGuardMut) -> Option<Box<M>>`,
+   `map`, and the `Drop`. `Column`'s code above it holds no `unsafe`. The one fact that is not a token today is that the words of
+   a page are all written by these functions, which a private field says.
+2. **Interned's fields: read 2026-12-31, and it is not `Protected` as it stands.** `Protected`'s stamp is an `OptionalAtomicRevision`
+   (current = read lock, none = write lock, older = free), and a writer takes it by a swap to none: the stamp is the whole lock.
+   Interned's stamp is `last_interned_at: AtomicRevision` (`interned.rs:279`), with no none state; a reader holds a value by it being
+   `>= current` (`assert_validated`, `:1802`), and **a writer is excluded by the shard's `Mutex`** (`with_shard`, `:487`), which is also
+   what guards the key map and the LRU list. So the 8 sites are one protocol, the same three states, but with the third (writer) held by
+   a lock that also does two other jobs. The wishing-tree question for interned is therefore not "use `Protected`" but **what the
+   writer's tag is**: reuse of a stale slot needs (a) the slot to be claimed (a stamp swap: `Protected`'s `claim`), (b) the key map
+   entry removed and the new one added, (c) the LRU links moved. (a) is a tag; (b) and (c) are the map and the list, which are the
+   lock's other two jobs. **To discuss, not to design.**
+3. **`Retire`** stays: two tokens already name it. It loses its `unsafe` only when the queue is typed (erasure, above).
+4. **`Epoch<'db>`** makes `scratch.with` take a token and not a number: `fn with(&self, epoch: Epoch<'db>, ..)`.
+5. **Shard range by type:** `shards: [Mutex<..>; SHARDS]`, index `& (SHARDS - 1)`.
+
+**Not known:** whether `Entry<M>` can hold its `unsafe` in fewer than five blocks (`read`, `publish`, `take`, `map`, `Drop`; `get_checked`
+is `read` of another guard shape), which would be 5 of the floor's 7, and the gain would be that every caller is checked by the compiler
+against the token. That is the honest size of what islands buy: **not fewer `unsafe` keywords at the core, but no `unsafe` above it and
+a token for every one that is left.** The count to keep is the number of islands (7 with the interned fields counted separately from `Protected`) and the number of sites outside them (0).
+
+
 ## The work from here, researched against the code (2026-12-31, at `4cc19ef4`)
 
 How this section was made: each item was read in the tree, the code below is copied from it, and the one design that was not certain
