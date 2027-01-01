@@ -1015,6 +1015,42 @@ Cost is not a constraint on the shape at this stage (user, 2027-01-01): the shap
 with removal has the shape of the pool (I have not read one in the tree); where a struct's memo words live without erasure (the
 queries of a struct are known when the storage is made, and the struct's type is defined before them); the width of a generation.
 
+### The shelf-stable gate and the MVP cut (user, 2027-01-01: flexible on order to reach an MVP; the goal is shelf-stable salsa, the safe type)
+
+**The gate is a census at zero, and every milestone moves it down and none moves it up.** Rough counts at `bd99f78c` (by grep, not
+classified: the `expect`/`panic` count includes test modules, and `dyn` includes `dyn Fn` and `dyn Any` uses that are not yet sorted into
+erasure and not):
+
+| Antipattern | Count now | Known sites |
+|---|---|---|
+| `unsafe` (lines, comments and SAFETY text excluded) | 36 (the plan's earlier census said 38) | `column.rs` 9, `delete.rs` 9, `protected.rs` 6, `interned.rs` 8, the rest small |
+| `UnsafeCell` (types) | 2 | interned `fields`, `Protected.contents` |
+| locks (`Mutex<`, `RwLock<`), files | 31 | the table's `non_full_pages`, interned's shard and revision queue, tracked's three, ownership's, layers' |
+| panics, `expect`, `unreachable!` (rough) | 87 | the struct-slot layer lists 20 of them by line |
+| erasure: `AnyKind`, `TypeId`, `dyn`, `ErasedQueue`, `Erased` shapes | `AnyKind` in 353 + 434 mentions; `TypeId` in 11 files; `dyn` 41 lines | |
+| raw-number doors to an `Id`, an index, a word | `Id`'s 10, the pool's `bits`/`from_bits` | |
+
+**The cut, proposed (not yet agreed), in three milestones, each a state the fork can stand in:**
+- **M1. The allocator and the memo in a pool.** The allocator as a trait (step 2), the pool closed to the specification (step 3), and the
+  memo as a cell of a pool that the function ingredient owns, named by a word in the column's entry (step 5 without step 4): the entry
+  changes from `AtomicPtr<M>` to a word, and the page structure stays. Eviction and the free happen at the exclusive point, the
+  deferral queue is the pool's dead stack. **Takes out:** `column.rs`'s 9 and `delete.rs`'s 9 `unsafe` (half of the 36), `ErasedQueue`,
+  `SharedBox`, `Expired`'s nonce compare, `Retire`, `LEAKED_PUBLICATIONS`. **Leaves:** the struct slots (13 cell sites), the header, the
+  column's mirror of the table's pages, `AnyKind`.
+- **M2. The struct slots as cells.** Inputs first (no reclamation, no index, generation 0, a write is `&mut`), then tracked structs (the
+  stamp machine with its two states apart, a cell per field), with the typed key (`AnyKind` goes, the header goes). **Takes out:** the two
+  `UnsafeCell`s, the header's lock and panics, the column mirror, the `TypeId` checks.
+- **M3. Interned and the index.** The key map without the shard lock, stale reuse as a publication, the revision queue's lock.
+
+**Why this order, and not step 4 first.** (1) The memo path is read in full; the struct slot has items unread (below). (2) It is the
+largest concentration of `unsafe` (18 of 36). (3) It puts the pool on the real `Memo<C>`, `Retire`, the layers' two paths and the
+persistence states, which the toy prototype did not. (4) The struct slots need the typed key, which touches 787 mentions; the memo does
+not, so M1 does not wait on it. **What M1 costs:** the column's page structure is rewritten again in M2, so M1 changes only the entry's
+type and keeps the page shape, to keep the throwaway small. **What is unread and must be before M1 is built:** how `StructColumns` holds
+the typed `Dir<M>` and how a function ingredient reaches its struct's column while owning its own pool (`column.rs` was read, but not for
+this question); `function/claim.rs` after line 330; `function.rs` 600-900 (`specify`'s publish). **Before any of it is coded:** a failing
+test that captures the issue, and the targeted test set of the standing rules.
+
 ## The work from here, researched against the code (2026-12-31, at `4cc19ef4`)
 
 How this section was made: each item was read in the tree, the code below is copied from it, and the one design that was not certain
