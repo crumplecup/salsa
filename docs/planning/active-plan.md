@@ -132,6 +132,10 @@ impl Process { fn take() -> Result<Process, SecondStorage> { if TAKEN.swap(true,
 impl<Db: HasStorage> Storage<Db> { pub fn open() -> Result<(Self, Outside<Db>), SecondStorage> { let p = Process::take()?; ... } }
 ```
 
+**No lock (user, 2026-12-31): the claim is one atomic swap, as above; the `Mutex<Option<&str>>` goes.** What that costs is the name of
+the first database in the message: a lock-free claim cannot keep a string without a second cell, and `SecondStorage` says what it is
+without it.
+
 `Storage::open` has 234 call sites in 223 files (`tests`, `benches`, `examples`, `components`, the book); the rust-analyzer fork has
 none yet. A test helper `open()` that `unwrap`s is the mechanical change. The restore's staged storage takes no `Process` (it becomes
 the storage's contents): `with_events(None, .., false)` at `zalsa.rs:644` stays a private door, as now, and `new_unleased` (test
