@@ -1144,9 +1144,10 @@ hold a lane of it) has nowhere to keep the rest of a chunk that it made. So the 
 - Tests that waited for another thread to give back (`lists_made_on_many_threads…`) were rewritten to the new rule: each thread deals from its
   own lane, and what they gave back is dealt again, once, after the sweep. Checked: 21 pool tests (three runs), 230 default and 419
   all-features lib and integration tests, clippy both sets, fmt. Not run (plan end): shuttle, full suite, doc tests.
-- **Still blocking, found while reading, not yet changed:** `Once<T>` wraps `std::sync::OnceLock`, whose `get_or_init` blocks a racing caller; a
-  slot has exactly one writer (the grant's holder) so it is not contended today, but the type does not say so. The next slab is to give
-  `Once` a single-writer type (the `Grant` consumed by `place`) and nothing that can block. The same is true of the other `OnceLock` uses in the table.
+- **`Once<T>` (a `std::sync::OnceLock`) does not wait, by construction:** `OnceLock::get` never blocks, and the one call that can, `get_or_init`,
+  blocks only a *second* initialiser of the same cell. A cell is initialised by `Grant::place`, which consumes the grant, and a grant is the
+  only right to its slot (a tag is not `Clone`, and a slot is dealt once), so there is no second initialiser to wait. The `OnceLock`s that
+  remain elsewhere (the table's `OwnedPages` levels, `Table` pages) are the table's to replace when it is rebuilt as typed record pools.
 
 ### The work done before the bottom was specified
 
