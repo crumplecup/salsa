@@ -578,8 +578,8 @@ impl<'r, Db: HasJars> Standing<'r, Db> for Heading<'r, Db> {
         Beneath(Some(self.0))
     }
 
-    /// A head reads itself when what drives the memo is its own iteration, or when the memo names it among its heads: it is then its own
-    /// round that it read, whatever else drives it. It is driven by another head when that is what drives the memo.
+    /// A head reads itself when what drives the memo is its own iteration. It is driven by another head when that is what drives the
+    /// memo. That a memo names the head among its heads is not told here: the completion asks it of the heads that it is given.
     #[inline(always)]
     fn unsettled(
         self,

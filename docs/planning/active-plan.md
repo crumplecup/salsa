@@ -379,395 +379,207 @@ rest smaller. The hit path has no symbol of its own: it is inlined into the call
 Not designed in detail: `TypedSlot` is (column, guard) and would be (directory, position). That is the core of the engine's reads, so it
 is its own step, with instruction counts for the hit path before and after.
 
-## Step 4: a cycle's proofs are kept (active, 2026-12-31)
+## Step 4: a cycle's proofs are kept (active; rewritten 2026-12-31 from the whole plan read against the code at `044ac327`)
 
-The cycle protocol decides who drives a cycle, whether it converged, and whether the head was read, and it decides them from names and
-flags, not from the proofs that its reads held. Each is a proof that was held, dropped, and bought back by a search. **Exchange, never
-discard** is the rule this step applies, and its test is that a function that can fail to find a memo has no caller that could have
-been handed it.
+The cycle protocol decides who drives a cycle, whether it converged, and whether the head was read, and it used to decide them from
+names and flags, not from the proofs that its reads held. Each was a proof that was held, dropped, and bought back by a search.
+**Exchange, never discard** is the rule this step applies, and its test is that a function that can fail to find a memo has no caller
+that could have been handed it. Rule for what is left (user): a fallible operation is a `Result`; an invalid state is designed away.
 
-### What is dropped today (read in the code, 2026-12-31)
+### What was dropped, and where it stands
 
-| # | Held | Dropped where | Bought back by |
-|---|---|---|---|
-| 1 | The memo of a head, in the read (`Unsettled`, the reader has `&QueryRevisions`) | `report_unsettled_read` keeps the head's name | `Anchored::resolve`, a lookup by name that can fail (`Failed::defect`) |
-| 2 | Whether the memo is a round's or a slot's (`Found::{Unsettled, Settled}`) | `resolve` collapses it with `found.memo().header()` | nothing: `set_iteration` can write a published memo, and `all_converged` is false for a memo with no extra |
-| 3 | The memo that the reader read (`Round::mark_hit(_unsettled)`) | the round stores a lap flag (`Read`) | `Round::hit`: `chain().find_map(newest)`, which can be another memo than the one read |
-| 4 | Which round holds a head | `Placed::outer` | a filter of `round.chain()` by `heads.contains(owner)`, names against names |
-| 5 | The set of heads | the frame's `CycleHeads` (names, stamps), `Anchored` (memos) and `max_iteration` all travel together to `try_complete_cycle_head`, and each is updated apart | three copies of one fact |
-| 6 | The head's own previous memo (`last_provisional_memo_opt`, the owner's) | the reader finds it again in `recover_in_cycle` by `round.chain().find_map(newest)` | two routes to one memo; and the reader writes to it through `&` (`remove_all_except`, the `removed` flag) |
-| 7 | That a memo of an earlier lap was not reached | `Round::absorb` (`if lap != from_lap { continue }`), and `settle_unfinished` (`passing`) | the same filter, written twice |
-| 8 | Which head, which round | `Failed::defect(String)` | text |
+| # | Held, then dropped | State |
+|---|---|---|
+| 1 | The memo of a head, in the read | Done: `Anchored::resolve` reads facts, looks up no memo, has no failure (`b6f91c1a`, `d098a39c`) |
+| 2 | Whether the memo is a round's or a slot's | Done: `Found` is not collapsed |
+| 3 | The memo the reader read (`mark_hit`, `Round::hit`) | Done and replaced: `Read`, `mark_hit`, `Round::hit` are gone; a head's start says whether it is read (`Last`, `Start`, see below) |
+| 4 | Which round holds a head (`Placed::outer`) | Done: the entry keeps what drove it; completion is a match on (`Placed`, `Caught`) and a participant is given `Outer::of(parent, driven)` |
+| 5 | The heads: three copies | Done for the frame (`Reach` is one value, `00d53dd5`, `dba493e6`). `Anchored` and `max_iteration` are the turn's data and were not re-examined |
+| 6 | The head's own previous memo | Done: `Carried` crosses a lap by value; `removed` is gone; `Start` says what a lap runs from and compares with |
+| 7 | "Not reached by the last lap", written twice | Done: `round::reached` |
+| 8 | Which head, which round: `Failed::defect(String)` | Done: no `Defect` in `src`, and `Reason::Defect` is gone |
+| 9 | A settled memo keeps the heads it was made with | **Open: 4.5.** `was_cycle_participant` reads "are the heads non-empty" in seven places; the type is the provenance |
 
-And one that is not a drop but a missing type: a settled memo of a cycle member **keeps its heads**, because `settle_members` calls
-`into_memo()` and nothing clears them. Seven readers (`was_cycle_participant`: `specify`, `keep`, `maybe_changed_after`,
-`accumulator_graph` (3), `contribution_snapshot`) ask whether the heads are non-empty and mean "this memo was made in a cycle": a
-flag by emptiness, where the type is the provenance.
+Cells: `Round.lap` is a plain field, the iteration is lent (`1af15177`), `Read` and `CycleHead.removed` and `AtomicIterationStamp` are
+gone. What is left is the arena's `OnceCell` inside `Unfinished` (4.0, done as far as it goes: a put is the use of a right that names
+its key; the cell stays because a body holds `&Output` into a round memo while later puts go on).
 
-### No cells, and where the tags are missing
+### The state machine, as it is and as it must be
 
-A cell in the cycle's code is a missing token: it is there because nothing says who may write what, and when. Nothing this step adds is
-a `Cell`, `RefCell`, `OnceCell`, `Rc`, `Arc` or atomic that the cycle's code names. Where a reader holds a reference into the round
-while a run goes on putting more, a **tag** says who may write which slot, as `wishing_tree.rs` does: a tag is affine (not `Clone`),
-made in one place, and written through by its one holder; a slot is lent by reference once written; and a slot is taken back only
-against a `Quiescent`, an exclusive borrow of what owns every reader. A cell, if the primitive needs one, is inside it and reachable
-only through a tag.
+The parts, read in the code:
 
-What the round has instead is `Unfinished<T>` (in `round.rs`, not the token `Unfinished<'db, Db>`), a chain of `OnceCell`s that anyone
-with `&Round` can push to, and `MayPut`, a right that names no slot. Those are the gap, and 4.0 closes it. The step also removes the other cells that the cycle has: `Round.lap` (`Cell`),
-`Round.read` (`Read`, an atomic), `CycleHead.removed` (an `AtomicBool`) and the iteration atomics (`AtomicIterationStamp`).
+- **The round of a head**, one run of the head (`Round<'p, Db>`: head, claim, parent, a lazily made box of per-kind lists, lap,
+  iteration). It is not typed by kind. The head's loop is (`execute_maybe_iterate::<C>`).
+- **An entry** of a kind's list in a round: tag, lap, the memo, and what drove it (`Driven`, which is a `HeadKey`: a name).
+- **The frame** of a running query holds `Waiting { reach: Reach<Db>, known }`. It has no lifetime, so it cannot hold a reference into
+  a round.
+- **The reader** is `Query<.., Owns>` or `Anyone`, and its standing is `Heading(&Round)` or `Beneath(Option<&Round>)`. A read of a
+  claimed head goes through `recover_in_cycle`, which is handed `Iterating`, the round of *that head*, found by the claim: it finds the
+  head's entry in that round's chain by `verified_head` and `adoptable` (one rule for the reader and the head), or runs `cycle_initial`
+  and puts the entry in that round (`put_initial`). A read of any other unsettled memo finds it in the reader's own chain by
+  `newest`.
 
-A proof otherwise moves **up by value** (what a run made is returned with it), is **lent down by borrow** (the frame and the round
-lend what they hold to what runs under them), and is written only through `&mut` (the frame by the run in it; the round by its owner,
-between laps, which is the `Quiescent`).
+| # | Exchange | State |
+|---|---|---|
+| 1 | a key → claim `Mark` or `Cycled::{OnPath, Kept, Elsewhere}` | have |
+| 2 | the kind → the reader's role (`Owns` in `Query`) and its standing (`Heading`, `Beneath`) | have (`cf065d77`, `a2ce2321`, `de7aff44`) |
+| 3 | `Iterating` (the head's round) + the key → `Head` (the entry adopted) or `Reusable` (the entry put) | have; the round is found by the claim (`Result`-shaped, see below) |
+| 4 | an entry + the standing → what the frame is told (`Reach`) | have, **but the row decides own or outer by comparing keys** (`driver.head() == self.0.owner()`) |
+| 5 | the frame's `Reach` × the placement → `Final`, `Participant`, or a head | have: `try_complete_query`, **one cell of it is not a state** (below) |
+| 6 | what a lap starts from → what it runs from and compares with | have (`Start`, `Last`), **two owners of head-ness** (below) |
+| 7 | `MayPut` + round → an entry | have; `put_own` makes the `Driven` of the round's owner as it writes |
+| 8 | the turn → `Again`, `Converged`, `Nested` | have |
+| 9 | `Converged` → members final | have |
 
-### The three answers
+### What is still representable and invalid (the census, 2026-12-31)
 
-1. **Must never happen:** a decision about a cycle (converged? who drives it? was the head read?) made on a head that the deciding
-   query cannot show; a number of the cycle's iteration that two holders say differently; a settled memo holding cycle state that is not
-   a fact about where it came from.
-2. **The value:** an `Anchor`, which a read of a round's memo makes in the reader's frame and which says what that memo depends on; a
-   `Hit`, which is the head's own anchor among those its frame collected, with the memo of its lap; an `Iteration`, held by the round
-   that drives a cycle and lent to what runs under it.
-3. **Who makes it:** a read makes an anchor, only from the memo it read, in its own frame. The head's run (`execute_maybe_iterate`, the
-   only holder of its round) adopts its memo and advances its iteration. Nothing that is reached from `&db` makes one.
+1. **A head is a head by two owners.** For a head that starts with a memo it holds (`Last::Adopted`), the frame's fact says so (the
+   body read the head). For one that starts with none (`Last::Unseeded`), the round's own entry says so. `Start` picks which, so the
+   two cannot disagree *in the cases it separates*, but the frame still holds `Itself` for an unseeded head, which nothing reads.
+2. **The cell:** an `Unseeded` head whose frame holds `Itself` and whose own round holds no entry of it this lap finishes as final
+   with the frame's heads dropped (`try_complete_query`: `seed` is `None`, `outer` is `None`, so `complete_without_cycle`). I traced
+   whether it is reachable (an entry handed up to a parent keeps its driver, becomes `Earlier` there, and only `Reusable` ones are read)
+   and found no route; nothing has run to confirm it. It is representable and given a meaning, which is the wrong way round.
+3. **The rows compare keys** to decide whether a read is of the reader's own round or of an outer one (`Standing for Heading`). The
+   entry does not say: it holds a `Driven`, which is a name. The comparison stands for a type.
+4. **`Driven` is a name** (`HeadKey`), not the identity of a run: an earlier run of the same head cannot be told from this one by it.
+   Currency rests on two facts (below) and not on the type.
+5. **The completion finds its own entry again** (`Last::seed`, `Unseeded`: `round.newest::<C>(tag)`), which is an `Option` that the head
+   has no way to have been handed.
+6. The doc comment of `Heading::unsettled` described an arm (a memo that names the head makes the reader a head) that was moved into
+   the completion (`read = caught.is_head() || heads.head_of(me)`) in `044ac327`; it is corrected with this revision.
 
-### The chain
+What is *not* an invalid state, by the rule: the lookups of the round by name (`Local::round_under`, `InCycle::iterating`,
+`Round::made_under`, `driver_of`, `iterating`, and `Taking`). A key can be claimed on the path and have no round (it does not recover,
+it has not made one yet, or another handle has the claim), and the answer is `Failed::cycle` (`lesson::found`). They are `Result`-shaped
+and stay. So does `Beneath(Option<&Round>)` for a kind that does not recover: running under a round or under none is a fact of the call.
 
-- **A head's memo is the head's by value.** The owner holds its last memo across laps, and the round holds it only for the lap. At the
-  start of a lap the owner adopts it into the round, having reseeded it while it holds it by value (the heads of the lap before come
-  off it: what `removed` does today by mutation through `&`). When there is no memo to adopt, the first reader puts the head's initial
-  one. At the lap boundary the owner holds `&mut Round` and takes the memo out, which is what lets `Lap` be a plain field.
-- **Whether the head was read is in the head's own frame.** A read records its proof in the reader's frame, through the `&mut` the
-  reader holds. It reaches the head by the way the value does: a participant's completion makes its memo carry its anchors, as plain
-  data (the head, whether it converged), and the head's frame collects them when it reads that memo. `Hit` is the head's own anchor
-  among them, with the memo of its lap. There is no lap flag and no deposit.
-- **A head's state is a fact, and facts go up on returns and are read down the stack.** A head completing makes a fact: `Pending`, or
-  `Completed` with whether it converged and what it depended on. The fact is part of what the run returns, the reader's frame collects
-  it (`&mut`, as it collects what it read), and a frame that completes hands the union up to its caller, so the frame of the head that
-  drives the cycle holds the facts of every head that completed under it in the lap. What runs under a frame is lent that frame shared,
-  as the `Link` chain already does, so a query reads the facts that its ancestors hold. Facts about one head join by time (`Pending`
-  below `Completed`: what `merge_stamp` does for the number), so a stored snapshot from an earlier read and a fresher fact from the
-  stack give the fresher. Heads of heads (`X -> A`, where `A` depends on `B` and `B` completed after `A` did) are read from the
-  ancestors' facts, not looked up by name in a store, and no cell, `Rc` or registry is needed. A head that is named and is neither on
-  the stack (iterating) nor completed under an ancestor cannot be, if a completion always hands its facts up; that is one function, not
-  a table.
-- **A frame collects anchors, not names.** The frame's anchors become the memo's `Dependence` at completion, and a re-read of the memo
-  gives them to the reader as a snapshot. Names are written at completion, for the backtrace and `Debug`, and are not read to decide.
-- **A participant is placed by the round it runs under.** A run that holds an anchor read a round's memo, so it runs under a round
-  (`Placed::Under`, which `Local` already knows); it hands what it made up to that round. It is not found by filtering the rounds by
-  the names of its heads, which is where `Defect` lives. A *head* is nested or outermost by whether a round above it is one that it
-  holds an anchor of (4.4).
-- **The iteration is the driving round's and is lent.** `Generation` (the cancellation epoch) is the run's and comes from its claim.
-  `Iteration` is the lap's number, held by the round that drives a cycle; only its owner advances it, with `&mut Round`, consuming the
-  lap's token (`advance`, which gives the next or a typed `Exhausted`). What runs under the round is lent it through `Outer`, so it
-  cannot see a number that is stale: the lend is shared and `advance` needs `&mut`. A head that runs under a round it does not depend
-  on drives its own cycle (`Driver::Own`); only completion knows, because that is when `Outer` is made. Checked in the code first: no
-  iteration number decides reuse (`validate_same_iteration` appears only in a comment; `Lap` and `Held` decide), so the number names
-  a lap.
-- **A settled memo has a provenance,** `Plain` or `Cycle`, which the seven readers branch on. The serialized `cycle_heads` field is
-  written empty, so the saved format does not change.
+### What was done out of order, and what it depends on
 
-### The order, with the tests of each
+From `dba493e6` to `044ac327` I built `Reach`, `Caught`, `Last`, `Start` and `Driven::of` above a floor that is not there: the entry
+does not say whether it is its round's own or an outer head's (census 3), so the frame's fact (`Itself`) is a second copy of what the
+entry should say. They are correct by their tests (421 targeted, 5 skipped, passed) and none of them was wrong to have; but each of
+`Itself`, `Both`, `Last::seed` and `Start::last` stands on a comparison and is expected to shrink or go when the floor below is built.
+The plan's earlier statement that the cell "is the arena's (4.0)" was wrong: 4.0 is how the round's cells are written, and is done.
 
-Reordered 2026-12-31 after reading `Previous::under` and the loop: the owner cannot adopt its previous memo by value when that memo is in
-a round it runs under (a nested head re-running in its outer's next lap: the outer round is lent shared). The reseed that `removed`
-does is a **view by role** (`Held::Earlier` of the head's own memo gives the reader the head alone, and no stored name), and a view is
-possible only when decisions stop reading the heads that a memo stores. So the facts come first, and what they make unnecessary goes
-after them.
-
-| | Step | Picks up | Removes | Tests |
-|---|---|---|---|---|
-| 4.1 | **Facts.** The frame collects facts (a head: `Pending`, or `Completed` with whether it converged and what it depended on), not names. A memo stores the facts of its frame at completion, and a head's entry says its own completion. A read records the entry's own fact and the snapshot it stores; the closure of a head's heads is read from the facts that the ancestor frames hold (`running()`), joined by time. The reseed is a view by role | 1, 2, 5, 8 | `CycleHeads` in the frame, `Anchored::resolve`'s lookup by name (`at_slot::memo_in` for heads), the collapse of `Found`, `CycleHead.removed`, `remove_all_except`, `Failed::defect` in `resolve`; the by-value adoption | `--lib`, `cycle*`, `fallible`, `dataflow`, `backtrace`, `persistence`, `salsa_flatten` |
-| 4.2 | `Hit` is the head's own fact in its frame, with the memo of its lap; `&mut Round` at the boundary, `Lap` a plain field | 3, 6 | `Round::read`, `mark_hit`, `Round::hit`'s search, the borrow in `last_provisional_memo_opt`, the chain search in `recover_in_cycle` | the same |
-| 4.3 | `Generation` and `Iteration`; the lend through `Outer`; `advance` | the iteration message | `set_iteration`, `store_iteration`, `AtomicIterationStamp`, the stamp in each head, `merge_stamp`, `max_iteration`, the cancellation asserts, the stale comment | the same, and `cycle_never_converges` |
-| 4.4 | A participant is placed by the round it runs under; a head is nested by the facts of the rounds above it | 4 | the filter by names in `Placed::outer`, `Defect` in `try_complete_query` if the test says it cannot happen | the same, and `parallel` (cycle tests), shuttle if claim code changes |
-| 4.5 | `Provenance`; the heads out of `QueryRevisions` | the flag by emptiness | `was_cycle_participant`'s reading of heads, the head names of settled memos | the same, `persistence`, `salsa_accumulator_persistence`, `salsa_accumulator_reuse`, `backtrace` |
-| 4.6 | One derivation of "reached by the last lap" for `absorb` and `settle` | 7 | the two filters | `cycle*` |
-| 4.0 | The round's arena by tags: a put is the use of a right that names its key (done: items 7 and 8; the `Quiescent` is the `&mut Round` that the owner's `take`, `forget`, `absorb` and `settle` already need). The cell stays inside `Unfinished` | the put right that names no slot | `Unfinished<T>`, `Round.cells` (`OnceCell`), the chain walk in `push` | `--lib`, `cycle*`, `fallible`, `dataflow`, `persistence`, `salsa_flatten`, and `parallel` (cycle tests); shuttle if the arena is shared across threads |
-
-**Status 2026-12-31, and the order it fixes.** A tower is built from the floor up, and what is above lines up with what is below, so
-the order is by what each guarantee stands on, and not by what is nearest to hand. Done, from the floor:
-
-1. **The lap is a scope.** What a lap proves is borrowed from its round for that lap only, and what crosses from one lap to the next
-   is owned, by value: `Carried<C>`, the memo that a run made with the right to put it, which `Keyed::carry` makes from the run's
-   `Unlost` and the next lap's start puts in the round. So the owner has the round to itself where the iteration turns, `Round.lap`
-   is a plain field and `next_lap` takes `&mut` (this commit). It had looked as if `Anchored`, `Hit` and the lend of the iteration
-   held the round for the whole loop, and they did not need to: they are made and spent inside a lap. The one borrow that crossed was
-   `last_provisional_memo_opt`.
-2. **A running head is read as itself alone**, a view by role (`Fetched::Head`, `Round::iterating`), and `removed` is gone (`8be6d347`).
-3. **What a lap came to is derived once** (`round::reached`, `d47351ca`).
-
-4. **The iteration is lent** (`1af15177`, `fdf45591`): the round of the head that drives holds the iteration and the heads it found it
-   drives, said only at the turn, where it has the round to itself; a head that starts under it asks (`Round::driver_of`). The
-   per-head stamps and `set_iteration` are gone.
-5. **How a head completed is a fact** (`b6f91c1a`): the entry of a head in a set of heads is `Running` or `Completed` (converged,
-   iteration, the heads it depended on), goes up with the memo, is collected by what reads it, and is read down the frames that
-   lend. A frame also holds what a run it started told it completed without being read (`Waiting::known`): the verification of a
-   query that executes a head is such a run, and it was a dropped exchange that the old by-name lookup had hidden.
-   `Anchored::resolve` reads those, looks up no memo, and has no failure: a head named by a memo that is neither running below nor
-   known to have completed was a head when the memo was made and ran in this lap as a member, so there is nothing more to learn of
-   it. `extra.cycle_converged`, `at_slot::memo_in` and `Found`'s use in the closure are gone.
-
-6. **That a head was read in its own cycle is a fact that came up** (`c7fd324a`): `Round::hit` takes the head's own entry among its
-   heads and finds only the memo of the lap. `Read`, its atomic and `mark_hit` are gone. The cycle's code now holds no cell, atomic
-   or `RefCell` but the arena (`Unfinished`, `Round.cells`), which is 4.0.
-
-7. **A claim says which cycle it met** (`1d982c96`): reading a key the task has claimed was one outcome (`OnPath`) for three states
-   that the handle's own list tells apart. `Cycled` is `OnPath(Taking)` (this handle computes it further down: the claim is in its
-   list), `Kept` (a member kept for its head, not to be entered again; only the `Deny` callers meet it, and none of them looks for a
-   round), and `Elsewhere` (another handle of the same thread has it: reachable only through a second `Outside` used inside a query,
-   which the API does not give a query, and which nothing in the types forbids). `Taking` is the number the handle's own counter gave
-   the claim. The round is born under the claim of its owner (`ClaimGuard::taking`), and a reader on the path finds the round made
-   under *that* claim (`Round::made_under`), not the round whose owner has the same name.
-8. **A memo is put under the key of its run, in the round the claim was found under** (`81764de3`): `MayPut<C>` names its key
-   (made from `Unlost` and the opened key, or from the claim that the key is on the path), `Round::put` takes the key from it, and
-   `Carried` holds the right. `Iterating<'r, C>`, made only by `InCycle::iterating`, is the round `put_initial` goes in. The kind's
-   registration for settling is part of the one write that `put` and `absorb` share.
-
-**Read while doing 4.0, and what it changed in the plan:**
-
-- `Quiescent` is dropped from 4.0: `forget`, `cells_mut` and `next_lap` take `&mut Round` and every reader borrows from `&Round`, so
-  the exclusive borrow is it.
-- `wishing_tree::Pool` is for small `Copy` cells in a fixed array with an atomic bump; a round holds memos that are dropped and an
-  unbounded number of them, so only its protocol is reused (a write right named for its key, written once, lent by `&`).
-- The cell cannot go: a query body holds `&Output` into a round memo while later puts go on below it, so the writers cannot be `&mut`.
-  It stays inside `Unfinished`, which only a `MayPut<C>` or the round's own `absorb` reaches.
-- A key can have several entries in a round (`absorb` pushes a child's newest after the parent's own). "The latest counts" is the
-  design: chain position is time, because one thread puts them (`OnceCell` makes a round `!Sync`). A child round borrows its parent,
-  so the parent's `next_lap(&mut)` cannot happen while it lives: that is what makes `absorb`'s lap stamp sound.
-- What is left of the name match: the chain search for the round made under a claim, whose `None` in a recovering query is
-  unrepresentable only by the floor of 4.F below (not by the session brand in `prototypes/brand`, which types the database and not a round).
-
-9. **A query that is entered tells its frame how its heads completed** (`d098a39c`): `enter` (the run that `enter_first` makes of a
-   head that a cycle said is to be entered before another) dropped what it came to, so a nested head that was entered that way and
-   completed in the lap stayed named as running by the memos made while it ran. It now reports the run's facts to the frame
-   (`report_known`), as the verification path does. `Anchored::resolve` returns the heads no fact accounts for (`unknown`) and the
-   outermost head, which decides whether the cycle converged, refuses with a defect if there is one; a head that another drives does
-   not ask. The alarm is where silence would be unsound, and `cycle_nested_deep_panic` is what showed that the delivery was missing.
-
-10. **What drove a query is kept with the memo it made** (`604272b0`): `hand_up` spent the `Outer` of a run and kept nothing of it, so a
-    reader of the memo had only the names in the heads to find the round that drives it, and `Placed::outer` searched the chain for
-    one. The arena's entry (`Entry`) now keeps the driver (`Driven`, which only a memo that a round holds makes, `Driven::of` and `Round::put_own`), a read gives
-    it to the frame (`Depends`: `Nothing`, `OnItself`, `OnDriven`), and the completion spends it for the `Outer`. A read of a head gives
-    the round of the head that `Iterating` found by the claim, not the round that holds its memo (an outer round may hold an earlier
-    lap). `Fetched::Unsettled` holds a `Reusable`, so the lap proof reaches the read; the boolean "read something unsettled" is gone
-    (`Placed::alone` takes the `Depends`). `Placed::outer`'s search by the names in the heads is gone. A first version of this step
-    carried only the holder round, and `Id(1)` reading a memo in its own round that `Id(0)` drives showed that the holder is not the
-    driver: the proof had been dropped at `hand_up`.
-
-**What is left of the participant `Defect` in `try_complete_query`:** a query with heads, not read in its own cycle, that read nothing
-a round says is driven. By the types that is a query that read only its own head's memo (`OnItself`) and found none of its own in the
-round (`Hit` is `None`): the head's own fact in the frame and the memo of its lap are the two sources of 4.2's `Hit`, which agree
-because a read of the head makes both. It is named, and is the same alarm as `Hit`'s, not a separate one.
-
-### The floor under the cycle's lookups (4.F: to be designed before anything above it is built)
-
-**What was found by stepping back (2026-12-31).** Every alarm left in the cycle's code is one fact derived again by a name: *this
-frame owns this round*. A run's frames are a lent chain (`Link`, since `f2d0b9be`) and its rounds are another (`Round.parent`), and
-the two are one fact seen twice (a round is its owner's iteration, and its owner is a frame). They are joined at exactly two lines
-(`execute.rs`: `cancelled.local().under(&round)` and `push_query(function_key)`) and from there on only by equality of names: `Round.owner`
-against the frame's key, `Taking`, `made_under`, `driver_of`, `iterating`, the old `Placed::outer` search, `driven.head != me`. The
-`Depends` and `Driven` of `604272b0` are a second copy of that tie, hung on the frame; `Driven` holds a `FunctionKey` because a name was
-the only way left to say it. They are to be replaced by the tie, not shrunk (`bb1d88b0` already took them off what a read returns).
-
-Alarms that stand on it: `Local::round_under`, `InCycle::iterating`, `Round::hit`, the participant `Defect`, `Anchored`'s `unknown` at
-the outermost head, `lesson::found`'s "no round".
+### The floor, and the order from it
 
 **The three answers.**
 
-1. What must never happen: a query is told that it read its own cycle when it read another's, or the reverse; a run looks for the round
-   it runs under and finds none; a head's memo is put where its own head cannot read it.
-2. The value: a zero-sized proof, made once where the frame and the round are joined, that this frame *owns* this round, and the other
-   that this frame *runs under* it. A read of what the own round holds is `Mine`; a read of what a round below holds is `Driven`.
-   Which of the two a read is told is which door it went through, not a comparison.
-3. Who makes it: only the one join (the head's run, where the round is made and its frame begun). A participant's run is given the
-   other. Nothing is made from `&db`, and a name never decides.
+1. *Must never happen:* a head's completion decides "I am a head" from something other than what was read through its own round, or
+   a read is told that it read its own round when it read an outer head's (or the reverse), or a head's fact exists with no entry behind
+   it.
+2. *The value:* an entry that says, by the door it was put through, whether it is its round's own (`Own`) or driven from outside
+   (`Outer(Driven)`); and a proof that a read went through an entry of the head's own round this lap (`Heard`), which only a read that
+   holds the entry issues.
+3. *Who makes it:* `put_own` makes `Own`; `Outer::of` and `Round::absorb` make `Outer`, and the round converts `Own` to `Outer(its
+   head)` when it hands entries to its parent. `Heard` is made only by the row of a `Heading` standing, from the entry it was given.
+   Nothing is made from `&db`.
 
-**Scope, counted at `bb1d88b0`:** `Local<'` is written 196 times in 44 files, `ActiveQueryGuard` 21, `push_query` has 6 callers (3 in
-tests/guards), and `.under(` is called once. A role as a type parameter of `Local` is therefore the widest of the carriers, free at run
-time, and not to be taken before the others are weighed.
+**The machine (decided 2026-12-31).** One head `H`, one run, one lap. The only thing that says whether `H` is a head in this lap is
+the **seat**: `H`'s own memo of the lap, and whether a read went through it. The frame says nothing of it.
 
-**The choice (decided 2026-12-31, after reading `ActiveQueryGuard`): the frame owns its round, as the doc comment of `Round` says
-("The query that iterates owns it, in its frame, and lends it to what runs under it") and as the code does not do.** Today the round
-is a local of `execute_maybe_iterate`, outside every frame, and each lap pushes a fresh frame from `Spare`; the guard and the `Local`
-hold the round as one `Option<&Round>` that does not say whether it is the frame's own or one it runs under. The alternatives were
-weighed against the rule that a flag or a comparison standing in for a type is a missing token: a unit state written by the pusher
-and read by two doors is a flag, and a role on the types with two chains kept is the tie and not the removal of what is tied.
+| Seat | What it is | Made by |
+|---|---|---|
+| `Bare` | `H` starts with no memo it holds and nobody has read it | the start: `Start::First { above: None }` |
+| `Held(e)` | `H` holds the memo `e` (its own, carried in; or one a round above left that names it) and nothing has read it | the start: `Start::Carried(e)` (`put_in`), `Start::First { above: Some(e) }` |
+| `Read(e)` | a read went through `e` this lap: `H` is the head of a cycle, and `e` is what it compares with | `enter` from `Bare`, `hear` from `Held` |
 
-The form: the round that the frame on top owns, and the rounds it runs under, are two different things in what the guard lends. The
-head's guard is made by the one function that is given the round (`push_query` for a head), and what it lends reads the round it owns
-through one door (a read is `Mine`) and the rounds below through another (`Driven`). A participant's guard is made from the head's by
-turning the owned round into one that is below, which is a move and not a lookup. One chain, so `Taking`, `made_under`, `driver_of`
-by name, `Round.owner` as a key to compare, the participant `Defect`, `Depends` and the key in `Driven` all go.
+The frame has two states: `Clear`, and `Driven(d, heads)` for a read of what an outer head drives. Its heads are data, a set of
+names that grows with every read; they decide nothing.
 
-**How it is carried (decided, user: "ZSTs, we are using the compiler"): a zero-sized role in the types of `ActiveQueryGuard` and
-`Local`.** No pointer is added to what is passed everywhere; the compiler chooses the door. The role is `Owns` for the guard of a head
-(made by the one function that is given the round) and `Below` for every other, and what a `Local` reads of rounds is a method of
-its role: `Owns` has the round it owns and the rounds below it, `Below` has only rounds below. The cost is signatures (196 uses of
-`Local<'` in 44 files), to be moved by the compiler's errors, in an order that keeps the tree building at each commit.
+| Transition | Exchange: what is held → what is made |
+|---|---|
+| `open` | the lap's `Start` (consumed) → a seat: `Carried(e)` is put in the round (`put_in`) and is `Held`; `First` is `Held` or `Bare` |
+| `enter` | a reader of a claimed `H` with `Bare`, its `Iterating` and the kind's initial value → the entry, put as the seat of `H`'s round, and the proof `Heard` of it: the only way out of `Bare` |
+| `hear` | a reader with `Head` (the entry adopted) of a `Held` seat → the proof `Heard`, recorded in `H`'s round for the lap |
+| `tell` | a `Fetched` + the reader's standing → the frame: `Driven(d, heads)` for an outer head's entry, and heads only for one that `H` drives. **The entry says which** (`Driver::Own` or `Outer(d)`), as it was put, so no row compares keys |
+| `complete` | the frame × the seat → four results: (`Clear`, not read) final; (`Driven`, not read) participant; (`Clear`, `Read(e)`) the outermost head, with `e`; (`Driven`, `Read(e)`) a head that another drives, with `e` |
+| `turn` | `Read(e)` + the outcome → `Again` (`e`'s memo is carried, and the next lap opens `Carried`), `Converged`, or `Nested` (the round is handed up, and its `Own` entries become `Outer(H)`) |
 
-Read (2026-12-31):
+All six cells of the seat × the frame exist and have one meaning each; a frame with heads and no driver is a read of `H`'s own
+entries, and it is the seat that says so.
 
-- **The lap fits.** The head's loop already borrows the round for the lap (`cancelled.local().under(&round)`), and takes `&mut round`
-  (`next_lap`) only after the lap's guards are dropped. The owning guard is made from that same `&round`; nothing about lifetimes
-  changes, and the compiler already checks it.
-- **There is a precedent for the carrier:** `Query<'s, 'b, 'q, Db, M = Anyone>` has a defaulted zero-sized parameter. `Local<'s, 'r, Db,
-  R = Below>` is the same: every existing `Local<'_, '_, Db>` keeps meaning `Below`, and what must take either is made generic one
-  function at a time, as the compiler's errors say.
-- **The role has an associated type for what it holds** (`Owns`: the round, with no `Option`; `Below`: `Option<&Round>`), so an own
-  round that is not there cannot be written.
-- **Who reads the round of a `Local`: seven places** (`lesson.rs:26`, `sync.rs:182`, `specify.rs:115`, `execute.rs:794`, `memo.rs:188`,
-  `claim.rs:329` through `round_under`, `active_query.rs:862` through `round_of`). The rounds also travel as a separate
-  `Option<&Round>` argument through `Ingredient` (`maybe_changed_after`, `ingredient.rs:268`/`450`, about ten implementations that
-  ignore it): that is the same exchange given twice, and goes when the role does.
-- **The cost to measure:** a function generic over the role is compiled twice, and the fetch path's hit is among them. A hit does not
-  touch a round, so the hit must be kept to one instance (the role is taken where a round is read, after the hit), or the count of
-  `claim_path` says what it cost. Not assumed either way.
+**How the machine is carried: a newtype for each state, unified by a trait, so the truth table is the set of impls (user: "newtypes
+for states, unified through a trait"; "it is like making a truth table").** No state is a variant that a `match` takes apart inside
+the engine; each is a type, and what differs between them is an associated type or a method that only that type has.
 
-Not read yet: what `Query` shows of the role to users (expected: nothing, as `M` is hidden by its default).
+| Family | Newtypes | The trait, and what each fixes |
+|---|---|---|
+| The seat | `Bare`, `Held<'r, C>`, `Read<'r, C>` | `Landing`: `type Frame` is the frame state that can complete with it, and `fn complete(self, frame) -> Outcome`. `enter` is a method of `Bare` only and gives `Read`; `hear` is a method of `Held` only and gives `Read`; `Read` has no method that returns a seat that is not read |
+| The frame of a head | `Clear`, `Driven<Db>` | `Reached`: `fn tell(self, entry, door) -> Self`, the frame after a read; a frame of a `Beneath` standing is only ever one of these two, and has no type for "read its own round" |
+| What an entry says | `Own`, `Outer<Db>` | `Says<S: Standing>`: one impl for each pair, so `Own` read by `Heading` is `hear`, `Own` read by `Beneath` is `Outer(the head of the round it was found in)`, `Outer(d)` read by either is `Driven(d)`. Four impls, no key compared |
+| The door | `Here`, `Above` | the find reports which; it is the position in the chain, known where the entry is found, and it picks the impl |
 
-**Invalid states that the design above still represents, by the rule that one means a token is missing (user, 2026-12-31):**
+The completion is then `impl Complete<Clear> for Bare`, `Complete<Driven> for Bare`, and the same for `Held` and `Read`: six impls,
+four meanings (`Bare` and `Held` complete alike, as not read, and share one body through the trait's default), and a seat and a
+frame that have no impl together do not compile. The one place the states are a runtime value is where the world gives one: the lap
+ends and the run says which seat it landed in (`Landed`: `Bare | Held | Read`), and the entry read says which it is (`Own | Outer`);
+each is matched **once**, at that boundary, into the monomorphic code above, and nothing after it matches again.
 
-1. `Below` holding `Option<&Round>` is two situations in one type: running under a round, and running outside every round
-   (`Placed::{Under, Outside}` is the same `Option`). The roles are **three**, each holding exactly what it has: `Free` (no round, and
-   no door that reads one), `Under` (the round it runs under, no `Option`), `Owns` (its own round, and those below through its parent).
-2. The transitions are the only way between them, as consuming moves: a plain query pushed from `Free` is `Free`, from `Owns` or
-   `Under` it is `Under`, and a head's push takes the `&Round` and is `Owns`. No function makes a role from a value.
-3. The `Option<&Round>` argument that travels through `Ingredient` repeats what the `Local` holds, so a caller can pass one that
-   disagrees with it. It goes with the role: with the round in the role there is nothing to pass.
-4. An entry's `Option<Driven>` says "own memo" or "participant" as a value anyone can get wrong. The fact is the door: the head's own
-   memo is put through the `Owns` door and a participant's through the `Under` door, so the entry's kind is the type it was put by.
+**What is a type, and what is a construction, said plainly.** `Read(e)` holds `e`, so a head that compares has the memo in hand: the
+completion finds nothing and `Last::seed` goes. `Own` is made by one function, `enter`/`hear`/`put_own` in `round.rs`, and a member's
+entry is `Own` only when the member read an `Own` entry found in the round it is put into (`chain()[0]`), so an `Own` entry in `H`'s
+round has the seat entry written before it, in the same box: that is the tie between the frame's heads and the seat, and it is held
+by the privacy of the constructors and by the order of writes, not by a lifetime. What would make it a type is a run-brand on the
+round that the storage carries, which the cells (`Cells<Db>`, lifetime-free) cannot, and is not built. That is the one implication
+in the machine that the compiler does not check; it is stated here so that a change to `put_own`, `absorb` or `hand_to_parent` reads it.
 
-**Not yet unrepresentable, and not to be called floor until it is:** a read that finds a head claimed is given that head's round by
-`Local::round_under` (an `Option`, found by `Taking`, a number). With one chain it is still a search through it. It is total only if the
-claim's proof carries the position, so that "the head is on my path" and "here is its round" are one value; a plain number cannot,
-and the generative brand (`prototypes/brand`, which is for the database and has not been made for a round) is where that comes from.
-No design yet.
+**A. The entry says whose it is.** `Entry.driver` is `Driver::{Own, Outer(Driven)}`; the rows match on it and compare nothing. What
+"own" is relative to is the round the reader finds the entry in: a reader reads entries found in its chain (`memo.rs:182-195`,
+`chain().find_map(newest)`, which reports no position), so the find reports whether the entry was in the first round of the chain (the
+reader's own, if it is a head) or above it, and an `Own` entry above is `Outer(that round's head)`. `recover_in_cycle` already has the
+round of the head (`iterating.round()`); `Fetched`'s size is locked by `SIZES` and is checked when this is built.
 
-**Explored (2026-12-31, reading `custody.rs`):**
+**B. The seat.** `Reach` is `Clear | Driven(driver, heads)`; `Caught` and `Last` go; `Start` is the seat's start. `Round` gets the
+record of a hear (lifetime-free, stamped with the lap, in the same write-once primitive as entries), and the seat of a `Bare` head is
+the entry `enter` wrote. The retroactive case (a completed nested head's fact names the query): for a `Held` seat the loop has `e`
+and the completion makes `Read(e)` from the name; for a `Bare` one a name with no entry is a `Driven` read of the head that the memo
+names and is not the seat's. Cost: a record in a round and a smaller frame; `claim_path`, default and persistence, and the size of
+`Fetched`.
 
-- `Claims<K>` is a per-handle `Vec<Held<K>>`, the handle's claims in the order taken: the stack of its path. `Held` has `key`, `taking`
-  and `kept` (`No | Member | ...`), and `take_up` already tells three states (`No` is `OnPath`, `Member` is `Kept`, none is `Elsewhere`).
-  The rounds are the subsequence of that stack whose claims iterate, in the same order. They are one chain seen twice.
-- What `Held` lacks is whether a round is open under the claim. It is written by the same exclusive right that writes the rest, so the
-  head's guard can do it in the one call that makes the round (`open_round`), and `take_up` can say `Iterating` and `Claimed`
-  (on the path, with no round: it does not recover, or has not begun a lap) apart. That removes the conflation of `OnPath`, and
-  `Taking` equality as the way to tell "has a round" from "has none".
-- The round cannot live in `Held`: it is borrowed by the body while later puts go on (`&Output` into a round memo), so it cannot sit in
-  a `Vec` in the `DbLocal` that `Local` borrows `&mut`. The round stays outside the handle's state, lent down.
-- **Totality of finding the round is not given by a position.** Positions among rounds are stable (they are the depth at the round's
-  birth, and a loss unwinds the head with everything under it), but a bounded masked index still has an `Option` per ancestor to walk
-  or a sentinel for an unused place, and a sentinel is an invalid state held as a value. The principled form is that the reader is
-  *handed* the round with the proof, and not looking for it: what the reader holds at the moment it meets the claim is its `Local`,
-  so the question is what a `Local` must hold for `Iterating` to be a door that gives the round. Open.
+**C. `Driven` loses its key** where the door says which (`Own` needs no name). The heads set keeps names, as it is a record for the
+backtrace and for facts; only what decides stops reading them.
 
-**Arrangement (user, 2026-12-31: "if you arranged things properly you don't need an option; you are fighting the type safety pattern"):**
-the search returns an `Option` because the round and the claim are two things that something has to pair. They are one thing: **a claim
-owns its round from the moment it is taken**, as `Held` owns its key, and a round that nobody puts in is empty (`Unfinished` is empty
-until a put; it costs nothing). Then the one lookup that already exists, the key to its `Held` in `take_up` (whose miss is the valid
-`Elsewhere`), gives the round with it, and `OnPath` carries the round and not a number to look for it by. There is no "has a round?"
-because every claim has one; what a round is *for* is the kind's type (`Recovers<R>` is the only strategy that puts, through `MayPut`),
-so the reader of a head of kind `C` knows from `C` whether anything is iterating and does not ask the claim. The guard of the claim
-and the owner of the round are the same value, so `Round::of` and `ClaimGuard::taking` disappear, and so does `Mark`'s number being
-turned into a name for a round.
+**D. 4.5, `Provenance`** (`Plain | Cycle` on a settled memo, for the seven readers; the serialized field stays written empty, so the
+saved format does not change).
 
-What this asks of what is below (to be read, not assumed): the round must be lent shared while the claim list is written exclusively
-(loss, keep), so the node that owns the round cannot sit in the `Vec` in `DbLocal` that `Local` borrows `&mut`. It is a stable node,
-made with the claim, lent down on `'r`, and the exclusive part of a claim (taking, kept, lost) is what the list keeps of it. Whether
-the node's owner is the claim guard (on the stack of the head, lent down as the `Link` chain is) or a per-root arena is the open read.
+**E. The small sites** (below), each standing on nothing open.
 
-**Read (2026-12-31, `sync.rs`, `custody.rs`):**
+Each of A to E: the three answers are shown and heard first; the tests named; no `unsafe`; clippy on four feature sets; the unsafe
+diff checked. Tests for A and B: `--lib`, `cycle*`, `fallible`, `dataflow`, `backtrace`, `persistence`, `salsa_flatten`, `parallel`
+(cycle tests), shuttle if claim code changes. What pins the comparison of a lap is three tests that fail when `Start::last` is made to
+answer `Unseeded` (`cycle_unchanged_nested`, `cycle_unchanged_nested_intertwined`, `cycle_nested_converge_early`);
+`cycle_nested_head_above` pins that a nested head whose cycle is gone is a member and does not iterate, and not the comparison. No
+test can reach the cell of census 2, if the trace is right, so its removal is shown by the type and by no longer compiling.
 
-- The guard is per run and holds the `Local` by value, plus `cell: &'r ClaimCell` (the claim's word, in the shared table of the
-  ingredient). It is made by `guarded`, which is not generic over the kind; the typed `Claim<C>` wraps it. A round owned by the typed
-  claim is `()` for a kind that does not recover and a `Round` for one that does: monomorphic, no erasure.
-- **Only members are kept past their guard.** `leave_for_head` forgets the guard and leaves the `Held` with `kept = Member` for the
-  head to give up; a head's claim is on the path for its whole run. So the claims that have a round are exactly the ones whose owner
-  is still on the stack, and a round can be lent from its guard for as long as its claim is on the path. The list that outlives guards
-  (members, loss) holds no round.
-- What a reader needs of the head's round is two things: the memo (already found by tag, from the round that the claim names, up the
-  chain) and a place for the initial memo (`put_initial`), which must be the head's round and not an inner head's, because it is
-  forgotten with the lap of the round that holds it.
-- **Residual, sharpened:** for a kind that does not recover, "claimed, on the path, no round" is a valid answer and not a miss. For a
-  recovering kind the node exists by construction, and what the types do not yet say is *which* of the iterating heads on the path
-  a claim is, when several are of one kind (the same query, other keys, nested). A walk by key among them is an `Option`.
+*Currency of facts* needs no `admit` today: a fact lives in a frame, which is made again for every lap, or in a memo that a read is
+given only if it is `Reusable`, which is the lap in its type. That rests on those two facts; whoever changes either revisits it.
 
-**Direction (user, 2026-12-31: "the type knows what you need to know, just enclose the message in a ZST, it's a signal"; "we can control
-priority or ordering through a second ZST, an independent signal"):** the reader does not look for the head's round. It sends a signal
-up the path as the result of its read, and what has a round to put into handles it. The fork has the mechanism for a cycle that
-nothing recovers (`Learnt(())`, kept in `DbLocal` with the `lessons`, handled only by the read at depth 0 by `start_again`, and
-`enter_first` for the order); it is a ZST message and not a lookup. What is new is to give the recovering case the same shape, with
-two independent signals: **that a cycle was met** (the reader's, passed up with `?` by every frame that has no round) and **who takes
-it** (priority), which today is `min_by_key` over the *names* of the candidate heads (`lesson.rs`) and should be *age*, which the claim
-list already guarantees (claims by age: the elder is outer). So the one that takes the signal is the outermost recovering head on the
-path, which is a fact of the head's `Local` being made from none (the role `Owns` made from `Free`), not of a key compared.
+### The small sites on the cycle path
 
-**WITHDRAWN (user, 2026-12-31: "no unwinding. Panics should be unrepresentable."):** the `Met` signal below unwinds a recovering cycle
-to its head and runs the lap again, which throws away what the frames in between did and makes every cycle pay for it. A cycle is
-handled where it is met, with nothing discarded and nothing that can panic. What survives of it is that the reader asks the rounds it
-runs under for the memo of the key by the key (no round found by a claim). What replaces the signal is below ("Reserve and fill").
+Counted at `8a6ccc0c` (explicit `panic!`, `expect`, `unwrap`, `assert!`, `unreachable!`, `Failed::defect`; an index that can be out of
+range is not counted). Done: a thread's number is `NonZeroU32`; `specify` is given the `SlotGuard` of the struct the query made and the
+right to specify is spent in specifying (`059d1920`, `e582df99`; a struct specified by two different functions needs a second right);
+the two `Defect`s are gone. Left:
 
-**The design on its own terms (2026-12-31, after reading `execute_maybe_iterate`; the user: "the way we were doing it wasn't working"):**
+- `active_query.rs` `assert!(input_outputs.is_empty())` in `seed_iteration`: the frame is from `Spare`, so it is empty; it is a state of
+  the guard (`Fresh`), done in `125fb520` for the seeding and to be read again for this assert.
+- `fetched.rs` size locks are compile-time and stay.
+- `ClaimGuard::drop`'s `thread::panicking()` is the user's panic passing through, not the engine's, and stays.
 
-- **The reader of a claimed head asks one question, of what it already holds: is there a memo for this key in the rounds I run
-  under?** (`round.chain().find_map(newest::<C>(tag))`, which `fetch` already does after finding the head's round.) Yes: it reads it
-  (`Reusable`, or `Earlier` for an earlier lap), and the frame is told (`Mine` or `Driven`, by the role). No: that is a valid state
-  and not a miss, and the reader's result is the signal **`Met`**, a ZST, passed up by `?`. There is no `Iterating`, no `round_under`,
-  no `made_under`, no `Taking` on a round, no `OnPath(Taking)`: the claim layer says only that the key is claimed on the path, which
-  it knows, and the round never has to be found *by* a claim.
-- **The outermost recovering head takes `Met`** (priority by age, a type: the role `Owns` made from `Free`). It runs the kind's
-  `cycle_initial` for the key that was met, puts that memo in **its own round** through `MayPut`, and runs the lap again. Every other
-  frame passes it up. A nested head's provisional memo already lives in the round that drives it between laps (`first_provisional`,
-  `driver_of`, `Earlier`), so this is the same place for the first one.
-- **What goes**: `Iterating`, `InCycle::iterating`, `Local::round_under`, `Round::made_under`, `Round.claim`/`Taking` on rounds,
-  `put_initial` from a reader, `Round::hit`'s second source, the participant `Defect`, `Depends`/`Driven` with a key in it, the
-  `Option<&Round>` argument through `Ingredient`, the `Option` of `Local`'s round (the three roles).
-- **What a re-run costs**: the first lap's work up to the first met cycle is run again, once per head. The current code does not
-  re-run and uses the first lap's value (`hit.unsettled()`); the signal version must reach the same fixpoint, which is what the
-  `cycle_*` suite says, and the cost is `cycle_*` benches in instructions. Not decided by this paragraph.
+### What stays as decided, and what is withdrawn
 
-The three answers: (1) what must never happen: a reader puts or reads in a round that is not the one that drives it, or is told it
-is the cycle's own when it is another's; (2) the value: a ZST role from the head's own run (`Owns`, outermost or nested) and the ZST
-signal `Met`, which only a read that found no memo makes, and which only the outermost `Owns` can spend; (3) who makes it: the
-reader makes `Met` from its own `Local` (nothing from `&db`), and a head makes `Owns` only where it makes its round.
+- Decided: a recovering kind is written in the query form and says `Owns` in its `Query` (the user's API choice); the frame owns the
+  round it iterates and lends it; no unwinding (a cycle is handled where it is met; the `Met` signal is **withdrawn**); a round is
+  lent down and written through `&mut` only by its owner between laps.
+- Not decided, and not needed by A to E: that a claim owns its round from birth ("no option"). The plan reclassified finding a round
+  by claim as a `Result`, so it is not built.
+- The `Option<&Round>` argument through `Ingredient` (about ten implementations ignore it) repeats what the `Local` holds and goes when
+  the role does; it is not started.
 
-To read and measure before building (nothing here is decided): that a recovering cycle then unwinds to its head instead of the reader
-putting an initial memo in the round and carrying on, which costs a re-entry on every cycle and not only on a cycle that nothing
-recovers; the number is `cycle_*` benches in instructions. Whether an inner head that is entered first, with the outer one's lap
-running, keeps its work (the head that another drives does not decide convergence).
-
-Order: **4.F before the merge of the frame's heads and `Depends`** (which removes half of the participant arm alone, and is not worth
-doing before the other half has a floor), before **4.5 `Provenance`**, and before the **arena by tags** is called done. The three
-answers for 4.F are written when the design is chosen, not before.
-
-Left, in the order of what stands on what (4.F first):
-
-Still named alarms: `Failed::defect` in `try_complete_query` (a participant with no outer head), and `Hit`'s two sources.
-
-
-- **The iteration is lent** (4.3): held by the round of the driving head, which is now `&mut` at the boundary, and read by the heads
-  that run under it. `set_iteration`, `store_iteration`, the stamp in each head, `merge_stamp`, `max_iteration` and the asserts go.
-  This is the floor of the next one, because `Anchored` holds memos for that one write.
-- **Facts** (4.1): the frame collects them, memos snapshot them, and the closure of a head's heads is read from the frames that are
-  lent down. `Anchored::resolve`'s lookup by name, `Found`'s collapse and `Failed::defect` go.
-- **`Hit`** (4.2): the head's own fact and the memo of its lap; `Read`, `mark_hit` and `Round::hit`'s search go.
-- **Placement** (4.4), **`Provenance`** (4.5; written over the stored heads it is a rename of an emptiness test, so it waits for the
-  heads to leave `QueryRevisions`), and **the arena by tags** (4.0).
-
-**Open, to be settled inside the step by reading and by a test, not by a guess:**
-
-- *`Hit` has two sources until 4.3:* the head's anchor in its frame, and the memo of its lap in its round. They agree because a read
-  of the head makes both; an arm that says they do not is the one alarm 4.1 leaves, and it is named, not hidden.
-- *The arena's items.* `wishing_tree::Pool` stores small `Copy` items, and a round holds memos with values that are dropped (the module
-  says such a slot goes back only through `Pool::recycle`, with the pool exclusive). 4.0 is a sibling of the pool with the same
-  protocol (affine tag, written once through it, lent by reference, taken back against a `Quiescent`), and I have read the protocol,
-  not yet what of `Pool` can be reused for it.
-- Whether a participant with no outer head can be provoked. If it can, it gets a state of its own; if it cannot, the `Defect` is
-  deleted, and `Reason::Defect` with it.
-
-Each step: the three answers shown first; no `unsafe`; clippy on the four feature sets; the unsafe diff is checked; instructions
-measured on `claim_path` (default) once at the end of 4.3, and with `persistence` then.
+Measured at the end of 4.3 and not since: `claim_path` instructions. Measure once when A and B are done, default and `persistence`,
+including `Fetched`'s size and the duplication of the cold read per role.
 
 ## Follow-ups (not the active step: return to them, do not start them from inside another)
 
@@ -865,192 +677,3 @@ measured on `claim_path` (default) once at the end of 4.3, and with `persistence
   no `allow`.
 - Instructions by callgrind, per `benches/CHECKPOINTS.md`. Say what was run and what was not.
 - Push only the salsa branch and only when useful; never push rust-analyzer; never force. `prototypes/` is never committed.
-
-### Reserve and fill (2026-12-31; to be read against the code before it is built)
-
-A head's own memo is the thing a reader of a claimed head needs. It is the head's, so the head makes the place for it when its round
-is born, and a reader that meets the claim **fills the place that is there** (the kind's `cycle_initial`, run by the reader, who is
-reading that kind and so knows it), and reads it. Nothing is sent up, nothing is run again, and a reader is never given a round to
-look for, because the place is found by the key it is reading, which is its proof of which head. A key that has no such place is a
-claimed key that does not recover, and that is a cycle that nothing recovers, which has its own answer (`Failed::cycle`, as today),
-not a state that should not be.
-
-What it asks, to be read: the place must cost nothing in a run that meets no cycle (an empty cell inline in a round that is typed by
-the kind of its owner, `Round<C>`, so that nothing is made until a fill, as `Unfinished` is today); how a reader of a claimed key
-reaches the place of *that* key through a chain of rounds of many kinds without a search that can mean "should not be"; and where
-the panic sites of this path are today (`ClaimGuard`'s drop on `thread::panicking`, the `Defect` arms), so that none is left.
-
-**The rule for what is left (user, 2026-12-31): if it is a fallible operation, like a file read, it is a `Result`; if it is an invalid
-state, it is designed away.** The engine's own panic and defect sites on the cycle path (claim, guard, round, execute, fetch, memo,
-specify, frames), counted outside tests at `8a6ccc0c`, are **eleven**, and each is one of the two:
-
-| Site | What it is | Becomes |
-|---|---|---|
-| `sync.rs:31` `expect("a thread's number is not zero")` | an invalid state | `ThreadNo` holds a `NonZeroU32`, so there is nothing to expect |
-| `execute.rs:1573`, `:1592` `Failed::defect` (the participant, the unknown head) | invalid states | designed away by the floor (the frame owns its round; the head's place is reserved) |
-| `specify.rs:113` "struct that is gone" | a fallible read of a struct that was deleted | `Result` (`Gone`) |
-| `specify.rs:149` "specify twice for the same key" | the caller's misuse | a once-token that `specify` consumes, so a second call does not compile; if the key is the caller's data, `Result` |
-| `active_query.rs:119` `assert!(input_outputs.is_empty())` | an invalid state: `Spare` is the proof that a frame is clean | `Spare` made only by a completion that takes the edges (`mem::take`), so `begin` has nothing to assert |
-| `fetched.rs:191-197` | compile-time size locks, evaluated when a kind is compiled | stay: they are compile errors, not panics |
-| `specify.rs:137` `debug_assert_eq!` | an invalid state | the key of the running query is the frame's, so it is not passed in twice |
-
-`ClaimGuard::drop`'s `thread::panicking()` is not a site of the engine's: it is a panic of the user's query body passing through, and
-what the guard must do for the tasks that wait on the claim. It stays, and it is not a state the engine can be in on its own.
-
-**Reclassified (2026-12-31, by the same rule): finding the round of a claimed key is a fallible question, not an invalid state.** A
-key can be claimed on the path and have no round in the chain for three reasons that are all states of the world (it does not
-recover; it recovers and has not made a round yet; another handle's claim), and the answer for the last-but-not-least case is
-`Failed::cycle`, which is what `lesson::found` gives today. So `Local::round_under` and `InCycle::iterating` returning `Option` are
-`Result`-shaped and need no brand; the earlier reading of them as the floor was mine, and the generative brand for a round is not
-needed for this. What is an invalid state, and is to be designed away, is the two `Defect`s and the pair "the frame's heads" and "what
-it depends on" (two writes that must agree). Order from here, each standing on nothing open:
-
-1. The small sites of the table above (a thread's number is `NonZeroU32` all the way: done; `specify`'s two; `Spare`'s assert).
-2. Heads and `Depends` become one value, written by one function that takes the token of the door a read went through.
-   **Done (2026-12-31, `dba493e6`):** `Reach` (`Clear | Itself(heads) | Driven(driver, heads) | Both(driver, heads)`) is the frame's one
-   state; only the rows of the standing write it, and a row that writes a fact writes the heads it implies (`Driven` and `Round` hold a
-   `HeadKey`). Completion takes the fact and the heads together (`into_caught`). One transition is not a read: when a nested head completes
-   and its fact says it depends on the query, `Caught::resolved` makes a participant a head too (found by two tests of
-   `cycle_recovery_previous_result`, which the first version of `Reach` broke). What is left of the two `Defect`s: (a) a head (`Itself`,
-   `Both`, or resolved) whose round holds no memo of it this lap (`Round::hit` is an `Option`); (b) a participant whose placement is
-   `Outside` (`Placed`, made from the same `Option<&Round>` that the lookups used, so the two agree by construction and not by type).
-   **(b) is gone (2026-12-31):** completion is a match on (`Placed`, `Caught`): under a round, a participant is given its `Outer`
-   (`Outer::of(parent, driven)`, so the member's round is the one it runs under and no search is made), and a driven head has one; under
-   none, nothing drives the query and what it read of rounds is its own, so the fact's driver is not looked at. The type split of
-   `Round` by nesting that I proposed was not needed: the frame's state is untyped (frames are one stack of one type), so a typed `Top`
-   would still have had the arms; the match on the placement that is already a value is total, and has no state it cannot give a meaning.
-   **(a) is gone too (2026-12-31), and `Reason::Defect` with it.** It was a cross-check of two sources (the frame says it read its own
-   round; the round holds the entry) that I first took to need a token that the frame carries, and so the arena. It needed neither: the two
-   never decide the same question, because what the lap *started from* says who decides (`Last`). A head that holds the memo that a read of
-   it is given as it is (`Last::Adopted`: the memo it carried in, which it holds; or, in the first lap, one that a round above left and that
-   names the head, found by the rule that the read asks, `memo::adoptable`, asked of the same round) is a head when the body read it again
-   (the frame's fact), and its seed is the memo it holds, so nothing is looked up. A head that holds none (`Last::Unseeded`) has no cycle
-   until a reader puts the value to start from in the head's own round, so the round says, by its own entry and not the chain's: what a
-   round above holds of the head, whether or not it names the head, is what a lap may start from and is not the round saying that this
-   lap made a cycle (`tests/cycle_nested_head_above.rs`: `b` goes round with `c` in the first lap of `a` and not after, its memo is above
-   in the laps after, and it runs once in each, as a member of `a`). The arm "a head with no memo"
-   is then "not a head", and it is driven (a participant) or not (final). `resolved` is the fact's transition for `Adopted` only.
-   **What was left of it, and what was done (2026-12-31):** (1) `Driven` is made only of a memo a round holds: `Driven::of(unsettled, head)`
-   for a read of a head that was found (`Head::drives`) and `Round::put_own` for the owner's own writes (`Carried::put_in`,
-   `put_initial`). `Round::drives()`, the unconditional mint, is gone. (2) `Reach::Itself` and `Both` hold the head's own `Driven`, so a
-   frame's "I read my own round" carries the memo that says so, and `Caught::Head` gives `Placed::alone` its driver from the fact and not
-   from the round. (3) `Caught::resolved` is not a separate transition any more: the completion asks once whether the body read the head
-   (`is_head`) or the heads that it completed with name it, and gives that to `Last::seed`. (4) `Start` (`Carried | First{reused, above}`)
-   is the one value that says what a lap runs from (`runs_from`) and what the reads of it compare with (`last`), where the loop built the
-   two in two places from the same three sources. **Not done:** the cell (`Unseeded`, a fact of `Itself`, own round holds no entry) still
-   finishes as final with the frame's heads dropped. With (1) and (2) a fact of `Itself` cannot be written with no memo behind it, but
-   the entry it names is found again by the round's list, and the type does not say it is still there (the round's lifetime is not in the
-   frame); that is the arena's (plan 4.0). `tests/cycle_nested_head_above.rs` does not pin the comparison: with `Start::last` made to
-   always answer `Unseeded` it still passes, and `cycle_unchanged_nested`, `cycle_unchanged_nested_intertwined` and
-   `cycle_nested_converge_early` fail; those are what pin it.
-   *Currency of facts* needs no `admit`: a fact lives in a frame, which is made again for every lap, or in a memo that a read is given only
-   if it is `Reusable`, which is the lap in its type, so an earlier lap's completion cannot be read in this one. That rests on those two
-   facts, and whoever changes either revisits it. The first version of the slot (the chain's newest entry, any lap) disagreed with the
-   body's fact 205 times in the cycle tests and failed 4, all with the entry in a round above and the body not reading the head: I first
-   described that as an entry above that does not name the head, which was wrong (a nested head's memo does name it, as completed); it is
-   an entry above and a body that did not read the head, and the existing nested tests (`converge_early`, `converges_never`) were what
-   caught it, before there was a test that named it.
-3. The three roles (`Free`, `Under`, `Owns`) and the doors, with `Driven` a unit.
-4. Then the defects have nothing left to be, and `Provenance` (4.5).
-
-The count of the table is of explicit sites (`panic!`, `expect`, `unwrap`, `assert!`, `unreachable!`, `Failed::defect`); an index or
-a slice that can be out of range is not in it, and is not yet counted.
-
-**Read for the small sites (2026-12-31):**
-
-- `specify`'s "struct that is gone" was a **dropped proof**, and is kept now (done 2026-12-31): `specify_in` takes the `Made`, which gives
-  the `SlotGuard` of its slot, and `specify_made` builds the `Keyed` at that guard (`Keyed::made`) with nothing opened again. The
-  tracked-struct layer has panics by the same kind of design (`write_lock_taken`, `tag_names_no_slot`, "tracked struct is deleted,
-  replaced, or write-locked"): they are L3's, outside the cycle path, and are to be counted when that layer is.
-- `specify`'s "twice for the same key" is gone (done 2026-12-31): `Made` is the right to specify and is spent in specifying (not `Copy`,
-  not `Clone`). `specify_in` takes it by value and gives back the `Slotted` of the struct, which is what is read of it after, and the
-  callers hold that. The runtime check went with the state it guarded; `tests/compile-fail/a_struct_is_specified_once.rs` is the test.
-  What the types do not give yet: a struct specified by two functions needs a second right.
-- `active_query.rs:119`: it is in `seed_iteration`, called once, by `execute_query`, before the frame has read anything; the frame is
-  from `Spare`, so the edges are empty. The state "seeded after a read" is representable because the guard is one type from push to pop.
-  It is designed away by a state in the guard's type (`Fresh`, which seeds and is spent into the guard that runs), which is the same
-  change as the role in the guard's type, and is to be done with it, not alone.
-
-**The role and user code (2026-12-31, found reading `Session` and `Query` before building it):** a role as a type parameter of `Local` does
-not survive the body of a query. User code is written against `Query<'s, 'b, 'q, Db, M>`, and the engine re-enters through it, so
-anything that is to be known statically on the way back in has to be a parameter of `Query`, chosen by the macro. `M` (`Anyone` |
-`By<F>`) is that, today, and is a ZST chosen by the macro for the function's signature. Two consequences, which change the plan above:
-
-1. **`Fresh` and `Running` (`125fb520`) were right for the guard, because the guard never crosses user code.** The role is not like
-   it.
-2. **Whether a run owns the round that it runs under is a fact of its kind, not of the run.** Every run of a recovering kind goes
-   through `execute_maybe_iterate`, which makes a round and runs under it, so the innermost round of a recovering kind's body *is its
-   own*; a kind that does not recover runs under whatever round it was called under (or none), so the innermost round is never its
-   own. So `Owns` is `C: Recovers`, known to the macro, and is the second ZST parameter of `Query` beside `M`. The reader of a head
-   reads the innermost round through `Owns`'s door (`Mine`, with no `Option`: a recovering run has its round) and the rounds below
-   through the other (`Driven`). In a kind that does not recover, "under a round or under none" is a runtime fact that two valid
-   states answer, so its `Option` stays and is a valid state, not an alarm.
-
-Not read yet: how `Queries::pick` and the `Run` the macro makes would carry the second parameter, and whether the engine's own
-callbacks (`Cycle`, `cycle_initial`) are given a `Query` of the role of the kind that runs them.
-
-### The exchanges, lined up from the bottom (2026-12-31; user: "if you build the exchanges from the bottom up, there is only one way it will work")
-
-Each is *what is held* → *what is made of it*, by whom, and what it replaces. Have = built; Missing = to build, in this order.
-
-| # | Exchange | Made by | State |
-|---|---|---|---|
-| 1 | the key's tag → `SlotGuard` (the slot is live) | the table | have; `Made`/`Resolved` must carry it so `specify` is given it and does not open the tag again |
-| 2 | a key wanted → `Mark` (held) or `Cycled::{OnPath, Kept, Elsewhere}` | `Claims::take_up` | have; `OnPath`'s `Taking` stops naming a round |
-| 3 | `Mark` + `Local` → `ClaimGuard` | `guarded` | have |
-| 4 | `Spare` → `Fresh` (seeded) → `Running` | `push_query`, `start` | **done** (`125fb520`) |
-| 5 | the kind + its `Local` → the placement: `Owns(&Round)` for a kind that recovers, `Under(&Round)` or `Outside` (valid answers of the call) for one that does not | the macro (the second parameter of `Query` beside `M`) and `execute_maybe_iterate` | **missing** |
-| 6 | the placement + the key's tag → `Held::{Reusable, Earlier}`; none is the cycle's first read, answered by the kind's initial memo, put in the head's round (a `Result`: no round of that claim on the path is `Failed::cycle`) | `Round::newest`, `put_initial` | have |
-| 7 | `Reusable` (or `Head`) + the door it came through → `Told::{Mine, Driven}`, units | the placement's two doors | **missing** (replaces `Driven{key}`) |
-| 8 | the frame's cycle state, one value (heads together with how they were reached), advanced only by consuming a `Told` | `Frame::told` | **missing** (replaces `waiting.cycle_heads` + `Depends`, written in two places that must agree) |
-| 9 | the frame's cycle state × the placement → `Final`, `Unfinished` (to put), or a head to settle | the completion | **missing**: a total match; the one combination it still allows is `Driven` with `Outside` (see below) |
-| 10 | `MayPut` + the round + the drive (`Told`'s unit, kept as `Own`/`Holder`/`Outer`) → `Reusable` | `Round::put` | partly (`MayPut` have; the entry's `Option<Driven>` is to be the unit) |
-| 11 | the heads' facts + the head's own completion → `Again`, `Converged`, `Nested` | `Anchored` | have; its `unknown` arm is the dropped fact of `enter` (fixed in `d098a39c`), and what is left is to be none |
-| 12 | `Converged` → every member final | `Published`, `Ending` | have |
-
-**What lining them up shows.** 5, 7, 8, 9 are one chain and each stands on the one before: the door needs the placement, the token
-needs the door, the state needs the token, the completion needs the state. `Provenance` (4.5) and the removal of the two `Defect`s
-stand on 9. Built from the top they could not be (that is what the stretch since `604272b0` was).
-
-**The one combination 9 still allows**: a frame whose cycle state is `Driven` and whose placement is `Outside`. It cannot arise (a
-`Reusable` comes from a round, and a `Local` with none has none to read), but the state and the placement are two fields that the
-types do not tie. It is tied by making the *frame's state* come from the placement: an `Outside` run is started in a state that has
-no variant that takes a heads, and a run under a round is started in one that does, so `told` exists only on the second; the
-placement is chosen once, at the push (`Placed::of`), and the state is built from it there.
-
-**Exchange 5, read (2026-12-31): the role cannot be a type that user code does not write.** `Query` derefs to `Session<'s, 'b, 'q, Db>`,
-which holds the `Local` and is also what runs outside every query, and the body of a function is written against `Query<.., M>` with
-`M` defaulted. A role parameter would have to be on `Session` and `Query` and reach every function that takes a `Local` (the read path
-generic over it, and the hit path with it unless it is cut off where the role matters), and `PickQuery` would have to give a recovering
-kind's body a `Query` of a type that the user did not write: either the role is erased at the signature (the lie, which is what makes
-`Mine` and `Driven` wrong), or the user writes it. So the choice is the API's, which is the user's:
-
-- (A) a function that recovers from cycles is given a query of its own type (`Query<.., M, Recovering>` or a distinct `Fixpoint` form,
-  chosen by the macro from the `cycle_fn`/`cycle_initial` it carries), and `Local` and `Session` are parameterised by the role, which is a
-  ZST: no bytes, the compiler chooses the door, and the read path is compiled for each role (to be measured);
-- (B) the role is a unit enum in the frame, set by the one function that pushes a head's frame, and read by the door at a read of an
-  unsettled memo (cold: only a cycle reads it). No bytes added to anything passed, no API change; the door is a match, not a type.
-
-(A) is the user's own pattern and a breaking change that gives the caller a proof; (B) is a state, which the rule says is a missing
-token, but is one that cannot be seen by the compiler through user code without (A).
-
-### The role, narrowed (2026-12-31; user: tokens in the user's types are the goal, and the plain form of a recovering kind is refused)
-
-The door (`Mine` | `Driven`) is chosen at one place only: `Fetched::read`, which only a read that starts in user code reaches
-(`fetch`, `fetch_in`, from a `Query`, a `Session` or the plain `&db` form). Everything the engine does on its own (`enter`,
-`maybe_changed_after`, `accumulated_*`) goes through `Fetched::learn`, which has no door. So the role is not a parameter of `Local`
-(196 uses, and a trait object cannot be generic): it is a parameter of the **reader**, and the reader is a `Query` or the plain form.
-
-- A kind that recovers owns its round, so it is written in the query form and its `Query` is `Query<.., Owns>`: a recovering function
-  written plain, or written with the member role, is a compile error from the macro, and `PickQuery` has no impl for it.
-- Every other kind, and every plain-form body, is a `Member`: it never owns a round, so the doors it can be told through are the ones
-  that say *driven*: its `Reached` has no `Itself` state, and a member with heads has an outer by its type, so the participant `Defect`
-  has no arm.
-- An `Owns` read of its own round is `Itself` (it is its own head, so it names itself: inserted by the door, not searched for) or
-  `Driven` (an entry that an outer head drove). Which of the two is a fact with two valid answers, decided by the claim's `Taking`
-  that the entry was put with and the round's, which are tokens and not names.
-- Read path generic over `R: Role` as a turbofish (`fetch::<R>`, `read_slot`, `read_missed`, `finish_read`, `Fetched::read`), so each
-  role has its own copy of the cold read and the hit path stays one copy (to be measured with `claim_path`).
-
-Order: (1) the role types, `Query`'s parameter, the kind's role, the macro's rejection, the 143 signatures; (2) `Reached<R>` with the
-states the role has; (3) the door by role; (4) `Driven` loses its key; (5) the participant `Defect` goes.
