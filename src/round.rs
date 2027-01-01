@@ -346,8 +346,8 @@ impl<'a, C: crate::function::Inputs> Held<'a, C> {
 /// given as it is, found by the rule that the read asks (`adoptable`): the memo that the head carried from the lap before, or one that an
 /// earlier lap of a round above left and that names the head. A head that holds one knows it went round, and the reads of the body say
 /// whether it does again. A head that holds none has no cycle until a reader makes one, which is the reader putting the value it starts
-/// from in the head's own round: the round says, and what the body says of itself is not asked. What a round above holds and does not
-/// name the head is nothing that a read is given, so it is nothing that the round says.
+/// from in the head's own round: the round says, and what the body says of itself is not asked. What a round above holds of the head, named
+/// or not, is what a lap may start from and is not the round saying that this lap made a cycle.
 pub enum Last<'a, C: crate::function::Inputs> {
     Adopted(Unsettled<'a, C>),
     Unseeded,

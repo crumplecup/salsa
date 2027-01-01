@@ -848,8 +848,7 @@ measured on `claim_path` (default) once at the end of 4.3, and with `persistence
 - (K4) A query body is given `&mut Query` (a session, `&mut Session`): tracked functions take it, and so do the getters that read inside
   one; `Queries::pick` takes `self`; the closure of `keyed::unrecorded` takes the session. `Local` is exported in `plumbing` for the
   macros. `Session::backtrace` is not an `Option`.
-- (Step 4) `Reason::Defect` is a new public variant: salsa's own account of a cycle did not hold together, not a fault of the query that
-  was read. It goes if 4.3 and the test of 4.3 show that it cannot happen.
+- (Step 4) `Reason::Defect` was added in step 4 (`f213c3a9`) and is gone again (2026-12-31, `b653d769`): nothing that was released had it.
 - From earlier: a `.unwrap()` on a read panics under cancellation; `unwind_if_revision_cancelled` is `check_cancelled()?`;
   `Cancelled::catch` and `try_accumulated_in` are gone.
 
@@ -926,14 +925,18 @@ it depends on" (two writes that must agree). Order from here, each standing on n
    it is given as it is (`Last::Adopted`: the memo it carried in, which it holds; or, in the first lap, one that a round above left and that
    names the head, found by the rule that the read asks, `memo::adoptable`, asked of the same round) is a head when the body read it again
    (the frame's fact), and its seed is the memo it holds, so nothing is looked up. A head that holds none (`Last::Unseeded`) has no cycle
-   until a reader puts the value to start from in the head's own round, so the round says, by its own entry and not the chain's: an entry
-   in a round above that does not name the head is not given to any read, so it is nothing the round says. The arm "a head with no memo"
+   until a reader puts the value to start from in the head's own round, so the round says, by its own entry and not the chain's: what a
+   round above holds of the head, whether or not it names the head, is what a lap may start from and is not the round saying that this
+   lap made a cycle (`tests/cycle_nested_head_above.rs`: `b` goes round with `c` in the first lap of `a` and not after, its memo is above
+   in the laps after, and it runs once in each, as a member of `a`). The arm "a head with no memo"
    is then "not a head", and it is driven (a participant) or not (final). `resolved` is the fact's transition for `Adopted` only.
    *Currency of facts* needs no `admit`: a fact lives in a frame, which is made again for every lap, or in a memo that a read is given only
    if it is `Reusable`, which is the lap in its type, so an earlier lap's completion cannot be read in this one. That rests on those two
    facts, and whoever changes either revisits it. The first version of the slot (the chain's newest entry, any lap) disagreed with the
-   body's fact 205 times in the cycle tests and failed 4, all with the entry in a round above: that was the state "an entry above that
-   is not adopted", which has its own rule now.
+   body's fact 205 times in the cycle tests and failed 4, all with the entry in a round above and the body not reading the head: I first
+   described that as an entry above that does not name the head, which was wrong (a nested head's memo does name it, as completed); it is
+   an entry above and a body that did not read the head, and the existing nested tests (`converge_early`, `converges_never`) were what
+   caught it, before there was a test that named it.
 3. The three roles (`Free`, `Under`, `Owns`) and the doors, with `Driven` a unit.
 4. Then the defects have nothing left to be, and `Provenance` (4.5).
 
