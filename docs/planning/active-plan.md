@@ -1242,6 +1242,21 @@ breaks `AsId` for supertypes, the generated `FromId`, and every `Id<Many>` above
 deal, with the release at handle end), which exercises the whole mechanism on a pool that exists; then (b) records for inputs on `Pool<Once<Value<C>>>` with the page-owner vector, which
 is where `OwnedPages` (three levels of `OnceLock`), `OwnedPage`, `PageWriter` for inputs and `allocate_owned` go. (a) first.
 
+**Decision (user, 2027-01-01): "a supertype is not an excuse for erasure, it's an enclosure, so it shouldn't be locking proofs out of the system."** The page-owner vector
+above is withdrawn. What it would have kept alive is the idea that an id names its owner *by where it is in a shared space*, which is the erasure: an `Id` that means something
+only through a table lookup. The rule that replaces it:
+- **Index spaces are per ingredient, and an `Id<One<T>>` needs no owner: the type is it.**
+- **A supertype is a sum of typed ids.** Its value is `(variant, Id<One<_>>)` in the type it already is (the user's enum), and a generated conversion gives the *located* form
+  (below); the supertype has no `AsId`, and `FromId` disappears (nothing is recovered from a number any more).
+- **Where the engine needs "a slot of any struct" (`Id<Many>` today), the proof is docked to the value:** a `Located` (the owning struct ingredient, with its id), a pair whose parts
+  are issued together by the exchange that makes the slot or converts the supertype. `DatabaseKeyIndex` is already this for queries. A bare `Id` with no owner beside it is a red flag
+  wherever it is stored.
+- **Consequences to take in order:** (1) the pool and records stand without `Page`, `PageIndex`, `PageWriter`, `OwnedMeta`, `non_full_pages`, `foreign_handle`, and with no owner vector; (2) the `Many`
+  sites (`DatabaseKeyIndex::slot`, `eviction`, `written`, cycles, `owner_of_key`, `initialized_slot`, `pos_of`, the session entry points for supertypes) take `Located` instead of
+  `Id<Many>`; (3) the supertype macro and the `SalsaStructInDb<Shape = Many>` bound move to the sum form; (4) `Erased` guards (`accumulator`, `keyed`, `rows`) name their owner
+  where they are made. This is the breaking change the user allowed; it is the larger slab, and it is what makes the table header unnecessary, not merely smaller.
+- **Order stays:** the typed lane first (independent of all of the above), then input records on the pool, with `Located` introduced where an input's id meets the engine.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
