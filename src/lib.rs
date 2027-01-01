@@ -347,7 +347,7 @@ mod revision;
 #[cfg(feature = "persistence")]
 pub mod rows;
 #[cfg(feature = "persistence")]
-pub use persist::{Loading, Persist, Saving, Serde};
+pub use persist::{Holds, Loading, Persist, Saving, Serde};
 mod pinned;
 mod round;
 mod runtime;
@@ -576,7 +576,16 @@ pub mod plumbing {
     #[cfg(feature = "persistence")]
     pub use crate::persist::dispatch as persist_dispatch;
     #[cfg(feature = "persistence")]
+    pub use crate::persist::{Holds, Persist};
+    #[cfg(feature = "persistence")]
     pub use crate::rows::{RowReader, RowWriter};
+
+    /// What a value says of the slots it holds: the trait is here so that what the macros write names it whatever the features are.
+    #[cfg(not(feature = "persistence"))]
+    pub trait Holds {
+        fn handle(&mut self, id: crate::Id);
+        fn pinned(&mut self, id: crate::Id);
+    }
 
     /// The context of a save and of a restore, which a build with no persistence has none of: the types are here so that what the macros
     /// write names them whatever the features are.

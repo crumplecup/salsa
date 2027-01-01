@@ -1,26 +1,40 @@
 #![cfg(feature = "persistence")]
 
-//! A value that is decoded as a memo's is given the evidence of it; anywhere else there is none.
+//! A value that is loaded is given the evidence of a restore by the reader it is loaded with; there is no other way to load one.
 
 #[path = "common/process.rs"]
 mod process;
 
-use salsa::{Database, Restoring, Storage};
+use salsa::rows::{RowReader, RowWriter};
+use salsa::{Database, Persist, Storage};
+use serde::Deserialize as _;
 
 trait Needs: salsa::Database + salsa::Has<Keyed<'static>> + salsa::Has<held> {}
 
 impl Needs for Db {}
 
-/// A value that can be decoded only as a memo's: its decoding asks for the evidence.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+/// A value that can be loaded only with a reader: its load takes the evidence from it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Held(u32);
 
-impl<'de> serde::Deserialize<'de> for Held {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+impl Persist for Held {
+    fn held<H: salsa::Holds>(&self, _: &mut H) {}
+
+    fn save<S: serde::Serializer>(
+        &self,
+        _: &RowWriter<'_>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&self.0, serializer)
+    }
+
+    fn load<'de, D: serde::Deserializer<'de>>(
+        rows: &RowReader<'_>,
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
         let number = u32::deserialize(deserializer)?;
-        Restoring::current()
-            .map(|_| Held(number))
-            .ok_or_else(|| serde::de::Error::custom("decoded where no memo is being restored"))
+        let _evidence: salsa::Restoring = rows.evidence();
+        Ok(Held(number))
     }
 }
 
@@ -57,13 +71,11 @@ fn held_in(outside: &mut salsa::Outside<Db>, db: &Db) -> Held {
 }
 
 #[test]
-fn the_evidence_is_given_while_a_memo_is_decoded_and_not_after() {
-    const TEST: &str = "the_evidence_is_given_while_a_memo_is_decoded_and_not_after";
+fn the_evidence_is_given_by_the_reader_a_memo_is_decoded_with() {
+    const TEST: &str = "the_evidence_is_given_by_the_reader_a_memo_is_decoded_with";
     process::across_restart(
         TEST,
         || {
-            assert!(Restoring::current().is_none());
-
             let (mut db, mut outside) = Db::open();
             assert_eq!(held_in(&mut outside, &db), Held(7));
 
@@ -85,15 +97,8 @@ fn the_evidence_is_given_while_a_memo_is_decoded_and_not_after() {
                 0,
                 "the memo was decoded, and this process never ran it"
             );
-
-            assert!(Restoring::current().is_none());
         },
     );
-}
-
-#[test]
-fn it_is_not_given_where_nothing_is_decoded() {
-    assert!(serde_json::from_str::<Held>("7").is_err());
 }
 
 /// The same, as a field of an interned value, which is decoded when the database is.
@@ -103,8 +108,9 @@ struct Keyed<'db> {
 }
 
 #[test]
-fn the_evidence_is_given_while_the_fields_of_an_interned_value_are_decoded() {
-    const TEST: &str = "the_evidence_is_given_while_the_fields_of_an_interned_value_are_decoded";
+fn the_evidence_is_given_by_the_reader_the_fields_of_an_interned_value_are_decoded_with() {
+    const TEST: &str =
+        "the_evidence_is_given_by_the_reader_the_fields_of_an_interned_value_are_decoded_with";
     process::across_restart(
         TEST,
         || {
@@ -126,7 +132,6 @@ fn the_evidence_is_given_while_the_fields_of_an_interned_value_are_decoded() {
                 &mut serde_json::Deserializer::from_str(&serialized),
             )
             .unwrap();
-            assert!(Restoring::current().is_none());
         },
     );
 }

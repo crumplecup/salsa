@@ -969,9 +969,6 @@ impl<Db: Database> Zalsa<Db> {
     /// none does nothing but look at each ingredient.
     #[cfg(feature = "persistence")]
     pub(crate) fn restore_pins(&self) {
-        if !crate::restoring::any_pinned() {
-            return;
-        }
         for ingredient in self.ingredients() {
             for id in ingredient.take_restored_pins() {
                 if let Some(index) = self.table().initialized_ingredient_index(id) {
@@ -979,7 +976,6 @@ impl<Db: Database> Zalsa<Db> {
                 }
             }
         }
-        crate::restoring::pins_taken();
     }
 
     #[cfg(any(test, feature = "persistence", feature = "salsa_unstable"))]

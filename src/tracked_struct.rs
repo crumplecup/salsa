@@ -97,19 +97,29 @@ pub trait Configuration: Sized + 'static {
         None
     }
 
-    /// Serialize the fields using `serde`.
+    /// Serialize the fields: each is written by [`Persist`](crate::Persist) where its type is, and as serde writes it where it is not.
     ///
-    /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn serialize<S>(value: &Self::Fields, serializer: S) -> Result<S::Ok, S::Error>
+    /// Fails if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
+    fn serialize<S>(
+        value: &Self::Fields,
+        rows: &plumbing::RowWriter<'_>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
     where
         S: plumbing::serde::Serializer;
 
-    /// Deserialize the fields using `serde`.
+    /// Deserialize the fields, each as it was written.
     ///
-    /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn deserialize<'de, D>(deserializer: D) -> Result<Self::Fields, D::Error>
+    /// Fails if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
+    fn deserialize<'de, D>(
+        rows: &plumbing::RowReader<'_>,
+        deserializer: D,
+    ) -> Result<Self::Fields, D::Error>
     where
         D: plumbing::serde::Deserializer<'de>;
+
+    /// Says each slot of the database that the fields hold.
+    fn held<H: plumbing::Holds>(value: &Self::Fields, holds: &mut H);
 }
 // ANCHOR_END: Configuration
 
@@ -1085,7 +1095,8 @@ where
             return None;
         }
         let slot = ReadSlot::<C>::new(self, zalsa, id)?;
-        crate::variants::of_serialized(|serializer| C::serialize(slot.fields, serializer))
+        let rows = crate::rows::RowWriter::into_nothing();
+        crate::variants::of_serialized(|serializer| C::serialize(slot.fields, &rows, serializer))
     }
 
     /// Delete what was left for a later revision, now that one has begun.
@@ -1848,7 +1859,8 @@ where
         // borrowed creator claim prevents field writes and deletion, including during serialization. Only the owned fingerprint
         // escapes this borrow. No revision read lock is taken: a mismatch must permit fallback updates.
         let fields = self.value(id)?.fields_in(&output);
-        crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
+        let rows = crate::rows::RowWriter::into_nothing();
+        crate::variants::of_serialized(|serializer| C::serialize(fields, &rows, serializer))
     }
     fn unchanged_since_restore(&self) -> bool {
         !self.touched.is_touched()
@@ -2685,8 +2697,8 @@ mod persistence {
     use crate::Database;
     use std::fmt;
 
+    use serde::de;
     use serde::ser::{SerializeMap, SerializeStruct};
-    use serde::{Deserialize, de};
 
     use super::{Configuration, IngredientImpl, Value};
     use crate::revision::OptionalAtomicRevision;
@@ -2751,6 +2763,8 @@ mod persistence {
                 |value: &Value<C>| !value.changed.load(std::sync::atomic::Ordering::Acquire);
 
             // Each slot, and each run that stands for a chunk, is an entry; the length is not known before the runs are.
+            // The fields of a struct are not written with rows of their own: what names a row is a value that a query returns.
+            let rows = crate::rows::RowWriter::into_nothing();
             let mut map = serializer.serialize_map(None)?;
             let (mut reused_chunks, mut reused_slots) = (0_u64, 0_u64);
             let mut at = 0;
@@ -2780,7 +2794,7 @@ mod persistence {
                 writer.entry(
                     &mut map,
                     key,
-                    &SerializeValue(value, inspection),
+                    &SerializeValue(value, inspection, &rows),
                     serde::ser::Error::custom,
                 )?;
                 at += 1;
@@ -2799,12 +2813,13 @@ mod persistence {
     }
 
     /// A slot as it is saved: its fields are read while `Q` is held, which says that nothing writes them.
-    pub(super) struct SerializeValue<'a, C: Configuration, Q: crate::table::Quiescent>(
+    pub(super) struct SerializeValue<'a, 't, C: Configuration, Q: crate::table::Quiescent>(
         pub &'a Value<C>,
         pub &'a Q,
+        pub &'a crate::rows::RowWriter<'t>,
     );
 
-    impl<C, Q: crate::table::Quiescent> serde::Serialize for SerializeValue<'_, C, Q>
+    impl<C, Q: crate::table::Quiescent> serde::Serialize for SerializeValue<'_, '_, C, Q>
     where
         C: Configuration,
     {
@@ -2828,7 +2843,7 @@ mod persistence {
             value.serialize_field("durability", &durability.load())?;
             value.serialize_field("updated_at", &OptionalAtomicRevision::new(state.stamp()))?;
             value.serialize_field("revisions", &revisions)?;
-            value.serialize_field("fields", &SerializeFields::<C>(&contents.fields))?;
+            value.serialize_field("fields", &SerializeFields::<C>(&contents.fields, self.2))?;
             value.serialize_field(
                 "dormant",
                 &dormant.load(std::sync::atomic::Ordering::Acquire),
@@ -2838,9 +2853,12 @@ mod persistence {
         }
     }
 
-    struct SerializeFields<'db, C: Configuration>(&'db C::Fields);
+    struct SerializeFields<'db, 't, C: Configuration>(
+        &'db C::Fields,
+        &'db crate::rows::RowWriter<'t>,
+    );
 
-    impl<C> serde::Serialize for SerializeFields<'_, C>
+    impl<C> serde::Serialize for SerializeFields<'_, '_, C>
     where
         C: Configuration,
     {
@@ -2848,7 +2866,7 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            C::serialize(self.0, serializer)
+            C::serialize(self.0, self.1, serializer)
         }
     }
 
@@ -2895,11 +2913,17 @@ mod persistence {
                 ingredient,
                 form,
             } = self;
-            let _decoding = crate::restoring::Decoding::of_the_slots_of_a_saved_state();
+            // The fields of a struct name no rows: they are read with a reader of none.
+            let none = crate::rows::RowTable::default();
+            let rows = crate::rows::RowReader::new(&none);
 
             let mut restored_before = 0_u64;
             while let Some(id) = access.next_key::<String>()? {
-                let value: DeserializeValue<C> = crate::blob::next_value(&mut access, form)?;
+                let value = crate::blob::next_seed(
+                    &mut access,
+                    form,
+                    DeserializeValueSeed::<C>::new(&rows),
+                )?;
                 restored_before += 1;
                 let id = Id::from_bits(id.parse::<u64>().map_err(|error| {
                     de::Error::custom(format_args!(
@@ -2921,7 +2945,7 @@ mod persistence {
                     generation: id.generation(),
                     durability: value.durability,
                     revisions: value.revisions,
-                    fields: value.fields.0,
+                    fields: value.fields,
                     changed: false,
                     dormant: value.dormant,
                 });
@@ -2962,31 +2986,15 @@ mod persistence {
         }
     }
 
-    #[derive(Deserialize)]
-    #[serde(rename = "Value")]
-    pub struct DeserializeValue<C: Configuration> {
-        identity: crate::tracked_struct::Identity,
-        durability: Durability,
-        updated_at: OptionalAtomicRevision,
-        revisions: C::Revisions,
-        #[serde(bound = "C: Configuration")]
-        fields: DeserializeFields<C>,
-        dormant: bool,
-    }
-
-    struct DeserializeFields<C: Configuration>(C::Fields);
-
-    impl<'de, C> serde::Deserialize<'de> for DeserializeFields<C>
-    where
-        C: Configuration,
-    {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            C::deserialize(deserializer)
-                .map(DeserializeFields)
-                .map_err(de::Error::custom)
+    crate::persist::saved_value! {
+        pub struct DeserializeValue / DeserializeValueSeed<C: Configuration> as "Value" {
+            before {
+                identity: crate::tracked_struct::Identity,
+                durability: Durability,
+                updated_at: OptionalAtomicRevision,
+                revisions: C::Revisions,
+            }
+            after { dormant: bool }
         }
     }
 }

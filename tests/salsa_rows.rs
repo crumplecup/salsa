@@ -109,6 +109,8 @@ fn read(wire: Wire, rows: &RowReader<'_>) -> Result<Tree, String> {
 static DECODED: AtomicUsize = AtomicUsize::new(0);
 
 impl Persist for Tree {
+    fn held<H: salsa::Holds>(&self, _: &mut H) {}
+
     fn save<S: serde::Serializer>(
         &self,
         rows: &RowWriter<'_>,

@@ -64,19 +64,29 @@ pub trait Configuration: Sized + 'static {
         None
     }
 
-    /// Serialize the fields using `serde`.
+    /// Serialize the fields: each is written by [`Persist`](crate::Persist) where its type is, and as serde writes it where it is not.
     ///
-    /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn serialize<S>(value: &Self::Fields, serializer: S) -> Result<S::Ok, S::Error>
+    /// Fails if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
+    fn serialize<S>(
+        value: &Self::Fields,
+        rows: &plumbing::RowWriter<'_>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
     where
         S: plumbing::serde::Serializer;
 
-    /// Deserialize the fields using `serde`.
+    /// Deserialize the fields, each as it was written.
     ///
-    /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn deserialize<'de, D>(deserializer: D) -> Result<Self::Fields, D::Error>
+    /// Fails if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
+    fn deserialize<'de, D>(
+        rows: &plumbing::RowReader<'_>,
+        deserializer: D,
+    ) -> Result<Self::Fields, D::Error>
     where
         D: plumbing::serde::Deserializer<'de>;
+
+    /// Says each slot of the database that the fields hold.
+    fn held<H: plumbing::Holds>(value: &Self::Fields, holds: &mut H);
 }
 
 /// Gives back the pins that the fields of a value hold, where the value is dropped from a slot that is reused. Written by the macro: for a
@@ -1561,7 +1571,8 @@ where
         if C::REVISIONS == IMMORTAL {
             return Some(0);
         }
-        crate::variants::of_serialized(|serializer| C::serialize(slot.fields(), serializer))
+        let rows = crate::rows::RowWriter::into_nothing();
+        crate::variants::of_serialized(|serializer| C::serialize(slot.fields(), &rows, serializer))
     }
 
     fn location(&self) -> &'static crate::ingredient::Location {
@@ -2199,8 +2210,8 @@ mod persistence {
     use std::fmt;
     use std::hash::BuildHasher;
 
+    use serde::de;
     use serde::ser::{SerializeMap, SerializeStruct};
-    use serde::{Deserialize, de};
 
     use super::{AtomicDurability, AtomicRevision, Configuration, IngredientImpl, LruEntry, Value};
     use crate::{Durability, Revision};
@@ -2255,6 +2266,8 @@ mod persistence {
 
             // Each slot, and each run that stands for a chunk, is an entry; the length is not known before the runs are.
             let mut writer = crate::blob::Writer::new(form);
+            // The fields of a struct are not written with rows of their own: what names a row is a value that a query returns.
+            let rows = crate::rows::RowWriter::into_nothing();
             let mut map = serializer.serialize_map(None)?;
             let (mut reused_chunks, mut reused_slots) = (0_u64, 0_u64);
             let mut at = 0;
@@ -2281,7 +2294,12 @@ mod persistence {
                         continue;
                     }
                 }
-                writer.entry(&mut map, key, value, serde::ser::Error::custom)?;
+                writer.entry(
+                    &mut map,
+                    key,
+                    &SavedValue(value, &rows),
+                    serde::ser::Error::custom,
+                )?;
                 at += 1;
             }
             crate::tracing::diag!(DEBUG, target: "salsa::persistence",
@@ -2299,7 +2317,13 @@ mod persistence {
 
     use super::Inspected;
 
-    impl<C> serde::Serialize for Inspected<'_, C>
+    /// A value as it is saved, with the writer that its fields are written with.
+    struct SavedValue<'a, 'c, 't, C: Configuration>(
+        &'a Inspected<'c, C>,
+        &'a crate::rows::RowWriter<'t>,
+    );
+
+    impl<C> serde::Serialize for SavedValue<'_, '_, '_, C>
     where
         C: Configuration,
     {
@@ -2314,7 +2338,7 @@ mod persistence {
                 shard: _,
                 changed: _,
                 pins: _,
-            } = self.0;
+            } = self.0.0;
             let mut value = serializer.serialize_struct("Value,", 3)?;
             let LruEntry {
                 prev: _,
@@ -2336,15 +2360,18 @@ mod persistence {
                 "last_interned_at",
                 &crate::stamps::stamp(last_interned_at.as_usize()),
             )?;
-            value.serialize_field("fields", &SerializeFields::<C>(fields))?;
+            value.serialize_field("fields", &SerializeFields::<C>(fields, self.1))?;
 
             value.end()
         }
     }
 
-    struct SerializeFields<'db, C: Configuration>(&'db C::Fields);
+    struct SerializeFields<'db, 't, C: Configuration>(
+        &'db C::Fields,
+        &'db crate::rows::RowWriter<'t>,
+    );
 
-    impl<C> serde::Serialize for SerializeFields<'_, C>
+    impl<C> serde::Serialize for SerializeFields<'_, '_, C>
     where
         C: Configuration,
     {
@@ -2352,7 +2379,7 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            C::serialize(self.0, serializer)
+            C::serialize(self.0, self.1, serializer)
         }
     }
 
@@ -2400,16 +2427,24 @@ mod persistence {
                 form,
             } = self;
             let frame = zalsa.frame();
-            // The fields of an interned value are held by its slot, which the walk of the database says.
-            let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps();
+            // The fields of a struct name no rows: they are read with a reader of none.
+            let none = crate::rows::RowTable::default();
+            let rows = crate::rows::RowReader::new(&none);
+            // The slots that the pinned links in what is read name: they take their pins when everything is restored, as what they name may not be yet.
+            let mut pinned = Pins::default();
 
             while let Some(id) = access.next_key::<String>()? {
-                let value: DeserializeValue<C> = crate::blob::next_value(&mut access, form)?;
+                let value = crate::blob::next_seed(
+                    &mut access,
+                    form,
+                    DeserializeValueSeed::<C>::new(&rows),
+                )?;
                 let id = crate::restore::restored_id::<M::Error>(
                     id.parse::<u64>().map_err(de::Error::custom)?,
                 )?;
+                C::held(&value.fields, &mut pinned);
                 // Determine the value shard.
-                let hash = ingredient.hasher.hash_one(&value.fields.0);
+                let hash = ingredient.hasher.hash_one(&value.fields);
                 let shard_index = ingredient.shard(hash);
 
                 let saved_generation = id;
@@ -2429,7 +2464,7 @@ mod persistence {
                             },
                         ),
                     },
-                    fields: UnsafeCell::new(value.fields.0),
+                    fields: UnsafeCell::new(value.fields),
                     durability: AtomicDurability::new(value.durability),
                     changed: std::sync::atomic::AtomicBool::new(false),
                     // Taken again, once everything is restored, by the values that hold them (see `Zalsa::restore_pins`).
@@ -2455,38 +2490,30 @@ mod persistence {
                 (*ingredient).with_shard(shard_index, |mut locked| locked.insert(hash, value));
             }
 
-            // The pinned links in what was read take their pins when everything is restored: what they name may not be yet.
-            if crate::restoring::any_pinned() {
-                let pinned = crate::restoring::take_pinned();
-                ingredient.restored_pins.lock().extend(pinned);
+            if !pinned.0.is_empty() {
+                ingredient.restored_pins.lock().extend(pinned.0);
             }
 
             Ok(())
         }
     }
 
-    #[derive(Deserialize)]
-    #[serde(rename = "Value")]
-    pub struct DeserializeValue<C: Configuration> {
-        durability: Durability,
-        last_interned_at: Revision,
-        #[serde(bound = "C: Configuration")]
-        fields: DeserializeFields<C>,
+    /// The slots that the values read hold a pin on: what a pinned link says of itself to a visit of the value that holds it.
+    #[derive(Default)]
+    struct Pins(Vec<crate::Id>);
+
+    impl crate::Holds for Pins {
+        fn handle(&mut self, _: crate::Id) {}
+
+        fn pinned(&mut self, id: crate::Id) {
+            self.0.push(id);
+        }
     }
 
-    struct DeserializeFields<C: Configuration>(C::Fields);
-
-    impl<'de, C> serde::Deserialize<'de> for DeserializeFields<C>
-    where
-        C: Configuration,
-    {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            C::deserialize(deserializer)
-                .map(DeserializeFields)
-                .map_err(de::Error::custom)
+    crate::persist::saved_value! {
+        pub struct DeserializeValue / DeserializeValueSeed<C: Configuration> as "Value" {
+            before { durability: Durability, last_interned_at: Revision }
+            after { }
         }
     }
 }
@@ -2540,19 +2567,25 @@ mod _static_assertions {
 
         type Struct<'db> = DummyStruct;
 
-        fn serialize<S>(_: &Self::Fields, _: S) -> Result<S::Ok, S::Error>
+        fn serialize<S>(
+            _: &Self::Fields,
+            _: &plumbing::RowWriter<'_>,
+            _: S,
+        ) -> Result<S::Ok, S::Error>
         where
             S: plumbing::serde::Serializer,
         {
             unimplemented!()
         }
 
-        fn deserialize<'de, D>(_: D) -> Result<Self::Fields, D::Error>
+        fn deserialize<'de, D>(_: &plumbing::RowReader<'_>, _: D) -> Result<Self::Fields, D::Error>
         where
             D: plumbing::serde::Deserializer<'de>,
         {
             unimplemented!()
         }
+
+        fn held<H: plumbing::Holds>(_: &Self::Fields, _: &mut H) {}
     }
 }
 
@@ -2599,19 +2632,28 @@ mod tests {
         type Fields = ();
         type Struct<'db> = TestStruct;
 
-        fn serialize<S>(_value: &Self::Fields, _serializer: S) -> Result<S::Ok, S::Error>
+        fn serialize<S>(
+            _value: &Self::Fields,
+            _rows: &plumbing::RowWriter<'_>,
+            _serializer: S,
+        ) -> Result<S::Ok, S::Error>
         where
             S: plumbing::serde::Serializer,
         {
             unimplemented!()
         }
 
-        fn deserialize<'de, D>(_deserializer: D) -> Result<Self::Fields, D::Error>
+        fn deserialize<'de, D>(
+            _rows: &plumbing::RowReader<'_>,
+            _deserializer: D,
+        ) -> Result<Self::Fields, D::Error>
         where
             D: plumbing::serde::Deserializer<'de>,
         {
             unimplemented!()
         }
+
+        fn held<H: plumbing::Holds>(_: &Self::Fields, _: &mut H) {}
     }
 
     #[test]

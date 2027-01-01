@@ -206,9 +206,11 @@ struct Module<'db> {
     name: usize,
 }
 
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, PartialEq, Eq, salsa::Persist)]
 struct Maps {
+    #[persist(serde)]
     external: Arc<Payload>,
+    #[persist(serde)]
     local: Arc<Payload>,
     module: salsa::Detached<Module<'static>, Db>,
 }

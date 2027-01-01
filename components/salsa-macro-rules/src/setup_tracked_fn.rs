@@ -263,11 +263,15 @@ macro_rules! setup_tracked_fn {
 
                         fn serialize<S: $zalsa::serde::Serializer>(
                             fields: &Self::Fields,
+                            rows: &$zalsa::RowWriter<'_>,
                             serializer: S,
                         ) -> ::std::result::Result<S::Ok, S::Error> {
                             $zalsa::macro_if! {
                                 if $persist_arguments {
-                                    $zalsa::serde::Serialize::serialize(fields, serializer)
+                                    {
+                                        use $zalsa::persist_dispatch::{ModeByPersist as _, ModeBySerde as _, ModeOf, Modes};
+                                        Modes::save(&($((&ModeOf::<$interned_input_ty>::new()).mode()),*), fields, rows, serializer)
+                                    }
                                 } else {
                                     ::std::result::Result::Err(<S::Error as $zalsa::serde::ser::Error>::custom(
 "this value is not marked with the `persist` attribute, so it cannot be serialized"))
@@ -276,14 +280,31 @@ macro_rules! setup_tracked_fn {
                         }
 
                         fn deserialize<'de, D: $zalsa::serde::Deserializer<'de>>(
+                            rows: &$zalsa::RowReader<'_>,
                             deserializer: D,
                         ) -> ::std::result::Result<Self::Fields, D::Error> {
                             $zalsa::macro_if! {
                                 if $persist_arguments {
-                                    $zalsa::serde::Deserialize::deserialize(deserializer)
+                                    {
+                                        use $zalsa::persist_dispatch::{ModeByPersist as _, ModeBySerde as _, ModeOf, Modes};
+                                        Modes::load(&($((&ModeOf::<$interned_input_ty>::new()).mode()),*), rows, deserializer)
+                                    }
                                 } else {
                                     ::std::result::Result::Err(<D::Error as $zalsa::serde::de::Error>::custom(
 "this value is not marked with the `persist` attribute, so it cannot be deserialized"))
+                                }
+                            }
+                        }
+
+                        fn held<__H: $zalsa::Holds>(fields: &Self::Fields, holds: &mut __H) {
+                            $zalsa::macro_if! {
+                                if $persist_arguments {
+                                    {
+                                        use $zalsa::persist_dispatch::{ModeByPersist as _, ModeBySerde as _, ModeOf, Modes};
+                                        Modes::held(&($((&ModeOf::<$interned_input_ty>::new()).mode()),*), fields, holds);
+                                    }
+                                } else {
+                                    let _ = (fields, holds);
                                 }
                             }
                         }
@@ -291,15 +312,11 @@ macro_rules! setup_tracked_fn {
                 } else {
 
                     $zalsa::macro_if! { $persist =>
-                        const fn query_input_is_persistable<T>()
-                        where
-                            T: $zalsa::serde::Serialize + for<'de> $zalsa::serde::Deserialize<'de>,
-                        {
-                        }
-
+                        // A key that is written is `Persist` or serde's: the choice is made here where the type is known, and fails to compile where it is neither.
                         #[allow(unused_lifetimes)]
                         fn assert_query_input_is_persistable<$db_lt, $DB: $($Db)+>() {
-                            query_input_is_persistable::<$($interned_input_ty),*>();
+                            use $zalsa::persist_dispatch::{ModeByPersist as _, ModeBySerde as _, ModeOf};
+                            let _ = ($((&ModeOf::<$interned_input_ty>::new()).mode()),*);
                         }
                     }
                 }
@@ -496,6 +513,19 @@ macro_rules! setup_tracked_fn {
                             let _ = (rows, value, serializer);
                             ::std::result::Result::Err(<S::Error as $zalsa::serde::ser::Error>::custom(
 "this value is not marked with the `persist` attribute, so it cannot be serialized"))
+                        }
+                    }
+                }
+
+                fn held<__H: $zalsa::Holds>(value: &Self::Output, holds: &mut __H) {
+                    $zalsa::macro_if! {
+                        if $persist {
+                            {
+                                use $zalsa::persist_dispatch::{HeldByPersist as _, HeldBySerde as _, HeldOf};
+                                (&HeldOf(value)).held_value(holds);
+                            }
+                        } else {
+                            let _ = (value, holds);
                         }
                     }
                 }

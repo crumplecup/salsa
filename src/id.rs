@@ -407,7 +407,6 @@ impl serde::Serialize for Id {
     where
         S: serde::Serializer,
     {
-        crate::variants::said_id(*self);
         serde::Serialize::serialize(&self.as_bits(), serializer)
     }
 }

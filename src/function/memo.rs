@@ -1230,8 +1230,6 @@ fn restore<C: Configuration>(
     };
     // The value may name rows of the table of the database that is reading it: the one `zalsa` is the state of.
     let table = crate::rows::RowsIngredient::table_of(zalsa);
-    // What is decoded is the value of a memo, which the walk of the memos keeps the handles of.
-    let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps();
     match C::deserialize(
         &crate::rows::RowReader::new(&table),
         &mut rmp_serde::Deserializer::from_read_ref(bytes),
@@ -1984,6 +1982,8 @@ mod _memory_usage {
         {
             unimplemented!()
         }
+
+        fn held<H: plumbing::Holds>(_: &Self::Output, _: &mut H) {}
 
         fn deserialize<'de, D>(_: &plumbing::RowReader<'_>, _: D) -> Result<Self::Output, D::Error>
         where

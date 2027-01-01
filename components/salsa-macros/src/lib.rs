@@ -169,10 +169,13 @@ pub fn db(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - `heap_size = PATH` records heap use for Salsa's unstable memory-usage reporting. `PATH` must
 ///   accept a reference to the tuple of all fields and return its heap allocation size in bytes.
 /// - `persist` enables persistent caching when Salsa's `persistence` feature is enabled. Fields
-///   are serialized as a tuple with [`serde`] by default.
+///   are serialized as a tuple, each by `salsa::Persist` where its type is, and with [`serde`]
+///   where it is not.
 /// - `persist(serialize = PATH, deserialize = PATH)` enables persistence with custom tuple
-///   serialization functions. Either path may be omitted to use the corresponding [`serde`]
-///   implementation.
+///   serialization functions. `serialize` is called with the reference to the tuple of all
+///   fields, the `RowWriter` of the save and the serializer; `deserialize` with the `RowReader` of
+///   the restore and the deserializer. Either path may be omitted to write or read the fields as
+///   above.
 ///
 /// ## Legacy adapters
 ///
@@ -311,10 +314,13 @@ pub fn supertype(input: TokenStream) -> TokenStream {
 /// - `heap_size = PATH` records heap use for Salsa's unstable memory-usage reporting. `PATH` must
 ///   accept a reference to the tuple of all fields and return its heap allocation size in bytes.
 /// - `persist` enables persistent caching when Salsa's `persistence` feature is enabled. Fields
-///   are serialized as a tuple with [`serde`] by default.
+///   are serialized as a tuple, each by `salsa::Persist` where its type is, and with [`serde`]
+///   where it is not.
 /// - `persist(serialize = PATH, deserialize = PATH)` enables persistence with custom tuple
-///   serialization functions. Either path may be omitted to use the corresponding [`serde`]
-///   implementation.
+///   serialization functions. `serialize` is called with the reference to the tuple of all
+///   fields, the `RowWriter` of the save and the serializer; `deserialize` with the `RowReader` of
+///   the restore and the deserializer. Either path may be omitted to write or read the fields as
+///   above.
 ///
 /// # Field attributes
 ///
@@ -377,10 +383,13 @@ pub fn input(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - `heap_size = PATH` records heap use for Salsa's unstable memory-usage reporting. `PATH` must
 ///   accept a reference to the tuple of all fields and return its heap allocation size in bytes.
 /// - `persist` enables persistent caching when Salsa's `persistence` feature is enabled. Fields
-///   are serialized as a tuple with [`serde`] by default.
+///   are serialized as a tuple, each by `salsa::Persist` where its type is, and with [`serde`]
+///   where it is not.
 /// - `persist(serialize = PATH, deserialize = PATH)` enables persistence with custom tuple
-///   serialization functions. Either path may be omitted to use the corresponding [`serde`]
-///   implementation.
+///   serialization functions. `serialize` is called with the reference to the tuple of all
+///   fields, the `RowWriter` of the save and the serializer; `deserialize` with the `RowReader` of
+///   the restore and the deserializer. Either path may be omitted to write or read the fields as
+///   above.
 ///
 /// ## Struct field attributes
 ///

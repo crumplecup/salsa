@@ -402,33 +402,22 @@ where
             .filter(|(_, f)| !f.has_tracked_attr)
     }
 
-    /// Returns the path to the `serialize` function as an optional iterator.
-    ///
-    /// This will be `None` if `persistable` returns `false`.
+    /// The path to the `serialize` function the struct was given, which is the function that writes the fields as it says: where there is none
+    /// the fields are written one by one, each as it can be.
     pub(crate) fn serialize_fn(&self) -> impl Iterator<Item = syn::Path> + '_ {
         self.args
             .persist
             .clone()
-            .map(|persist| {
-                persist
-                    .serialize_fn
-                    .unwrap_or(parse_quote! { serde::Serialize::serialize })
-            })
+            .and_then(|persist| persist.serialize_fn)
             .into_iter()
     }
 
-    /// Returns the path to the `deserialize` function as an optional iterator.
-    ///
-    /// This will be `None` if `persistable` returns `false`.
+    /// The path to the `deserialize` function the struct was given (see [`Self::serialize_fn`]).
     pub(crate) fn deserialize_fn(&self) -> impl Iterator<Item = syn::Path> + '_ {
         self.args
             .persist
             .clone()
-            .map(|persist| {
-                persist
-                    .deserialize_fn
-                    .unwrap_or(parse_quote! { serde::Deserialize::deserialize })
-            })
+            .and_then(|persist| persist.deserialize_fn)
             .into_iter()
     }
 }

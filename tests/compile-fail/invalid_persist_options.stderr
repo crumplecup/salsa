@@ -1,14 +1,14 @@
 error: option `serialize` provided twice
-  --> tests/compile-fail/invalid_persist_options.rs:28:65
+  --> tests/compile-fail/invalid_persist_options.rs:28:41
    |
-28 | #[salsa::input(persist(serialize = serde::Serialize::serialize, serialize = serde::Serialize::serialize))]
-   |                                                                 ^^^^^^^^^
+28 | #[salsa::input(persist(serialize = ser, serialize = ser))]
+   |                                         ^^^^^^^^^
 
 error: option `deserialize` provided twice
-  --> tests/compile-fail/invalid_persist_options.rs:33:71
+  --> tests/compile-fail/invalid_persist_options.rs:33:42
    |
-33 | #[salsa::input(persist(deserialize = serde::Deserialize::deserialize, deserialize = serde::Deserialize::deserialize))]
-   |                                                                       ^^^^^^^^^^^
+33 | #[salsa::input(persist(deserialize = de, deserialize = de))]
+   |                                          ^^^^^^^^^^^
 
 error: unexpected argument
   --> tests/compile-fail/invalid_persist_options.rs:38:24
@@ -19,5 +19,5 @@ error: unexpected argument
 error: unexpected argument
   --> tests/compile-fail/invalid_persist_options.rs:53:26
    |
-53 | #[salsa::tracked(persist(serialize = serde::Serialize::serialize, deserialize = serde::Deserialize::deserialize))]
+53 | #[salsa::tracked(persist(serialize = ser, deserialize = de))]
    |                          ^^^^^^^^^

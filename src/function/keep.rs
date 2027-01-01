@@ -357,10 +357,15 @@ impl<C: super::Configuration> KeptMemo for super::memo::Memo<C> {
     }
 
     fn written(&self, zalsa: &Zalsa<C::DbView>) -> Option<Vec<Id<crate::table::column::Many>>> {
+        // A value that is not saved has none to tell of.
+        if !C::PERSIST {
+            return None;
+        }
+        let mut written = crate::variants::Written::default();
         match self.value(zalsa) {
             Some(value) => {
-                let rows = crate::rows::RowWriter::new(None);
-                crate::variants::ids_written(|serializer| C::serialize(value, &rows, serializer))
+                C::held(value, &mut written);
+                Some(written.finish())
             }
             None => {
                 let table = crate::rows::RowsIngredient::table_of(zalsa);
@@ -371,8 +376,8 @@ impl<C: super::Configuration> KeptMemo for super::memo::Memo<C> {
                     ),
                 )
                 .ok()?;
-                let rows = crate::rows::RowWriter::new(None);
-                crate::variants::ids_written(|serializer| C::serialize(&decoded, &rows, serializer))
+                C::held(&decoded, &mut written);
+                Some(written.finish())
             }
         }
     }

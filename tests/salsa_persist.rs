@@ -89,6 +89,8 @@ fn tree(wire: Wire, rows: &RowReader<'_>) -> Result<Tree, String> {
 }
 
 impl Persist for Tree {
+    fn held<H: salsa::Holds>(&self, _: &mut H) {}
+
     fn save<S: serde::Serializer>(
         &self,
         rows: &RowWriter<'_>,

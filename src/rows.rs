@@ -616,6 +616,12 @@ impl<'t> RowReader<'t> {
         Self::new(table)
     }
 
+    /// The evidence that what is read with this reader is held by a memo or by the fields of an interned value, which the walk of the database
+    /// finds the handles of: what a handle is made from when it is read (see [`Persist`](crate::Persist)).
+    pub const fn evidence(&self) -> crate::Restoring {
+        crate::Restoring::of_a_reader()
+    }
+
     /// The page of the file that has the row, if there is one.
     fn page_of(&self, row: RowId) -> Option<&Arc<Page>> {
         let at = self

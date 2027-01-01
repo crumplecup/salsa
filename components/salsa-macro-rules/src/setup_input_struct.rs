@@ -131,11 +131,19 @@ macro_rules! setup_input_struct {
 
                 fn serialize<S: $zalsa::serde::Serializer>(
                     fields: &Self::Fields,
+                    rows: &$zalsa::RowWriter<'_>,
                     serializer: S,
                 ) -> ::std::result::Result<S::Ok, S::Error> {
                     $zalsa::macro_if! {
                         if $persist {
-                            $($serialize_fn(fields, serializer))?
+                            $zalsa::macro_if! { iftt ($($serialize_fn)?) {
+                                $($serialize_fn(fields, rows, serializer))?
+                            } else {
+                                {
+                                    use $zalsa::persist_dispatch::{ModeByPersist as _, ModeBySerde as _, ModeOf, Modes};
+                                    ($((&ModeOf::<$field_ty>::new()).mode(),)*).save(fields, rows, serializer)
+                                }
+                            } }
                         } else {
                             ::std::result::Result::Err(<S::Error as $zalsa::serde::ser::Error>::custom(
 "this value is not marked with the `persist` attribute, so it cannot be serialized"))
@@ -144,14 +152,39 @@ macro_rules! setup_input_struct {
                 }
 
                 fn deserialize<'de, D: $zalsa::serde::Deserializer<'de>>(
+                    rows: &$zalsa::RowReader<'_>,
                     deserializer: D,
                 ) -> ::std::result::Result<Self::Fields, D::Error> {
                     $zalsa::macro_if! {
                         if $persist {
-                            $($deserialize_fn(deserializer))?
+                            $zalsa::macro_if! { iftt ($($deserialize_fn)?) {
+                                $($deserialize_fn(rows, deserializer))?
+                            } else {
+                                {
+                                    use $zalsa::persist_dispatch::{ModeByPersist as _, ModeBySerde as _, ModeOf, Modes};
+                                    ($((&ModeOf::<$field_ty>::new()).mode(),)*).load(rows, deserializer)
+                                }
+                            } }
                         } else {
                             ::std::result::Result::Err(<D::Error as $zalsa::serde::de::Error>::custom(
 "this value is not marked with the `persist` attribute, so it cannot be deserialized"))
+                        }
+                    }
+                }
+
+                fn held<__H: $zalsa::Holds>(fields: &Self::Fields, holds: &mut __H) {
+                    $zalsa::macro_if! {
+                        if $persist {
+                            $zalsa::macro_if! { iftt ($($serialize_fn)?) {
+                                let _ = (fields, holds);
+                            } else {
+                                {
+                                    use $zalsa::persist_dispatch::{ModeByPersist as _, ModeBySerde as _, ModeOf, Modes};
+                                    ($((&ModeOf::<$field_ty>::new()).mode(),)*).held(fields, holds);
+                                }
+                            } }
+                        } else {
+                            let _ = (fields, holds);
                         }
                     }
                 }
@@ -281,27 +314,28 @@ macro_rules! setup_input_struct {
             }
 
             $zalsa::macro_if! { $persist =>
-                impl $zalsa::serde::Serialize for $Struct {
-                    fn serialize<S>(&self, serializer: S) -> ::std::result::Result<S::Ok, S::Error>
-                    where
-                        S: $zalsa::serde::Serializer,
-                    {
+                impl $zalsa::Persist for $Struct {
+                    fn held<__H: $zalsa::Holds>(&self, holds: &mut __H) {
+                        holds.handle($zalsa::AsId::as_id(self));
+                    }
+
+                    fn save<__S: $zalsa::serde::Serializer>(
+                        &self,
+                        _rows: &$zalsa::RowWriter<'_>,
+                        serializer: __S,
+                    ) -> ::std::result::Result<__S::Ok, __S::Error> {
                         $zalsa::serde::Serialize::serialize(&$zalsa::AsId::as_id(self), serializer)
+                    }
+
+                    fn load<'__de, __D: $zalsa::serde::Deserializer<'__de>>(
+                        rows: &$zalsa::RowReader<'_>,
+                        deserializer: __D,
+                    ) -> ::std::result::Result<Self, __D::Error> {
+                        let id = <$zalsa::Id as $zalsa::serde::Deserialize>::deserialize(deserializer)?;
+                        ::std::result::Result::Ok($zalsa::FromMinted::from_minted($zalsa::Id::of_restored(id, rows.evidence())))
                     }
                 }
 
-                impl<'de> $zalsa::serde::Deserialize<'de> for $Struct {
-                    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
-                    where
-                        D: $zalsa::serde::Deserializer<'de>,
-                    {
-                        let id = $zalsa::Id::deserialize(deserializer)?;
-                        let ::std::option::Option::Some(evidence) = ::salsa::Restoring::current() else {
-                            return ::std::result::Result::Err(<D::Error as $zalsa::serde::de::Error>::custom("a handle is read only as part of a restored value"));
-                        };
-                        Ok($zalsa::FromMinted::from_minted($zalsa::Id::of_restored(id, evidence)))
-                    }
-                }
             }
             impl $Struct {
                 /// Makes the input in a session: what is made is of the session's storage, which its type

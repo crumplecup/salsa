@@ -77,19 +77,29 @@ pub trait Configuration: Any + Sized {
         None
     }
 
-    /// Serialize the fields using `serde`.
+    /// Serialize the fields: each is written by [`Persist`](crate::Persist) where its type is, and as serde writes it where it is not.
     ///
-    /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn serialize<S>(value: &Self::Fields, serializer: S) -> Result<S::Ok, S::Error>
+    /// Fails if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
+    fn serialize<S>(
+        value: &Self::Fields,
+        rows: &plumbing::RowWriter<'_>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
     where
         S: plumbing::serde::Serializer;
 
-    /// Deserialize the fields using `serde`.
+    /// Deserialize the fields, each as it was written.
     ///
-    /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn deserialize<'de, D>(deserializer: D) -> Result<Self::Fields, D::Error>
+    /// Fails if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
+    fn deserialize<'de, D>(
+        rows: &plumbing::RowReader<'_>,
+        deserializer: D,
+    ) -> Result<Self::Fields, D::Error>
     where
         D: plumbing::serde::Deserializer<'de>;
+
+    /// Says each slot of the database that the fields hold.
+    fn held<H: plumbing::Holds>(value: &Self::Fields, holds: &mut H);
 }
 
 pub struct JarImpl<C: Configuration> {
@@ -163,7 +173,8 @@ impl<C: Configuration> IngredientImpl<C> {
             return None;
         }
         let fields = &self.data(zalsa, id)?.fields;
-        crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
+        let rows = crate::rows::RowWriter::into_nothing();
+        crate::variants::of_serialized(|serializer| C::serialize(fields, &rows, serializer))
     }
 
     /// The value that the key `id` of a table names, if the table names one of this input: a key that came from a saved state is only as
@@ -694,8 +705,8 @@ mod persistence {
     use crate::Database;
     use std::fmt;
 
+    use serde::de;
     use serde::ser::{SerializeMap, SerializeStruct};
-    use serde::{Deserialize, de};
 
     use super::{Configuration, IngredientImpl, Value};
     use crate::Id;
@@ -722,6 +733,8 @@ mod persistence {
             let zalsa = self.inspection.storage();
 
             let mut writer = crate::blob::Writer::new(self.form);
+            // The fields of a struct are not written with rows of their own: what names a row is a value that a query returns.
+            let rows = crate::rows::RowWriter::into_nothing();
             let entries: Vec<(Id, &Value<C>)> = self
                 ._ingredient
                 .pages
@@ -781,14 +794,22 @@ mod persistence {
                     continue;
                 }
                 let (id, value) = entries[at];
-                writer.entry(&mut map, &id.as_bits(), value, serde::ser::Error::custom)?;
+                writer.entry(
+                    &mut map,
+                    &id.as_bits(),
+                    &SavedValue(value, &rows),
+                    serde::ser::Error::custom,
+                )?;
             }
 
             map.end()
         }
     }
 
-    impl<C> serde::Serialize for Value<C>
+    /// A value as it is saved, with the writer that its fields are written with.
+    struct SavedValue<'a, 't, C: Configuration>(&'a Value<C>, &'a crate::rows::RowWriter<'t>);
+
+    impl<C> serde::Serialize for SavedValue<'_, '_, C>
     where
         C: Configuration,
     {
@@ -802,19 +823,22 @@ mod persistence {
                 fields,
                 revisions,
                 durabilities,
-            } = self;
+            } = self.0;
 
             value.serialize_field("durabilities", &durabilities)?;
             value.serialize_field("revisions", &revisions)?;
-            value.serialize_field("fields", &SerializeFields::<C>(fields))?;
+            value.serialize_field("fields", &SerializeFields::<C>(fields, self.1))?;
 
             value.end()
         }
     }
 
-    struct SerializeFields<'db, C: Configuration>(&'db C::Fields);
+    struct SerializeFields<'db, 't, C: Configuration>(
+        &'db C::Fields,
+        &'db crate::rows::RowWriter<'t>,
+    );
 
-    impl<C> serde::Serialize for SerializeFields<'_, C>
+    impl<C> serde::Serialize for SerializeFields<'_, '_, C>
     where
         C: Configuration,
     {
@@ -822,7 +846,7 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            C::serialize(self.0, serializer)
+            C::serialize(self.0, self.1, serializer)
         }
     }
 
@@ -869,13 +893,19 @@ mod persistence {
                 ingredient,
                 form,
             } = self;
-            let _decoding = crate::restoring::Decoding::of_the_slots_of_a_saved_state();
+            // The fields of a struct name no rows: they are read with a reader of none.
+            let none = crate::rows::RowTable::default();
+            let rows = crate::rows::RowReader::new(&none);
 
             while let Some(id) = access.next_key::<u64>()? {
-                let value: DeserializeValue<C> = crate::blob::next_value(&mut access, form)?;
+                let value = crate::blob::next_seed(
+                    &mut access,
+                    form,
+                    DeserializeValueSeed::<C>::new(&rows),
+                )?;
                 let id = crate::restore::restored_id::<M::Error>(id)?;
                 let value = Value::<C> {
-                    fields: value.fields.0,
+                    fields: value.fields,
                     revisions: value.revisions,
                     durabilities: value.durabilities,
                 };
@@ -908,28 +938,10 @@ mod persistence {
         }
     }
 
-    #[derive(Deserialize)]
-    #[serde(rename = "Value")]
-    pub struct DeserializeValue<C: Configuration> {
-        durabilities: C::Durabilities,
-        revisions: C::Revisions,
-        #[serde(bound = "C: Configuration")]
-        fields: DeserializeFields<C>,
-    }
-
-    struct DeserializeFields<C: Configuration>(C::Fields);
-
-    impl<'de, C> serde::Deserialize<'de> for DeserializeFields<C>
-    where
-        C: Configuration,
-    {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            C::deserialize(deserializer)
-                .map(DeserializeFields)
-                .map_err(de::Error::custom)
+    crate::persist::saved_value! {
+        pub struct DeserializeValue / DeserializeValueSeed<C: Configuration> as "Value" {
+            before { durabilities: C::Durabilities, revisions: C::Revisions }
+            after { }
         }
     }
 }

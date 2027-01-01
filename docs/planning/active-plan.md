@@ -1361,6 +1361,27 @@ handle with its evidence**, so `Restoring::current()` (which returned `Option<ev
 `plumbing`). The memo decode is a seed (`SavedMemo`) that is told the revision a memo saved as current is current as of: the state's for a restore, the first revision for a kept result decoded when it is looked at (which
 the cell answered `None` for, so nothing changes). The reads that panicked (`blob::reading()`'s `expect`) are gone with the cell. Still ambient in the blob module: the two scratch buffers (`ENTRY`, `VALUE`).
 
+**Floor 1, slice A2 built (2027-01-01).** The scratch buffers (`ENTRY`, `VALUE`) belong to the save: `blob::Writer` (form and entry buffer) is made by each ingredient's save, and a memo is written in two steps (`MappedMemo::encode`
+lends the save's scratch and gives an `EncodedMemo`, the only memo that is serialized). `flatten::SAVED_SETS` is gone: the revisions of a saved memo are `SavedRevisions`, and `resolve(table)` takes the `Option<SavedSets>` the ingredient
+installed. **Left on the salsa-owned side, each needing a design and not a move:** `keyed::DESCRIBING` + `DESCRIBER_EXECUTIONS` (a describer gets a `Session` and the check counts the queries it runs; the type-level answer is a describer
+session that cannot run a query, which changes `describe_keys`' public signature: to be designed with the session roles) and `restore::{FAILURE, DECODING}` (typed failures cross serde's `Display`-only `Error::custom`; the answer is
+the adapter's own error type carrying the kind, with the salsa-owned visitors bounded by it; the plain `Deserialize` impls of salsa's wire types (`Durability`, the contribution snapshot) have to become seeds for it).
+
+**Handles through `Persist` (design, 2027-01-01; built in steps, serde for handles removed last).** `Persist` gains `held(&self, &mut impl Holds)`, a required method (a default would silently miss handles), where `Holds` says `handle(id)` and `pinned(id)`:
+containers forward, primitives hold nothing, `Serde<T>` holds nothing (a serde type cannot hold a handle once handles have no serde impls, which the compiler then enforces), `derive(Persist)` visits each field that is not `#[persist(serde)]`.
+A handle (`$Struct` of input/tracked/interned, a supertype, `Detached`, `Keyed`, `Pinned`) is `Persist`: `save` writes the id as today (the format does not change at this step), `held` says it, `load` takes the evidence from the reader
+(`RowReader::evidence()`), which replaces `Restoring::current()`. `variants::ids_written` becomes a visit of the value by a collector (no capture of what serialize writes), and the pins an interned value's fields hold are found by a visit of the loaded
+fields and kept by the ingredient, so `PINNED`/`ANY_PINNED` go. The fields of salsa structs and the arguments of a query are written by the same dispatch as outputs (per field: `Persist` where it is, serde where it is not), so a field that holds a
+handle through a user struct needs `derive(Persist)` on that struct. Steps: (1) `Holds`, `held`, the derive, the dispatch and `RowReader::evidence`, additive; (2) `Persist` for the handles; (3) fields and arguments by dispatch, the `persist(serialize = .., deserialize = ..)`
+functions take the rows; (4) the collector and the pins by visit; (5) migrate the types in tests that hold handles through serde, then delete `Serialize`/`Deserialize` for handles, `said_id`, `Restoring::current`, the three cells. The evidence a
+reader gives is a value of the reader, so it is not a thread fact; that a reader made outside a restore (`RowReader::of_table`, for tests of a value's own round trip) gives it too is to be narrowed to the type (`Persist::load` over a reader that
+says which) after the cells are gone.
+
+**Status 2027-01-01: steps 1 to 5 are done.** The fields of an input, tracked or interned struct and the interned arguments of a query are written as the tuple of the parts, each part by its mode (`Persist` where its type is, serde's where it is not), through the
+reader and writer the ingredient makes (a struct names no rows: the writer and the reader are of none). The value of an entry is a seed (`persist::saved_value!`) that reads both the array and the map forms. The slots a value holds are found by `Persist::held`: `variants::Written`
+replaces the write-side cell, and the pins of an interned value are found by a visit of its loaded fields (`Pins`). `said_id`, `restoring::{DECODING, PINNED, ANY_PINNED}`, `Restoring::current`, and the serde impls of every handle are deleted; the three test types that held a handle through
+serde derive `Persist` (`#[persist(serde)]` on the parts that name no rows). A custom `persist(serialize = .., deserialize = ..)` function takes the rows (`persist_options` compile-fail cases use shaped functions). What is left of floor 1: `restore::{FAILURE, DECODING}` and the describer cells.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on

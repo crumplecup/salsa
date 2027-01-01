@@ -701,37 +701,30 @@ fn of_encoded(rest: &mut &[u8]) -> Option<u64> {
     Some(hasher.finish())
 }
 
+/// The ids of the slots that a value holds, as a visit of it says them (see [`crate::Persist::held`]): a handle is said by the one that
+/// is the handle, however deep it is held.
 #[cfg(feature = "persistence")]
-thread_local! {
-    /// While a value is being looked into: every id written in it.
-    static WRITTEN: std::cell::RefCell<Option<Vec<crate::Id>>> = const { std::cell::RefCell::new(None) };
+#[derive(Default)]
+pub(crate) struct Written(Vec<crate::Id>);
+
+#[cfg(feature = "persistence")]
+impl crate::Holds for Written {
+    fn handle(&mut self, id: crate::Id) {
+        self.0.push(id);
+    }
+
+    fn pinned(&mut self, id: crate::Id) {
+        self.0.push(id);
+    }
 }
 
-/// An id is being written: said to whoever is looking into the value it is part of.
 #[cfg(feature = "persistence")]
-pub(crate) fn said_id(id: crate::Id) {
-    WRITTEN.with(|written| {
-        if let Some(written) = written.borrow_mut().as_mut() {
-            written.push(id);
-        }
-    });
-}
-
-/// Every id `serialize` writes, wherever in the value it is: a handle is written as its id however deep it is held. `None` when it cannot be written.
-#[cfg(feature = "persistence")]
-pub(crate) fn ids_written(
-    serialize: impl FnOnce(
-        &mut rmp_serde::Serializer<&mut Vec<u8>>,
-    ) -> Result<(), rmp_serde::encode::Error>,
-) -> Option<Vec<crate::Id<crate::table::column::Many>>> {
-    let before = WRITTEN.with(|written| written.borrow_mut().replace(Vec::new()));
-    let mut bytes = Vec::new();
-    let said = serialize(&mut rmp_serde::Serializer::new(&mut bytes)).ok();
-    let found = WRITTEN.with(|written| std::mem::replace(&mut *written.borrow_mut(), before));
-    said.and(found).map(|mut found| {
-        found.sort_unstable_by_key(|id| id.as_bits());
-        found.dedup();
-        // What a value writes of a handle is its id: made by the one storage of the process, which no page is missing from.
-        found.into_iter().map(crate::Id::of_kind).collect()
-    })
+impl Written {
+    /// Each id once, in the order of their bits.
+    pub(crate) fn finish(mut self) -> Vec<crate::Id<crate::table::column::Many>> {
+        self.0.sort_unstable_by_key(|id| id.as_bits());
+        self.0.dedup();
+        // What a value says of a handle is its id: made by the one storage of the process, which no page is missing from.
+        self.0.into_iter().map(crate::Id::of_kind).collect()
+    }
 }

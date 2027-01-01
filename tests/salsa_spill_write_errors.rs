@@ -99,7 +99,7 @@ struct Alternate<'db> {
     value: u32,
 }
 
-#[derive(salsa::Supertype, serde::Serialize, serde::Deserialize)]
+#[derive(salsa::Supertype, salsa::Persist)]
 enum Either<'db> {
     Input(Input),
     Alternate(Alternate<'db>),

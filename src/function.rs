@@ -305,6 +305,9 @@ pub trait Configuration: Any + Sized {
     where
         S: plumbing::serde::Serializer;
 
+    /// Says each slot of the database that the output holds.
+    fn held<H: plumbing::Holds>(value: &Self::Output, holds: &mut H);
+
     /// Deserialize the output type using `serde`.
     ///
     /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.

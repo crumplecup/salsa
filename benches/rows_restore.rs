@@ -119,6 +119,8 @@ fn build_cached(
 
 /// The leaf that is given its context.
 impl Persist for Tree {
+    fn held<H: salsa::Holds>(&self, _: &mut H) {}
+
     fn save<S: serde::Serializer>(
         &self,
         rows: &RowWriter<'_>,

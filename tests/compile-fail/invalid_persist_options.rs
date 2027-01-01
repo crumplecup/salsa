@@ -10,27 +10,27 @@ struct Input2 {
     text: String,
 }
 
-#[salsa::input(persist(serialize = serde::Serialize::serialize))]
+#[salsa::input(persist(serialize = ser))]
 struct Input3 {
     text: String,
 }
 
-#[salsa::input(persist(deserialize = serde::Deserialize::deserialize))]
+#[salsa::input(persist(deserialize = de))]
 struct Input4 {
     text: String,
 }
 
-#[salsa::input(persist(serialize = serde::Serialize::serialize, deserialize = serde::Deserialize::deserialize))]
+#[salsa::input(persist(serialize = ser, deserialize = de))]
 struct Input5 {
     text: String,
 }
 
-#[salsa::input(persist(serialize = serde::Serialize::serialize, serialize = serde::Serialize::serialize))]
+#[salsa::input(persist(serialize = ser, serialize = ser))]
 struct InvalidInput {
     text: String,
 }
 
-#[salsa::input(persist(deserialize = serde::Deserialize::deserialize, deserialize = serde::Deserialize::deserialize))]
+#[salsa::input(persist(deserialize = de, deserialize = de))]
 struct InvalidInput2 {
     text: String,
 }
@@ -50,9 +50,24 @@ fn tracked_fn2<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>, input
     Ok(Input::text_in(query.slotted(input), query).clone())
 }
 
-#[salsa::tracked(persist(serialize = serde::Serialize::serialize, deserialize = serde::Deserialize::deserialize))]
+#[salsa::tracked(persist(serialize = ser, deserialize = de))]
 fn invalid_tracked_fn<'db, 'b>(query: &mut salsa::Query<'db, 'b, '_, impl Needs>, input: salsa::Branded<'db, 'b, Input>) -> Result<String, salsa::Stopped> {
     Ok(Input::text_in(query.slotted(input), query).clone())
+}
+
+fn ser<T: salsa::plumbing::serde::Serialize, S: salsa::plumbing::serde::Serializer>(
+    value: &T,
+    _rows: &salsa::plumbing::RowWriter<'_>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    value.serialize(serializer)
+}
+
+fn de<'de, T: salsa::plumbing::serde::Deserialize<'de>, D: salsa::plumbing::serde::Deserializer<'de>>(
+    _rows: &salsa::plumbing::RowReader<'_>,
+    deserializer: D,
+) -> Result<T, D::Error> {
+    T::deserialize(deserializer)
 }
 
 fn main() {}

@@ -196,14 +196,6 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
     );
 }
 
-/// A handle is of a storage, and is read only where there is one: from bytes with no state restored and no database attached it is
-/// an error, not a handle of nowhere.
-#[test]
-fn a_detached_handle_is_read_as_its_id_with_no_storage_to_say() {
-    // Which storage a handle is of is its type, but that its id names a slot is the state's word, which only a restore has.
-    assert!(serde_json::from_str::<Detached<Number, Db>>("1").is_err());
-}
-
 /// Collects the header and each ingredient as the bytes MessagePack writes.
 struct BytesSink<'a> {
     header: &'a mut Vec<u8>,

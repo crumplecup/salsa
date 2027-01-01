@@ -212,32 +212,28 @@ impl<D: SalsaStructInDb, Db, B, C> Clone for Detached<D, Db, B, C> {
 
 impl<D: SalsaStructInDb, Db, B, C> Copy for Detached<D, Db, B, C> {}
 
-/// A kept handle is saved as its id: the storage it names is its type's, which a file does not hold.
-///
-/// Only the handle of a struct that is saved itself is saved: `D: Serialize` is the struct's own proof that it
-/// is (`persist`), so a handle that a file holds names a struct the file holds too.
+/// A kept handle is a part of a value that is saved with the rows of its database: written as its id, and read with the evidence of the reader.
 #[cfg(feature = "persistence")]
-impl<D: serde::Serialize + SalsaStructInDb, Db, B, C> serde::Serialize for Detached<D, Db, B, C> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.id.erase().serialize(serializer)
+impl<D: crate::Persist + SalsaStructInDb, Db, B, C> crate::Persist for Detached<D, Db, B, C> {
+    fn held<H: crate::Holds>(&self, holds: &mut H) {
+        holds.handle(self.id.erase());
     }
-}
 
-/// A kept handle is restored as the handle of the storage the state is restored into, which is its type's: nothing but the id is read.
-/// As when it is saved, the struct it names is one that is restored too (`D: Deserialize`).
-#[cfg(feature = "persistence")]
-impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db, B> serde::Deserialize<'de>
-    for Detached<D, Db, B>
-{
-    fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+    fn save<S: serde::Serializer>(
+        &self,
+        _: &crate::rows::RowWriter<'_>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&self.id.erase(), serializer)
+    }
+
+    fn load<'de, De: serde::Deserializer<'de>>(
+        rows: &crate::rows::RowReader<'_>,
+        deserializer: De,
+    ) -> Result<Self, De::Error> {
         let id = <Id as serde::Deserialize>::deserialize(deserializer)?;
-        let Some(evidence) = crate::Restoring::current() else {
-            return Err(<De::Error as serde::de::Error>::custom(
-                "a kept handle is read only as part of a restored value",
-            ));
-        };
         Ok(Self {
-            id: Id::of_restored(id, evidence),
+            id: Id::of_restored(id, rows.evidence()),
             _of: PhantomData,
         })
     }
@@ -364,24 +360,28 @@ impl<D: SalsaStructInDb> std::fmt::Debug for Keyed<D> {
     }
 }
 
+/// A key is a part of a value that is saved with the rows of its database, as a kept handle is.
 #[cfg(feature = "persistence")]
-impl<D: serde::Serialize + SalsaStructInDb> serde::Serialize for Keyed<D> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.id.erase().serialize(serializer)
+impl<D: crate::Persist + SalsaStructInDb> crate::Persist for Keyed<D> {
+    fn held<H: crate::Holds>(&self, holds: &mut H) {
+        holds.handle(self.id.erase());
     }
-}
 
-#[cfg(feature = "persistence")]
-impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb> serde::Deserialize<'de> for Keyed<D> {
-    fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+    fn save<S: serde::Serializer>(
+        &self,
+        _: &crate::rows::RowWriter<'_>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&self.id.erase(), serializer)
+    }
+
+    fn load<'de, De: serde::Deserializer<'de>>(
+        rows: &crate::rows::RowReader<'_>,
+        deserializer: De,
+    ) -> Result<Self, De::Error> {
         let id = <Id as serde::Deserialize>::deserialize(deserializer)?;
-        let Some(evidence) = crate::Restoring::current() else {
-            return Err(<De::Error as serde::de::Error>::custom(
-                "a key is read only as part of a restored value",
-            ));
-        };
         Ok(Self {
-            id: Id::of_restored(id, evidence),
+            id: Id::of_restored(id, rows.evidence()),
             _of: PhantomData,
         })
     }

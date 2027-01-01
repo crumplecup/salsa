@@ -24,7 +24,7 @@ pub(crate) fn persist_derive(input: syn::DeriveInput) -> syn::Result<TokenStream
         quote! { #ident #type_generics }
     };
 
-    let (save, load, bounds) = match &input.data {
+    let (save, load, bounds, held) = match &input.data {
         syn::Data::Struct(data) => {
             let shape = Shape::of(&data.fields)?;
             let access: Vec<TokenStream> = shape
@@ -36,6 +36,7 @@ pub(crate) fn persist_derive(input: syn::DeriveInput) -> syn::Result<TokenStream
                 })
                 .collect();
             let save = shape.save_struct(&name, &access);
+            let held = shape.holding(&access);
             let visitor = shape.visitor_item(
                 &format_ident!("__Visitor"),
                 &input.generics,
@@ -56,7 +57,7 @@ pub(crate) fn persist_derive(input: syn::DeriveInput) -> syn::Result<TokenStream
                     quote! { deserializer.deserialize_unit_struct(#name, #visit) }
                 }
             };
-            (save, quote! { #visitor #call }, shape.bounds())
+            (save, quote! { #visitor #call }, shape.bounds(), held)
         }
         syn::Data::Enum(data) => {
             if data.variants.is_empty() {
@@ -67,6 +68,7 @@ pub(crate) fn persist_derive(input: syn::DeriveInput) -> syn::Result<TokenStream
             }
             let mut bounds = Vec::new();
             let mut save_arms = Vec::new();
+            let mut held_arms = Vec::new();
             let mut visitors = Vec::new();
             let mut load_arms = Vec::new();
             let mut variant_names = Vec::new();
@@ -83,6 +85,8 @@ pub(crate) fn persist_derive(input: syn::DeriveInput) -> syn::Result<TokenStream
                 let (pattern, access) = shape.pattern(&quote! { #ident::#vident });
                 let body = shape.save_variant(&name, at32, &vname, &access);
                 save_arms.push(quote! { #pattern => { #body } });
+                let holding = shape.holding(&access);
+                held_arms.push(quote! { #pattern => { #holding } });
 
                 let visitor_name = format_ident!("__VisitorV{at}");
                 let arm = match &variant.fields {
@@ -223,7 +227,12 @@ pub(crate) fn persist_derive(input: syn::DeriveInput) -> syn::Result<TokenStream
                     __EnumVisitor(rows, ::std::marker::PhantomData),
                 )
             };
-            (save, load, bounds)
+            let held = quote! {
+                match self {
+                    #(#held_arms)*
+                }
+            };
+            (save, load, bounds, held)
         }
         syn::Data::Union(_) => unreachable!("checked above"),
     };
@@ -246,6 +255,11 @@ pub(crate) fn persist_derive(input: syn::DeriveInput) -> syn::Result<TokenStream
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::salsa::Persist for #ident #type_generics #where_clause {
+            fn held<__H: ::salsa::Holds>(&self, holds: &mut __H) {
+                let _ = &holds;
+                #held
+            }
+
             fn save<__S: #serde::Serializer>(
                 &self,
                 rows: &::salsa::rows::RowWriter<'_>,
@@ -396,6 +410,17 @@ impl Shape {
                 syn::Member::Unnamed(index) => index.index.to_string(),
             })
             .collect()
+    }
+
+    /// What says each slot the fields hold, where the place of each is in `access`: the fields that are written as serde writes them hold none.
+    fn holding(&self, access: &[TokenStream]) -> TokenStream {
+        let visits = self
+            .fields
+            .iter()
+            .zip(access)
+            .filter(|(field, _)| !field.serde)
+            .map(|(_, access)| quote! { ::salsa::Persist::held(&#access, holds); });
+        quote! { #(#visits)* }
     }
 
     /// The expression that writes the field whose place is `access`.

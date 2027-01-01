@@ -50,31 +50,29 @@ impl<D: SalsaStructInDb, Db> Pinned<D, Db> {
     }
 }
 
-/// A pinned link is saved as its id: only the link of a struct that is saved itself is saved (`D: Serialize` is the struct's own proof that
-/// it is), so a file that holds a pin holds the slot it is on.
+/// A pinned link is a part of a value that is saved with the rows of its database: written as its id, and read with the evidence of the
+/// reader. It says that it is a pin, so that whoever loads a value finds the pins that it holds by a visit of it, and not by what the read noted.
 #[cfg(feature = "persistence")]
-impl<D: serde::Serialize + SalsaStructInDb, Db> serde::Serialize for Pinned<D, Db> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.id.erase().serialize(serializer)
+impl<D: crate::Persist + SalsaStructInDb, Db> crate::Persist for Pinned<D, Db> {
+    fn held<H: crate::Holds>(&self, holds: &mut H) {
+        holds.pinned(self.id.erase());
     }
-}
 
-/// A pinned link is restored as the id it was saved as, and takes its pin once everything is restored (`Zalsa::restore_pins`): the slot it
-/// names may not be restored yet, and the count is the number of the links that hold it, which is only known then.
-#[cfg(feature = "persistence")]
-impl<'de, D: serde::Deserialize<'de> + SalsaStructInDb, Db> serde::Deserialize<'de>
-    for Pinned<D, Db>
-{
-    fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+    fn save<S: serde::Serializer>(
+        &self,
+        _: &crate::rows::RowWriter<'_>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&self.id.erase(), serializer)
+    }
+
+    fn load<'de, De: serde::Deserializer<'de>>(
+        rows: &crate::rows::RowReader<'_>,
+        deserializer: De,
+    ) -> Result<Self, De::Error> {
         let id = <Id as serde::Deserialize>::deserialize(deserializer)?;
-        let Some(evidence) = crate::Restoring::current() else {
-            return Err(<De::Error as serde::de::Error>::custom(
-                "a pinned link is read only as part of a restored value",
-            ));
-        };
-        crate::restoring::note_pinned(id);
         Ok(Self {
-            id: Id::of_restored(id, evidence),
+            id: Id::of_restored(id, rows.evidence()),
             _of: PhantomData,
             _held: PhantomPinned,
         })
