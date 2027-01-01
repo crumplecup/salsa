@@ -665,12 +665,19 @@ changes to name its owner (below), and `Id`'s doors from numbers (`from_bits`, `
 
 **`DatabaseKeyIndex` (read: `key.rs:16`; 44 files, 434 mentions).** It is `{ key_index: Id, ingredient_index }`. For a struct's own key
 the pair names its owner. For a *function* key the ingredient is the function and the `Id` is the argument's, so the argument's owner is in
-neither: that is why 17 callers ask the table's header who owns an id. Three ways to name it, none chosen: (a) a third field, the owner's
-index (12 to 16 bytes a key, and a key is stored in every edge); (b) the owner inside the `Id`; (c) a key typed by its owner, where
-a function of one struct type knows its owner statically and pays nothing, and only an erased key (edges, the graph) and a function of a
-supertype carry it at run time. (c) is the monomorphized one and is the lead; the erased form is where the bytes are.
+neither: that is why 17 callers ask the table's header who owns an id. **Decided (user, 2027-01-01): the key is typed by its owner, by
+generics and monomorphization.** A tag on the key at run time (a third field, or the owner inside the `Id`) is the wrong tool where the
+type should say it. What the code already has: `DatabaseKeyIndex<K: Kind>` and `IngredientIndex<K>` take a kind (`zalsa.rs:109`: the
+sealed `Kind`, with `Function` and `AnyKind`, the last of which "every index can be forgotten to"), so the direction is begun; the defect
+is the keys that are forgotten to `AnyKind` and then recovered from the table. Derived, and **not verified against the code that stores
+keys**: a function ingredient is monomorphized over its argument, so its owner is known from the function's own type, and a key held in
+an edge (`QueryEdge`, 12 bytes: `zalsa_local.rs:3205`) names a member of the database's closed set of ingredients by its ingredient
+index, so dispatching on that index reaches the owner's type with nothing stored; the closed set is what `storage_layout` and the jar
+list already enumerate. A supertype argument (an enum of structs; `FromTagIn` at `id.rs:373` finds "which variant the slot is of" by
+the header today) is the case that has no static owner, and its variant has to be part of its key by its type. **Open, unread:** how an
+edge, the cycle graph and the accumulator graph hold keys of several kinds, and what `as_id` of a supertype does.
 
-**How a struct's fields are published when they change: what the reading shows.** A read of a tracked field reports `revisions[i]` (that
+**How a struct's fields are published when they change: what the reading shows (decided: (A) below).** A read of a tracked field reports `revisions[i]` (that
 field's stamp) as its dependency and hands back the whole tuple (`read_tracked_field`, `tracked_struct.rs:1230`); a read of an identity
 (untracked) field reports nothing at all, on the ground that a change to those is a new generation (`:1294`). So the invariant everything
 rests on is **I: a field's content changes only when its stamp changes** (and an identity field's, only when the generation does). Today
@@ -685,7 +692,8 @@ no dependency, no generation change, and nothing can notice.
 - **(B) One cell for the tuple.** Breaks I as above, and still needs the identity fields split out, so it is two cells and a weaker
   guarantee, not one cell.
 - **(C) Keep the cell and guard it with a lock.** Not an option: it is the pattern being removed.
-**Recommendation: (A).** A field is a stamp and the content the stamp stands for, as one unit; that is what the code already has in
+**Decided (user, 2027-01-01): (A).** It was never a choice of semantics: a value that has not changed keeps its stamp, and (B) would be a
+bug. A field is a stamp and the content the stamp stands for, as one unit; that is what the code already has in
 `revisions: [AtomicRevision; N]`, with the content beside it and not in another structure. Cost is parked; what (A) changes in the
 macro is `update_fields` into a per-field `changed(&old, &new)`, and `Fields` from a tuple into a tuple of cells.
 
@@ -714,7 +722,7 @@ ingredient's (`created`, `inputs`, `keyed.rs`'s maps, `kept`), but `ownership.rs
 
 Interned's key map with concurrent insert-if-absent and removal (the index pillar, now the only one); the tracked struct's and input's
 save and restore; the `Ingredient` impls of the three kinds (the rest of tracked 1419-1660, 1860+); the whole-tuple against per-field
-choice of the publication (recommended (A), above); what `Id`'s 32-bit generation does across restore (`in_generation_of`). **Not
+publication (decided: (A)); what `Id`'s 32-bit generation does across restore (`in_generation_of`). **Not
 decided:** the header as the directory of owners, with its other fields going, until `DatabaseKeyIndex` names its owner.
 
 ### The work done before the bottom was specified
