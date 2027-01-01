@@ -1302,6 +1302,36 @@ header stays for exactly that, and nothing else needs it: **what the header is s
 (2) the three `initialized_ingredient_index(id) != Some(self.ingredient_index)` checks of a tracked struct (its own pages say whether an id is its slot); (3) `id_struct_type_id`, `initialized_slot_type`, `pos_of`,
 `ingredient_and_guard_mut` for a key that carries its arm; (4) the persistence pair above, with the handle's owner written. Only (4) needs the format to change.
 
+#### Ground floor (2027-01-01, user): a shared or ambient mutable value conflates states and purposes; discriminate by type, before anything that stands on it
+
+**Correction of the order.** The arms and the per-ingredient id spaces were being built on a floor that is itself one of the defects: persisted values write handles as bare `Id`s and say
+them to a thread-local (`variants::said_id`), and the restore recovers owners from the table. That is not a constraint of the design; it is the same defect as a lock, and it is the
+ground floor. **A `thread_local!`, a `Mutex`, a `OnceLock`, a process-global atomic and a `Cell<bool>` are one antipattern: one mutable place that holds several states and serves several purposes,
+reachable by anything that can name it, with no token saying who may write it or in which state.** The remedy is the same for all of them: name each state as a type, name each transition as an
+exchange, and pass the proof as a value (a parameter, a field of the value that is being worked on, a sidecar), never as ambience.
+
+**Census of the ambient and global cells (read 2027-01-01; "not read" means the site was listed, not yet understood).** What each conflates, and what replaces it:
+- *Persistence side channels (the serde ones).* `restoring::DECODING: Cell<bool>` (not decoding / decoding a memo's value / decoding an interned value's fields: three states as one bool; `Restoring` is its proof
+  token, made from the flag); `restoring::PINNED: RefCell<Vec<Id>>` with the process-global `ANY_PINNED: AtomicBool` mirroring "PINNED is non-empty" (one fact kept twice, in two places of two lifetimes, which
+  can disagree); `restore::FAILURE: RefCell<Option<Option<Kind>>>` and `restore::DECODING: RefCell<Option<Option<Box<dyn Error>>>>` (not restoring / restoring with no failure / failed: two levels of `Option`
+  standing for three states, kept per thread because serde's error type takes only `Display`); `stamps::RESTORED: Cell<Option<usize>>` (the revision a restore gives stamps); `blob::{ENTRY, VALUE, WRITING,
+  READING}` (two scratch buffers taken and put back with `Cell<Vec<u8>>`, and two `Option<bool>` that say whether blobs are written or read); `flatten::SAVED_SETS: Cell<Option<SavedSets>>` (the table of one
+  ingredient's sets, installed by `RestoringSets::enter`); `variants::WRITTEN: RefCell<Option<Vec<Id>>>` (a capture of every id a serializer writes, turned on and off); `keyed::DESCRIBING: Cell<u32>` (a
+  depth that says a describer is running) with `DESCRIBER_EXECUTIONS`, a process-global counter. All of these exist for one reason: **`Serialize`/`Deserialize` take no context, so every caller that
+  needed a context put it in the thread**. The typed answer is not a better thread-local. It is that the encoding of a state is **a traversal that salsa owns and that carries its context as an argument**
+  (a `Persist`-style trait with the typed context, implemented for the std types and derived for structs and enums, with serde remaining the *format*, not the *traversal*), so a handle is written as
+  `(owner, id)` from the value it is in, a capture of ids is the return of a visit and not a side effect of writing bytes, and "restoring a memo's value" is a parameter of the decode that only the restore can
+  construct. This is a change of the user's value types (they derive `Persist` or salsa's derive instead of, or beside, `Serialize`/`Deserialize`); the breaking change is allowed.
+- *Engine state.* `attach::ATTACHED` (which database a thread has attached: two declarations, one for the loom/shuttle builds), `cancelled`, `sync::{ID, NO}` (the thread id and its numbered lease),
+  `execute::CHILDREN_NANOS` (timing of the children of the running query, a counter kept by side effect), `execute.rs:1874` (not read), `statistics::CALLED_FROM` (the call site of the next read, for a
+  diagnostic), `maybe_changed_after::RUNS_NOTHING: Cell<bool>` (an ambient flag that changes what a verification does: a mode that should be the type of the verifier). Not read in depth yet; each is to be
+  assigned a custody (a field of the `Local`, a token, or removed) as the locks are.
+- *Locks and one-shot cells, by the same rule.* `Mutex` 97, `RwLock` 20, `OnceLock` 35, `Condvar` 11, `parking_lot` (counts as of 2026-12): each to be assigned the states it conflates and the custody that replaces it.
+
+**Order, restated bottom-up.** (1) The persistence traversal with an explicit typed context (handles written with their owner; pins, failure, stamps, blob choice, saved sets, written ids and the describer flag
+become values that the traversal carries); this is what lets a handle name its owner and unblocks the id spaces. (2) The engine-state cells and the lock census, each by states-as-types. (3) Then
+per-ingredient id spaces, the table header and `OwnedPages`. The arm commit (`e1abcb07`) stands; what was built on top of it in the working tree (owners of keys from `struct_indices[arm]`) waits.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
