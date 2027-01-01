@@ -1149,6 +1149,58 @@ hold a lane of it) has nowhere to keep the rest of a chunk that it made. So the 
   only right to its slot (a tag is not `Clone`, and a slot is dealt once), so there is no second initialiser to wait. The `OnceLock`s that
   remain elsewhere (the table's `OwnedPages` levels, `Table` pages) are the table's to replace when it is rebuilt as typed record pools.
 
+#### The life of a slot, as states (user, 2027-01-01: "you treat a single value in different states as the same type, regardless of the operational semantics, and this conflation means you can't disentangle your objectives")
+
+**The finding.** The pool already has a type for each *custody* of a slot (`Tag`, `Grant`, `Held<Stored>`, `Word`, `Dead`), and none for the *condition
+of what is in it*. That condition is carried by one type, the cell (`Once<T>`, the atomic cells), and by *where an index sits* (a `Vec` of them).
+Each of these is a state that is a comment, a runtime `Option`, or a location:
+
+| Where | What is conflated | How it is carried today |
+|---|---|---|
+| `Cell` (`Once<T>`, atomic cells) | empty, being written, published, dead (still read), emptied | `OnceLock`'s own three runtime states; a doc comment on `place`: "the slot is vacant: it was never used, or it was recycled, which empties it" |
+| `Index<SLOTS>` | vacant and empty, vacant and *not yet empty* (dead), in a run that a lane holds, in the reserve | which `Vec` it is in (`reserve`, `returned`, `dead`): `sweep_each` treats an index by the vector it came out of |
+| `Pool` | the running phase (shared: deal, give back, bury, read) and the tending phase (exclusive: sweep, reclaim, `get_mut`) | `&self` against `&mut self` on each method; the fields are the same |
+| `cells_at(word)`, `get_at`, `list_at` | a slot that is published and a number that names nothing | `Option` at every read, and a `masking` of the index |
+| `Entry` (a `u32`) | names nothing, names a slot | `0` against `slot + 1`, checked at each read |
+
+What this entangles, which is what the user means by "disentangle your objectives": four separate things are one mechanism. (1) *Allocation* needs to
+know only that a slot is vacant. (2) *Memory safety of a read* needs to know only that the value is published and will not change. (3) *Reclamation* needs
+to know only that a dead value is no longer read, which is the exclusive phase. (4) *Write-once* needs to know only that the holder of the grant is
+the single writer. Because the cell is one type, each of these is argued from all the others: `OnceLock` is there to make (4) safe against (1) and (2)
+at runtime, and it has nothing to do (the uniqueness of the grant already said it) but still decides the representation of every pool.
+
+**The states of one slot, and what proves each** (one type per state; a value of a type is a proof of the state; the only constructor of each is the exchange below):
+
+| State | Type (proof held) | Who holds it, and what they can do |
+|---|---|---|
+| `Vacant` | `Tag<Vacant>`, carrying `Emptied` | the dealer owns it: can be granted; no value exists |
+| `Granted` | `Grant<'g>`: the right to write, and the cells | one thread; writes once; dropping it is the exchange back to `Vacant` (nothing was written, so `Emptied` still holds) |
+| `Drafted` | `Draft<T>` / `[Item; LEN]` in the hand | the value is plain data owned by the writer (no atomic, no lock: nothing else can see it) |
+| `Published` | `Word` + `&'p T` from the pool | shared, immutable, any thread; the transition `Drafted → Published` is **the only one that writes shared memory** |
+| `Dead` | `Dead<..>` (affine) | unnamed; readers that had a `&T` before may still have it; stays readable until the tend |
+| `Emptied` | issued by `sweep` under `&mut Pool` when `C::clear` ran | the value was dropped or handed to its class; the slot becomes `Tag<Vacant>` again |
+
+Transitions as exchanges (always a token given and a token got): `deal: (&Pool | Lane) → Tag<Vacant>`; `grant: Tag<Vacant> → Grant`; `draft: Grant → (Draft, Grant)` (the
+value is in the hand and the right to write is still held); `publish: (Draft, Grant) → (Held<Published>, &'p T)` (the one shared write); `name: Held<Published>
+→ Word` (the gate that leaves the thread); `unname: (Word-holder, &mut place) → Dead`; `bury: Dead → ()` into the dead append; `tend: (&mut Pool, Dead) → (Emptied, Tag<Vacant>)`.
+
+**What follows once they are types, and what is still open:**
+- The doc comment "the slot is vacant" becomes `Tag<Vacant>`, whose only constructors are `Chunk::new` (every cell empty), `Grant`'s drop (nothing was written), and
+  the tend (after `clear`). `place` cannot be called on a slot that is not empty, so nothing is checked where it is called.
+- `Index` gets a state parameter, so `reserve` is `Vec<Index<Vacant>>`, `returned` is `Vec<Index<Vacant>>` for a never-written or overwritable slot and the
+  dead append is `Vec<Index<Dead>>`: `sweep_each` is then total by its types, and a dead index cannot be dealt before the tend because it is not the type that `deal` takes.
+- `Pool` splits into the shared view (`deal`, `give_back`, `bury`, reads) and a `Tending<'p>` that only `&mut Pool` makes (`sweep`, `reclaim`, `get_mut`): what needs
+  exclusivity is a method of the token that proves it, not a `&mut self` that a reader of the code has to notice.
+- A read by a word says `Published` in its type (`Word` is issued only by `name`), so the `Option` of `cells_at` and the mask at each read are for *a number that
+  did not come from a word*, which is a different function (the restore of a saved word), not the common path.
+- **Open, and it is the real question:** the `Drafted → Published` exchange must write shared memory once, with no lock and no `unsafe`. For the atomic-item pools
+  (edge lists) the published form *is* atomic words and the draft is a plain array: two types, the store loop is the same as today's. For a pool of values (`Box<Memo>`,
+  extras, long lists) the published form needs a write-once place, and safe Rust has two: `OnceLock` (a lock in its vocabulary and in its own runtime state) or an append into
+  an append-only arena (`boxcar`, whose entry has a runtime flag of its own). Neither is the state machine above; both are a *primitive at the boundary*, and what the types
+  above decide is that the boundary is **one function** (the `publish` exchange), called only with `(Draft, Grant)`, and nothing else in the pool knows which primitive it is.
+  The append-arena choice makes a published value's place its *index* (no vacant cell to clear, no `Once`), and its reclamation a compaction at the tend with an exchange that
+  renumbers every `Word` (who holds words: memo entries, edge-list words in memos, extras): not read yet, and not decided.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
