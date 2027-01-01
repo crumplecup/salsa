@@ -517,19 +517,44 @@ frame that have no impl together do not compile. The one place the states are a 
 ends and the run says which seat it landed in (`Landed`: `Bare | Held | Read`), and the entry read says which it is (`Own | Outer`);
 each is matched **once**, at that boundary, into the monomorphic code above, and nothing after it matches again.
 
-**What is a type, and what is a construction, said plainly.** `Read(e)` holds `e`, so a head that compares has the memo in hand: the
-completion finds nothing and `Last::seed` goes. `Own` is made by one function, `enter`/`hear`/`put_own` in `round.rs`, and a member's
-entry is `Own` only when the member read an `Own` entry found in the round it is put into (`chain()[0]`), so an `Own` entry in `H`'s
-round has the seat entry written before it, in the same box: that is the tie between the frame's heads and the seat, and it is held
-by the privacy of the constructors and by the order of writes, not by a lifetime. What would make it a type is a run-brand on the
-round that the storage carries, which the cells (`Cells<Db>`, lifetime-free) cannot, and is not built. That is the one implication
-in the machine that the compiler does not check; it is stated here so that a change to `put_own`, `absorb` or `hand_to_parent` reads it.
+**The entry carries its state (user, 2026-12-31: "the newtype pattern works for any stateful or ordered series of transitions, so your
+own entry can carry as much type level information as you care to give it; you have to make the semantics explicit").** The tie that
+this section first called unchecked was a lifetime I had no storage for; the entry does not need one, because what has to be known is
+*how it came to be in the round*, and that is a type.
 
-**A. The entry says whose it is.** `Entry.driver` is `Driver::{Own, Outer(Driven)}`; the rows match on it and compare nothing. What
-"own" is relative to is the round the reader finds the entry in: a reader reads entries found in its chain (`memo.rs:182-195`,
-`chain().find_map(newest)`, which reports no position), so the find reports whether the entry was in the first round of the chain (the
-reader's own, if it is a head) or above it, and an `Own` entry above is `Outer(that round's head)`. `recover_in_cycle` already has the
-round of the head (`iterating.round()`); `Fetched`'s size is locked by `SIZES` and is checked when this is built.
+- **The entry is `Entry<C, Role>`, and each role is a list of its own in the round's cells for the kind.**
+  - `Seat`: the head's own memo of the lap. Only a kind that recovers has a list of seats (the kind says so by an associated type,
+    `C::Seats`, which is `()` for one that does not, so the others pay nothing). Made by `enter` (a reader, from `Bare`) or by `put_in`
+    (the carried memo, from `Held`).
+  - `Member<Own>`: the memo of a run that was driven by the round's own head. Written only by spending a `Heard`.
+  - `Member<Outer>`: the memo of a run driven by an outer head `d`. Written only by spending that `Driven`.
+- **Two tokens, both zero-sized or names, both born and spent inside one lap of one run.** `Heard` is issued by `enter` or `hear`, each
+  of which holds a seat entry; it goes into the reader's frame (`Reach::Own`), and the frame is made again for each lap; the completion
+  of that reader spends it, with the `&Round` that its `Local` holds, to write a `Member<Own>`. So a `Member<Own>` in the round means a
+  `Heard`, which means a seat entry was held by a reader of this round: by the flow of the token, and no lookup, the seat is there.
+  `Outer` holds the `Driven` (a name, as the heads are) of the head found above, and is read by other laps and runs because it says
+  nothing of *this* round.
+- **What a find returns is the role and the lap, as types.** `Here<Reusable<Member<Own>>>` is a read of what this round's head drives,
+  and the row for it on a `Heading` standing is `hear`; the same on a `Beneath` standing is `Outer(the head of the round it was found
+  in)`. `Above<..>` is never `Own` to the reader: the entry is `Outer` to it, converted by the round that hands it up.
+- **The life of an entry is an ordered series, so each step is an exchange that changes its type:** put (`Fresh`, by role) → read (a
+  `Heard`, or a `Driven` in the reader's frame) → carried to the next lap (the seat's memo by value, `Carried`) or handed up (`absorb`:
+  `Member<Own>` becomes `Member<Outer>` of the round's head, in the parent's list) → settled into a slot, or dropped with the round.
+- **What the completion holds:** `Held(e)`: the loop has `e` in hand (carried, or adopted from above), and whether it was read is the
+  round's record of a `hear` for the lap, which is a lifetime-free write made by a reader that held `e`. `Bare`: whether a seat entry
+  was written (the list has an entry, or none), which is a valid state of the list and needs nothing in the frame to agree with. In
+  neither does the frame's heads decide anything.
+
+What this does not do, so it is not claimed: it does not make a `hear` record of an *adopted* entry of a round above currency-safe by
+type (the record is in the head's own round, which is per run, so a record of another run is not in it; that is a fact of where it
+is written, and it is the one place to read again when `hear` is built).
+
+**A. The entry says whose it is, by its type.** `Entry<C, Role>` with `Seat`, `Member<Own>` and `Member<Outer>` as above, each in its
+own list of the kind's cells, so `Entry.driver` (the `Driven` that a round makes a name of) is gone for `Own` and stays as data for
+`Outer`. The find reports the role and whether it was in the first round of the chain (`Here`) or above (`Above`): `memo.rs:182-195`
+finds it with `chain().find_map(newest)` and reports no position today, and `recover_in_cycle` has the round of the head
+(`iterating.round()`). `Fetched`'s size is locked by `SIZES`; what the find reports goes in its tag, and the lock is checked when this is
+built. The rows are the impls of the table above.
 
 **B. The seat.** `Reach` is `Clear | Driven(driver, heads)`; `Caught` and `Last` go; `Start` is the seat's start. `Round` gets the
 record of a hear (lifetime-free, stamped with the lap, in the same write-once primitive as entries), and the seat of a `Bare` head is
