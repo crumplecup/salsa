@@ -77,7 +77,13 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
                         continue;
                     };
                     let reading = access.reading();
-                    let memo = memo.attach(reading.pools());
+                    // A memo that the pools have no room for (`Full`) is dropped, and the slot is left with none, as for a key that the
+                    // layer has no memo for: what the layer it replaces held is not left to be read as this one's.
+                    let Ok(memo) = memo.attach(reading.pools()) else {
+                        let displaced = detach(access.take(&self.column), reading);
+                        self.entries.push((id, displaced));
+                        continue;
+                    };
                     let displaced = access.replace(
                         &self.column,
                         memo.into_box(),

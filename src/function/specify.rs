@@ -189,12 +189,22 @@ where
                 .diff_outputs(zalsa, database_key_index, &completed_query);
         }
 
-        let memo = Valued::new(
+        let memo = match Valued::new(
             value,
             revision,
             completed_query.into_revisions(),
             claim.guard_mut().zalsa_local().publishing(zalsa),
-        );
+        ) {
+            Ok(memo) => memo,
+            Err(full) => {
+                // Nowhere to keep the value: the claim is let go, and the query that specified it is given no value, as one that a read
+                // refused is (its run checks the mark after the body).
+                drop(claim);
+                zalsa_local.exhausted(full);
+                zalsa_local.mark_stopped();
+                return;
+            }
+        };
 
         crate::tracing::debug!(
             "specify: about to add memo {:#?} for key {:?}",

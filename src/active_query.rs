@@ -308,7 +308,10 @@ impl<Db: Database> Frame<Db> {
         mut self: Box<Self>,
         iteration: IterationStamp,
         dealing: (&'p crate::reading::Pools<Db>, &mut crate::reading::Lanes),
-    ) -> (CompletedQuery<'p, Db>, Spare<Db>) {
+    ) -> (
+        Result<CompletedQuery<'p, Db>, crate::wishing_tree::Full>,
+        Spare<Db>,
+    ) {
         let waiting = std::mem::take(&mut self.waiting);
         let completion = self
             .query
@@ -588,7 +591,7 @@ impl<Db: Database> QueryCompletion<Db> {
         self,
         input_outputs: &mut FxIndexSet<QueryEdge>,
         dealing: (&'p crate::reading::Pools<Db>, &mut crate::reading::Lanes),
-    ) -> CompletedQuery<'p, Db> {
+    ) -> Result<CompletedQuery<'p, Db>, crate::wishing_tree::Full> {
         // `QueryEdge` is `Copy`, so copy the edges in their existing order, then clear the set.
         // This preserves the dependency order of `drain(..)` while using a plain slice iterator
         // and bypassing `drain`'s generic index-removal bookkeeping. For a full drain, that
@@ -602,10 +605,11 @@ impl<Db: Database> QueryCompletion<Db> {
         self,
         edges: impl ExactSizeIterator<Item = QueryEdge>,
         (pools, lanes): (&'p crate::reading::Pools<Db>, &mut crate::reading::Lanes),
-    ) -> CompletedQuery<'p, Db> {
+    ) -> Result<CompletedQuery<'p, Db>, crate::wishing_tree::Full> {
         let extra = self.extra;
-        let origin_and_extra = OriginAndExtra::derived_in(edges, self.untracked_read, pools, lanes);
-        CompletedQuery {
+        let origin_and_extra =
+            OriginAndExtra::derived_in(edges, self.untracked_read, pools, lanes)?;
+        Ok(CompletedQuery {
             revisions: Pending::new(
                 pools,
                 crate::zalsa_local::Building::begin(
@@ -622,7 +626,7 @@ impl<Db: Database> QueryCompletion<Db> {
                 ),
             ),
             stale_tracked_structs: self.stale_tracked_structs,
-        }
+        })
     }
 }
 

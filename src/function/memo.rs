@@ -547,11 +547,11 @@ impl<Db: crate::Database> MemoHeader<Db> {
         revision_now: Revision,
         revisions: crate::zalsa_local::Building<Db>,
         publishing: crate::reading::Publishing<'_, Db>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, crate::wishing_tree::Full> {
+        Ok(Self {
             verified_at: VerifiedAt::new(revision_now),
-            revisions: revisions.publish(publishing),
-        }
+            revisions: revisions.publish(publishing)?,
+        })
     }
 
     #[inline(always)]
@@ -784,16 +784,16 @@ impl<C: Configuration> DetachedMemo<C> {
     pub(super) fn attach<'p>(
         self,
         pools: &'p crate::reading::Pools<C::DbView>,
-    ) -> crate::table::memo::Slotted<'p, Memo<C>> {
+    ) -> Result<crate::table::memo::Slotted<'p, Memo<C>>, crate::wishing_tree::Full> {
         let memo = Box::new(Memo {
             header: MemoHeader {
                 verified_at: VerifiedAt::new(self.verified_at),
-                revisions: self.revisions.attach(pools),
+                revisions: self.revisions.attach(pools)?,
             },
             value: self.value,
             spilled: self.spilled,
         });
-        crate::table::memo::Slotted::taken(memo, pools)
+        Ok(crate::table::memo::Slotted::taken(memo, pools))
     }
 }
 
@@ -802,7 +802,7 @@ fn header_of<Db: crate::Database>(
     revision_now: Revision,
     mut revisions: crate::zalsa_local::Building<Db>,
     publishing: crate::reading::Publishing<'_, Db>,
-) -> MemoHeader<Db> {
+) -> Result<MemoHeader<Db>, crate::wishing_tree::Full> {
     #[cfg(feature = "persistence")]
     revisions.shrink_tracked_struct_ids();
     #[cfg(not(feature = "persistence"))]
@@ -826,11 +826,11 @@ impl<C: Configuration> Valued<C> {
         revision_now: Revision,
         revisions: crate::zalsa_local::Building<C::DbView>,
         publishing: crate::reading::Publishing<'_, C::DbView>,
-    ) -> Self {
-        Self {
-            header: header_of(revision_now, revisions, publishing),
+    ) -> Result<Self, crate::wishing_tree::Full> {
+        Ok(Self {
+            header: header_of(revision_now, revisions, publishing)?,
             value,
-        }
+        })
     }
 
     #[inline(always)]
@@ -1721,6 +1721,7 @@ mod publication_tests {
                 crate::zalsa_local::Building::empty(),
                 publishing,
             )
+            .unwrap()
             .into()
         }));
         let slot = TypedSlot::of_live(ingredient, key.tag());
@@ -1743,6 +1744,7 @@ mod publication_tests {
                 crate::zalsa_local::Building::empty(),
                 publishing,
             )
+            .unwrap()
             .into()
         }));
         let (latest, retired) =
@@ -1880,9 +1882,11 @@ mod validity_tests {
         let revision = Revision::start().next();
         let pools =
             crate::reading::Pools::<crate::DatabaseImpl<crate::storage_layout::Empty>>::default();
-        let header = pools.publishing_once(|publishing| {
-            MemoHeader::new(revision, crate::zalsa_local::Building::empty(), publishing)
-        });
+        let header = pools
+            .publishing_once(|publishing| {
+                MemoHeader::new(revision, crate::zalsa_local::Building::empty(), publishing)
+            })
+            .unwrap();
         assert!(header.is_verified_at(revision));
         header.invalidate();
         assert!(!header.is_verified_at(revision));

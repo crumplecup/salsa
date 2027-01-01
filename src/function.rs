@@ -1583,7 +1583,10 @@ where
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for (id, read, memo) in taken {
-            let memo = memo.attach(reading.pools());
+            // A kept result that the pools have no room for (`Full`) is dropped: it is reused by nothing, and the query runs.
+            let Ok(memo) = memo.attach(reading.pools()) else {
+                continue;
+            };
             self.keep_variant(
                 id,
                 read,
@@ -2986,7 +2989,10 @@ mod persistence {
                         memo,
                         output_fingerprints,
                     }) => {
-                        let memo = memo.attach(reading.pools());
+                        // A pool with no room for it (`Full`) keeps nothing: the memo is not kept, as one that is not read is not.
+                        let Ok(memo) = memo.attach(reading.pools()) else {
+                            return false;
+                        };
                         let Some(read) = crate::function::keep::read_of_saved(
                             C::DEBUG_NAME,
                             self.database_key_index(id),
@@ -3179,7 +3185,13 @@ mod persistence {
                     super::restore::Entry::Memo => {
                         let memo: super::memo::DetachedMemo<C> =
                             crate::blob::next_value(&mut access, blobs)?;
-                        let memo = memo.attach(restoring.zalsa().reading().pools());
+                        let memo =
+                            memo.attach(restoring.zalsa().reading().pools())
+                                .map_err(|_full| {
+                                    crate::restore::state_error(
+                                        crate::restore::RestoreStateError::PoolFull,
+                                    )
+                                })?;
                         let (ingredient_index, id) = super::restore::memo_key(&key)?;
 
                         #[cfg(feature = "accumulator")]

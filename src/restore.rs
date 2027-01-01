@@ -123,6 +123,8 @@ pub enum RestoreStateError {
     PageOwnerMismatch { page: usize, index: u32 },
     /// A saved slot is in a page that has no room for it.
     PageFull { id: crate::Id },
+    /// A pool of the storage has no slot for the edges or the extra data of a saved memo.
+    PoolFull,
     /// A saved slot is in a page of slots of another kind of struct.
     SlotOfOtherType { id: crate::Id },
     /// A singleton input has one slot, and more than one is saved.
@@ -190,6 +192,10 @@ impl fmt::Display for RestoreStateError {
             Self::PageFull { id } => {
                 write!(f, "saved slot {id:?} is in a page that has no room for it")
             }
+            Self::PoolFull => write!(
+                f,
+                "a pool of the storage has no slot for the edges or the extra data of a saved memo"
+            ),
             Self::SlotOfOtherType { id } => {
                 write!(
                     f,

@@ -38,14 +38,15 @@ fn adopt_read<Db: Database>(
     zalsa: &Zalsa<Db>,
     searched: Searched<Db>,
     saved: &mut Option<std::sync::Arc<[u8]>>,
-) {
+) -> Result<(), crate::wishing_tree::Full> {
     // The memo was taken out of its kept entry by value, so nothing reads its revisions: they are made again, and published after.
     let pools = &zalsa.store.pools;
     let empty = pools
-        .publishing_once(|publishing| crate::zalsa_local::Building::empty().publish(publishing));
+        .publishing_once(|publishing| crate::zalsa_local::Building::empty().publish(publishing))?;
     let mut revisions = std::mem::replace(&mut header.revisions, empty).reopen(pools.reading());
-    adopt_read_into(&mut revisions, read, zalsa, searched, saved);
-    header.revisions = pools.publishing_once(|publishing| revisions.publish(publishing));
+    adopt_read_into(&mut revisions, read, zalsa, searched, saved)?;
+    header.revisions = pools.publishing_once(|publishing| revisions.publish(publishing))?;
+    Ok(())
 }
 
 #[cfg(feature = "persistence")]
@@ -57,7 +58,7 @@ fn adopt_read_into<Db: Database>(
     zalsa: &Zalsa<Db>,
     searched: Searched<Db>,
     saved: &mut Option<std::sync::Arc<[u8]>>,
-) {
+) -> Result<(), crate::wishing_tree::Full> {
     #[cfg(feature = "accumulator")]
     let Searched {
         mut accumulated_inputs,
@@ -96,7 +97,7 @@ fn adopt_read_into<Db: Database>(
                         .chain(snapshot.reads(zalsa).into_iter().map(|(key, _)| key))
                         .collect()
                 };
-                revisions.set_reads_preserving_extra(reads.into_iter(), zalsa.reading());
+                revisions.set_reads_preserving_extra(reads.into_iter(), zalsa.reading())?;
                 revisions.set_contributors(if scalar_keys_are_live {
                     contributors.map(std::sync::Arc::from)
                 } else {
@@ -119,7 +120,7 @@ fn adopt_read_into<Db: Database>(
                                 .is_tracked_struct()
                         })
                         .collect();
-                    revisions.set_reads_preserving_extra(reads.into_iter(), zalsa.reading());
+                    revisions.set_reads_preserving_extra(reads.into_iter(), zalsa.reading())?;
                     revisions.set_contributors(Some(std::sync::Arc::from(edges)));
                 } else {
                     // Live output owners still belong in native validation:
@@ -127,7 +128,7 @@ fn adopt_read_into<Db: Database>(
                     revisions.set_reads_preserving_extra(
                         edges.into_iter().map(|edge| edge.key()),
                         zalsa.reading(),
-                    );
+                    )?;
                     revisions.set_contributors(None);
                 }
             }
@@ -164,8 +165,9 @@ fn adopt_read_into<Db: Database>(
                     .is_tracked_struct()
             })
             .collect();
-        revisions.set_reads(reads.into_iter(), zalsa.reading());
+        revisions.set_reads(reads.into_iter(), zalsa.reading())?;
     }
+    Ok(())
 }
 
 /// What the search for a kept result looks at of each: not its type, which nothing the search does
@@ -630,7 +632,8 @@ where
             // let a subsequent scalar fetch observe it through the hot path.
             memo.value = None;
         }
-        adopt_read(&mut memo.header, &read, zalsa, searched, &mut saved);
+        // A pool with no slot for the revisions it is given again (`Full`) reuses nothing: the query runs.
+        adopt_read(&mut memo.header, &read, zalsa, searched, &mut saved).ok()?;
         {
             let mut given_back = this
                 .layers
@@ -790,7 +793,8 @@ where
             zalsa.current_revision(),
             completed_query.into_revisions(),
             claim.guard_mut().zalsa_local().publishing(zalsa),
-        );
+        )
+        .map_err(|full| claim.guard_mut().zalsa_local().exhausted(full))?;
         Ok(ending.publish(claim, unlost, self, new_memo))
     }
 
@@ -837,7 +841,7 @@ where
         // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
         Ok((
             new_value,
-            active_query.pop(IterationStamp::default(), zalsa.reading().pools()),
+            active_query.pop(IterationStamp::default(), zalsa.reading().pools())?,
             unlost,
             ended,
         ))
@@ -978,12 +982,12 @@ where
             // `CompletedQuery` into and out of the enum returned by `try_complete_query`.
             // Later iterations must advance the stamp even if no cycle heads remain.
             if iteration.is_initial_iteration() && !active_query.has_cycle_heads() {
-                break Ok((
-                    new_value,
-                    active_query.pop(IterationStamp::default(), zalsa.reading().pools()),
-                    unlost,
-                    Finish::Final,
-                ));
+                match active_query.pop(IterationStamp::default(), zalsa.reading().pools()) {
+                    Ok(completed_query) => {
+                        break Ok((new_value, completed_query, unlost, Finish::Final));
+                    }
+                    Err(stopped) => break Err(stopped.into()),
+                }
             }
 
             let (mut active_query, cycle_heads, anchored, outer, cycle_iteration, seed) =
@@ -1165,12 +1169,15 @@ where
             };
 
             last_stale_tracked_ids = std::mem::take(&mut completed_query.stale_tracked_structs);
-            let memo = Valued::new(
+            let memo = match Valued::new(
                 new_value,
                 current_revision,
                 completed_query.into_revisions(),
                 zalsa_local.publishing(zalsa),
-            );
+            ) {
+                Ok(memo) => memo,
+                Err(full) => break Err(zalsa_local.exhausted(full).into()),
+            };
             carried = Some(at.carry(unlost, memo));
             // What the next iteration puts is of the lap that follows: what it does not put again was not reached by it.
             round.next_lap(iteration, driving);
@@ -1689,7 +1696,10 @@ fn complete_without_cycle<'db, 'r, 'f, C: Inputs>(
         }
     };
 
-    QueryExecutionOutcome::Completed(active_query.pop(iteration, zalsa.reading().pools()))
+    match active_query.pop(iteration, zalsa.reading().pools()) {
+        Ok(completed_query) => QueryExecutionOutcome::Completed(completed_query),
+        Err(stopped) => QueryExecutionOutcome::Stopped(stopped),
+    }
 }
 
 /// For as long as it lives, a cancellation raised on this thread is not acted on: it holds the state that what runs under it is lent, and
@@ -1888,6 +1898,7 @@ pub(super) fn complete_cycle_query<'db, 'r, 'g, Db: Database, N: crate::round::S
     let completed_query =
         detached_query.complete(iteration, true, &mut flattened, &zalsa.store.pools);
     FLATTEN_MAPS.set(Some((flattened, seen)));
+    let completed_query = completed_query.map_err(crate::Failed::from)?;
     #[cfg(feature = "accumulator")]
     if !completed_query
         .revisions

@@ -627,15 +627,14 @@ where
                     .to_owned(),
             )));
         }
-        let unsettled = cycle.put_initial(
-            iterating,
-            Valued::new(
-                initial_value,
-                zalsa.current_revision(),
-                revisions,
-                zalsa_local.publishing(zalsa),
-            ),
-        );
+        let initial = Valued::new(
+            initial_value,
+            zalsa.current_revision(),
+            revisions,
+            zalsa_local.publishing(zalsa),
+        )
+        .map_err(|full| zalsa_local.exhausted(full))?;
+        let unsettled = cycle.put_initial(iterating, initial);
         Ok(unsettled.into())
     }
 }

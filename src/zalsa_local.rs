@@ -114,6 +114,14 @@ impl CancellationToken {
 pub(crate) struct Learnt(());
 
 impl ZalsaLocal {
+    /// Keeps that a pool of the storage had no slot to give, and says that the read gives no value: what was computed has nowhere to be
+    /// kept.
+    #[cold]
+    pub(crate) fn exhausted(&mut self, full: crate::wishing_tree::Full) -> crate::Stopped {
+        self.why = Some(crate::Failed::from(full));
+        crate::Stopped::new()
+    }
+
     pub(crate) fn new() -> Self {
         ZalsaLocal {
             why: None,
@@ -1706,20 +1714,25 @@ impl<Db: Database> Building<Db> {
 
     /// Done being made: from now on they are read, and what is read through a shared reference does not change but by its atomics. The
     /// extra data, if there is any, is put in a slot of the pool of extras that is dealt to this thread; if there is none to deal, or the
-    /// origin does not have room for the word of one, it is where it always was, in an allocation of the origin.
+    /// origin does not have room for the word of one, it is where it always was, in an allocation of the origin. A pool of extras that has
+    /// no slot to give is `Full`, and the slots of the edges are given back: the revisions are nobody's.
     #[inline(always)]
     pub(crate) fn publish(
         self,
         publishing: crate::reading::Publishing<'_, Db>,
-    ) -> QueryRevisions<Db> {
+    ) -> Result<QueryRevisions<Db>, crate::wishing_tree::Full> {
         let Self {
             mut revisions,
             extra,
         } = self;
-        if let Some(extra) = extra.0 {
-            revisions.origin_and_extra.put_extra(extra, publishing);
+        let pools = publishing.pools;
+        if let Some(extra) = extra.0
+            && let Err(full) = revisions.origin_and_extra.put_extra(extra, publishing)
+        {
+            revisions.give_back(pools);
+            return Err(full);
         }
-        revisions
+        Ok(revisions)
     }
 
     #[inline(always)]
@@ -1832,25 +1845,30 @@ impl<Db: Database> Building<Db> {
         &mut self,
         keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
         reading: crate::reading::Reading<'_, Db>,
-    ) {
-        self.revisions.origin_and_extra.replace(
-            OriginAndExtra::derived_with(keys.map(QueryEdge::input), false, reading.pools()),
-            reading.pools(),
-        );
+    ) -> Result<(), crate::wishing_tree::Full> {
+        let origin =
+            OriginAndExtra::derived_with(keys.map(QueryEdge::input), false, reading.pools())?;
+        self.revisions
+            .origin_and_extra
+            .replace(origin, reading.pools());
+        Ok(())
     }
 
-    /// Say the memo read `keys` and nothing else: what a kept result is installed reading (see `crate::variants`).
+    /// Say the memo read `keys` and nothing else: what a kept result is installed reading (see `crate::variants`). A pool that has no
+    /// slot for the list is `Full`, and the memo is as it was.
     #[cfg(feature = "persistence")]
     pub(crate) fn set_reads(
         &mut self,
         keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
         reading: crate::reading::Reading<'_, Db>,
-    ) {
+    ) -> Result<(), crate::wishing_tree::Full> {
+        let origin =
+            OriginAndExtra::derived_with(keys.map(QueryEdge::input), false, reading.pools())?;
         self.extra = QueryRevisionsExtra(None);
-        self.revisions.origin_and_extra.replace(
-            OriginAndExtra::derived_with(keys.map(QueryEdge::input), false, reading.pools()),
-            reading.pools(),
-        );
+        self.revisions
+            .origin_and_extra
+            .replace(origin, reading.pools());
+        Ok(())
     }
 
     /// Say whether the memo has contributors or a snapshot: after either is set.
@@ -2032,25 +2050,33 @@ impl<Db: Database> DetachedRevisions<Db> {
     }
 
     /// Puts everything back in the pools: the edges are dealt slots and the extra data is published into a slot of its own. Only shared
-    /// borrows are needed, which is what a storage that is running queries has.
-    pub(crate) fn attach(self, pools: &crate::reading::Pools<Db>) -> QueryRevisions<Db> {
+    /// borrows are needed, which is what a storage that is running queries has. A pool that has no slot to give is `Full`, and the slots
+    /// that were dealt are given back.
+    pub(crate) fn attach(
+        self,
+        pools: &crate::reading::Pools<Db>,
+    ) -> Result<QueryRevisions<Db>, crate::wishing_tree::Full> {
         let mut origin = match self.origin {
             DetachedOrigin::Assigned(key) => OriginAndExtra::assigned(key),
             DetachedOrigin::Derived { untracked, edges } => {
-                OriginAndExtra::derived_with(edges.iter().copied(), untracked, pools)
+                OriginAndExtra::derived_with(edges.iter().copied(), untracked, pools)?
             }
         };
-        if let Some(extra) = self.extra.0 {
-            pools.publishing_once(|publishing| origin.put_extra(extra, publishing));
+        if let Some(extra) = self.extra.0
+            && let Err(full) =
+                pools.publishing_once(|publishing| origin.put_extra(extra, publishing))
+        {
+            origin.give_back(pools);
+            return Err(full);
         }
-        QueryRevisions {
+        Ok(QueryRevisions {
             changed_at: self.changed_at,
             durability: self.durability,
             origin_and_extra: origin,
             #[cfg(feature = "accumulator")]
             accumulated_inputs: AtomicInputAccumulatedValues::new(self.accumulated_inputs),
             flags: crate::sync::atomic::AtomicU8::new(self.flags),
-        }
+        })
     }
 }
 
@@ -2447,16 +2473,16 @@ impl<Db: Database> OriginAndExtra<Db> {
         extra: QueryRevisionsExtraInner<Db>,
         pools: &crate::reading::Pools<Db>,
         lane: &mut crate::reading::AssignedLane<Db>,
-    ) -> Self {
+    ) -> Result<Self, crate::wishing_tree::Full> {
         let word = lane
-            .deal(&pools.assigned)
+            .grant(&pools.assigned)?
             .place(crate::reading::AssignedExtra { key, extra })
             .into_word();
-        Self::assigned_with_word(word)
+        Ok(Self::assigned_with_word(word))
     }
 
     /// A derived origin with its edges in the pools: a list of a slot if they fit one, and a long one if they do not. A pool that has no slot
-    /// to give ends the process (see [`Lane::deal`](crate::wishing_tree::Lane::deal)).
+    /// to give is [`Full`](crate::wishing_tree::Full), and the edges are kept nowhere.
     ///
     /// The edges are written to the slot of packed edges first, and if one of them is not packable the list is written again, from what
     /// was written and what is left, to the slot of wide ones (so the edges are walked once, and nothing is allocated on either path).
@@ -2466,19 +2492,19 @@ impl<Db: Database> OriginAndExtra<Db> {
         untracked: bool,
         pools: &crate::reading::Lists,
         lanes: &mut crate::reading::Lanes,
-    ) -> Self
+    ) -> Result<Self, crate::wishing_tree::Full>
     where
         I: ExactSizeIterator<Item = QueryEdge>,
     {
         let kind = Self::kind_of(untracked);
         let length = edges.len();
         if length == 0 {
-            return Self::without_edges(kind);
+            return Ok(Self::without_edges(kind));
         }
         if length > crate::reading::LIST {
             return Self::long_in(edges, kind, pools, lanes);
         }
-        let grant = lanes.packed.deal(&pools.packed);
+        let grant = lanes.packed.grant(&pools.packed)?;
         let mut unpacked = None;
         let packed = grant.fill(edges.by_ref().map_while(|edge| {
             let packed = PackedQueryEdge::new(edge);
@@ -2488,25 +2514,31 @@ impl<Db: Database> OriginAndExtra<Db> {
             packed
         }));
         let Some(unpacked) = unpacked else {
-            return Self::pooled(
+            return Ok(Self::pooled(
                 kind,
                 QueryEdgeLayout::Packed,
                 false,
                 packed.into_word().bits(),
                 None,
-            );
+            ));
+        };
+        let grant = match lanes.wide.grant(&pools.wide) {
+            Ok(grant) => grant,
+            Err(full) => {
+                lanes.packed.retire(&pools.packed, packed);
+                return Err(full);
+            }
         };
         let before = pools.packed.items(&packed).map(PackedQueryEdge::edge);
-        let grant = lanes.wide.deal(&pools.wide);
         let wide = grant.fill(before.chain([unpacked]).chain(edges));
         lanes.packed.retire(&pools.packed, packed);
-        Self::pooled(
+        Ok(Self::pooled(
             kind,
             QueryEdgeLayout::Wide,
             false,
             wide.into_word().bits(),
             None,
-        )
+        ))
     }
 
     /// A derived origin with its edges in the pools, with the slots of lanes that are made for it and given back after: for what is not a
@@ -2516,7 +2548,7 @@ impl<Db: Database> OriginAndExtra<Db> {
         edges: I,
         untracked: bool,
         pools: &crate::reading::Pools<Db>,
-    ) -> Self
+    ) -> Result<Self, crate::wishing_tree::Full>
     where
         I: ExactSizeIterator<Item = QueryEdge>,
     {
@@ -2545,7 +2577,7 @@ impl<Db: Database> OriginAndExtra<Db> {
         kind: DerivedOriginKind,
         pools: &crate::reading::Lists,
         lanes: &mut crate::reading::Lanes,
-    ) -> Self
+    ) -> Result<Self, crate::wishing_tree::Full>
     where
         I: ExactSizeIterator<Item = QueryEdge>,
     {
@@ -2563,10 +2595,16 @@ impl<Db: Database> OriginAndExtra<Db> {
         let Some(unpacked) = unpacked else {
             let word = lanes
                 .long_packed
-                .deal(&pools.long_packed)
+                .grant(&pools.long_packed)?
                 .place(packed.into_boxed_slice())
                 .into_word();
-            return Self::pooled(kind, QueryEdgeLayout::Packed, true, word.bits(), None);
+            return Ok(Self::pooled(
+                kind,
+                QueryEdgeLayout::Packed,
+                true,
+                word.bits(),
+                None,
+            ));
         };
         let wide: Vec<edge_cells::WideCell> = packed
             .iter()
@@ -2576,10 +2614,16 @@ impl<Db: Database> OriginAndExtra<Db> {
             .collect();
         let word = lanes
             .long_wide
-            .deal(&pools.long_wide)
+            .grant(&pools.long_wide)?
             .place(wide.into_boxed_slice())
             .into_word();
-        Self::pooled(kind, QueryEdgeLayout::Wide, true, word.bits(), None)
+        Ok(Self::pooled(
+            kind,
+            QueryEdgeLayout::Wide,
+            true,
+            word.bits(),
+            None,
+        ))
     }
 
     /// An origin of a list in the pools, which `word` names.
@@ -2704,49 +2748,57 @@ impl<Db: Database> OriginAndExtra<Db> {
 
     /// Puts the extra data of revisions that are published in a slot of a pool of extras that the word in the payload names: of the pool of
     /// extras for a derived origin, and of the pool of assigned extras (which holds the key besides) for an assigned one. The slot is dealt
-    /// to this thread by its lanes. Extra data the origin has already is given back first.
+    /// to this thread by its lanes. The slot is dealt before the extra data the origin has already is given back, so that a pool that has
+    /// none to give (`Full`) leaves the origin as it was.
     fn put_extra(
         &mut self,
         extra: QueryRevisionsExtraInner<Db>,
         publishing: crate::reading::Publishing<'_, Db>,
-    ) {
+    ) -> Result<(), crate::wishing_tree::Full> {
         let crate::reading::Publishing { pools, lanes } = publishing;
         let held = match self.decode() {
             Decoded::Direct(id) => {
                 let key = DatabaseKeyIndex::new(IngredientIndex::from_stored(self.metadata), id);
-                Self::assigned_in(key, extra, pools, &mut lanes.assigned)
+                Self::assigned_in(key, extra, pools, &mut lanes.assigned)?
             }
             Decoded::AssignedEx(word) => {
                 let Some(key) = pools.assigned.get_at(word).map(|assigned| assigned.key) else {
-                    return;
+                    return Ok(());
                 };
+                let grant = lanes.assigned.grant(&pools.assigned)?;
                 pools.assigned.bury_from(self);
-                Self::assigned_in(key, extra, pools, &mut lanes.assigned)
+                let word = grant
+                    .place(crate::reading::AssignedExtra { key, extra })
+                    .into_word();
+                Self::assigned_with_word(word)
             }
             Decoded::Pooled {
                 edges,
                 untracked,
                 extra: old,
             } => {
+                let grant = lanes.extras.grant(&pools.extras)?;
                 if old.is_some() {
                     pools.extras.bury_from(self);
                 }
-                let word = lanes.extras.deal(&pools.extras).place(extra).into_word();
+                let word = grant.place(extra).into_word();
                 let (layout, long, list) = edges.parts();
                 Self::pooled(Self::kind_of(untracked), layout, long, list, Some(word))
             }
             Decoded::Empty { untracked } => {
-                let word = lanes.extras.deal(&pools.extras).place(extra).into_word();
+                let word = lanes.extras.grant(&pools.extras)?.place(extra).into_word();
                 Self::empty_with_extra(Self::kind_of(untracked), word)
             }
             Decoded::EmptyEx { untracked, .. } => {
+                let grant = lanes.extras.grant(&pools.extras)?;
                 pools.extras.bury_from(self);
-                let word = lanes.extras.deal(&pools.extras).place(extra).into_word();
+                let word = grant.place(extra).into_word();
                 Self::empty_with_extra(Self::kind_of(untracked), word)
             }
         };
         // What the origin held is held by the new one: the list is named by it, and an origin of no edges holds nothing.
         *self = held;
+        Ok(())
     }
 
     /// Takes the extra data out of an origin that is to be made again: it is copied (the memo is read through a shared reference to the
@@ -3734,11 +3786,11 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> ActiveQueryGuard<'me
         self,
         iteration: IterationStamp,
         pools: &'p crate::reading::Pools<Db>,
-    ) -> CompletedQuery<'p, Db> {
+    ) -> Result<CompletedQuery<'p, Db>, crate::Stopped> {
         let Self { local, frame, .. } = self;
         let (completed, spare) = frame.complete(iteration, (pools, &mut local.core.lanes));
         local.spare.push(spare);
-        completed
+        completed.map_err(|full| local.exhausted(full))
     }
 }
 
@@ -3760,7 +3812,7 @@ impl<'me, Db: Database, N: crate::round::Standing<'me, Db>> DetachedQuery<'me, D
         force_extra: bool,
         edges: &mut crate::hash::FxIndexSet<QueryEdge>,
         pools: &'p crate::reading::Pools<Db>,
-    ) -> CompletedQuery<'p, Db> {
+    ) -> Result<CompletedQuery<'p, Db>, crate::wishing_tree::Full> {
         let Self {
             guard: ActiveQueryGuard { local, frame, .. },
             input_outputs,
@@ -4416,7 +4468,7 @@ mod tests {
             let bytes = rmp_serde::to_vec(&old).unwrap();
             let restored: super::DetachedRevisions<TestDb> = rmp_serde::from_slice(&bytes).unwrap();
             let pools = crate::reading::Pools::<TestDb>::default();
-            let restored = restored.attach(&pools);
+            let restored = restored.attach(&pools).unwrap();
             assert!(restored.is_derived_untracked());
             assert_eq!(restored.changed_at, old.changed_at);
             #[cfg(feature = "accumulator")]
@@ -4517,7 +4569,8 @@ mod tests {
         let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let origin =
-            OriginAndExtra::<TestDb>::derived_in(edges.iter().copied(), false, &pools, &mut lanes);
+            OriginAndExtra::<TestDb>::derived_in(edges.iter().copied(), false, &pools, &mut lanes)
+                .unwrap();
         let reading = pools.reading();
         let in_pool = origin.tag.in_pool();
         let QueryOriginRef::Derived(read) = origin.origin(reading) else {
@@ -4534,7 +4587,8 @@ mod tests {
         edges: &[QueryEdge],
     ) -> OriginAndExtra<TestDb> {
         let origin =
-            OriginAndExtra::<TestDb>::derived_in(edges.iter().copied(), false, pools, lanes);
+            OriginAndExtra::<TestDb>::derived_in(edges.iter().copied(), false, pools, lanes)
+                .unwrap();
         assert!(origin.tag.in_pool());
         origin
     }
@@ -4546,7 +4600,8 @@ mod tests {
         untracked: bool,
     ) -> OriginAndExtra<TestDb> {
         let mut lanes = crate::reading::Lanes::default();
-        let origin = OriginAndExtra::<TestDb>::derived_in(edges, untracked, pools, &mut lanes);
+        let origin =
+            OriginAndExtra::<TestDb>::derived_in(edges, untracked, pools, &mut lanes).unwrap();
         lanes.release(pools);
         origin
     }
@@ -4640,16 +4695,19 @@ mod tests {
                 false,
                 &pools,
                 &mut lanes,
-            );
+            )
+            .unwrap();
             if with_extra {
                 let mut lanes = crate::reading::ExtraLanes::default();
-                origin.put_extra(
-                    converged_extra(),
-                    crate::reading::Publishing {
-                        pools: &pools,
-                        lanes: &mut lanes,
-                    },
-                );
+                origin
+                    .put_extra(
+                        converged_extra(),
+                        crate::reading::Publishing {
+                            pools: &pools,
+                            lanes: &mut lanes,
+                        },
+                    )
+                    .unwrap();
             }
             let revisions = revisions_of(origin);
             assert_eq!(
@@ -4660,7 +4718,7 @@ mod tests {
             let detached = revisions.into_detached(&pools);
             // Everything is given back: a pool that holds nothing of it, read from nothing.
             let alone = crate::reading::Pools::<TestDb>::default();
-            let mut attached = detached.attach(&alone);
+            let mut attached = detached.attach(&alone).unwrap();
             assert_eq!(read_revisions(&attached, &alone), (edges, with_extra, true));
             #[cfg(feature = "accumulator")]
             assert!(attached.accumulated_inputs.load().is_any());
@@ -4680,17 +4738,19 @@ mod tests {
             let mut origin = OriginAndExtra::<TestDb>::assigned(assigning);
             if with_extra {
                 let mut lanes = crate::reading::ExtraLanes::default();
-                origin.put_extra(
-                    converged_extra(),
-                    crate::reading::Publishing {
-                        pools: &pools,
-                        lanes: &mut lanes,
-                    },
-                );
+                origin
+                    .put_extra(
+                        converged_extra(),
+                        crate::reading::Publishing {
+                            pools: &pools,
+                            lanes: &mut lanes,
+                        },
+                    )
+                    .unwrap();
             }
             let detached = revisions_of(origin).into_detached(&pools);
             let alone = crate::reading::Pools::<TestDb>::default();
-            let mut attached = detached.attach(&alone);
+            let mut attached = detached.attach(&alone).unwrap();
             let QueryOriginRef::Assigned(key) = attached.origin_and_extra.origin(alone.reading())
             else {
                 panic!("expected an assigned origin");
@@ -4723,13 +4783,15 @@ mod tests {
         let mut extra_lanes = crate::reading::ExtraLanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let mut origin = pooled_in(&pools, &mut lanes, &[input, input]);
-        origin.put_extra(
-            converged_extra(),
-            crate::reading::Publishing {
-                pools: &pools,
-                lanes: &mut extra_lanes,
-            },
-        );
+        origin
+            .put_extra(
+                converged_extra(),
+                crate::reading::Publishing {
+                    pools: &pools,
+                    lanes: &mut extra_lanes,
+                },
+            )
+            .unwrap();
         // The edges and the extra data are both in the pools: nothing of the origin is an allocation.
         assert!(origin.tag.in_pool());
         assert!(origin.tag.slot_extra());
@@ -4752,13 +4814,15 @@ mod tests {
         let pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::ExtraLanes::default();
         let mut origin = made(&pools, std::iter::empty(), false);
-        origin.put_extra(
-            converged_extra(),
-            crate::reading::Publishing {
-                pools: &pools,
-                lanes: &mut lanes,
-            },
-        );
+        origin
+            .put_extra(
+                converged_extra(),
+                crate::reading::Publishing {
+                    pools: &pools,
+                    lanes: &mut lanes,
+                },
+            )
+            .unwrap();
         assert!(!origin.tag.in_pool());
         assert!(origin.tag.slot_extra());
         assert!(
@@ -4976,7 +5040,9 @@ mod tests {
         let other_input = QueryEdge::input(key(232, 10_842_123, 42));
         let pools = crate::reading::Pools::<TestDb>::default();
         let mut origin = made(&pools, [input, other_input].into_iter(), false);
-        pools.publishing_once(|publishing| origin.put_extra(converged_extra(), publishing));
+        pools
+            .publishing_once(|publishing| origin.put_extra(converged_extra(), publishing))
+            .unwrap();
 
         assert_eq!(
             origin.allocation_size(pools.reading()),
@@ -5007,7 +5073,9 @@ mod tests {
         let input = QueryEdge::input(key(PackedQueryEdge::INGREDIENT_MASK + 1, 10_842_122, 41));
         let pools = crate::reading::Pools::<TestDb>::default();
         let mut origin = made(&pools, [input].into_iter(), false);
-        pools.publishing_once(|publishing| origin.put_extra(converged_extra(), publishing));
+        pools
+            .publishing_once(|publishing| origin.put_extra(converged_extra(), publishing))
+            .unwrap();
 
         assert_eq!(
             origin
@@ -5033,7 +5101,9 @@ mod tests {
         let key = key(231, 10_842_122, 41);
         let pools = crate::reading::Pools::<TestDb>::default();
         let mut origin = OriginAndExtra::<TestDb>::assigned(key);
-        pools.publishing_once(|publishing| origin.put_extra(converged_extra(), publishing));
+        pools
+            .publishing_once(|publishing| origin.put_extra(converged_extra(), publishing))
+            .unwrap();
 
         assert!(origin.tag.slot_extra());
         assert_eq!(
@@ -5055,7 +5125,9 @@ mod tests {
         // Given back, the slot is dealt again to the next one, and none is lost.
         origin.give_back(&pools);
         let mut again = OriginAndExtra::<TestDb>::assigned(key);
-        pools.publishing_once(|publishing| again.put_extra(converged_extra(), publishing));
+        pools
+            .publishing_once(|publishing| again.put_extra(converged_extra(), publishing))
+            .unwrap();
         assert!(!again.extra(pools.reading()).unwrap().iteration.is_default());
         again.give_back(&pools);
     }

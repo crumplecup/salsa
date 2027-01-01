@@ -2028,7 +2028,9 @@ mod tests {
 
         let pools =
             crate::reading::Pools::<crate::DatabaseImpl<crate::storage_layout::Empty>>::default();
-        let completed = frame.pop(Default::default(), pools.reading().pools());
+        let completed = frame
+            .pop(Default::default(), pools.reading().pools())
+            .unwrap();
         assert!(completed.stale_tracked_structs.is_empty());
         let ids = completed.revisions.tracked_struct_ids();
         assert_eq!(ids.len(), 31);

@@ -40,7 +40,13 @@ pub enum Reason {
     Cancelled(Cancelled),
     /// A query did what a fixpoint iteration does not support.
     Unsupported(Unsupported),
+    /// The storage has no room for what the query made: the pool that its edges or its extra data are kept in has no slot to give.
+    Exhausted(Exhausted),
 }
+
+/// A pool of the storage has no slot to give, so what a query made has nowhere to be kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exhausted(());
 
 /// What a fixpoint iteration does not support, and was asked to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,8 +98,25 @@ impl Failed {
         Self(Box::new(Reason::Unsupported(Unsupported { kind, message })))
     }
 
+    #[cold]
+    pub(crate) fn exhausted() -> Self {
+        Self(Box::new(Reason::Exhausted(Exhausted(()))))
+    }
+
     pub fn reason(&self) -> &Reason {
         &self.0
+    }
+}
+
+impl From<crate::wishing_tree::Full> for Failed {
+    fn from(_: crate::wishing_tree::Full) -> Self {
+        Self::exhausted()
+    }
+}
+
+impl std::fmt::Display for Exhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the storage has no room for what the query made")
     }
 }
 
@@ -103,6 +126,7 @@ impl std::fmt::Display for Failed {
             Reason::Cycle(found) => f.write_str(&found.message),
             Reason::Cancelled(cancelled) => write!(f, "{cancelled}"),
             Reason::Unsupported(unsupported) => f.write_str(&unsupported.message),
+            Reason::Exhausted(exhausted) => write!(f, "{exhausted}"),
         }
     }
 }
