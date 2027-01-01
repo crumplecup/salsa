@@ -423,6 +423,11 @@ The states are on the handles. The memory is shared and does not change type; th
 
 ### Two kinds of names
 
+**Revised 2027-01-01 by "The struct slot as two machines" (below): a shared name names a *record*, and only a record has a generation; a
+cell has none.** A cell is named by an affine word; a record is named by an `Id`. Where the text below says that the sweep that makes a
+slot Vacant bumps the generation, read: a record's generation is issued by `reuse`, `renew` and `leak`, and a cell's reuse is a sweep
+with no generation.
+
 - **Unique names** are affine words in one owner: a memo, an edge list, an extra. Liveness is ownership. A read needs no check; the
   only failure is `Full` at the deal. Displacing one is a swap, which gives a `Dead`.
 - **Shared names** are `Id`s: `Copy`, held by users and by memos' edges, so they outlive cells. Liveness is a generation in the name;
@@ -745,6 +750,146 @@ Interned's key map with concurrent insert-if-absent and removal (the index pilla
 save and restore; the `Ingredient` impls of the three kinds (the rest of tracked 1419-1660, 1860+); the whole-tuple against per-field
 publication (decided: (A)); what `Id`'s 32-bit generation does across restore (`in_generation_of`). **Not
 decided:** the header as the directory of owners, with its other fields going, until `DatabaseKeyIndex` names its owner.
+
+### The struct slot as two machines, and what names what (design, 2027-01-01; from the reading above, not yet compiled or measured)
+
+**The cut that makes the rest cohere: shared names name records, and unique names name cells.** The two kinds of names of the allocator
+section are not only two kinds of handle; they name two different kinds of thing, and each has its own machine.
+
+- A **cell** (`Once`-discipline: written once, then only read) holds content that is *replaced* by publishing another cell: a field, the
+  identity part, a memo, an edge list, an index entry. It is named by a **word**, which is affine: one owner, liveness is ownership, the
+  only failure is `Full` at the deal. It has no generation. It is reused only after the sweep, under `&mut Pool`, because a `&'db T`
+  into it may exist until the revision ends, and the revision ends only at the exclusive point.
+- A **record** is permanent and holds only atomics and words: the generation, the state word, the per-field stamps, the durability, the
+  flags, and the words of its cells. It is named by an **`Id`**, which is `Copy`, held by users and by memos, and outlives any
+  incarnation, so it carries a generation. A record is never overwritten in a way a reference can see (an atomic stored to is not
+  an aliasing violation), so its reuse needs no sweep: it needs the record's own proof that no one is registered as reading it.
+
+That is why the code has **two routes to "no one holds it"** (tracked and interned reuse slots during a revision on their stamp; the memo
+and the column are freed at `reset_for_new_revision` under `&mut`): they are the two machines. It is also why there is no `UnsafeCell`:
+everything that is rewritten in place is a record (atomics), and everything that holds content is a cell (immutable once written).
+
+#### The record machine (tracked structs, interned values, inputs)
+
+States, held in one typed state word (atomic, `Copy` data; each state is a newtype, unified by a trait; the two encodings that
+`Protected.stamp`'s `None` merged are apart):
+
+| State | Meaning | Today's code |
+|---|---|---|
+| `Free(g)` | on the free stack, or in the hung range: no incarnation | `RetiredSlot` in `free_list`; a page slot not yet allocated |
+| `Held(g)` | one holder, writing; no reader can register | `stamp == None` with a `Claim` |
+| `Idle(g, r)` | named, last read in a revision `r` before the current one | `stamp == Some(older)`; interned: `last_interned_at < current` |
+| `Read(g)` | retained for the current revision: the revision cannot end while a `'db` is held | `stamp == Some(current)`; interned: `is_retained` |
+| `Deleted(g)` | incarnation over, memos and cells buried, waiting for reuse | `stamp == None`, in the free list |
+| `Leaked` | the generation is exhausted: no further transitions | `next_generation() == None`; interned's saturated pin count (`u8::MAX`) is the same fact by another route: never reused, and the record stays `Idle` or `Read` |
+
+Tokens, each an aggregate of guarantees (no token for a single operation):
+- `Tag` = the index is unique ∧ hung ∧ below capacity ∧ **the generation it is for**. Made by `deal`; from the free stack it carries
+  `g + 1` and the `ReuseRight` of the pop (today's `ReuseRight(())` made by `ReuseRight::of(&FreeSlot)`).
+- `Held` = exclusive right to write the record and to name its cells ∧ no reader is registered. It *is* the `Quiet` proof of the
+  record. Made by `claim` (a CAS from `Idle`, refused from `Read(current)`), by `init` (from a `Tag`), or by `reuse`.
+- `Live<'db, R>` = this record, at this generation, is `Read` for a revision that cannot end while `'db` is held ∧ of this ingredient
+  (`Bound`). Made only by `retain`. It is what `ReadSlot`, `Resolved` and `SlotGuard` are, as one type; its reads of the record's cells are
+  total (below).
+- `Retired` = a `Deleted` record whose children are buried, with the right to put it on the free stack.
+- the existing proofs that are already right and stay: `CurrentRevision`, `Bound`, `Gone`.
+
+Exchanges (what is turned in → what is given):
+
+| Exchange | Takes | Gives | Today |
+|---|---|---|---|
+| `deal` | a dealer, the pool | `Result<Tag, Full>` | `pop_free` then `zalsa_local.allocate` |
+| `init` | `Tag`, the first cells (each a `Held` cell written), revisions, durability | `Held` | `allocate` with the value closure |
+| `publish` | `Held`, `CurrentRevision` | `Id` (typed) and the state `Read(g)` | `Claim::publish`, `WriteSlot::publish` |
+| `retain` | `Id`, `CurrentRevision` | `Result<Live<'db, R>, Gone>` | `ReadSlot::new`, `ValidatedSlot::new`, `try_guard` |
+| `claim` | `Id`, `CurrentRevision` | `Result<Held, Refused>` (`ReadThisRevision`, `Held`, `Deleted`, `Replaced`) | `WriteSlot::new` |
+
+A reader that meets a `Held` record is told `Gone::Deleted` today (`lock_for`: `None => Err(Gone::Deleted)`), because the stamp has one encoding for
+both; with two, `retain` says `Gone::Held`, a variant `Gone` does not have, and a caller that treated the two alike says so.
+| `name` | `Held`, a new cell (`Held` of the cell pool) | the displaced cell, `Dead` | `update_fields` in place: **this is what replaces the `UnsafeCell`** |
+| `renew` | `Held` | `Held` at `g + 1`; every old cell `Dead`; the memos discarded; the key unindexed | `clear_memos` then `advance_generation`; interned `intern_id_reuse` |
+| `retire` | `Held` | `Retired`, pushed on the free stack; every cell `Dead`; the memos discarded | `WriteSlot::retire` |
+| `reuse` | `Tag` from the free stack | `Held` at `g + 1` | `FreeSlot::reuse` |
+| `give_up` | `Held` | the state it had (`Idle`) | `Claim::give_up` |
+| `leak` | `Held` at the last generation | `Leaked` | `slot.publish(); return Err(fields)` at `u32::MAX` |
+
+What this removes from the code: the `Protected` cell and its `unsafe impl Sync`, `Claim::contents_mut`, interned's `fields` cell and
+`replace_fields`, `ReuseSlotError`, the `expect`s on `publish` and `give_up` (a claim holds the value, so it is a store), the
+`expect("a deleted slot of the free list is free to be reused")` (the pop's `Tag` says it), `assert_validated`'s panic (`retain` is a
+`Result`), and `resolve`'s debug-only generation check (`Live` is the proof).
+
+**A record's cells.** A tracked struct has one cell per tracked field, each named by a word beside that field's stamp, and one cell for
+the identity part, written at `init` and at `renew` and never otherwise (decided, user 2027-01-01: a value that has not changed keeps its
+stamp; content and stamp are one unit). `update` is then: `claim`; for each field, compare `&old` with `&new` (the macro's `update_fields`
+becomes `changed(&old, &new)`); a field that changed gets `name`d a new cell and its stamp stored; one that did not keeps its cell and
+its stamp; `publish`. The word of a field is **born full and has no empty state** (`FullWord<T>`: `load` is total, `swap` takes a
+`Word` and gives a `Dead`), as a memo's entry can be empty (`MaybeWord<T>`): two newtypes for two states, one trait for the operations.
+So `Live::field::<i>() -> &'db T` is total. An input is the same machine with no `retire`, `claim` or `renew`: its write is
+`set_field(&mut self, ..)`, under the exclusive borrow of the pool, and its generation is 0 for ever.
+
+**Interned is the same record machine, and the differences are policy and index.** A value is `Read` when interned in this revision,
+`Idle` afterwards, and *stale* when `last_interned_at` is older than the oldest revision of the queue: a stale `Idle` record is
+claimed by the interner, which then `renew`s it with the new fields. What is today the shard `Mutex` does four things (the key map, the LRU
+links, the id and fields rewrite, the retention stamp); the machine takes over the last two (`claim` and `renew`), the LRU links are
+atomic words of the record (`Link` is `Copy` data already, `AtomicLink`), and the key map is the index machine below. The retention
+clause "or a durability that is never reused, or pinned" is part of what `claim` refuses. **Not read:** the `Ingredient` impl of interned
+(1437-1770) and what else takes the shard lock.
+
+**A tracked struct's deletion is driven by its creating query's memo.** The memo holds the `(Identity, Id)` pairs of what it made; the
+identity map of the running query is local and unshared (read), and `drain`'s stale list is the proof that authorizes `retire`. The right
+to retire is then **`Stale<'memo>`: made only by draining the query's own previous list**. The deferral when a struct was read this
+revision (`ReadThisRevision` from `claim`) is not settled: today it is a `Mutex<Vec<(Id, Revision)>>` on the ingredient, drained lazily at
+the next `delete_entity` of a *later* revision. Moving it to `tend` (eager, at the exclusive point) is simpler and lock-free, and **changes
+what happens in that later revision**: a struct that its creator no longer makes but that is read before the lazy deletion is readable
+today (and re-locks, so its deletion is deferred again), and would be `Gone` after an eager one. That is a semantic, not a cost, and
+the tests of `slot_lifecycle_tests` (`tracked_struct.rs:2046`, not read) are where it shows; it is the next thing to read for this item.
+
+#### The cell machine, as the allocator section gives it, with what the records add
+
+`Vacant → Granted → Written → Named → Dead → Swept → Vacant`, generation-free, words affine. What the struct slot adds:
+- **A record's `Dead` children are swept at `tend`** (`reset_for_new_revision`, `&mut Pool`), with each class's give-back as the closure
+  (`Retire`, `give_back`): a memo gives back its edge and extra words; a field cell drops its value. The record pool itself needs no sweep.
+- **`deal_at(&mut Pool, Index) -> Result<Tag, OutOfOrder>`** for restore: in-order re-deal at the saved index (interned and tracked restore
+  do exactly this under `&mut Table` today), and a deleted tracked record is restored `Free(g)` with its saved generation.
+- **Growth** is `tend`'s alone; a record pool's segment is today's `PageWriter`'s page (128). `non_full_pages` is the set of unfinished
+  segments, taken by dealers as they take tags.
+
+#### Keys, ids and the directory
+
+A shared name is a typed `Id<R>`. A key of the database is a sum whose variants are the ingredients' key newtypes (see "Holding keys of
+several kinds"), so **the key's variant is the owner** and the table's header has nothing left to say: `admit(number)` is the door
+from a number. The header's `allocated` is the pool's written count, its `TypeId` is the pool's type parameter, its mirror of columns
+is the record's children. `DatabaseKeyIndex<Slot>` replaces the defaulted `AnyKind`.
+
+#### The index machine (interned's key map), a sketch
+
+Entries follow the same cell machine (`Vacant → Granted → Written → Named → Dead`), in a chain per bucket that is append-only
+in the shared phase: **insert** is `deal` an entry, write `(hash, Id)`, prepend by CAS, then scan the entries behind it for an equal
+key: the first in chain order wins, so two racing interners agree, and the one that lost `retire`s the record it had claimed (an
+exchange that exists). **Lookup** yields an `Id`, which `retain` turns into a `Live` or into `Gone::Replaced`/`Deleted`, and a
+`Gone` is a miss: that is what `member_of`'s `None` means today, said as a type. **Remove** is `unindex(Held)` at `renew` or `retire`,
+marking the entry `Dead`; dead entries are unlinked and swept at `tend`, and a bucket array grows there too. **Not researched and not
+claimed:** the memory-ordering proof of the prepend and scan, the cost of chains against a hash table, and that the winner rule
+holds against a renewal racing an insert. It is a sketch to test in a prototype that uses the real `Value`, not a result.
+
+#### What each old proof becomes
+
+| Today | Becomes |
+|---|---|
+| `Id<One<T>>` a tag that claims "was a `T`" | `Id<R>` a shared name; `Tag` for the right to initialize; `Live<'db, R>` for the right to read |
+| `SlotGuard` / `SlotGuardMut`, "a promise" | `Live<'db, R>` and `Held`, issued by `retain` and `claim` |
+| `Resolved::retained(&Value)` with no argument | `retain(Id, CurrentRevision)` only |
+| `ReadSlot`, `WriteSlot`, `FreeSlot`, `ReuseRight`, `Claim` | `Live`, `Held`, `Tag`: the same facts, one family |
+| `Gone`, `Existence` | the error of `retain` and `claim`; `Existence` is its projection |
+| `PageWriter` | a lane: `Lane` holds a segment of tags |
+| table header, `OwnedMeta`, `StructColumns` mirror | the typed key and the record's children |
+| shard `Mutex` | `claim`/`renew` on the record, atomic links, the index machine |
+| `deferred_deletions`, `kept`, `restored` (`Mutex`es) | `Deferred` in the `Stale` token; the layer's kept set as cells of a pool; restore's map as `deal_at` |
+
+**What is not settled by this design, and is the next reading or prototype:** where a record's *memo* words live without erasure (the
+queries of a struct are known when the storage is made, the struct is defined before them); whether `Live<'db>` can hold the field words
+without a lookup per read; the memory ordering of `retain`'s CAS against `claim`'s (the code's `lock_for` loop and `claim`'s CAS are the
+model, and shuttle is the test); the index sketch; the graphs' keys and the supertype's `as_id`.
 
 ### The work done before the bottom was specified
 
