@@ -565,12 +565,34 @@ clippy clean on four feature sets, no `unsafe`. **Not done, and B's:** `Entry<C,
 the seat, and the completion's `head_of(me)`; what `Up` does not say is whether a read went through the head's seat. `Fetched`'s
 size grew by the `Depth` (`Reusable` and `Head` are a word wider); `claim_path` is not measured.
 
-**B. The seat.** `Reach` is `Clear | Driven(driver, heads)`; `Caught` and `Last` go; `Start` is the seat's start. `Round` gets the
-record of a hear (lifetime-free, stamped with the lap, in the same write-once primitive as entries), and the seat of a `Bare` head is
-the entry `enter` wrote. The retroactive case (a completed nested head's fact names the query): for a `Held` seat the loop has `e`
-and the completion makes `Read(e)` from the name; for a `Bare` one a name with no entry is a `Driven` read of the head that the memo
-names and is not the seat's. Cost: a record in a round and a smaller frame; `claim_path`, default and persistence, and the size of
-`Fetched`.
+**B. The seat: read against the code (2026-12-31), and not built as designed.** Two facts found by reading, each of which the design above
+did not have:
+
+1. *The frame's heads are data that eight places read*, and the own-round ones are among them: every completion (`ActiveQuery::complete`,
+   `reach.into_heads()`), `specify` (`reach.caught()`, `into_caught()`), the backtrace capture (`reach.heads()`), the verification of a
+   head's closure (`Anchored::resolve` reads the heads of every running frame through `local.running()`), `has_cycle_heads` (the early
+   return of a first lap that read nothing), `take_reach().into_heads()` after a recovery function, and the two matches of
+   `try_complete_query` and `Placed::alone`. Moving a head's own-round heads from the frame to a record in the round, so that the frame
+   can have no `Itself`, means every one of them reads both, and the cell of the census is then a record with no entry instead of a
+   fact with no entry: the same state in another place.
+2. *A brand cannot tie the seat to the frame.* A brand is a lifetime made fresh for one round, and a round is the head of a chain of
+   rounds (`parent`), each with its own, so what a reader holds of the chain is of different brands at every step: a chain of different
+   types needs an existential, which is erasure. The head's own guard could hold a branded seat, and a reader in another kind's frame,
+   through the claim, cannot be given it without one.
+
+So the cell stays representable, and what holds it is stated here as one invariant, with the three functions that carry it: **an entry
+that says `Up::Own` of a round is in that round only if the seat of that round's head was entered in the lap**. A `Driven` with
+`up == Own` is made only by `Driven::of` from a head's memo that a round holds and by `Reusable::driver`, which is an entry in hand
+(`round.rs`); an entry with `Own` is written only by `put_own` (the seat) or by `put` with a `Driven` a read made, into the round that
+the reader runs under, which is the round that the read was `Own` of (`Placed::Under(round)`, the reader's innermost); and `absorb`
+turns `Own` into `Below` and `Above(1)` into `Own` when a round is handed up, so an `Own` entry in a round is from a lap of that round's
+own head. What the completion does in the cell (`seed` is `None` for an `Unseeded` head whose frame says `Itself`) is to finish as
+final; it has no test that reaches it, and none was found by reasoning, which is the weakest claim in step 4 and is said so.
+
+What is built from the design of B and is kept: the machine is the semantics (the seat's three states, the frame's two facts, the
+exchanges); `Start` and `Last` are the seat's start; `Up` is A. What is not built: the `Heard` record in the round, the roles as lists,
+and `Reach` reduced to `Clear | Driven`. Cost and benefit, since the benefit is not the cell: a smaller frame and one owner of
+head-ness, at the price of changing eight readers of the heads; not taken.
 
 **C. `Driven` loses its key** where the door says which (`Own` needs no name). The heads set keeps names, as it is a record for the
 backtrace and for facts; only what decides stops reading them.
