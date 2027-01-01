@@ -1042,6 +1042,39 @@ updated in `k + 1`: is that writer's offer declined by right, or accepted becaus
 `specify`; `maybe_changed_after` on a field edge, which reads a struct's stamp without the creator having settled; the eager deletion
 at `tend`, which changes what a struct that its creator no longer makes does in a *later* revision (already noted).
 
+**Correction, same day (user: "the secret is authoritarianism, top down control": the intersection with no stoplights, a control unit in each
+vehicle, the C&C issuing stop, go, speed up, slow down).** Every item above is one problem: a right that is discovered at the moment of
+access by contention (a stoplight that each driver obeys on their own) instead of issued before it (a plan the vehicle carries). The
+token is the in-vehicle unit: it does not let a thread *ask*, it holds what the thread was *told*. Read against the code, this changes
+rule 5, which I over-read:
+- **`test_leaked_inputs_ignored` is not a race.** In revision 2, `function` *verifies* its dependencies in order: `field1` (unchanged),
+  then `counter_field` (its memo is validated, which read-locks the struct's `counter` stamp), then `field2` (changed), and only then
+  *executes*, and its `update` finds the struct read-locked and keeps the old fields, so the cached `0` that `counter_field` returned
+  still agrees with the struct. The reader and the writer are **one principal (the creator's claim) at two points of its own life**,
+  verifying and then executing. The pin is an observation made under the creator's claim, before its own write.
+- **Across threads the order is already the plan.** A query that holds an `Id` of a struct read it from the result of the struct's creator,
+  so the creator is an earlier edge of the reader's own dependency list (the comment on `collect_minimum_serialized_edges`: "the link was
+  read from it"). Verifying the reader verifies the creator first, in the order of the edges, and a thread that finds the creator's
+  claim held by another thread is stopped on that claim and goes when it settles. So the edge list is the timetable, the claim is the
+  control unit, and the wait is the order "stop". There is no cross-thread moment at which a reader and the creator's write meet.
+- **So the stamp stops being a lock.** The pins of a claim's verification are **claim-local data** (a set of the structs that this
+  claim's descendants pinned, on its own thread, no atomic), and the claim has two typed phases, `Verifying` (may pin) and `Executing`
+  (`update` reads the pins: a pinned struct keeps its cells). The record's word has nothing to arbitrate: a reader makes **no write
+  at all** (`retain` is a load and a generation compare), a writer needs no `Held` and no `offer`, and the version cell's CAS, the
+  seqlock and `Declined` are not needed. The record's stamps are then only data (changed-at per field, the revision of last use for
+  eviction), written with relaxed stores. The memory-safety reason for "keep the old fields" (an `&mut` over an `&`) is gone with
+  in-place rewriting: an old cell stays valid as `Dead` until the sweep.
+- **Not yet verified, and each decides whether this holds:** that every path to a struct's id passes through its creator's settled memo in
+  that revision (`report_open`, the links that are "opened outside what its creator governs", are the exception that the code names, and
+  `specify`); cycle iteration (`Round`), where members of one round re-run in one revision and a creator is its own reader across
+  iterations; whether deletion needs the deferral at all once a cell is never freed under a reader (`deferred_deletions` was a read-lock
+  workaround); and `retain` on an id whose creator re-executed and deleted it (`Gone::Deleted` is then the right answer, but the
+  dependents of that struct must have been invalidated, which the edge order says and a test should say).
+- **The top-down items above stand and are the same idea:** the exclusive phase issues lanes and batches (no shared stack, no `fresh`
+  CAS), the claim issues the write, publication is a store, and the chain order issues interned's winner. What the controller issues
+  is small, as the analogy says: a lane (go), `Starved` (stop, until the next plan), a bigger or smaller batch at `tend` (speed up,
+  slow down), a claim phase (verify, then execute).
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
