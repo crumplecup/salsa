@@ -186,11 +186,7 @@ impl<'db, C: super::Inputs> Previous<'db, C> {
         claim
             .guard()
             .round()
-            .and_then(|round| {
-                round
-                    .chain()
-                    .find_map(|round| round.newest::<C>(claim.tag()))
-            })
+            .and_then(|round| round.find::<C>(claim.tag()))
             .map(super::Old::from)
             .or_else(|| {
                 claim

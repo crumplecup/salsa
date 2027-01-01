@@ -54,10 +54,67 @@ pub struct Unsettled<'a, C: crate::function::Inputs> {
     entry: &'a Entry<C>,
 }
 
+/// How many rounds there are between the round that a reader runs under and another round on its chain: what a find reports of where it
+/// looked, which is a position and not a name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Depth(u32);
+
+impl Depth {
+    /// The round itself.
+    pub(crate) const HERE: Self = Self(0);
+
+    #[inline(always)]
+    pub(crate) fn of(count: usize) -> Self {
+        Self(u32::try_from(count).unwrap_or(u32::MAX))
+    }
+}
+
+/// Where the head that drives a memo is, as the holder of the memo sees it: its own head, a head that is up the chain, or a head that is
+/// no longer on it because it completed and what it made was handed up to the round that is now the holder. It is a position, which is
+/// what the chain is, and it is relative to whoever holds it: an entry holds it relative to the round that holds the entry, a reader is
+/// told it relative to the round it runs under, and what a reader hands up is relative to the round it hands it to. Each step that
+/// changes who is looking changes it by the rounds that the step crosses, so nothing compares the name of a head to say whether it is
+/// the round's own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Up {
+    Own,
+    Above(std::num::NonZeroU32),
+    Below,
+}
+
+impl Up {
+    #[inline(always)]
+    fn at(depth: u32) -> Self {
+        std::num::NonZeroU32::new(depth).map_or(Self::Own, Self::Above)
+    }
+
+    /// Seen from a round that is `by` rounds further down the chain than the holder.
+    #[inline(always)]
+    fn seen_from(self, by: Depth) -> Self {
+        match self {
+            Self::Own => Self::at(by.0),
+            Self::Above(count) => Self::at(count.get().saturating_add(by.0)),
+            Self::Below => Self::Below,
+        }
+    }
+
+    /// Seen from the round that the holder's round is handed up to: a head that was its own is now below, and one that was up the chain is
+    /// one round nearer.
+    #[inline(always)]
+    fn handed_up(self) -> Self {
+        match self {
+            Self::Own | Self::Below => Self::Below,
+            Self::Above(count) => Self::at(count.get() - 1),
+        }
+    }
+}
+
 /// The proof that what read a memo of a round runs under a round that is iterating, and is driven by it: what it makes is the cycle's
-/// and not final. Only a round makes one, of itself, so holding one is holding what a round said of its owner.
+/// and not final, and the head that drives it is `up` rounds from the round that the proof is held relative to. Only a round makes one,
+/// and only from a memo that it holds, so holding one is holding what a round said of its owner.
 pub struct Driven<Db: HasJars> {
     head: crate::cycle::HeadKey<Db>,
+    up: Up,
 }
 
 impl<Db: HasJars> Clone for Driven<Db> {
@@ -77,13 +134,36 @@ impl<Db: HasJars> std::fmt::Debug for Driven<Db> {
 
 impl<Db: HasJars> Driven<Db> {
     /// What the head that a read found running says of itself: it drives the reader. It is made from the memo of the head that was found,
-    /// which is a memo that a round holds: a head that no round holds a memo of drives nothing.
+    /// which is a memo that a round holds: a head that no round holds a memo of drives nothing. `up` is where the round of the head is,
+    /// seen from the round that the reader runs under.
     #[inline(always)]
     pub(crate) fn of<C: crate::function::Inputs<DbView = Db>>(
         _memo: Unsettled<'_, C>,
         head: crate::cycle::HeadKey<Db>,
+        at: Depth,
     ) -> Self {
-        Self { head }
+        Self {
+            head,
+            up: Up::Own.seen_from(at),
+        }
+    }
+
+    /// The same driver, seen from a round that is `by` rounds further down the chain.
+    #[inline(always)]
+    fn seen_from(self, by: Depth) -> Self {
+        Self {
+            head: self.head,
+            up: self.up.seen_from(by),
+        }
+    }
+
+    /// The same driver, seen from the round that what it drove is handed up to.
+    #[inline(always)]
+    fn handed_up(self) -> Self {
+        Self {
+            head: self.head,
+            up: self.up.handed_up(),
+        }
     }
 
     /// The query that iterates, and that the reader depends on.
@@ -276,7 +356,11 @@ impl<Db: HasJars> Reach<Db> {
 /// An unsettled memo that was put in the lap that its round is at: it read what the head's memo holds now, and is the only kind that a
 /// reader may be given. It is made by putting a memo in the round, and by finding in the round one that was put in this lap, and by
 /// nothing else, so a read of an unsettled memo of an earlier lap cannot be written: it has no type.
-pub struct Reusable<'a, C: crate::function::Inputs>(Unsettled<'a, C>);
+pub struct Reusable<'a, C: crate::function::Inputs> {
+    unsettled: Unsettled<'a, C>,
+    /// Where the round that holds it is, seen from the round that the reader runs under.
+    at: Depth,
+}
 
 /// What a round holds of a key, as the lap it was put in says: a memo of this lap, which a reader may be given, or one of an earlier lap,
 /// whose value is what the iteration that follows starts from and is nothing a reader is given.
@@ -304,35 +388,54 @@ impl<C: crate::function::Inputs> Clone for Held<'_, C> {
 impl<C: crate::function::Inputs> Copy for Held<'_, C> {}
 
 impl<'a, C: crate::function::Inputs> Reusable<'a, C> {
-    /// What drove the query that made the memo, which reads of it are driven by: it was kept with the memo when the memo was put.
+    /// What drove the query that made the memo, which reads of it are driven by: it was kept with the memo when the memo was put, and is
+    /// told as the reader sees it, from the round that it runs under.
     #[inline(always)]
     pub(crate) fn driver(self) -> Driven<C::DbView> {
-        self.0.driver()
+        self.unsettled.driver().seen_from(self.at)
+    }
+
+    /// The same memo, found `by` rounds further up the chain than it was.
+    #[inline(always)]
+    pub(crate) fn seen_from(self, by: Depth) -> Self {
+        Self {
+            unsettled: self.unsettled,
+            at: Depth(self.at.0.saturating_add(by.0)),
+        }
     }
 
     /// The memo, which is the round's, as what holds it says and not as of which lap.
     #[inline(always)]
     pub(crate) fn unsettled(self) -> Unsettled<'a, C> {
-        self.0
+        self.unsettled
     }
 
     #[inline(always)]
     pub(crate) fn header(self) -> &'a crate::function::MemoHeader<C::DbView> {
-        self.0.header()
+        self.unsettled.header()
     }
 
     #[inline(always)]
     pub(crate) fn provisional(self) -> Provisional<'a, C::Output> {
-        self.0.provisional()
+        self.unsettled.provisional()
     }
 }
 
 impl<'a, C: crate::function::Inputs> Held<'a, C> {
+    /// The same memo, found `by` rounds further up the chain than it was.
+    #[inline(always)]
+    fn seen_from(self, by: Depth) -> Self {
+        match self {
+            Self::Reusable(reusable) => Self::Reusable(reusable.seen_from(by)),
+            Self::Earlier(earlier) => Self::Earlier(earlier),
+        }
+    }
+
     /// The memo, which is the round's, of whichever lap.
     #[inline(always)]
     pub(crate) fn unsettled(self) -> Unsettled<'a, C> {
         match self {
-            Self::Reusable(reusable) => reusable.0,
+            Self::Reusable(reusable) => reusable.unsettled,
             Self::Earlier(earlier) => earlier,
         }
     }
@@ -587,20 +690,20 @@ impl<'r, Db: HasJars> Standing<'r, Db> for Heading<'r, Db> {
         heads: &crate::cycle::CycleHeads<Db>,
         driver: Driven<Db>,
     ) {
-        if driver.head() == self.0.owner() {
-            reach.itself(driver, heads);
-        } else {
-            reach.driven_by(driver, heads);
+        match driver.up {
+            Up::Own => reach.itself(driver, heads),
+            Up::Above(_) => reach.driven_by(driver.handed_up(), heads),
+            Up::Below => reach.driven_by(driver, heads),
         }
     }
 
     #[inline(always)]
     fn head(self, reach: &mut Reach<Db>, driven: Driven<Db>) {
         let none = crate::cycle::CycleHeads::default();
-        if driven.head() == self.0.owner() {
-            reach.itself(driven, &none);
-        } else {
-            reach.driven_by(driven, &none);
+        match driven.up {
+            Up::Own => reach.itself(driven, &none),
+            Up::Above(_) => reach.driven_by(driven.handed_up(), &none),
+            Up::Below => reach.driven_by(driven, &none),
         }
     }
 }
@@ -729,8 +832,24 @@ impl<'p, Db: HasJars> Round<'p, Db> {
 
     /// The round that was made under `claim`, if it is this round or one it runs under: a query that is computed further down this
     /// handle's path, and runs under no round if it does not recover from cycles.
-    pub(crate) fn made_under(&self, claim: Taking) -> Option<&Round<'p, Db>> {
-        self.chain().find(|round| round.claim == claim)
+    pub(crate) fn made_under(&self, claim: Taking) -> Option<(Depth, &Round<'p, Db>)> {
+        self.chain()
+            .enumerate()
+            .find(|(_, round)| round.claim == claim)
+            .map(|(count, round)| (Depth::of(count), round))
+    }
+
+    /// The newest memo of the struct `tag` that this round or one it runs under holds, found where the chain says: the memo is told to a
+    /// reader as it sees it, from this round.
+    pub(crate) fn find<C>(&self, tag: Id<C::StructShape>) -> Option<Held<'_, C>>
+    where
+        C: crate::function::Inputs<DbView = Db>,
+    {
+        self.chain().enumerate().find_map(|(count, round)| {
+            round
+                .newest::<C>(tag)
+                .map(|held| held.seen_from(Depth::of(count)))
+        })
     }
 
     /// This round and those it runs under, innermost first.
@@ -748,7 +867,14 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     where
         C: crate::function::Inputs<DbView = Db>,
     {
-        self.put::<C>(right, Driven { head: self.head }, memo)
+        self.put::<C>(
+            right,
+            Driven {
+                head: self.head,
+                up: Up::Own,
+            },
+            memo,
+        )
     }
 
     /// Puts a memo that is made and not settled: `key` is of the struct `tag` tags, which the claim of the query that made it says.
@@ -761,9 +887,12 @@ impl<'p, Db: HasJars> Round<'p, Db> {
     where
         C: crate::function::Inputs<DbView = Db>,
     {
-        Reusable(Unsettled {
-            entry: self.push::<C>(right.tag(), driver, memo),
-        })
+        Reusable {
+            unsettled: Unsettled {
+                entry: self.push::<C>(right.tag(), driver, memo),
+            },
+            at: Depth::HERE,
+        }
     }
 
     /// Writes `memo` of the struct `tag` at the end of what the query of `C` has made here, in this lap, and registers the query for
@@ -789,7 +918,7 @@ impl<'p, Db: HasJars> Round<'p, Db> {
         C: crate::function::Inputs<DbView = Db>,
     {
         for entry in reached::<C>(from, from_lap) {
-            self.push::<C>(entry.tag, entry.driver, entry.memo);
+            self.push::<C>(entry.tag, entry.driver.handed_up(), entry.memo);
         }
     }
 
@@ -822,7 +951,10 @@ impl<'p, Db: HasJars> Round<'p, Db> {
             .map(|entry| {
                 let unsettled = Unsettled { entry };
                 if entry.lap == self.lap {
-                    Held::Reusable(Reusable(unsettled))
+                    Held::Reusable(Reusable {
+                        unsettled,
+                        at: Depth::HERE,
+                    })
                 } else {
                     Held::Earlier(unsettled)
                 }

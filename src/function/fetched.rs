@@ -144,6 +144,8 @@ impl<'db, C: Inputs> Old<'db, C> {
 pub struct Head<'db, C: Inputs> {
     unsettled: Unsettled<'db, C>,
     head: crate::cycle::HeadKey<C::DbView>,
+    /// Where the round of the head is, seen from the round that the reader runs under.
+    at: crate::round::Depth,
 }
 
 impl<C: Inputs> Clone for Head<'_, C> {
@@ -159,7 +161,7 @@ impl<'db, C: Inputs> Head<'db, C> {
     /// What the head says of itself to what reads it: it drives the reader. It is made of the memo of the head that was found.
     #[inline(always)]
     pub(super) fn drives(self) -> crate::round::Driven<C::DbView> {
-        crate::round::Driven::of(self.unsettled, self.head)
+        crate::round::Driven::of(self.unsettled, self.head, self.at)
     }
 
     /// The memo of the head that was read, and the entry that it holds of the head.
@@ -167,8 +169,13 @@ impl<'db, C: Inputs> Head<'db, C> {
     pub(super) fn read(
         unsettled: Unsettled<'db, C>,
         head: crate::cycle::HeadKey<C::DbView>,
+        at: crate::round::Depth,
     ) -> Self {
-        Self { unsettled, head }
+        Self {
+            unsettled,
+            head,
+            at,
+        }
     }
 }
 
@@ -217,10 +224,16 @@ impl<'db, C: Inputs> Fetched<'db, C> {
     const SIZES: () = {
         let word = size_of::<usize>();
         assert!(size_of::<Current<'db, C>>() == word);
-        assert!(size_of::<Reusable<'db, C>>() == word);
+        assert!(
+            size_of::<Reusable<'db, C>>() == size_of::<(Unsettled<'db, C>, crate::round::Depth)>()
+        );
         assert!(
             size_of::<Head<'db, C>>()
-                == size_of::<(Unsettled<'db, C>, crate::cycle::HeadKey<C::DbView>)>()
+                == size_of::<(
+                    Unsettled<'db, C>,
+                    crate::cycle::HeadKey<C::DbView>,
+                    crate::round::Depth
+                )>()
         );
         assert!(size_of::<Found<'db, C>>() <= size_of::<Head<'db, C>>() + word);
     };

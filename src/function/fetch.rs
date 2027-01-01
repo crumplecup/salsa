@@ -569,7 +569,7 @@ where
                 unsettled.header().revisions
             );
 
-            return Ok(super::Head::read(unsettled, own).into());
+            return Ok(super::Head::read(unsettled, own, iterating.at()).into());
         }
 
         crate::tracing::debug!(

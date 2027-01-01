@@ -834,7 +834,7 @@ impl<'s, 'r, Db: Database, S: crate::round::Standing<'r, Db>> Local<'s, 'r, Db, 
     pub(crate) fn round_under(
         &self,
         claim: crate::function::custody::Taking,
-    ) -> Option<&'r crate::round::Round<'r, Db>> {
+    ) -> Option<(crate::round::Depth, &'r crate::round::Round<'r, Db>)> {
         self.round()?.made_under(claim)
     }
 

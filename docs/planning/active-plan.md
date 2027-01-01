@@ -551,12 +551,19 @@ round that is not its run's. It is of this lap by `next_lap(&mut self)`, which t
 (it already rewrites `lap`, `iteration` and `driving` there), so it carries no stamp and nothing compares laps. An adopted entry of a
 round above is never written to: the head's record says it was read, and the head holds the entry in its `Start`.
 
-**A. The entry says whose it is, by its type.** `Entry<C, Role>` with `Seat`, `Member<Own>` and `Member<Outer>` as above, each in its
-own list of the kind's cells, so `Entry.driver` (the `Driven` that a round makes a name of) is gone for `Own` and stays as data for
-`Outer`. The find reports the role and whether it was in the first round of the chain (`Here`) or above (`Above`): `memo.rs:182-195`
-finds it with `chain().find_map(newest)` and reports no position today, and `recover_in_cycle` has the round of the head
-(`iterating.round()`). `Fetched`'s size is locked by `SIZES`; what the find reports goes in its tag, and the lock is checked when this is
-built. The rows are the impls of the table above.
+**A. Done (2026-12-31): a driver is a position, and the rows compare nothing.** Found by reading, and not in the design above: whether a
+driver is "the round's own" is relative to who is looking, and it changes when a memo is handed up. A nested head's completed round is
+absorbed into its parent, and the head that drove what it made is then *below* the holder and not on the chain at all; a nested head's
+own memo, handed to its parent, is driven by the head that was one round up and is now the parent's own. So the entry holds
+`Up::{Own, Above(n), Below}`, relative to the round that holds it; a find reports `Depth` (the rounds between the reader's round and the
+one it looked in: `Round::find`, `Round::made_under`, `Iterating::at`); `Reusable` and `Head` carry it, `Driven::of` and
+`Reusable::driver` tell it as the reader sees it, the rows of a `Heading` standing are a match on it (`Own` is itself; `Above` is
+driven by a head one round nearer the parent, which is where what it makes is put; `Below` is driven as it is), the rows of a
+`Beneath` standing are one arm, and `absorb` hands an entry up by `handed_up`. `Driven` keeps the head's name for the heads, and no
+row compares a name. 421 targeted tests passed (5 skipped), `cycle_nested_deep_panic` 5 of 5, the default-feature cycle tests 121,
+clippy clean on four feature sets, no `unsafe`. **Not done, and B's:** `Entry<C, Role>` in separate lists by role, the `Heard` token,
+the seat, and the completion's `head_of(me)`; what `Up` does not say is whether a read went through the head's seat. `Fetched`'s
+size grew by the `Depth` (`Reusable` and `Head` are a word wider); `claim_path` is not measured.
 
 **B. The seat.** `Reach` is `Clear | Driven(driver, heads)`; `Caught` and `Last` go; `Start` is the seat's start. `Round` gets the
 record of a hear (lifetime-free, stamped with the lap, in the same write-once primitive as entries), and the seat of a `Bare` head is

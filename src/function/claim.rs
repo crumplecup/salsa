@@ -316,10 +316,11 @@ impl<'db, C: Inputs> InCycle<'db, C> {
         iterating: Iterating<'r, C>,
         memo: Valued<C>,
     ) -> Reusable<'r, C> {
-        // What reads the head's initial value is driven by the head's round.
+        // What reads the head's initial value is driven by the head's round, which is where the reader sees it to be.
         iterating
             .round
             .put_own::<C>(MayPut { tag: self.at.tag }, memo)
+            .seen_from(iterating.at)
     }
 
     /// The round of the key, if it is computed further down this handle's path and recovers from cycles: the round that was made under
@@ -332,8 +333,9 @@ impl<'db, C: Inputs> InCycle<'db, C> {
         let Cycled::OnPath(claim) = self.cycled else {
             return None;
         };
-        zalsa_local.round_under(claim).map(|round| Iterating {
+        zalsa_local.round_under(claim).map(|(at, round)| Iterating {
             round,
+            at,
             key: std::marker::PhantomData,
         })
     }
@@ -343,6 +345,8 @@ impl<'db, C: Inputs> InCycle<'db, C> {
 /// [`InCycle::iterating`] makes one, from the claim that the key was found under.
 pub struct Iterating<'r, C: Inputs> {
     round: &'r crate::round::Round<'r, C::DbView>,
+    /// Where the round is, counted in the rounds between it and the round that the reader runs under.
+    at: crate::round::Depth,
     key: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -351,6 +355,12 @@ impl<'r, C: Inputs> Iterating<'r, C> {
     #[inline(always)]
     pub(super) fn round(&self) -> &'r crate::round::Round<'r, C::DbView> {
         self.round
+    }
+
+    /// Where the round is, seen from the round that the reader runs under.
+    #[inline(always)]
+    pub(super) fn at(&self) -> crate::round::Depth {
+        self.at
     }
 }
 
