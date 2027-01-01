@@ -51,10 +51,10 @@ pub struct Lists {
 impl Lists {
     pub(crate) fn sweep(&mut self) {
         // The pools of lists that hold words have nothing dead: what a sweep does for them is deal again what threads gave back.
-        self.packed.sweep();
-        self.wide.sweep();
-        self.long_packed.sweep();
-        self.long_wide.sweep();
+        self.packed.tend().sweep();
+        self.wide.tend().sweep();
+        self.long_packed.tend().sweep();
+        self.long_wide.tend().sweep();
     }
 }
 
@@ -175,8 +175,8 @@ impl<Db: crate::storage_layout::HasJars> Pools<Db> {
     /// borrowed exclusively, which is the proof that none of those values is read.
     pub(crate) fn sweep(&mut self) {
         self.lists.sweep();
-        self.extras.sweep();
-        self.assigned.sweep();
+        self.extras.tend().sweep();
+        self.assigned.tend().sweep();
     }
 }
 

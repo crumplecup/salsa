@@ -433,9 +433,16 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 0, "a reader may hold it");
         assert_eq!(entry.get(&pool).map(|m| m.value), Some(2));
         let mut handed = Handed::default();
-        assert_eq!(pool.sweep_with(|m| CountDrop::retire(m, &mut handed)), 1);
+        assert_eq!(
+            pool.tend()
+                .sweep_with(|m| CountDrop::retire(m, &mut handed)),
+            1
+        );
         assert_eq!(handed.0, 1, "the memo went through retire, with the pools");
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_eq!(pool.sweep_with(|_| unreachable!("nothing is dead")), 0);
+        assert_eq!(
+            pool.tend().sweep_with(|_| unreachable!("nothing is dead")),
+            0
+        );
     }
 }

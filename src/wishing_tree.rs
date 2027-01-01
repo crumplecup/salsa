@@ -40,7 +40,7 @@
 
 use std::marker::PhantomData;
 
-pub use self::core::{Dead, Grant, Pool, Tag};
+pub use self::core::{Dead, Grant, Pool, Tag, Tending, Written};
 
 /// What a slot is made of: an item that is kept as atomic words, so that a slot that is shared can be written by whoever holds its tag
 /// and read by whoever holds a reference to what was stored, with no `unsafe`. On the targets we run on a relaxed load or store of a word
@@ -70,6 +70,15 @@ pub trait Overwrite: Cell {}
 /// The storage and the ways slots are dealt, and the only code that makes a [`Tag`]: what is outside this module can hold and move tags
 /// and cannot make one. Every operation is total, and none waits for another thread: a step is a load, a `fetch_add`, an append to a
 /// lock-free vector, or one compare-and-swap that is tried again only when another thread has changed what it looked at.
+///
+/// **A slot is in one of three conditions, and the condition is a type.** [`Vacant`]: nothing is in the slot, or what is in it is
+/// overwritten by the next write (a cell of [`Overwrite`]), so a write to it needs nothing emptied first. [`Written`]: a list or a value was
+/// written, and the slot is named or about to be. [`Buried`]: no place names it, a reader that had it before may still read it, and it is
+/// emptied at the next tend. Each exchange between them is a function in this module, and is the only way to get the next condition:
+/// a grant makes a slot `Written` ([`Grant::into_tag`]), an overwritable `Written` slot is `Vacant` again by being given back
+/// ([`Tag::vacated`]), a slot is `Buried` by being buried, and **the only way from `Buried` to `Vacant` is [`Tending::empty_slot`]**, which
+/// takes the pool exclusively and runs the emptying of the cells in the same step, so that no slot that is dealt holds a value that
+/// was not dropped or handed to its class.
 mod core {
     use std::marker::PhantomData;
     use std::sync::atomic::AtomicU64;
@@ -78,27 +87,38 @@ mod core {
 
     use super::Cell;
 
-    /// An index of a slot, below `SLOTS` because the type says so.
-    #[derive(Clone, Copy)]
-    struct Index<const SLOTS: usize>(u32);
+    /// The condition of a slot that nothing is in, or that the next write overwrites: a slot that is dealt is in it.
+    pub struct Vacant;
 
-    impl<const SLOTS: usize> Index<SLOTS> {
+    /// The condition of a slot that was written: its list or value is named, or is about to be.
+    pub struct Written;
+
+    /// The condition of a slot that no place names and that a reader may still read: it is emptied at the tend.
+    pub struct Buried;
+
+    /// An index of a slot in a condition, below `SLOTS` because the type says so.
+    struct Index<const SLOTS: usize, S>(u32, PhantomData<fn() -> S>);
+
+    impl<const SLOTS: usize, S> Clone for Index<SLOTS, S> {
+        fn clone(&self) -> Self {
+            *self
+        }
+    }
+
+    impl<const SLOTS: usize, S> Copy for Index<SLOTS, S> {}
+
+    impl<const SLOTS: usize, S> Index<SLOTS, S> {
         /// The number of slots is a power of two that fits an index, so that the mask is the range.
         const OK: () = assert!(
             SLOTS.is_power_of_two() && SLOTS <= 1 << 31,
             "the number of slots must be a power of two, and at most 2^31"
         );
 
-        /// The index `at`, if it is below the number of slots: the one check, made where a run or a list gives one up.
+        /// The index `at`, if it is below the number of slots: the one check, made where a run, a list or a word gives one up. The
+        /// condition is the caller's to say, and each caller is a place that knows it (see the uses).
         fn new(at: u32) -> Option<Self> {
             let () = Self::OK;
-            ((at as usize) < SLOTS).then_some(Self(at))
-        }
-
-        /// The index of the slot `offset` of chunk `chunk`, if there is such a slot.
-        fn of_chunk(chunk: usize, offset: usize, slots_in_chunk: usize) -> Option<Self> {
-            let at = chunk.checked_mul(slots_in_chunk)?.checked_add(offset)?;
-            Self::new(u32::try_from(at).ok()?)
+            ((at as usize) < SLOTS).then_some(Self(at, PhantomData))
         }
 
         #[inline(always)]
@@ -106,17 +126,31 @@ mod core {
             let () = Self::OK;
             self.0 as usize & (SLOTS - 1)
         }
+
+        /// The same slot in another condition: private, and called only by the exchanges that make that condition true.
+        fn becomes<T>(self) -> Index<SLOTS, T> {
+            Index(self.0, PhantomData)
+        }
+    }
+
+    impl<const SLOTS: usize> Index<SLOTS, Vacant> {
+        /// The slot `offset` of chunk `chunk`, if there is such a slot: a slot of a chunk that was just made is empty.
+        fn of_chunk(chunk: usize, offset: usize, slots_in_chunk: usize) -> Option<Self> {
+            let at = chunk.checked_mul(slots_in_chunk)?.checked_add(offset)?;
+            Self::new(u32::try_from(at).ok()?)
+        }
     }
 
     /// The right to one slot, which is the slot: not `Clone`, so there is one of it, and it is a value that is moved to where the slot is
-    /// written, and moved again to where the slot is given back. Made only in this module.
-    pub struct Tag<C: Cell, B, const SLOTS: usize, const LEN: usize> {
-        index: Index<SLOTS>,
+    /// written, and moved again to where the slot is given back. Made only in this module. Its condition is in its type: a tag that is
+    /// dealt is [`Vacant`]; the tag of a list that was written is [`Written`].
+    pub struct Tag<C: Cell, B, const SLOTS: usize, const LEN: usize, S = Vacant> {
+        index: Index<SLOTS, S>,
         _of: PhantomData<fn() -> (C, B)>,
     }
 
-    impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Tag<C, B, SLOTS, LEN> {
-        fn of(index: Index<SLOTS>) -> Self {
+    impl<C: Cell, B, const SLOTS: usize, const LEN: usize, S> Tag<C, B, SLOTS, LEN, S> {
+        fn of(index: Index<SLOTS, S>) -> Self {
             Self {
                 index,
                 _of: PhantomData,
@@ -126,6 +160,13 @@ mod core {
         /// The index of the slot, for a word.
         pub(super) fn index_bits(&self) -> u32 {
             self.index.0
+        }
+    }
+
+    impl<C: super::Overwrite, B, const SLOTS: usize, const LEN: usize> Tag<C, B, SLOTS, LEN, Written> {
+        /// A written slot of cells that a new list overwrites is vacant as it is: there is nothing in it to empty.
+        pub(super) fn vacated(self) -> Tag<C, B, SLOTS, LEN, Vacant> {
+            Tag::of(self.index.becomes())
         }
     }
 
@@ -156,29 +197,29 @@ mod core {
     ///
     /// **Dealing has no waiting step, and a slot is never dealt to two threads.** Where a slot comes from, in the order a deal tries them:
     /// - the thread's own lane (nothing shared: see [`Lane`](super::Lane));
-    /// - the *reserve*, a run of slots that was given to the pool by the exclusive phase ([`Pool::sweep_each`]) and is read by every
-    ///   thread and written by none, taken by one `fetch_add` on a cursor (no loop: disjoint ranges are what the adds give);
+    /// - the *reserve*, a run of vacant slots that was given to the pool by the tend and is read by every thread and written by none,
+    ///   taken by one `fetch_add` on a cursor (no loop: disjoint ranges are what the adds give);
     /// - the *open* chunk, where the slots never dealt are, taken by one `fetch_add` on the offset in the chunk;
     /// - a chunk of the thread's own: one that the offset ran off the end of is not waited for, and the thread that ran off makes another,
     ///   takes what it wants of it first, and offers the rest as the open chunk (one compare-and-swap that is tried again only if the open
     ///   chunk changed under it). A chunk that lost the offer is not lost: its slots are given back to the reserve.
     ///
     /// A slot that is given back while threads are dealing goes to the lane that gave it, or to `returned`, an append that is read only by
-    /// the exclusive phase. A slot that is dead is appended to `dead`, and emptied there. So what threads share while they run is a
-    /// counter, two cursors, and two append-only vectors, and what they must wait for is nothing.
+    /// the tend. A slot that is buried is appended to `dead`, and emptied there. So what threads share while they run is a counter, two
+    /// cursors, and two append-only vectors, and what they must wait for is nothing.
     pub struct Pool<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize = 4096> {
         chunks: boxcar::Vec<Chunk<C, LEN, CH>>,
         /// The chunk that slots are taken from: its number in the high half and the offset of the next slot in the low half. It is at
-        /// `CH` when the chunk has none to give (which it is when the pool is new).
+        /// the limit of a chunk when the chunk has none to give (which it is when the pool is new).
         open: AtomicU64,
-        /// Slots that are dealt before any of the open chunk: written only while the pool is borrowed exclusively.
-        reserve: Vec<Index<SLOTS>>,
+        /// Vacant slots that are dealt before any of the open chunk: written only while the pool is borrowed exclusively.
+        reserve: Vec<Index<SLOTS, Vacant>>,
         /// How much of the reserve has been taken. It may pass the end of the reserve, which is then spent.
         cursor: AtomicUsize,
-        /// Slots that were given back and are not in a lane: they are the reserve after the next sweep.
-        returned: boxcar::Vec<Index<SLOTS>>,
-        /// The slots that are dead: given up while a reader of their value could not be ruled out, and not yet swept.
-        dead: boxcar::Vec<Index<SLOTS>>,
+        /// Vacant slots that were given back and are not in a lane: they are the reserve after the next tend.
+        returned: boxcar::Vec<Index<SLOTS, Vacant>>,
+        /// The slots that are buried: given up while a reader of their value could not be ruled out, and not yet emptied.
+        dead: boxcar::Vec<Index<SLOTS, Buried>>,
         /// Whose pool it is: the tags it makes are of this brand, and no other pool's tag is taken by it.
         _brand: PhantomData<fn() -> B>,
     }
@@ -195,7 +236,7 @@ mod core {
         const LIMIT: usize = if SLOTS < CH { SLOTS } else { CH };
 
         pub fn new() -> Self {
-            let () = Index::<SLOTS>::OK;
+            let () = Index::<SLOTS, Vacant>::OK;
             let () = Self::CHUNK_IS_A_POWER_OF_TWO;
             Self {
                 chunks: boxcar::Vec::new(),
@@ -216,100 +257,63 @@ mod core {
 
         /// The chunk that holds slot `index`, if it has been made.
         #[inline(always)]
-        fn chunk(&self, index: Index<SLOTS>) -> Option<&Chunk<C, LEN, CH>> {
+        fn chunk<S>(&self, index: Index<SLOTS, S>) -> Option<&Chunk<C, LEN, CH>> {
             self.chunks.get(index.get() / CH)
         }
 
         /// The cells of the slot a tag names, if its chunk has been made, which it has for a tag that was dealt: a tag is made only for a
         /// slot of a chunk that is there. What is not there is not given cells of another slot, or of none: it is `None`.
         #[inline(always)]
-        pub fn cells<'p>(&'p self, tag: &Tag<C, B, SLOTS, LEN>) -> Option<&'p [C; LEN]> {
+        pub fn cells<'p, S>(&'p self, tag: &Tag<C, B, SLOTS, LEN, S>) -> Option<&'p [C; LEN]> {
             self.chunk(tag.index)
                 .map(|chunk| &chunk.cells[tag.index.get() & (CH - 1)])
-        }
-
-        /// The cells of the slot at `index`, to be changed: the pool is borrowed exclusively, so no reader of them is alive.
-        pub fn cells_at_mut(&mut self, index: u32) -> Option<&mut [C; LEN]> {
-            let at = Index::<SLOTS>::new(index & (SLOTS as u32 - 1))?;
-            self.chunks
-                .get_mut(at.get() / CH)
-                .map(|chunk| &mut chunk.cells[index as usize & (CH - 1)])
         }
 
         /// The cells of the slot at `index`, as a word names it: any index is read as a slot (it is masked), and one whose chunk was never
         /// made names nothing, so a word that was not made by this pool reads as nothing and is not a fault.
         #[inline(always)]
         pub fn cells_at(&self, index: u32) -> Option<&[C; LEN]> {
-            let at = Index::<SLOTS>::new(index & (SLOTS as u32 - 1))?;
+            let at = Index::<SLOTS, Written>::new(index & (SLOTS as u32 - 1))?;
             self.chunk(at)
                 .map(|chunk| &chunk.cells[index as usize & (CH - 1)])
         }
 
         /// Gives the slot at `index` back, for a word whose list is no longer named by whoever held the word: the holder took the word
         /// out of what it owned (so that nothing names the list), and the cells of a slot of [`Overwrite`] are overwritten by the next
-        /// list, so there is nothing to empty. This is the one place a tag is made from a number, and it is made at once to be given back.
-        /// A slot whose chunk was never made is not a slot of this pool: nothing is given.
+        /// list, so there is nothing to empty and the slot is vacant as it is. This is the one place a tag is made from a number for
+        /// giving back, and it is only for cells that are overwritten. A slot whose chunk was never made is not a slot of this pool.
         pub(super) fn take_back(&self, index: u32)
         where
             C: super::Overwrite,
         {
-            let Some(at) = Index::<SLOTS>::new(index & (SLOTS as u32 - 1)) else {
+            let Some(at) = Index::<SLOTS, Written>::new(index & (SLOTS as u32 - 1)) else {
                 return;
             };
             if self.chunk(at).is_some() {
-                self.give_back(Tag::of(at));
+                self.give_back(Tag::<C, B, SLOTS, LEN, Written>::of(at).vacated());
             }
         }
 
-        /// Gives a slot back. Only a tag can be given, and it is moved: nobody holds the slot after. The slot is dealt again after the next
-        /// sweep, or at once if a lane that holds it is the one that deals it.
+        /// Gives a vacant slot back. Only a tag can be given, and it is moved: nobody holds the slot after. The slot is dealt again after
+        /// the next tend, or at once if a lane that holds it is the one that deals it.
         pub fn give_back(&self, tag: Tag<C, B, SLOTS, LEN>) {
             self.returned.push(tag.index);
         }
 
-        /// Gives the slot at `index` to the dead, for a word whose holder was made to forget it: the value in the slot is not dropped
-        /// until the pool is swept ([`Self::sweep`]), which needs the pool exclusively, so that no reader of the value can be alive.
+        /// Gives the slot at `index` to the buried, for a word whose holder was made to forget it: the value in the slot is not dropped
+        /// until the tend, which needs the pool exclusively, so that no reader of the value can be alive.
         pub(super) fn bury(&self, index: u32) {
-            let Some(at) = Index::<SLOTS>::new(index & (SLOTS as u32 - 1)) else {
+            let Some(at) = Index::<SLOTS, Written>::new(index & (SLOTS as u32 - 1)) else {
                 return;
             };
             if self.chunk(at).is_some() {
-                self.dead.push(at);
+                self.dead.push(at.becomes());
             }
         }
 
-        /// Empties the slots of the dead, and deals them again with the ones that were given back, and says how many were dead. The pool
-        /// is borrowed exclusively: what a reader holds is borrowed from it, so no value that is dropped here is read.
-        pub fn sweep(&mut self) -> usize {
-            self.sweep_each(|cells| {
-                for cell in cells {
-                    cell.clear();
-                }
-            })
-        }
-
-        /// The sweep of [`Self::sweep`], with the emptying of each dead slot left to `empty`, which is shown the cells of the slot and
-        /// is the only one that is: what a class does with what it held (drop it, or hand it to a function that gives back what it owns
-        /// in other pools) is its own. The slot is dealt again after `empty` has run on it, once.
-        ///
-        /// This is also where the slots that were given back become the reserve, so a pool that only gives back and never buries is
-        /// swept here too.
-        pub fn sweep_each(&mut self, mut empty: impl FnMut(&mut [C; LEN])) -> usize {
-            let mut swept = 0;
-            let mut dealt_again = Vec::new();
-            for index in std::mem::take(&mut self.dead) {
-                if let Some(chunk) = self.chunks.get_mut(index.get() / CH) {
-                    empty(&mut chunk.cells[index.get() & (CH - 1)]);
-                }
-                dealt_again.push(index);
-                swept += 1;
-            }
-            let taken = (*self.cursor.get_mut()).min(self.reserve.len());
-            self.reserve.drain(..taken);
-            *self.cursor.get_mut() = 0;
-            self.reserve.extend(std::mem::take(&mut self.returned));
-            self.reserve.extend(dealt_again);
-            swept
+        /// The pool for the tend: the proof that nothing else is using it, which is what empties a buried slot and deals it again.
+        pub fn tend(&mut self) -> Tending<'_, C, B, SLOTS, LEN, CH> {
+            Tending(self)
         }
 
         /// Deals up to `n` slots, each to `give`, and says how many there were: none when the pool has no slot left to give. Where a slot
@@ -408,6 +412,93 @@ mod core {
         Again,
     }
 
+    /// The pool while it is tended: made only from `&mut Pool`, so what it holds is the proof that no thread is dealing, giving back,
+    /// burying or reading. What needs that proof is a method of it and of nothing else: emptying a buried slot, changing a value in
+    /// place, and giving slots to the reserve.
+    pub struct Tending<'p, C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize>(
+        &'p mut Pool<C, B, SLOTS, LEN, CH>,
+    );
+
+    impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize>
+        Tending<'_, C, B, SLOTS, LEN, CH>
+    {
+        /// Empties a buried slot and gives it back vacant: **the one way from buried to vacant.** `empty` is shown the cells, which nothing
+        /// else reads, and says what it took out of them; the slot is returned in the same step, so a slot that is vacant has been
+        /// emptied. A slot whose chunk was never made is not one of this pool: nothing is given.
+        fn empty_slot<R>(
+            &mut self,
+            buried: Index<SLOTS, Buried>,
+            empty: impl FnOnce(&mut [C; LEN]) -> R,
+        ) -> Option<(Index<SLOTS, Vacant>, R)> {
+            let chunk = self.0.chunks.get_mut(buried.get() / CH)?;
+            let taken = empty(&mut chunk.cells[buried.get() & (CH - 1)]);
+            Some((buried.becomes(), taken))
+        }
+
+        /// Empties the slots of the buried, and deals them again with the ones that were given back, and says how many were buried.
+        pub fn sweep(&mut self) -> usize {
+            self.sweep_each(|cells| {
+                for cell in cells {
+                    cell.clear();
+                }
+            })
+        }
+
+        /// The sweep of [`Self::sweep`], with the emptying of each buried slot left to `empty`, which is shown the cells of the slot and
+        /// is the only one that is: what a class does with what it held (drop it, or hand it to a function that gives back what it owns
+        /// in other pools) is its own. The slot is dealt again after `empty` has run on it, once.
+        ///
+        /// This is also where the slots that were given back become the reserve, so a pool that only gives back and never buries is
+        /// swept here too.
+        pub fn sweep_each(&mut self, mut empty: impl FnMut(&mut [C; LEN])) -> usize {
+            let mut swept = 0;
+            let mut dealt_again = Vec::new();
+            for buried in std::mem::take(&mut self.0.dead) {
+                if let Some((vacant, ())) = self.empty_slot(buried, &mut empty) {
+                    dealt_again.push(vacant);
+                    swept += 1;
+                }
+            }
+            let pool = &mut *self.0;
+            let taken = (*pool.cursor.get_mut()).min(pool.reserve.len());
+            pool.reserve.drain(..taken);
+            *pool.cursor.get_mut() = 0;
+            pool.reserve.extend(std::mem::take(&mut pool.returned));
+            pool.reserve.extend(dealt_again);
+            swept
+        }
+
+        /// Gives the slot of a dead token back whole: `empty` is shown its cells, and says what it took out of them; the slot is dealt
+        /// again after. A slot whose chunk was never made is not one of this pool: nothing is given.
+        #[cfg(any(test, feature = "persistence"))]
+        pub fn reclaim_with<R>(
+            &mut self,
+            dead: Dead<C, B, SLOTS, LEN>,
+            empty: impl FnOnce(&mut [C; LEN]) -> R,
+        ) -> Option<R> {
+            let (vacant, taken) = self.empty_slot(dead.index, empty)?;
+            let pool = &mut *self.0;
+            let cursor = pool.cursor.get_mut();
+            *cursor = (*cursor).min(pool.reserve.len());
+            pool.reserve.push(vacant);
+            Some(taken)
+        }
+    }
+
+    impl<'p, C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize>
+        Tending<'p, C, B, SLOTS, LEN, CH>
+    {
+        /// The cells of the slot at `index`, to be changed, for as long as the pool is borrowed: nothing else reads them. The token is
+        /// spent, because what it hands out is the borrow of the pool that it holds.
+        pub fn into_cells_at_mut(self, index: u32) -> Option<&'p mut [C; LEN]> {
+            let at = Index::<SLOTS, Written>::new(index & (SLOTS as u32 - 1))?;
+            self.0
+                .chunks
+                .get_mut(at.get() / CH)
+                .map(|chunk| &mut chunk.cells[index as usize & (CH - 1)])
+        }
+    }
+
     impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Default
         for Pool<C, B, SLOTS, LEN, CH>
     {
@@ -418,7 +509,7 @@ mod core {
 
     /// A slot that is being written: the right to one slot, with the cells of it that were found where it was dealt, so that writing it
     /// looks nothing up and has no case for a slot that is not there. The exchange of abandoning it is its `Drop`: a grant that is dropped
-    /// gives its slot back to the pool (nothing was written, so nothing is left in it). It is moved out by [`Grant::fill`] or
+    /// gives its slot back to the pool (nothing was written, so the slot is still vacant). It is moved out by [`Grant::fill`] or
     /// [`Grant::place`], which make the list, and then it is not dropped.
     ///
     /// The slot is held as a copy of its index and not as a [`Tag`], so that it can be given back from `drop` and be turned into a tag
@@ -428,7 +519,7 @@ mod core {
     pub struct Grant<'g, C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize = 4096> {
         pool: &'g Pool<C, B, SLOTS, LEN, CH>,
         cells: &'g [C; LEN],
-        index: Index<SLOTS>,
+        index: Index<SLOTS, Vacant>,
     }
 
     impl<'g, C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize>
@@ -454,10 +545,10 @@ mod core {
             self.cells
         }
 
-        /// The right to the slot, for the list that is made of it: the grant is spent, and its slot is not given back.
+        /// The right to the slot, for the list that is made of it: the grant is spent, its slot is not given back, and it is written.
         #[inline(always)]
-        pub(super) fn into_tag(self) -> Tag<C, B, SLOTS, LEN> {
-            let tag = Tag::of(self.index);
+        pub(super) fn into_tag(self) -> Tag<C, B, SLOTS, LEN, Written> {
+            let tag = Tag::of(self.index.becomes());
             std::mem::forget(self);
             tag
         }
@@ -474,11 +565,11 @@ mod core {
     /// The right to bury a slot that a place named and no longer does: what [`Entry::name`](super::Entry::name) gives for the list it
     /// displaced, to the one caller whose swap displaced it. It is a token as a [`Tag`] is, with no reference to the pool, so that it can be
     /// kept where the pool cannot be borrowed from (the queue beside it): the pool is shown when it is buried ([`Pool::bury_dead`]) or,
-    /// exclusively, when it is given back whole ([`Pool::reclaim_with`]). The value in the slot is not dropped while it waits: a reader that
-    /// got it from the entry before the swap may still hold it. A token that is dropped leaves its slot out of the pool for good.
+    /// while it is tended, when it is given back whole ([`Tending::reclaim_with`]). The value in the slot is not dropped while it waits: a
+    /// reader that got it from the entry before the swap may still hold it. A token that is dropped leaves its slot out of the pool for good.
     #[must_use = "a dead slot is out of the pool until it is buried or reclaimed"]
     pub struct Dead<C: Cell, B, const SLOTS: usize, const LEN: usize> {
-        index: Index<SLOTS>,
+        index: Index<SLOTS, Buried>,
         _of: PhantomData<fn() -> (C, B)>,
     }
 
@@ -486,7 +577,7 @@ mod core {
         /// The dead of the slot that a place named by `slot`, which the place gave up by a swap (so that no other place names it).
         pub(super) fn of(slot: u32) -> Option<Self> {
             Some(Self {
-                index: Index::<SLOTS>::new(slot)?,
+                index: Index::new(slot)?,
                 _of: PhantomData,
             })
         }
@@ -502,30 +593,12 @@ mod core {
             Grant::of(self, dealt.ok_or(super::Full)?).ok_or(super::Full)
         }
 
-        /// Gives the slot of a dead token to the dead: its value is not dropped until the pool is swept, which needs the pool exclusively.
+        /// Gives the slot of a dead token to the buried: its value is not dropped until the tend, which needs the pool exclusively.
         pub fn bury_dead(&self, dead: Dead<C, B, SLOTS, LEN>) {
             self.bury(dead.index.0);
         }
 
-        /// Gives the slot of a dead token back whole: `empty` is shown its cells, which nothing else reads (the pool is borrowed exclusively,
-        /// and the slot is named by no place), and says what it took out of them; the slot is dealt again after. A slot whose chunk was
-        /// never made is not one of this pool: nothing is given.
-        #[cfg(any(test, feature = "persistence"))]
-        pub fn reclaim_with<R>(
-            &mut self,
-            dead: Dead<C, B, SLOTS, LEN>,
-            empty: impl FnOnce(&mut [C; LEN]) -> R,
-        ) -> Option<R> {
-            let index = dead.index;
-            let chunk = self.chunks.get_mut(index.get() / CH)?;
-            let taken = empty(&mut chunk.cells[index.get() & (CH - 1)]);
-            let cursor = self.cursor.get_mut();
-            *cursor = (*cursor).min(self.reserve.len());
-            self.reserve.push(index);
-            Some(taken)
-        }
-
-        /// The cells of a dead slot, which are not emptied until it is swept or reclaimed.
+        /// The cells of a dead slot, which are not emptied until the tend.
         #[inline(always)]
         pub fn cells_of_dead<'p>(&'p self, dead: &Dead<C, B, SLOTS, LEN>) -> Option<&'p [C; LEN]> {
             self.cells_at(dead.index.0)
@@ -550,7 +623,7 @@ impl<const LEN: usize> Len<LEN> {
 
 /// A list that has been written to a slot: the tag, and how many of the items of the slot it is. Read by reference.
 pub struct Stored<C: Cell, B, const SLOTS: usize, const LEN: usize> {
-    tag: Tag<C, B, SLOTS, LEN>,
+    tag: Tag<C, B, SLOTS, LEN, Written>,
     len: Len<LEN>,
 }
 
@@ -849,7 +922,7 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Lane<C, 
     ) where
         C: Overwrite,
     {
-        self.keep(pool, stored.0.tag);
+        self.keep(pool, stored.0.tag.vacated());
     }
 
     #[cold]
@@ -931,11 +1004,9 @@ impl<'g, T: Send + Sync, B, const SLOTS: usize, const CH: usize>
     }
 }
 
-impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Pool<Once<T>, B, SLOTS, 1, CH> {
-    /// Sweeps the dead as [`Pool::sweep`] does, and hands each value that was in a dead slot to `give_back` instead of dropping it, once:
-    /// the function of its class, which gives back what the value owns (a memo's edges are slots of other pools) and then drops it. The
-    /// pool is borrowed exclusively, as for any sweep, so nothing reads the value.
-    ///
+impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Tending<'_, Once<T>, B, SLOTS, 1, CH> {
+    /// Sweeps the buried as [`Tending::sweep`] does, and hands each value that was in a buried slot to `give_back` instead of dropping it,
+    /// once: the function of its class, which gives back what the value owns (a memo's edges are slots of other pools) and then drops it.
     pub fn sweep_with(&mut self, mut give_back: impl FnMut(T)) -> usize {
         self.sweep_each(|[cell]| {
             if let Some(value) = cell.0.take() {
@@ -943,18 +1014,24 @@ impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Pool<Once<T>, B, SL
             }
         })
     }
+}
 
+impl<'p, T: Send + Sync, B, const SLOTS: usize, const CH: usize>
+    Tending<'p, Once<T>, B, SLOTS, 1, CH>
+{
+    /// The value of the slot that a word names, to be changed, for as long as the pool is borrowed: nothing else reads it.
+    #[inline]
+    pub fn into_mut_at(self, word: Word<Once<T>, B, SLOTS, 1>) -> Option<&'p mut T> {
+        let [cell] = self.into_cells_at_mut(word.slot())?;
+        cell.0.get_mut()
+    }
+}
+
+impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Pool<Once<T>, B, SLOTS, 1, CH> {
     /// The value of the slot that a word names, read where there is no tag.
     #[inline(always)]
     pub fn get_at(&self, word: Word<Once<T>, B, SLOTS, 1>) -> Option<&T> {
         self.list_at(word).first()?.0.get()
-    }
-
-    /// The value of the slot that a word names, to be changed: the pool is borrowed exclusively, so no reader of it is alive.
-    #[inline]
-    pub fn get_mut_at(&mut self, word: Word<Once<T>, B, SLOTS, 1>) -> Option<&mut T> {
-        let [cell] = self.cells_at_mut(word.slot())?;
-        cell.0.get_mut()
     }
 }
 
@@ -1065,7 +1142,7 @@ mod tests {
             drop(lane.grant(&pool).unwrap());
         }
         assert!(lane.grant(&pool).is_err());
-        assert_eq!(pool.sweep(), 0);
+        assert_eq!(pool.tend().sweep(), 0);
         let a = lane.grant(&pool).unwrap().fill([(1, 1)]);
         let b = lane.grant(&pool).unwrap().fill([(2, 2)]);
         assert!(lane.grant(&pool).is_err());
@@ -1106,15 +1183,15 @@ mod tests {
         // Dead and not dropped: nothing reads it, and nothing that holds the pool shared can drop it.
         assert_eq!(std::sync::Arc::strong_count(&value), 2);
 
-        assert_eq!(pool.sweep(), 1);
+        assert_eq!(pool.tend().sweep(), 1);
         assert_eq!(std::sync::Arc::strong_count(&value), 1);
-        assert_eq!(pool.sweep(), 0);
+        assert_eq!(pool.tend().sweep(), 0);
 
         // The slot is dealt once: the pool deals 8 values in all, and one of them is this slot again.
         let mut dealt = 0;
         let mut kept = Vec::new();
         lane.release(&pool);
-        assert_eq!(pool.sweep(), 0);
+        assert_eq!(pool.tend().sweep(), 0);
         while let Ok(grant) = lane.grant(&pool) {
             kept.push(grant.place(std::sync::Arc::new(())));
             dealt += 1;
@@ -1137,15 +1214,15 @@ mod tests {
         }
 
         let mut handed = Vec::new();
-        assert_eq!(pool.sweep_with(|value| handed.push(value)), 3);
+        assert_eq!(pool.tend().sweep_with(|value| handed.push(value)), 3);
         handed.sort_unstable();
         assert_eq!(handed, [10, 20, 30]);
-        assert_eq!(pool.sweep_with(|value| handed.push(value)), 0);
+        assert_eq!(pool.tend().sweep_with(|value| handed.push(value)), 0);
         assert_eq!(handed.len(), 3);
 
         // The pool has four slots, and every one of them is dealt again, none twice.
         lane.release(&pool);
-        assert_eq!(pool.sweep_with(|value| handed.push(value)), 0);
+        assert_eq!(pool.tend().sweep_with(|value| handed.push(value)), 0);
         let mut dealt = 0;
         let mut kept = Vec::new();
         while let Ok(grant) = lane.grant(&pool) {
@@ -1190,7 +1267,7 @@ mod tests {
             }
         });
         assert_eq!(std::sync::Arc::strong_count(&value), 1 + THREADS * EACH);
-        assert_eq!(pool.sweep(), THREADS * EACH);
+        assert_eq!(pool.tend().sweep(), THREADS * EACH);
         assert_eq!(std::sync::Arc::strong_count(&value), 1);
     }
 
@@ -1222,7 +1299,7 @@ mod tests {
         assert_eq!(Arc::strong_count(&first), 2);
         pool.bury_dead(dead);
         assert_eq!(Arc::strong_count(&first), 2);
-        assert_eq!(pool.sweep(), 1);
+        assert_eq!(pool.tend().sweep(), 1);
         assert_eq!(Arc::strong_count(&first), 1);
         assert_eq!(Arc::strong_count(&second), 2);
 
@@ -1231,10 +1308,13 @@ mod tests {
         let dead = entry.take().expect("the second was named");
         assert!(entry.get(&pool).is_none());
         assert!(entry.take().is_none());
-        let value = pool.reclaim_with(dead, |[cell]| cell.0.take()).flatten();
+        let value = pool
+            .tend()
+            .reclaim_with(dead, |[cell]| cell.0.take())
+            .flatten();
         assert_eq!(value.map(|v| *v), Some(2));
         assert_eq!(Arc::strong_count(&second), 1);
-        assert_eq!(pool.sweep(), 0, "a reclaimed slot is not dead");
+        assert_eq!(pool.tend().sweep(), 0, "a reclaimed slot is not dead");
         let again = entry.name(pool.grant().unwrap().place(Arc::new(3)));
         assert!(again.is_none());
         assert_eq!(entry.get(&pool).map(|v| **v), Some(3));
@@ -1257,7 +1337,7 @@ mod tests {
             pool.grant().is_err(),
             "nor is one that is buried, until the sweep"
         );
-        assert_eq!(pool.sweep(), 1);
+        assert_eq!(pool.tend().sweep(), 1);
         assert!(entry.name(pool.grant().unwrap().place(3)).is_none());
         assert_eq!(entry.get(&pool), Some(&3));
         assert_eq!(other.get(&pool), Some(&2));
@@ -1292,7 +1372,7 @@ mod tests {
         });
         // One value is named; every other was displaced once and is dead, and none is dropped before the sweep.
         assert_eq!(Arc::strong_count(&counted), 1 + THREADS * EACH);
-        assert_eq!(pool.sweep(), THREADS * EACH - 1);
+        assert_eq!(pool.tend().sweep(), THREADS * EACH - 1);
         assert_eq!(Arc::strong_count(&counted), 2);
     }
 
@@ -1360,7 +1440,7 @@ mod tests {
         assert!(keeper.0.is_none());
         // A place that forgot has nothing to give, so the slot is given back once.
         pool.take_from(&mut keeper);
-        assert_eq!(pool.sweep(), 0);
+        assert_eq!(pool.tend().sweep(), 0);
         let again = lane.grant(&pool).unwrap().fill([(9, 9)]);
         assert_eq!(pool.items(&again).collect::<Vec<_>>(), [(9, 9)]);
         // Given twice, a slot would be dealt twice and the pool would deal more lists than it has slots.
@@ -1395,7 +1475,7 @@ mod tests {
             // The lane took a batch (all eight were never given out) and holds seven.
             lane.release(&pool);
         }
-        assert_eq!(pool.sweep(), 0);
+        assert_eq!(pool.tend().sweep(), 0);
         let mut other = Lane::new();
         let all: Vec<_> = (0..8)
             .map(|i| other.grant(&pool).unwrap().fill([(i, i)]))
@@ -1539,7 +1619,7 @@ mod tests {
         }
         assert_eq!(lane.held.capacity(), capacity);
         assert_eq!(lane.held.len(), HELD);
-        assert_eq!(pool.sweep(), 0);
+        assert_eq!(pool.tend().sweep(), 0);
         // All 200 are still to be had, from the lane and from the pool.
         let again: Vec<_> = (0..256)
             .map(|i| lane.grant(&pool).unwrap().fill([(i, i)]))
@@ -1586,7 +1666,7 @@ mod tests {
                 });
             }
         });
-        assert_eq!(pool.sweep(), 0);
+        assert_eq!(pool.tend().sweep(), 0);
         let mut lane = Lane::new();
         let mut all = Vec::new();
         while let Ok(grant) = lane.grant(&pool) {

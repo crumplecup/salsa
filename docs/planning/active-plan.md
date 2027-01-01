@@ -1201,6 +1201,18 @@ value is in the hand and the right to write is still held); `publish: (Draft, Gr
   The append-arena choice makes a published value's place its *index* (no vacant cell to clear, no `Once`), and its reclamation a compaction at the tend with an exchange that
   renumbers every `Word` (who holds words: memo entries, edge-list words in memos, extras): not read yet, and not decided.
 
+**Built (2027-01-01): the conditions of a slot are types, and the tend is a token.** In `wishing_tree.rs`: `Index<SLOTS, S>` and `Tag<.., S>` carry
+the condition of the slot, `Vacant` (the default: what a deal gives), `Written` (what a grant makes: `Stored` holds one), `Buried` (what a dead token
+holds). `reserve` and `returned` are vectors of vacant indices and `dead` of buried ones, so a buried slot cannot be dealt: it is not the type a deal gives.
+The exchanges are the only constructors: `Grant::into_tag` (`Vacant → Written`), `Tag::vacated` (`Written → Vacant`, only for `Overwrite` cells, whose
+next write overwrites), `bury` (`Written → Buried`), and **`Tending::empty_slot` is the one function from `Buried` to `Vacant`, and it runs the emptying of the
+cells in the same step**, so the comment "the slot is vacant: it was recycled, which empties it" is now a property of the type. `Pool::tend(&mut self)`
+makes `Tending`, and `sweep`, `sweep_each`, `sweep_with`, `reclaim_with`, `into_cells_at_mut` and `into_mut_at` are its methods and no longer
+the pool's; callers write `pool.tend().sweep()`. Checked: 230 default and 419 all-features lib and integration tests, clippy both sets, fmt,
+`--no-default-features` and `--features persistence` checks.
+**Not yet done from the state list:** reads by word still return `Option` and mask the index (`Word` is `Copy` and can be made from bits, as restore needs);
+`Entry`'s `0`/`slot+1` is still checked at each read; `Stored`'s own drop; and the `publish` boundary (`Drafted → Published`), which is the primitive question above.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on

@@ -577,20 +577,23 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
             let page = self.dir_of(guard.pos)?.page(guard.pos.local())?;
             page.entry(guard.pos.slot).word()?
         };
-        let memo = self.pool.get_mut_at(word)?;
+        let memo = self.pool.tend().into_mut_at(word)?;
         Some(f(memo))
     }
 
     /// The memo of a displaced slot as the box it was made as, which is the one that holds it from here on: the slot is dealt again.
     #[cfg(any(test, feature = "persistence"))]
     pub(crate) fn reclaim(&mut self, dead: Displaced<M>) -> Option<Box<M>> {
-        self.pool.reclaim_with(dead, |[cell]| cell.take()).flatten()
+        self.pool
+            .tend()
+            .reclaim_with(dead, |[cell]| cell.take())
+            .flatten()
     }
 
     /// Drops the memos that were buried, each by `give_back`, which gives back what the memo owns in other pools and drops it, and says how
     /// many there were. The column is borrowed exclusively, as the readers of what is dropped borrow it.
     pub(crate) fn sweep(&mut self, give_back: impl FnMut(Box<M>)) -> usize {
-        self.pool.sweep_with(give_back)
+        self.pool.tend().sweep_with(give_back)
     }
 }
 
