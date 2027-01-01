@@ -1625,14 +1625,20 @@ pub(crate) mod persistence {
 
     /// A memo as it is saved, read with the revision that a memo saved as current is current as of: the one of the state it is
     /// restored from, or the first where it is read after the restore (a kept result, which is decoded when it is looked at).
+    ///
+    /// It is also given the table of sets that the ingredient of the memo installed, which the dependencies of a memo that shares its sets refer to.
     pub(in crate::function) struct SavedMemo<C: Configuration>(
         Revision,
+        Option<crate::flatten::SavedSets>,
         std::marker::PhantomData<fn() -> C>,
     );
 
     impl<C: Configuration> SavedMemo<C> {
-        pub(in crate::function) const fn current_as_of(revision: Revision) -> Self {
-            Self(revision, std::marker::PhantomData)
+        pub(in crate::function) const fn new(
+            current_as_of: Revision,
+            sets: Option<crate::flatten::SavedSets>,
+        ) -> Self {
+            Self(current_as_of, sets, std::marker::PhantomData)
         }
     }
 
@@ -1646,13 +1652,13 @@ pub(crate) mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
-            let current = self.0;
+            let (current, table) = (self.0, self.1);
             #[derive(Deserialize)]
             #[serde(rename = "Memo", bound = "")]
             pub struct DeserializeMemo<Db: Database> {
                 value: EncodedValue,
                 verified_at: usize,
-                revisions: crate::zalsa_local::DetachedRevisions<Db>,
+                revisions: crate::zalsa_local::persistence::SavedRevisions<Db>,
             }
 
             /// The value as the bytes it was saved as.
@@ -1709,7 +1715,11 @@ pub(crate) mod persistence {
             } else {
                 Revision::from(memo.verified_at)
             };
-            let mut restored = super::DetachedMemo::<C>::restored(verified_at, memo.revisions);
+            let revisions = memo
+                .revisions
+                .resolve(table)
+                .map_err(crate::restore::dependency_error)?;
+            let mut restored = super::DetachedMemo::<C>::restored(verified_at, revisions);
             restored.revisions.set_out_of_date(out_of_date);
             if !C::PERSIST {
                 return Ok(restored);

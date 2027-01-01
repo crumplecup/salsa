@@ -3860,6 +3860,7 @@ pub(crate) mod persistence {
         /// edge each, and only after each has been validated.
         fn from_saved(
             origin: PersistentQueryOrigin,
+            table: Option<crate::flatten::SavedSets>,
         ) -> Result<Self, crate::DependencyRestoreError> {
             Ok(match origin {
                 PersistentQueryOrigin::Assigned(key) => Self::Assigned(key),
@@ -3873,11 +3874,11 @@ pub(crate) mod persistence {
                 },
                 PersistentQueryOrigin::SharedDerived(sets, edges) => Self::Derived {
                     untracked: false,
-                    edges: crate::flatten::refer_to_saved(&sets, &edges)?.collect(),
+                    edges: crate::flatten::refer_to_saved(table, &sets, &edges)?.collect(),
                 },
                 PersistentQueryOrigin::SharedDerivedUntracked(sets, edges) => Self::Derived {
                     untracked: true,
-                    edges: crate::flatten::refer_to_saved(&sets, &edges)?.collect(),
+                    edges: crate::flatten::refer_to_saved(table, &sets, &edges)?.collect(),
                 },
             })
         }
@@ -4348,9 +4349,11 @@ pub(crate) mod persistence {
         }
     }
 
+    /// The revisions as a state has them, which refer to the sets of the table of the ingredient by their numbers in it: not the revisions of a
+    /// memo until [`SavedRevisions::resolve`] has found each of them in the table it is given.
     #[derive(serde::Deserialize)]
     #[serde(bound = "")]
-    struct DeserializeQueryRevisions<Db: Database> {
+    pub(crate) struct SavedRevisions<Db: Database> {
         changed_at: Revision,
         durability: Durability,
         #[serde(rename = "origin")]
@@ -4373,12 +4376,13 @@ pub(crate) mod persistence {
 
     /// Revisions are restored detached: what is saved has no pool to be in, so they own what they hold until they are attached to the pools
     /// of the storage that they are installed in.
-    impl<'de, Db: Database> serde::Deserialize<'de> for super::DetachedRevisions<Db> {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            let revisions = DeserializeQueryRevisions::<Db>::deserialize(deserializer)?;
+    impl<Db: Database> SavedRevisions<Db> {
+        /// The detached revisions, with each reference to a set found in `sets`, the table that the ingredient of the memo installed.
+        pub(crate) fn resolve(
+            self,
+            sets: Option<crate::flatten::SavedSets>,
+        ) -> Result<super::DetachedRevisions<Db>, crate::DependencyRestoreError> {
+            let revisions = self;
             #[cfg(feature = "accumulator")]
             let mut revisions = revisions;
 
@@ -4396,9 +4400,7 @@ pub(crate) mod persistence {
                 if let Some(index) = contributors.iter().position(|edge| {
                     edge.is_summary() || edge.kind() != super::QueryEdgeKind::Input
                 }) {
-                    return Err(crate::restore::dependency_error(
-                        crate::DependencyRestoreError::InvalidContributorEdge { index },
-                    ));
+                    return Err(crate::DependencyRestoreError::InvalidContributorEdge { index });
                 }
                 revisions
                     .extra
@@ -4444,8 +4446,7 @@ pub(crate) mod persistence {
                 } else {
                     crate::accumulator::accumulated_map::InputAccumulatedValues::Empty
                 },
-                origin: super::DetachedOrigin::from_saved(revisions.origin)
-                    .map_err(crate::restore::dependency_error)?,
+                origin: super::DetachedOrigin::from_saved(revisions.origin, sets)?,
                 extra: revisions.extra,
             })
         }
@@ -4490,7 +4491,11 @@ mod tests {
                 extra: (None, vec![], crate::cycle::CycleHeads::EMPTY),
             };
             let bytes = rmp_serde::to_vec(&old).unwrap();
-            let restored: super::DetachedRevisions<TestDb> = rmp_serde::from_slice(&bytes).unwrap();
+            let restored =
+                rmp_serde::from_slice::<super::persistence::SavedRevisions<TestDb>>(&bytes)
+                    .unwrap()
+                    .resolve(None)
+                    .unwrap();
             let pools = crate::reading::Pools::<TestDb>::default();
             let restored = restored.attach(&pools).unwrap();
             assert!(restored.is_derived_untracked());

@@ -3133,7 +3133,7 @@ mod persistence {
             let mut de = rmp_serde::Deserializer::from_read_ref(elements);
             let said = Vec::deserialize(&mut de)?;
             let memo = serde::de::DeserializeSeed::deserialize(
-                super::memo::persistence::SavedMemo::<C>::current_as_of(crate::Revision::start()),
+                super::memo::persistence::SavedMemo::<C>::new(crate::Revision::start(), None),
                 &mut de,
             )?;
             let output_fingerprints = if len == 3 {
@@ -3266,8 +3266,9 @@ mod persistence {
                         let memo = crate::blob::next_seed(
                             &mut access,
                             form,
-                            super::memo::persistence::SavedMemo::<C>::current_as_of(
+                            super::memo::persistence::SavedMemo::<C>::new(
                                 frame.saved_at(),
+                                restoring.sets(),
                             ),
                         )?;
                         let memo =

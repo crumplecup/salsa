@@ -24,8 +24,7 @@ pub(super) enum Entry {
 pub(super) struct Restoring<'a, Db: crate::Database> {
     zalsa: crate::zalsa::Decoding<'a, Db>,
     form: crate::blob::Form,
-    /// The sets the memos' dependencies are saved as, until the last memo is read.
-    _sets: crate::flatten::RestoringSets,
+    /// The sets the memos' dependencies are saved as, once they are installed.
     restored_sets: Option<SavedSets>,
     /// The table: the list of edges and the sets, then what was added to them each time a save added sets to the table of the one before. It is installed when
     /// the first thing that is not of it is read, or the map ends.
@@ -49,12 +48,16 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
         Self {
             zalsa,
             form,
-            _sets: crate::flatten::RestoringSets::enter(),
             restored_sets: None,
             universe: None,
             sets: None,
             saw_memo: false,
         }
+    }
+
+    /// The table of sets that the memos read so far refer to, once it is installed.
+    pub(super) fn sets(&self) -> Option<SavedSets> {
+        self.restored_sets
     }
 
     /// The storage the memos are put in.

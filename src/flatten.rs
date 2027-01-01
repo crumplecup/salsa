@@ -1492,35 +1492,6 @@ pub(crate) struct SavedSets {
 }
 
 #[cfg(feature = "persistence")]
-thread_local! {
-    static SAVED_SETS: std::cell::Cell<Option<SavedSets>> = const { std::cell::Cell::new(None) };
-}
-
-/// Scope local references to exactly one ingredient, including on error or unwind.
-#[cfg(feature = "persistence")]
-pub(crate) struct RestoringSets {
-    previous: Option<SavedSets>,
-    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
-}
-
-#[cfg(feature = "persistence")]
-impl RestoringSets {
-    pub(crate) fn enter() -> Self {
-        Self {
-            previous: SAVED_SETS.replace(None),
-            _thread: std::marker::PhantomData,
-        }
-    }
-}
-
-#[cfg(feature = "persistence")]
-impl Drop for RestoringSets {
-    fn drop(&mut self) {
-        SAVED_SETS.set(self.previous);
-    }
-}
-
-#[cfg(feature = "persistence")]
 impl SavedSets {
     pub(crate) fn count(self) -> u32 {
         self.count
@@ -1593,9 +1564,7 @@ impl SavedSets {
                 .iter()
                 .map(Arc::downgrade),
         );
-        let installed = Self { base, count };
-        SAVED_SETS.set(Some(installed));
-        Ok(installed)
+        Ok(Self { base, count })
     }
 }
 
@@ -1630,13 +1599,13 @@ impl Iterator for SavedEdges<'_> {
 #[cfg(feature = "persistence")]
 impl ExactSizeIterator for SavedEdges<'_> {}
 
-/// Refer to the sets of this ingredient's installed table, only those it has.
+/// Refer to the sets of the `table` that an ingredient installed, only those it has: where it installed none, there are none to refer to.
 #[cfg(feature = "persistence")]
 pub(crate) fn refer_to_saved<'a>(
+    table: Option<SavedSets>,
     sets: &'a [u32],
     edges: &'a [QueryEdge],
 ) -> Result<SavedEdges<'a>, crate::DependencyRestoreError> {
-    let table = SAVED_SETS.get();
     if !sets.is_empty() {
         let table = table.ok_or(crate::DependencyRestoreError::MissingSets)?;
         for &set in sets {
@@ -1988,7 +1957,6 @@ mod restoration_tests {
 
     #[test]
     fn dependency_universe_identity_is_not_reused_after_its_owner_is_dropped() {
-        let _scope = RestoringSets::enter();
         let mut owner = Vec::new();
         SavedSets::install(Vec::new(), vec![Vec::new(), Vec::new()], &mut owner).unwrap();
         let first = owner[0].universe().0;
@@ -2272,42 +2240,45 @@ mod restoration_tests {
     }
 
     #[test]
-    fn nested_ingredient_tables_are_isolated_and_restored_after_unwinding() {
-        let _outer = RestoringSets::enter();
+    fn a_table_refers_only_to_its_own_sets_and_no_table_to_none() {
         let mut owner = Vec::new();
-        let table = SavedSets::install(Vec::new(), vec![Vec::new()], &mut owner).unwrap();
-        let outer_id = table.resolve(0).unwrap().number();
-        let interrupted = std::panic::catch_unwind(|| {
-            let _inner = RestoringSets::enter();
-            assert!(matches!(
-                refer_to_saved(&[0], &[]),
-                Err(crate::DependencyRestoreError::MissingSets)
-            ));
-            SavedSets::install(Vec::new(), vec![Vec::new()], &mut Vec::new()).unwrap();
-            assert_ne!(
-                refer_to_saved(&[0], &[])
-                    .unwrap()
-                    .next()
-                    .unwrap()
-                    .set_number(),
-                outer_id
-            );
-            panic!("interrupted ingredient decoder");
-        });
-        assert!(interrupted.is_err());
-        let edge = refer_to_saved(&[0], &[]).unwrap().next().unwrap();
-        assert_eq!(edge.set_number(), outer_id);
+        let first = SavedSets::install(Vec::new(), vec![Vec::new()], &mut owner).unwrap();
+        let second =
+            SavedSets::install(Vec::new(), vec![Vec::new(), Vec::new()], &mut Vec::new()).unwrap();
+        assert!(matches!(
+            refer_to_saved(None, &[0], &[]),
+            Err(crate::DependencyRestoreError::MissingSets)
+        ));
+        // The second table has a set the first has not, and each is referred to by its own number.
+        assert!(refer_to_saved(Some(first), &[0], &[]).is_ok());
+        assert!(matches!(
+            refer_to_saved(Some(first), &[1], &[]),
+            Err(crate::DependencyRestoreError::InvalidReference { .. })
+        ));
+        assert!(refer_to_saved(Some(second), &[1], &[]).is_ok());
+        let edge = refer_to_saved(Some(first), &[0], &[])
+            .unwrap()
+            .next()
+            .unwrap();
+        assert_eq!(edge.set_number(), first.resolve(0).unwrap().number());
+        assert_ne!(
+            edge.set_number(),
+            refer_to_saved(Some(second), &[0], &[])
+                .unwrap()
+                .next()
+                .unwrap()
+                .set_number()
+        );
         assert_eq!(shared_set(edge.restored_set().unwrap()).edges().count(), 0);
     }
 
     #[test]
     fn invalid_tables_do_not_replace_the_current_validated_table() {
-        let _scope = RestoringSets::enter();
         let mut owner = Vec::new();
         let table = SavedSets::install(Vec::new(), vec![Vec::new()], &mut owner).unwrap();
         assert!(SavedSets::install(Vec::new(), vec![vec![(0, 1)]], &mut owner).is_err());
         assert_eq!(
-            refer_to_saved(&[0], &[])
+            refer_to_saved(Some(table), &[0], &[])
                 .unwrap()
                 .next()
                 .unwrap()
@@ -2318,7 +2289,6 @@ mod restoration_tests {
 
     #[test]
     fn dependency_payloads_are_released_with_their_database_owner() {
-        let _scope = RestoringSets::enter();
         let mut live = Vec::new();
         let table = SavedSets::install(Vec::new(), vec![Vec::new()], &mut live).unwrap();
         let weak = Arc::downgrade(&live[0]);
