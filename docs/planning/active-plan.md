@@ -1167,6 +1167,45 @@ Cost is not a constraint on the shape at this stage (user, 2027-01-01): the shap
 5. **The memo in the slot**: one cell per query in the ingredient's pool, its word in the column entry or the slot (which one is
    decided by step 4); what a publisher holds on `Full`; the layers' two states; the owner index as an index with its cell; the spill
    read as a `Result`. This is F4, and `Entry<M>`, the 7 `unsafe` sites of `column.rs`, and `delete.rs:139` dissolve into it.
+   **Read and worked out (2027-01-01, from the code, before any of it is written).** The pool side is built and tested: `Entry`
+   (an `AtomicU32` naming a word, one more than it so that zero names nothing; `name` gives the displaced list as a `Dead`, `take`
+   likewise, `get` reads through the pool), `Dead` (an affine token like `Tag`, **with no reference to the pool**, because the queue
+   that would hold it sits beside the pool in the same ingredient; the pool is shown at `bury_dead`, or exclusively at
+   `reclaim_with`), a lane-less `Pool::grant`, and `cells_of_dead` to read a dead value. What the column conversion needs that the
+   pool does not give: (1) **owned extraction of a memo is `&mut Pool` and nothing less** (a write-once cell cannot give up its value
+   under a shared reference in safe code), and the layer swap, the restore's `replace`, the eviction's `map`, `take_memo_outputs` and
+   `layer_slots` all move a memo out or change one in place, at exclusive points; (2) **the column is reached today by
+   `Arc<Column>`** (the ingredient's, and a clone in each `MemoSlots` so that a set can put memos back with no type to find), so it
+   can never be `&mut`; (3) the typed way to a `&mut IngredientImpl<C>` exists in pieces: `StoresJar<J>::jar_in_mut`, `Zalsa::jar_mut`,
+   `Headed::head_mut`, and the macro knows the jar of each function (`StoresJar<$fn_name>` is in the bounds of `Inputs for
+   $FnConfiguration<$DB>`), so `Inputs` can carry `fn ingredient_mut(&mut Zalsa<Db>) -> &mut IngredientImpl<Self>`, which a `MemoSlots`
+   calls from `swap` instead of holding the column; (4) the deferral queue is the pool's dead stack (a displaced memo is `bury_dead`,
+   freed by `sweep_with(retire)` at the boundary), `SharedBox`'s revision stamp and `can_reclaim`/`try_into_box` exist only because
+   a box was handed around, and a kept variant is a `Dead` (slot intact, unnamed) that **revives** into an entry with no reclamation;
+   (5) layers hold owned `DetachedMemo`s because a layer outlives its storage, so detaching stays a move out at `&mut`. **Order:**
+   M1-0 the column a plain field, exclusive operations through `Inputs::ingredient_mut` and `&mut Column` (no pool change; removes
+   `Arc<Column>` and the `SlotGuardMut` unsafe paths' reason to exist); M1-1 the pool-backed column (`Entry` per page cell, `publish`
+   returns `Result` for `Full`, `Displaced`, `SharedBox` and the `DeletedEntries` queue replaced by `Dead` + `bury_dead` +
+   `sweep_with`); M1-2 kept variants as `Dead`, `revive`. The pool-side slab (`Entry`, `Dead`, `grant`, `reclaim_with`) is **not
+   committed until M1-1 is its caller**: it would be dead code, and gating it to pass a lint is not a use.
+   **Done (2027-01-01): M1-0 and M1-1 together, with the callers.** The memo column is a pool of `Once<Box<Memo>>` cells with an
+   `Entry` per page cell; `publish` returns `Result` (`Full` is a refusal that travels `Claim::insert` -> `Stopped`, `settle_unfinished`
+   drops it, `publish_and_keep` says no reuse); a displaced memo is a `Dead` that a `BuryOnDrop` guard buries on every way out
+   (unwinding included), and `sweep_deleted` gives each buried memo to `Retire` at the boundary (`drain_deferred_memos`, eviction
+   `reset`). `SharedBox`, `Expired`, `Retiring`, `ForgetOnDrop`, `ErasedQueue`, `LEAKED_PUBLICATIONS`, `RetireOnDrop` and the raw
+   `Displaced` are gone: `column.rs` 8 `unsafe` lines -> 0, `delete.rs` 10 -> 0, none added. The column is a `Box` field, not an
+   `Arc` (a by-value `Column` in the ingredient overflowed the 2 MiB test stack building the layout, found by the persistence
+   tests), and no `MemoSlots` holds one. **Exclusive operations hold the ingredient exclusively:** `drop_value_in_memory`,
+   `retire_owned_value`, `invalidate_memo`, `commit_spill`, `stop_recording_replaced_memos` and `layer_slots` are `&mut self`,
+   dispatched with `DispatchMut` from the jars, borrowed in disjoint pieces from the pools and the table; the layer swap takes its
+   ingredient as `TypedMutation<C>` through the new `Inputs::ingredient_in_mut`, and a restore takes `&mut IngredientImpl`. What
+   `layer_slots` read from the whole storage (`put_back`) is its own shared step first, `judge_replaced_makers`, whose
+   `MakerVerdict`s the exclusive step applies, because `&mut` to one ingredient and `&Zalsa` cannot both be held. Kept variants
+   are `Retained::Owned | Parked`; a parked one is settled into an owned box at the next keeper pass (`settle_kept`), and only an
+   owned one is adopted by `find_matching_variant`. Checks: lib 202 + integration 218 (all features), lib + integration 231
+   (default); clippy all-targets clean on default and all features; `--no-default-features` and `--features persistence` check
+   clean. Open: `Column::peek/reclaim` still answer a missing chunk with `None` (an unreachable state the Word doors are to remove),
+   and the extra indirection (entry -> word -> chunk -> cell -> box) is not counted yet.
 6. **F1** (the process claim) once the brand question is settled; **F2**, **F3** and the small table as they are.
 
 **Not known, and said so:** whether one trait can serve a fixed-capacity pool and a growing page vector; whether a lock-free index

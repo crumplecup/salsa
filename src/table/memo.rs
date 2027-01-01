@@ -80,6 +80,10 @@ pub(crate) trait HasColumn<M: Memo> {
     /// The column of the memos, as the type they are.
     fn column(&self) -> &Column<M, Self::Shape>;
 
+    /// The column of the memos, to change: an ingredient that is held exclusively holds its column so.
+    #[cfg(feature = "persistence")]
+    fn column_mut(&mut self) -> &mut Column<M, Self::Shape>;
+
     /// The guard of the slot of the salsa struct `id` that the query is of, in the storage `zalsa`, for a caller that holds a handle of
     /// the struct: a struct is deleted only when the database is borrowed mutably, so what a handle names is not gone.
     fn guard_of_live<'z>(
@@ -99,19 +103,19 @@ pub(crate) trait HasColumn<M: Memo> {
 
 /// The memo of a query for one struct: the column of the query and the guard of the struct's slot, which is all that reading, publishing
 /// or replacing it takes. Nothing is looked up by type, and nothing is checked: the column holds only memos of its query.
-pub struct TypedSlot<'a, M, Sh: Shape> {
+pub struct TypedSlot<'a, M: Memo, Sh: Shape> {
     column: &'a Column<M, Sh>,
     guard: SlotGuard<'a, Sh>,
 }
 
-impl<M, Sh: Shape> Clone for TypedSlot<'_, M, Sh> {
+impl<M: Memo, Sh: Shape> Clone for TypedSlot<'_, M, Sh> {
     #[inline(always)]
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<M, Sh: Shape> Copy for TypedSlot<'_, M, Sh> {}
+impl<M: Memo, Sh: Shape> Copy for TypedSlot<'_, M, Sh> {}
 
 impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
     /// The slot of `id` for the memo of an ingredient, in the storage it is bound to, for a caller that holds a handle of the struct.
@@ -182,14 +186,21 @@ impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
         self.column.get(&self.guard)
     }
 
-    /// Publish a memo in this slot, and give the one it displaced, if any.
+    /// Publish a memo in this slot, and give the one it displaced, if any. The column has no slot for the memo when it is full, and the memo
+    /// is given back.
     #[inline(always)]
     pub(crate) fn publish(
         &self,
         memo: Box<M>,
         _right: crate::function::MayPublish,
-    ) -> (&'a M, Option<crate::table::column::Displaced<M>>) {
+    ) -> Result<(&'a M, Option<crate::table::column::Displaced<M>>), Box<M>> {
         self.column.publish(&self.guard, memo)
+    }
+
+    /// The column the memo is in.
+    #[inline(always)]
+    pub(crate) fn column(&self) -> &'a Column<M, Sh> {
+        self.column
     }
 
     /// The slot of the memos in `column`, at the slot that `guard` holds.

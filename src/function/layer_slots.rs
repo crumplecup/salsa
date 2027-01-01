@@ -1,9 +1,9 @@
 //! What a layer holds of the memos of one query.
 //!
-//! The set is made by the ingredient of the query, which knows the type of its memos, and holds the column of them (an [`Arc`] of the
-//! same one the ingredient has), so the set puts its memos back, takes them out and says the handles that they hold with no type to find
-//! again. The layer holds the sets of every query as a nest that has the shape of the jars (see [`MemoSlotSet`]), so none is erased. A memo
-//! of another query is not an entry of it, as none can be given to it.
+//! The set is made by the ingredient of the query, which knows the type of its memos. The layer holds the sets of every query as a nest
+//! that has the shape of the jars (see [`MemoSlotSet`]), so none is erased, and swapping one takes the ingredient it is of, exclusively,
+//! from the jars of the storage: its column is put memos in and taken memos out of as the type they are. A memo of another query is not
+//! an entry of it, as none can be given to it.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -11,7 +11,6 @@ use rustc_hash::FxHashMap;
 
 use super::memo::DetachedMemo;
 use super::{Configuration, Memo};
-use crate::table::column::Column;
 use crate::variants::Read;
 use crate::zalsa::{ExclusiveMemos, MemoSlotSet};
 use crate::{DatabaseKeyIndex, Id, IngredientIndex};
@@ -27,32 +26,23 @@ pub(super) type Inbox<C> = Mutex<
     )>,
 >;
 
-/// The memos of a query that were taken out of their slots, by key.
-pub(super) type Taken<'a, C> = Vec<(Id, crate::table::memo::Slotted<'a, Memo<C>>)>;
-
 /// An entry of a layer: a key, and the memo that goes in its slot (none empties the slot).
 type Entry<C> = (Id, Option<DetachedMemo<C>>);
 
-/// The memos of one query that a layer holds, by key, with the column they are of.
+/// The memos of one query that a layer holds, by key.
 #[doc(hidden)]
 pub struct MemoSlots<C: Configuration> {
     ingredient: IngredientIndex,
     entries: Vec<Entry<C>>,
     inbox: Arc<Inbox<C>>,
-    column: Arc<Column<Memo<C>, C::StructShape>>,
 }
 
 impl<C: Configuration> MemoSlots<C> {
-    pub(super) fn new(
-        ingredient: IngredientIndex,
-        inbox: Arc<Inbox<C>>,
-        column: Arc<Column<Memo<C>, C::StructShape>>,
-    ) -> Self {
+    pub(super) fn new(ingredient: IngredientIndex, inbox: Arc<Inbox<C>>) -> Self {
         Self {
             ingredient,
             entries: Vec::new(),
             inbox,
-            column,
         }
     }
 
@@ -62,7 +52,7 @@ impl<C: Configuration> MemoSlots<C> {
     }
 }
 
-impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
+impl<C: super::Inputs> MemoSlotSet<C::DbView> for MemoSlots<C> {
     fn len(&self) -> usize {
         self.entries.len()
     }
@@ -70,47 +60,47 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
     fn swap(&mut self, memos: &mut ExclusiveMemos<'_, C::DbView>) {
         for (id, slot) in std::mem::take(&mut self.entries) {
             let key = DatabaseKeyIndex::new(self.ingredient, id);
-            match slot {
+            // A key that is no longer a live slot has nowhere to put the memo, which is dropped.
+            let Some(access) = memos.typed_mutation::<C>(key) else {
+                continue;
+            };
+            let reading = access.reading();
+            let displaced = match slot {
                 Some(memo) => {
-                    // A key that is no longer a live slot has nowhere to put the memo, which is dropped.
-                    let Some(access) = memos.mutation(key) else {
-                        continue;
-                    };
-                    let reading = access.reading();
                     // A memo that the pools have no room for (`Full`) is dropped, and the slot is left with none, as for a key that the
                     // layer has no memo for: what the layer it replaces held is not left to be read as this one's.
-                    let Ok(memo) = memo.attach(reading.pools()) else {
-                        let displaced = detach(access.take(&self.column), reading);
-                        self.entries.push((id, displaced));
-                        continue;
-                    };
-                    let displaced = access.replace(
-                        &self.column,
-                        memo.into_box(),
-                        |new, old, owner_index, key, reading| {
-                            if let Some(ownership) =
-                                old.and_then(|memo| memo.header.revisions.ownership(reading))
-                            {
-                                ownership.supersede();
+                    match memo.attach(reading.pools()) {
+                        Err(_full) => access.take(),
+                        Ok(memo) => {
+                            let memo = memo.into_box();
+                            let replaced =
+                                access.replace(memo, |new, old, owner_index, key, reading| {
+                                    if let Some(ownership) = old
+                                        .and_then(|memo| memo.header.revisions.ownership(reading))
+                                    {
+                                        ownership.supersede();
+                                    }
+                                    if new.has_ram_payload()
+                                        && let Some(ownership) =
+                                            new.header.revisions.ownership(reading)
+                                    {
+                                        ownership.attach(owner_index, key);
+                                    }
+                                });
+                            match replaced {
+                                Ok(displaced) => displaced,
+                                // The pool has no slot for it (`Full`): the slot keeps what it held, which is what the layer is given.
+                                Err(memo) => {
+                                    drop(crate::table::memo::Slotted::taken(memo, reading.pools()));
+                                    None
+                                }
                             }
-                            if new.has_ram_payload()
-                                && let Some(ownership) = new.header.revisions.ownership(reading)
-                            {
-                                ownership.attach(owner_index, key);
-                            }
-                        },
-                    );
-                    let displaced = detach(displaced, reading);
-                    self.entries.push((id, displaced));
+                        }
+                    }
                 }
-                None => {
-                    let displaced = memos.mutation(key).and_then(|access| {
-                        let reading = access.reading();
-                        detach(access.take(&self.column), reading)
-                    });
-                    self.entries.push((id, displaced));
-                }
-            }
+                None => access.take(),
+            };
+            self.entries.push((id, detach(displaced, reading)));
         }
     }
 

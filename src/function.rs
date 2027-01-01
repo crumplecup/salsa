@@ -21,7 +21,10 @@ use std::sync::atomic::Ordering;
 use crate::cycle::CycleRecoveryStrategy;
 #[cfg(feature = "persistence")]
 use crate::flatten::EdgeFlattener;
+#[cfg(feature = "persistence")]
 use crate::function::delete::DeletedEntries;
+#[cfg(feature = "persistence")]
+use crate::function::delete::Headed as _;
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient::Ingredient;
 use crate::ingredient_cache::Bound;
@@ -213,6 +216,11 @@ pub trait Inputs: Configuration {
         cells: &mut crate::round::Cells<Self::DbView>,
     ) -> &mut crate::round::Made<Self>;
 
+    /// The ingredient of this query in the jars of the database, to change: what holds the jars exclusively holds its column so.
+    fn ingredient_in_mut(
+        jars: &mut <Self::DbView as crate::storage_layout::HasJars>::Jars,
+    ) -> &mut IngredientImpl<Self>;
+
     /// The guard of the slot of the struct `tag` names, or why it names none now (see [`InDb::open`](crate::salsa_struct::InDb::open)).
     fn open(
         zalsa: &Zalsa<Self::DbView>,
@@ -403,7 +411,7 @@ type KeptResults<'a, Db, M> = Vec<(Id, Vec<save::KeptRef<'a, Db, M>>)>;
 #[cfg(feature = "persistence")]
 type KeptVariants<C> = crate::hash::FxHashMap<
     layers::Slot,
-    Vec<crate::variants::Kept<<C as Configuration>::DbView, delete::SharedBox<memo::Memo<C>>>>,
+    Vec<crate::variants::Kept<<C as Configuration>::DbView, delete::Retained<memo::Memo<C>>>>,
 >;
 
 /// Function ingredients are the "workhorse" of salsa.
@@ -446,11 +454,10 @@ pub struct IngredientImpl<C: Configuration> {
     /// [`IngredientIndex::of_function_made_with`]).
     index: IngredientIndex<crate::zalsa::Function>,
 
-    /// The memos of this query, as the type they are: found by the position of the slot of the struct they are of.
-    ///
-    /// Shared with the storage, which registers it with each struct the query is of, so that what has no memo type (taking the
-    /// memos of a struct that is deleted) has it.
-    column: crate::sync::Arc<crate::table::column::Column<Memo<C>, C::StructShape>>,
+    /// The memos of this query, as the type they are: found by the position of the slot of the struct they are of, in the pool of the
+    /// column. A memo that a newer one displaced stays there, buried, until the column is swept. Boxed: the ingredients of a storage are
+    /// built by value, and what the column holds for its pages is too much of that.
+    column: Box<crate::table::column::Column<Memo<C>, C::StructShape>>,
 
     /// The capacity the eviction policy was built with, for a save that keeps it. Kept out of the group above, so
     /// that a persistence build reads the same cache line a build without it does on a memo hit.
@@ -460,14 +467,13 @@ pub struct IngredientImpl<C: Configuration> {
     /// When `fetch` and friends execute, they return a reference to the
     /// value stored in the memo. Its lifetime is tied to the `&self`
     /// reference we start with. This means that whenever we remove something
-    /// from `memo_map` with an `&self` reference, there *could* be references to its
-    /// internals still in use. Therefore we push the memo into this queue and
-    /// only *actually* free up memory when we have `&mut self`.
+    /// from the column with an `&self` reference, there *could* be references to its
+    /// internals still in use. Therefore the slot of the memo is buried, and the
+    /// memo is *actually* freed when the column is swept, which takes `&mut self`.
     ///
-    /// You might think that we could do this only if the memo was verified in the
-    /// current revision: you would be right, but we are being defensive, because
-    /// we don't know that we can trust the database to give us the same runtime
-    /// everytime and so forth.
+    /// What is not a slot of the column: the allocations that nothing borrows, which await the pools, and the memos that a layer being
+    /// recorded took out of their slots.
+    #[cfg(feature = "persistence")]
     deleted_entries: DeletedEntries<memo::Memo<C>>,
 
     /// Set when a memo is inserted, replaced, dropped or spilled (see `generation`).
@@ -500,27 +506,6 @@ pub struct IngredientImpl<C: Configuration> {
     contribution_reads: ContributionReads<C::DbView>,
 }
 
-#[cfg(feature = "persistence")]
-impl<C: Configuration> Drop for IngredientImpl<C> {
-    /// Retained memos may be published allocations, which free only through retirement.
-    /// Dropping the ingredient excludes their readers, so hand them to the deletion queue,
-    /// whose own drop frees them.
-    fn drop(&mut self) {
-        use std::sync::PoisonError;
-        let variants = std::mem::take(
-            self.variants
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        for kept in variants.into_values().flatten() {
-            if let Some((_, memo)) = kept.held {
-                self.deleted_entries.push_owned(memo);
-            }
-        }
-        self.deleted_entries.retire_recorded();
-    }
-}
-
 impl<C> IngredientImpl<C>
 where
     C: Configuration,
@@ -534,7 +519,7 @@ where
         let mut struct_indices = Vec::new();
         wiring.each(&mut |wired| struct_indices.push(wired.index()));
         let struct_indices: Box<[IngredientIndex]> = struct_indices.into();
-        let column = crate::sync::Arc::new(crate::table::column::Column::new(
+        let column = Box::new(crate::table::column::Column::new(
             struct_indices.iter().copied(),
         ));
         wiring.each(&mut |wired| wired.register_column(index));
@@ -545,6 +530,7 @@ where
             eviction: C::Eviction::new(eviction_capacity),
             #[cfg(feature = "persistence")]
             eviction_capacity,
+            #[cfg(feature = "persistence")]
             deleted_entries: Default::default(),
             touched: Default::default(),
             #[cfg(feature = "persistence")]
@@ -622,10 +608,9 @@ where
         &self,
         id: layers::Slot,
         read: crate::variants::Read<C::DbView>,
-        memo: delete::SharedBox<memo::Memo<C>>,
+        memo: delete::Retained<memo::Memo<C>>,
         reading: crate::reading::Reading<'_, C::DbView>,
     ) {
-        let memo = delete::RetireOnDrop::new(&self.deleted_entries, memo);
         let mut variants = self
             .variants
             .lock()
@@ -645,9 +630,10 @@ where
             .is_some_and(|(held, _)| *held == read)
             .then(|| given.remove(&id).map(|(_, saved)| saved))
             .flatten();
-        self.deleted_entries.retire_matching_variants(of_key, &read);
+        self.deleted_entries
+            .retire_matching_variants(self.column.pool(), of_key, &read);
         of_key.push(crate::variants::Kept {
-            held: Some((read, memo.into_inner())),
+            held: Some((read, memo)),
             saved,
             idle_since: None,
             used: true,
@@ -705,6 +691,12 @@ impl<C: Inputs> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl<C> {
         &self.column
     }
 
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    fn column_mut(&mut self) -> &mut crate::table::column::Column<Memo<C>, C::StructShape> {
+        &mut self.column
+    }
+
     #[inline(always)]
     fn guard_of_live<'z>(
         &self,
@@ -733,11 +725,11 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
     fn retain_replaced_in_layers(
         self,
         id: layers::Slot,
-        replaced: Option<delete::SharedBox<memo::Memo<C>>>,
+        replaced: Option<delete::Retained<memo::Memo<C>>>,
         reading: crate::reading::Reading<'_, C::DbView>,
     ) {
         let this = self.ingredient();
-        let replaced = replaced.map(|old| delete::RetireOnDrop::new(&this.deleted_entries, old));
+        let pool = this.column.pool();
         let recording = self
             .layers
             .recording
@@ -750,23 +742,17 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         };
         let makes_structs = recording
             && old_value
-                .as_ref()
-                .header
-                .tracked_output_ids(reading)
-                .next()
-                .is_some();
-        // Each branch consumes the owner once; no copied pointer and flag
-        // can accidentally give the allocation to two retention paths.
+                .get(pool)
+                .is_some_and(|old| old.header.tracked_output_ids(reading).next().is_some());
+        // Each branch consumes the memo once; no copied slot and flag
+        // can accidentally give it to two retention paths.
         if let Some(read) = this.layers.take_pending_read(id) {
-            self.keep_variant(id, read, old_value.into_inner(), reading);
+            self.keep_variant(id, read, old_value, reading);
         } else if recording {
-            this.deleted_entries.record_or_retire(
-                id.erase(),
-                old_value.into_inner(),
-                makes_structs,
-            );
+            this.deleted_entries
+                .record_or_retire(pool, id.erase(), old_value, makes_structs);
         } else {
-            this.deleted_entries.push_owned(old_value.into_inner());
+            this.deleted_entries.retire(pool, old_value);
         }
     }
     /// Publishes a memo in the table of `key`.
@@ -781,7 +767,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
-    ) -> Current<'db, C> {
+    ) -> Result<Current<'db, C>, crate::wishing_tree::Full> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
         let (new, replaced) = memo::publish_typed::<C>(
@@ -791,15 +777,14 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
             key.erase(),
             memo::Retention {
                 touched: &this.touched,
-                deleted: &this.deleted_entries,
                 layers: &this.layers,
             },
             right,
-        );
+        )?;
         if let memo::Replaced::ToLayers(replaced) = replaced {
             self.retain_replaced_in_layers(key.slot().erase(), replaced, zalsa.reading());
         }
-        new
+        Ok(new)
     }
 
     #[cfg(not(feature = "persistence"))]
@@ -809,14 +794,11 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
-    ) -> Current<'db, C> {
-        let this = self.ingredient();
-        let (memo, replaced) =
-            self.insert_memo_into_table_for(id.erase(), Box::new(memo), slot, right);
-        if let Some(old_value) = replaced {
-            this.deleted_entries.push_owned(old_value.into_inner());
-        }
-        memo
+    ) -> Result<Current<'db, C>, crate::wishing_tree::Full> {
+        // The displaced memo is buried when the guard is dropped, and dropped when the column is swept.
+        let (memo, _displaced) =
+            self.insert_memo_into_table_for(id.erase(), Box::new(memo), slot, right)?;
+        Ok(memo)
     }
 }
 
@@ -869,32 +851,70 @@ impl<C: Inputs> IngredientImpl<C> {
     /// The memos that made tracked structs and were replaced while recording: those whose run since made the same structs, of kinds whose
     /// fields are put back, are given to be put back with them, and the key of any other is given to be made out of date at each swap.
     #[cfg(feature = "persistence")]
-    fn take_replaced_struct_makers<'a>(
+    fn judge_replaced_struct_makers(
         &self,
-        own: crate::zalsa::OwnReclamation<'a, '_, C::DbView>,
-    ) -> (layer_slots::Taken<'a, C>, Vec<Id>) {
-        let access = own.access();
+        access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
+    ) -> Vec<crate::ingredient::MakerVerdict> {
+        use crate::ingredient::MakerVerdict;
+        let access = access.access();
+        let pool = self.column.pool();
         let of = replaced::Of {
             name: C::DEBUG_NAME,
             index: self.index.erase(),
             layers: &self.layers,
             touched: &self.touched,
         };
-        let (mut put_back, mut stale) = (Vec::new(), Vec::new());
         let mut seen = rustc_hash::FxHashSet::default();
-        for (id, kept) in self.deleted_entries.take_recorded_stale() {
+        self.deleted_entries.judge_stale(|id, kept| {
             // The first memo replaced for a key is the one that was there before.
             if !seen.insert(id) {
-                kept.release(own);
-            } else if replaced::put_back(access, &of, id, kept.header()) {
-                put_back.push((id, kept.reclaim(own)));
-            } else {
-                // Freed with the next revision, as a replaced memo is: a reference to it may be out.
-                self.deleted_entries.retire_logged(kept);
-                stale.push(id);
+                return MakerVerdict::Later;
+            }
+            match kept.get(pool) {
+                Some(kept) if replaced::put_back(access, &of, id, kept.header()) => {
+                    MakerVerdict::PutBack
+                }
+                _ => MakerVerdict::Stale,
+            }
+        })
+    }
+
+    /// The memos that made tracked structs and were replaced, as the verdicts say: the later ones are freed, those that are put back are
+    /// given to `slots`, and the keys of the others, which are freed with the next sweep, are given back.
+    #[cfg(feature = "persistence")]
+    fn take_replaced_struct_makers(
+        &mut self,
+        reading: crate::reading::Reading<'_, C::DbView>,
+        created: &crate::hash::FxHashSet<Id>,
+        verdicts: Vec<crate::ingredient::MakerVerdict>,
+        slots: &mut layer_slots::MemoSlots<C>,
+    ) -> Vec<Id> {
+        use crate::ingredient::MakerVerdict;
+        let pools = reading.pools();
+        let mut stale = Vec::new();
+        for (at, (id, kept)) in self
+            .deleted_entries
+            .take_recorded_stale()
+            .into_iter()
+            .enumerate()
+        {
+            match verdicts.get(at).copied().unwrap_or(MakerVerdict::Stale) {
+                MakerVerdict::Later => kept.release(&mut self.column, pools),
+                MakerVerdict::PutBack => {
+                    if let Some(mut boxed) = kept.reclaim(&mut self.column, pools)
+                        && !created.contains(&id)
+                    {
+                        slots.put(id, Some(boxed.detach(pools)));
+                    }
+                }
+                MakerVerdict::Stale => {
+                    // Freed with the next revision, as a replaced memo is: a reference to it may be out.
+                    self.deleted_entries.retire_logged(self.column.pool(), kept);
+                    stale.push(id);
+                }
             }
         }
-        (put_back, stale)
+        stale
     }
 }
 
@@ -1168,9 +1188,10 @@ where
         guard: &mut crate::table::column::SlotGuardMut<'_>,
         reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Option<crate::table::column::StaleOutputs> {
-        // The memo is dropped here, which gives back the slots it holds, as it is if what is done with it unwinds.
-        let memo = self.column.take(guard, reading.pools())?;
-        Some(memo.header.stale_outputs(reading))
+        // The memo is buried here, and gives back the slots it holds when the column is swept, as it does if what is done with it unwinds.
+        let dead = self.column.take(guard)?;
+        let buried = delete::BuryOnDrop::new(self.column.pool(), dead);
+        Some(buried.memo()?.header.stale_outputs(reading))
     }
 
     fn discard_memo(
@@ -1179,14 +1200,18 @@ where
         guard: &mut crate::table::column::SlotGuardMut<'_>,
         executor: Option<Id>,
     ) {
-        // The memo is dropped at the end, which gives back the slots it holds, as it is if what is done with it unwinds.
-        let Some(memo) = self.column.take(guard, zalsa.reading().pools()) else {
+        // The memo is buried at the end, and gives back the slots it holds when the column is swept, as it does if what is done with it
+        // unwinds.
+        let Some(dead) = self.column.take(guard) else {
             return;
         };
+        let buried = delete::BuryOnDrop::new(self.column.pool(), dead);
         if let Some(id) = executor {
             let executor = DatabaseKeyIndex::new(self.index.erase(), id);
             zalsa.event(|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
-            memo.header.remove_outputs(zalsa, executor);
+            if let Some(memo) = buried.memo() {
+                memo.header.remove_outputs(zalsa, executor);
+            }
         }
     }
 
@@ -1201,84 +1226,78 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn record_replaced_memos(
-        &self,
-        access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
-        on: bool,
-    ) {
-        if on {
-            self.deleted_entries.start_recording();
-        } else {
-            // What was kept is freed now.
-            self.deleted_entries
-                .stop_recording(|memo| memo.release(access));
-        }
+    fn start_recording_replaced_memos(&self) {
+        self.deleted_entries.start_recording();
         self.layers
             .recording
-            .store(on, std::sync::atomic::Ordering::Release);
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(feature = "persistence")]
+    fn stop_recording_replaced_memos(&mut self, reading: crate::reading::Reading<'_, C::DbView>) {
+        // What was kept is freed now.
+        let pools = reading.pools();
+        let column = &mut self.column;
+        self.deleted_entries
+            .stop_recording(|memo| memo.release(column, pools));
+        self.layers
+            .recording
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(feature = "persistence")]
+    fn judge_replaced_makers(
+        &self,
+        access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
+    ) -> Vec<crate::ingredient::MakerVerdict> {
+        self.judge_replaced_struct_makers(access)
     }
 
     #[cfg(feature = "persistence")]
     fn layer_slots(
-        &self,
-        access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
+        &mut self,
+        reading: crate::reading::Reading<'_, C::DbView>,
         created: &crate::hash::FxHashSet<Id<Self::Key>>,
         emptied: Vec<Id<Self::Key>>,
+        verdicts: Vec<crate::ingredient::MakerVerdict>,
     ) -> Vec<Id<Self::Key>> {
         let emptied: Vec<Id> = emptied.into_iter().map(Id::erase).collect();
-        let created: &crate::hash::FxHashSet<Id> = &created.iter().map(|id| id.erase()).collect();
-        let result: Vec<Id> = {
-            self.layers
-                .recording
-                .store(false, std::sync::atomic::Ordering::Release);
-            let pools = access.access().reading().pools();
-            let mut slots = layer_slots::MemoSlots::new(
-                self.index.erase(),
-                self.kept_inbox.clone(),
-                self.column.clone(),
-            );
-            // What the memos were before the flip, for a key that had one then: the first memo replaced for a key is the one that was there before,
-            // and the later ones are the flipped state's own steps. A key that got its memo during the flip had none.
-            let mut seen = rustc_hash::FxHashSet::default();
-            for (id, kept) in self.deleted_entries.take_recorded() {
-                let mut boxed = kept.reclaim(access);
-                // Not an entry of the layer, it is dropped, which gives its slots back.
-                if seen.insert(id) && !created.contains(&id) {
-                    slots.put(id, Some(boxed.detach(pools)));
-                }
+        let created: crate::hash::FxHashSet<Id> = created.iter().map(|id| id.erase()).collect();
+        self.layers
+            .recording
+            .store(false, std::sync::atomic::Ordering::Release);
+        let pools = reading.pools();
+        let mut slots = layer_slots::MemoSlots::new(self.index.erase(), self.kept_inbox.clone());
+        // What the memos were before the flip, for a key that had one then: the first memo replaced for a key is the one that was there before,
+        // and the later ones are the flipped state's own steps. A key that got its memo during the flip had none.
+        let mut seen = rustc_hash::FxHashSet::default();
+        for (id, kept) in self.deleted_entries.take_recorded() {
+            let boxed = kept.reclaim(&mut self.column, pools);
+            // Not an entry of the layer, it is dropped, which gives its slots back.
+            if seen.insert(id)
+                && !created.contains(&id)
+                && let Some(mut boxed) = boxed
+            {
+                slots.put(id, Some(boxed.detach(pools)));
             }
-            for id in emptied {
-                slots.put(id, None);
-            }
-            let (put_back, stale) = self.take_replaced_struct_makers(access);
-            for (id, mut boxed) in put_back {
-                if !created.contains(&id) {
-                    slots.put(id, Some(boxed.detach(pools)));
-                }
-            }
-            if crate::zalsa::MemoSlotSet::len(&slots) > 0 {
-                self.staged_slots
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(slots);
-            }
-            stale
-        };
-        result.into_iter().map(Id::of_kind).collect()
+        }
+        for id in emptied {
+            slots.put(id, None);
+        }
+        let stale = self.take_replaced_struct_makers(reading, &created, verdicts, &mut slots);
+        if crate::zalsa::MemoSlotSet::len(&slots) > 0 {
+            self.staged_slots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(slots);
+        }
+        stale.into_iter().map(Id::of_kind).collect()
     }
 
     #[cfg(feature = "persistence")]
-    fn empty_slots(
-        &self,
-        _access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
-        ids: Vec<Id<Self::Key>>,
-    ) {
+    fn empty_slots(&self, ids: Vec<Id<Self::Key>>) {
         let ids: Vec<Id> = ids.into_iter().map(Id::erase).collect();
-        let mut slots = layer_slots::MemoSlots::new(
-            self.index.erase(),
-            self.kept_inbox.clone(),
-            self.column.clone(),
-        );
+        let mut slots = layer_slots::MemoSlots::new(self.index.erase(), self.kept_inbox.clone());
         for id in ids {
             slots.put(id, None);
         }
@@ -1320,11 +1339,9 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn invalidate_memo(&self, access: crate::zalsa::OwnMemo<'_, C::DbView>) {
-        access.with_memo(self, |memo| {
-            memo.header.invalidate();
-            self.touched.touch();
-        });
+    fn invalidate_memo(&mut self, access: crate::zalsa::OwnMemo<'_, C::DbView>) {
+        access.with_memo(&mut self.column, |memo| memo.header.invalidate());
+        self.touched.touch();
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1378,7 +1395,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn drop_value_in_memory(
-        &self,
+        &mut self,
         access: crate::zalsa::OwnMemo<'_, C::DbView>,
         include_persisted: bool,
     ) -> bool {
@@ -1387,7 +1404,7 @@ where
         }
         let reading = access.reading();
         access
-            .with_memo(self, |memo| {
+            .with_memo(&mut self.column, |memo| {
                 let held = memo.in_memory();
                 if held {
                     memo.drop_in_memory_value(reading);
@@ -1399,12 +1416,12 @@ where
 
     #[cfg(feature = "persistence")]
     fn drain_deferred_memos(&mut self, pools: &mut crate::reading::Pools<C::DbView>) -> usize {
-        self.deleted_entries.clear(pools)
+        self.sweep_deleted(pools)
     }
 
     #[cfg(feature = "persistence")]
     fn retire_owned_value(
-        &self,
+        &mut self,
         access: crate::zalsa::OwnMemo<'_, C::DbView>,
         #[cfg(feature = "persistence")] batch: Option<
             &mut crate::spill::SpillBatch<'_, <C::DbView as crate::storage_layout::HasJars>::Spill>,
@@ -1416,7 +1433,7 @@ where
         let key = access.key();
         let reading = access.reading();
         access
-            .with_owned_memo(self, |memo, owner_index| {
+            .with_owned_memo(&mut self.column, |memo, owner_index| {
                 let Some(ownership) = memo.header.revisions.ownership(reading) else {
                     return Ok(());
                 };
@@ -1587,12 +1604,7 @@ where
             let Ok(memo) = memo.attach(reading.pools()) else {
                 continue;
             };
-            self.keep_variant(
-                id,
-                read,
-                delete::SharedBox::from_box(memo.into_box()),
-                reading,
-            );
+            self.keep_variant(id, read, delete::Retained::Owned(memo.into_box()), reading);
         }
     }
 
@@ -1714,16 +1726,15 @@ where
             reads.clear();
         }
         let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
-        let column = &*self.column;
         let victims = self.eviction.evicted(&ColumnPages {
             table: &*table,
-            column,
+            column: &self.column,
         });
         for &evict in victims {
             // What was used is what this ingredient recorded, a slot of the table.
             let (_, mut guard) = table.ingredient_and_guard_mut(evict);
             nominated += 1;
-            match Self::evict_value_from_memo_for(column, &mut guard, reading) {
+            match Self::evict_value_from_memo_for(&mut self.column, &mut guard, reading) {
                 memo::Eviction::Dropped => dropped += 1,
                 memo::Eviction::NoValue => no_value += 1,
                 memo::Eviction::Refused => refused += 1,
@@ -1743,7 +1754,41 @@ where
             );
         }
 
-        self.deleted_entries.clear(pools);
+        self.sweep_deleted(pools);
+    }
+
+    /// Drops the memos that were buried, and the allocations that await the pools, each giving back what it holds in `pools`, and says how
+    /// many there were. The column is exclusive, so no reader of what is dropped is alive; and a memo that was parked for a layer is
+    /// taken out of its slot, so that it can be had as the allocation it was made as.
+    fn sweep_deleted(&mut self, pools: &mut crate::reading::Pools<C::DbView>) -> usize {
+        #[cfg(feature = "persistence")]
+        self.settle_kept();
+        #[allow(unused_mut)]
+        let mut freed = self
+            .column
+            .sweep(|memo| <Memo<C> as delete::Retire>::retire(memo, pools));
+        #[cfg(feature = "persistence")]
+        {
+            freed += self.deleted_entries.clear(pools);
+        }
+        freed
+    }
+
+    /// Takes each kept result that is parked in a slot of the column out of it, as the allocation it was made as, which is what a result
+    /// is given back from. A slot that is not there holds nothing: the result is kept as what was saved of it, if anything was.
+    #[cfg(feature = "persistence")]
+    fn settle_kept(&mut self) {
+        let variants = self
+            .variants
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for kept in variants.values_mut().flatten() {
+            if let Some((read, retained)) = kept.held.take()
+                && let Some(memo) = retained.settled(&mut self.column)
+            {
+                kept.held = Some((read, delete::Retained::Owned(memo)));
+            }
+        }
     }
 }
 
@@ -1834,7 +1879,7 @@ where
         Ok(())
     }
     fn commit_spill(
-        &self,
+        &mut self,
         access: crate::zalsa::OwnMemo<'_, C::DbView>,
         flushed: &mut crate::spill::FlushedSpills,
         counters: &crate::spill::SpillCounters,
@@ -1843,7 +1888,7 @@ where
             let key = access.key();
             let reading = access.reading();
             access
-                .with_memo(self, |memo| {
+                .with_memo(&mut self.column, |memo| {
                     memo.commit_spill(key, flushed, counters, reading);
                     !memo.has_ram_payload()
                 })
@@ -2431,6 +2476,7 @@ mod persistence {
 
             // The kept results (see `crate::variants`), an entry for each key and in the order of the keys, so that they are cut and taken from the last state as the
             // memos are. Each result is the bytes it has, and is encoded only when it has none.
+            let pool = self.ingredient.column.pool();
             let mut results: crate::function::KeptResults<'_, C::DbView, Memo<C>> = kept
                 .iter_mut()
                 .map(|(&id, of_key)| {
@@ -2440,7 +2486,7 @@ mod persistence {
                             held: result
                                 .held
                                 .as_ref()
-                                .map(|(read, memo)| (read, memo.as_ref())),
+                                .and_then(|(read, memo)| Some((read, memo.get(pool)?))),
                             saved: &mut result.saved,
                             idle_since: result.idle_since,
                         })
@@ -2972,7 +3018,7 @@ mod persistence {
             &self,
             id: super::layers::Slot,
             results: &mut Vec<
-                crate::variants::Kept<C::DbView, crate::function::delete::SharedBox<Memo<C>>>,
+                crate::variants::Kept<C::DbView, crate::function::delete::Retained<Memo<C>>>,
             >,
             reading: crate::reading::Reading<'_, C::DbView>,
         ) {
@@ -3004,8 +3050,10 @@ mod persistence {
                             // Not kept: the memo is dropped, which gives its slots back.
                             return false;
                         };
-                        result.held =
-                            Some((read, crate::function::delete::SharedBox::from_box(memo.into_box())));
+                        result.held = Some((
+                            read,
+                            crate::function::delete::Retained::Owned(memo.into_box()),
+                        ));
                         true
                     }
                     Err(error) => {

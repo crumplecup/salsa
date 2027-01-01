@@ -11,6 +11,10 @@ use crate::function::MemoHeader;
 #[cfg(feature = "persistence")]
 use crate::function::MemoRef;
 #[cfg(feature = "persistence")]
+use crate::ingredient::Ingredient;
+#[cfg(feature = "persistence")]
+use crate::storage_layout::HasJars;
+#[cfg(feature = "persistence")]
 use crate::table::memo::Memo;
 #[cfg(feature = "persistence")]
 use crate::{DatabaseKeyIndex, IngredientIndex, Revision};
@@ -373,39 +377,24 @@ pub(crate) struct ReclaimingFunction<'a, 'guard, Db: Database> {
 
 #[cfg(feature = "persistence")]
 impl<Db: Database> ReclaimingFunction<'_, '_, Db> {
-    pub(crate) fn record_replaced_memos(&self, on: bool) {
-        self.function.record_replaced_memos(self.access, on);
+    pub(crate) fn start_recording_replaced_memos(&self) {
+        self.function.start_recording_replaced_memos();
     }
 
-    /// The memos that a layer being recorded took out of their slots, and the empty slots it wants, as a set of the memos of the query: and
-    /// the keys of the memos that made tracked structs and cannot be put back.
-    pub(crate) fn layer_slots(
-        &self,
-        created: &crate::hash::FxHashSet<Id>,
-        emptied: Vec<Id>,
-    ) -> Vec<Id> {
-        self.function.layer_slots(self.access, created, emptied)
+    /// Which of the memos that made tracked structs and were replaced while a layer was recorded are put back, read from the storage as it
+    /// is before any of them is taken out.
+    pub(crate) fn judge_replaced_makers(&self) -> Vec<crate::ingredient::MakerVerdict> {
+        self.function.judge_replaced_makers(self.access)
     }
 
     /// A set of empty entries for the slots of `ids`, which swapping makes the set of what they held.
     pub(crate) fn empty_slots(&self, ids: Vec<Id>) {
-        self.function.empty_slots(self.access, ids);
+        self.function.empty_slots(ids);
     }
 }
 
 #[cfg(feature = "persistence")]
 impl<'guard, Db: Database> MemoReclamation<'guard, Db> {
-    /// What lets what memos hold in the pools be read, and what is given to them be put there: the storage is borrowed exclusively.
-    pub(crate) const fn reading(&self) -> crate::reading::Reading<'_, Db> {
-        self.zalsa.store.pools.reading()
-    }
-
-    /// The reclamation of this storage as the own one of an ingredient that is in it, for a test of what that proves.
-    #[cfg(all(test, not(shuttle)))]
-    pub(crate) fn own_for_test(&self) -> OwnReclamation<'_, 'guard, Db> {
-        OwnReclamation { access: self }
-    }
-
     /// The function at `index` of this storage, if it is one.
     pub(crate) fn function(
         &self,
@@ -695,7 +684,8 @@ pub struct ExclusiveMemo<'guard, Db: Database> {
 #[doc(hidden)]
 pub struct MemoMutation<'guard, Db: Database> {
     guard: crate::table::column::SlotGuardMut<'guard>,
-    ingredient: crate::ingredient_at::Placed<'guard, Db>,
+    /// The ingredients of the storage, of which the one the mutation is of is changed: the mutation is the only borrow of them.
+    jars: &'guard mut <Db as HasJars>::Jars,
     #[cfg(feature = "persistence")]
     owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
     #[cfg(feature = "persistence")]
@@ -750,66 +740,29 @@ impl<Db: Database> TrackedFieldMutation<'_, Db> {
 
 #[cfg(feature = "persistence")]
 impl<'guard, Db: Database> MemoMutation<'guard, Db> {
-    /// What lets what the memo holds in the pools be read, and what is given to it be put there.
-    #[cfg(feature = "persistence")]
-    pub(crate) const fn reading(&self) -> crate::reading::Reading<'guard, Db> {
-        self.reading
-    }
-
-    /// Puts `memo` in the slot of the column, which is of type `M` as the column is, and gives back the memo that was there. `published`
-    /// is called with the memo that is in the slot, and the one it displaced.
-    pub(crate) fn replace<M: Memo<Db = Db>, Sh: crate::table::column::Shape>(
-        self,
-        column: &crate::table::column::Column<M, Sh>,
-        memo: Box<M>,
-        published: impl FnOnce(
-            &mut M,
-            Option<&M>,
-            &std::sync::Arc<crate::ownership::OwnerIndex>,
-            DatabaseKeyIndex,
-            crate::reading::Reading<'_, Db>,
-        ),
-    ) -> Option<crate::table::memo::Slotted<'guard, M>> {
-        let Self {
-            mut guard,
-            owner_index,
-            key,
-            ingredient,
-            reading,
-        } = self;
-        ingredient.touch_memos();
-        let old = column.replace(&mut guard, memo, reading.pools());
-        column.map(&mut guard, |memo| {
-            published(memo, old.as_deref(), owner_index, key, reading);
-        });
-        old
-    }
-
     /// Takes the memo of the query of this mutation out of its slot and drops it, and says what it made.
     pub(crate) fn take_outputs(mut self) -> Option<crate::table::column::StaleOutputs> {
-        self.ingredient
+        crate::ingredient_at::Placed::new(&*self.jars, self.key.ingredient_index())
             .take_memo_outputs(&mut self.guard, self.reading)
-    }
-
-    /// Takes the memo out of the slot of the column, which is of type `M` as the column is.
-    pub(crate) fn take<M: Memo<Db = Db>, Sh: crate::table::column::Shape>(
-        mut self,
-        column: &crate::table::column::Column<M, Sh>,
-    ) -> Option<crate::table::memo::Slotted<'guard, M>> {
-        let reading = self.reading;
-        column.take(&mut self.guard, reading.pools())
     }
 
     /// Calls `drop_value_in_memory` of the ingredient this mutation is of.
     pub(crate) fn drop_value_in_memory(self, include_persisted: bool) -> bool {
-        let (ingredient, own) = self.split();
-        ingredient.drop_value_in_memory(own, include_persisted)
+        let (jars, index, own) = self.split();
+        dispatch_mut(
+            jars,
+            index,
+            DropValue {
+                own,
+                include_persisted,
+            },
+        )
     }
 
     /// Calls `invalidate_memo` of the ingredient this mutation is of.
     pub(crate) fn invalidate_memo(self) {
-        let (ingredient, own) = self.split();
-        ingredient.invalidate_memo(own);
+        let (jars, index, own) = self.split();
+        dispatch_mut(jars, index, Invalidate { own });
     }
 
     /// Calls `retire_owned_value` of the ingredient this mutation is of.
@@ -820,8 +773,8 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
         >,
         report: &mut crate::OwnerRetirementReport,
     ) -> Result<(), crate::ownership::RetireError> {
-        let (ingredient, own) = self.split();
-        ingredient.retire_owned_value(own, batch, report)
+        let (jars, index, own) = self.split();
+        dispatch_mut(jars, index, RetireOwned { own, batch, report })
     }
 
     /// Calls `commit_spill` of the ingredient this mutation is of.
@@ -830,26 +783,36 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
         flushed: &mut crate::spill::FlushedSpills,
         counters: &crate::spill::SpillCounters,
     ) -> bool {
-        let (ingredient, own) = self.split();
-        ingredient.commit_spill(own, flushed, counters)
+        let (jars, index, own) = self.split();
+        dispatch_mut(
+            jars,
+            index,
+            CommitSpill {
+                own,
+                flushed,
+                counters,
+            },
+        )
     }
 
-    /// The ingredient, and the slot for it to mutate: the only place that makes an [`OwnMemo`].
+    /// The ingredients, which of them is the one, and the slot for it to mutate: the only place that makes an [`OwnMemo`].
     fn split(
         self,
     ) -> (
-        crate::ingredient_at::Placed<'guard, Db>,
+        &'guard mut <Db as HasJars>::Jars,
+        IngredientIndex,
         OwnMemo<'guard, Db>,
     ) {
         let Self {
             guard,
-            ingredient,
+            jars,
             owner_index,
             key,
             reading,
         } = self;
         (
-            ingredient,
+            jars,
+            key.ingredient_index(),
             OwnMemo {
                 guard,
                 owner_index,
@@ -860,38 +823,242 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
     }
 }
 
+/// What is done to the ingredient at `index` of `jars`, which the caller holds exclusively, and the answer for an index that holds none.
+#[cfg(feature = "persistence")]
+fn dispatch_mut<Db: Database, V: crate::storage_layout::DispatchMut<Db>>(
+    jars: &mut <Db as HasJars>::Jars,
+    index: IngredientIndex,
+    visitor: V,
+) -> V::Out {
+    use crate::storage_layout::Jars as _;
+    match <<Db as HasJars>::Jars as crate::storage_layout::Jars<Db>>::admit(index) {
+        Some(slot) => jars.dispatch_mut(slot, visitor),
+        None => visitor.absent(),
+    }
+}
+
+#[cfg(feature = "persistence")]
+struct DropValue<'g, Db: Database> {
+    own: OwnMemo<'g, Db>,
+    include_persisted: bool,
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> crate::storage_layout::DispatchMut<Db> for DropValue<'_, Db> {
+    type Out = bool;
+
+    fn ingredient<I: Ingredient<Db>>(self, ingredient: &mut I) -> bool {
+        ingredient.drop_value_in_memory(self.own, self.include_persisted)
+    }
+
+    fn absent(self) -> bool {
+        false
+    }
+}
+
+#[cfg(feature = "persistence")]
+struct Invalidate<'g, Db: Database> {
+    own: OwnMemo<'g, Db>,
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> crate::storage_layout::DispatchMut<Db> for Invalidate<'_, Db> {
+    type Out = ();
+
+    fn ingredient<I: Ingredient<Db>>(self, ingredient: &mut I) {
+        ingredient.invalidate_memo(self.own);
+    }
+
+    fn absent(self) {}
+}
+
+#[cfg(feature = "persistence")]
+struct RetireOwned<'g, 'b, 's, 'r, Db: Database> {
+    own: OwnMemo<'g, Db>,
+    batch: Option<&'b mut crate::spill::SpillBatch<'s, <Db as HasJars>::Spill>>,
+    report: &'r mut crate::OwnerRetirementReport,
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> crate::storage_layout::DispatchMut<Db> for RetireOwned<'_, '_, '_, '_, Db> {
+    type Out = Result<(), crate::ownership::RetireError>;
+
+    fn ingredient<I: Ingredient<Db>>(self, ingredient: &mut I) -> Self::Out {
+        ingredient.retire_owned_value(self.own, self.batch, self.report)
+    }
+
+    fn absent(self) -> Self::Out {
+        Ok(())
+    }
+}
+
+#[cfg(feature = "persistence")]
+struct CommitSpill<'g, 'f, 'c, Db: Database> {
+    own: OwnMemo<'g, Db>,
+    flushed: &'f mut crate::spill::FlushedSpills,
+    counters: &'c crate::spill::SpillCounters,
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> crate::storage_layout::DispatchMut<Db> for CommitSpill<'_, '_, '_, Db> {
+    type Out = bool;
+
+    fn ingredient<I: Ingredient<Db>>(self, ingredient: &mut I) -> bool {
+        ingredient.commit_spill(self.own, self.flushed, self.counters)
+    }
+
+    fn absent(self) -> bool {
+        false
+    }
+}
+
+#[cfg(feature = "persistence")]
+struct StopRecording<'g, Db: Database> {
+    reading: crate::reading::Reading<'g, Db>,
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> crate::storage_layout::DispatchMut<Db> for StopRecording<'_, Db> {
+    type Out = ();
+
+    fn ingredient<I: Ingredient<Db>>(self, ingredient: &mut I) {
+        ingredient.stop_recording_replaced_memos(self.reading);
+    }
+
+    fn absent(self) {}
+}
+
+#[cfg(feature = "persistence")]
+struct TakeLayerSlots<'g, 'c, Db: Database> {
+    reading: crate::reading::Reading<'g, Db>,
+    created: &'c crate::hash::FxHashSet<Id>,
+    emptied: Vec<Id>,
+    verdicts: Vec<crate::ingredient::MakerVerdict>,
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> crate::storage_layout::DispatchMut<Db> for TakeLayerSlots<'_, '_, Db> {
+    type Out = Vec<Id>;
+
+    fn ingredient<I: Ingredient<Db>>(self, ingredient: &mut I) -> Vec<Id> {
+        ingredient
+            .layer_slots(
+                self.reading,
+                &self.created.iter().map(|id| id.of_kind()).collect(),
+                self.emptied.into_iter().map(Id::of_kind).collect(),
+                self.verdicts,
+            )
+            .into_iter()
+            .map(Id::erase)
+            .collect()
+    }
+
+    fn absent(self) -> Vec<Id> {
+        Vec::new()
+    }
+}
+
+/// A mutation of the memo of a query whose type is known: the ingredient is held exclusively, so its column is, and what is done with it
+/// is of the type of the memos that are in it.
+#[cfg(feature = "persistence")]
+pub(crate) struct TypedMutation<'guard, C: crate::function::Inputs> {
+    ingredient: &'guard mut crate::function::IngredientImpl<C>,
+    guard: crate::table::column::SlotGuardMut<'guard>,
+    owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
+    key: DatabaseKeyIndex,
+    reading: crate::reading::Reading<'guard, C::DbView>,
+}
+
+#[cfg(feature = "persistence")]
+impl<'guard, C: crate::function::Inputs> TypedMutation<'guard, C> {
+    /// What lets what the memo holds in the pools be read, and what is given to it be put there.
+    pub(crate) const fn reading(&self) -> crate::reading::Reading<'guard, C::DbView> {
+        self.reading
+    }
+
+    /// Puts `memo` in the slot and gives back the memo that was there, which is the box it was made as. `published` is called with the memo
+    /// that is in the slot, and the one it displaced. A pool with no slot for the memo (`Full`) gives it back, and the slot is as it was.
+    pub(crate) fn replace(
+        self,
+        memo: Box<crate::function::Memo<C>>,
+        published: impl FnOnce(
+            &mut crate::function::Memo<C>,
+            Option<&crate::function::Memo<C>>,
+            &std::sync::Arc<crate::ownership::OwnerIndex>,
+            DatabaseKeyIndex,
+            crate::reading::Reading<'_, C::DbView>,
+        ),
+    ) -> Result<
+        Option<crate::table::memo::Slotted<'guard, crate::function::Memo<C>>>,
+        Box<crate::function::Memo<C>>,
+    > {
+        let Self {
+            ingredient,
+            mut guard,
+            owner_index,
+            key,
+            reading,
+        } = self;
+        use crate::table::memo::HasColumn as _;
+        ingredient.touch_memos();
+        let column = ingredient.column_mut();
+        let old = column
+            .replace(&mut guard, memo)?
+            .and_then(|dead| column.reclaim(dead));
+        column.map(&mut guard, |memo| {
+            published(memo, old.as_deref(), owner_index, key, reading);
+        });
+        Ok(old.map(|old| crate::table::memo::Slotted::taken(old, reading.pools())))
+    }
+
+    /// Takes the memo out of the slot, as the box it was made as.
+    pub(crate) fn take(
+        self,
+    ) -> Option<crate::table::memo::Slotted<'guard, crate::function::Memo<C>>> {
+        let Self {
+            ingredient,
+            mut guard,
+            reading,
+            ..
+        } = self;
+        use crate::table::memo::HasColumn as _;
+        let column = ingredient.column_mut();
+        let dead = column.take(&mut guard)?;
+        Some(crate::table::memo::Slotted::taken(
+            column.reclaim(dead)?,
+            reading.pools(),
+        ))
+    }
+}
+
 #[cfg(feature = "persistence")]
 impl<Db: crate::Database> OwnMemo<'_, Db> {
     pub(crate) fn key(&self) -> DatabaseKeyIndex {
         self.key
     }
 
-    /// Runs `action` on the memo of the query `ingredient`, which is the ingredient that was handed this.
-    pub(crate) fn with_memo<C: crate::function::Inputs, R>(
+    /// Runs `action` on the memo in the slot of `column`, which the ingredient that was handed this holds.
+    pub(crate) fn with_memo<M: Memo, Sh: crate::table::column::Shape, R>(
         self,
-        ingredient: &crate::function::IngredientImpl<C>,
-        action: impl FnOnce(&mut crate::function::Memo<C>) -> R,
+        column: &mut crate::table::column::Column<M, Sh>,
+        action: impl FnOnce(&mut M) -> R,
     ) -> Option<R> {
-        use crate::table::memo::HasColumn;
         let mut this = self;
-        ingredient.column().map(&mut this.guard, action)
+        column.map(&mut this.guard, action)
     }
 
     /// [`Self::with_memo`], with the ownership index the memo's links are in.
-    pub(crate) fn with_owned_memo<C: crate::function::Inputs, R>(
+    pub(crate) fn with_owned_memo<M: Memo, Sh: crate::table::column::Shape, R>(
         self,
-        ingredient: &crate::function::IngredientImpl<C>,
-        action: impl FnOnce(&mut crate::function::Memo<C>, &crate::ownership::OwnerIndex) -> R,
+        column: &mut crate::table::column::Column<M, Sh>,
+        action: impl FnOnce(&mut M, &crate::ownership::OwnerIndex) -> R,
     ) -> Option<R> {
-        use crate::table::memo::HasColumn;
         let Self {
             mut guard,
             owner_index,
             ..
         } = self;
-        ingredient
-            .column()
-            .map(&mut guard, |memo| action(memo, owner_index))
+        column.map(&mut guard, |memo| action(memo, owner_index))
     }
 }
 
@@ -1066,13 +1233,39 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
                 },
             ..
         } = &mut *self.zalsa;
-        let ingredient =
-            crate::ingredient_at::Placed::new(&*ingredients_vec, key.ingredient_index());
         let (_, guard) = runtime.table_mut().ingredient_and_guard_mut(slot);
         Some(MemoMutation {
             guard,
-            ingredient,
+            jars: ingredients_vec,
             #[cfg(feature = "persistence")]
+            owner_index,
+            key,
+            reading: pools.reading(),
+        })
+    }
+
+    /// [`Self::mutation`], for the query `C`: its ingredient is held exclusively, as what is in the slot is.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn typed_mutation<C: crate::function::Inputs<DbView = Db>>(
+        &mut self,
+        key: DatabaseKeyIndex,
+    ) -> Option<TypedMutation<'_, C>> {
+        let slot = self.memo_slot_of(key)?;
+        let Zalsa {
+            store:
+                super::Store {
+                    runtime,
+                    ingredients_vec,
+                    owner_index,
+                    pools,
+                    ..
+                },
+            ..
+        } = &mut *self.zalsa;
+        let (_, guard) = runtime.table_mut().ingredient_and_guard_mut(slot);
+        Some(TypedMutation {
+            ingredient: C::ingredient_in_mut(ingredients_vec),
+            guard,
             owner_index,
             key,
             reading: pools.reading(),
@@ -1189,9 +1382,28 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
 
     #[cfg(feature = "persistence")]
     pub(super) fn record_replaced(&mut self, index: IngredientIndex, on: bool) {
-        if let Some(function) = self.reclamation().function(index) {
-            function.record_replaced_memos(on);
+        if on {
+            if let Some(function) = self.reclamation().function(index) {
+                function.start_recording_replaced_memos();
+            }
+            return;
         }
+        let Zalsa {
+            store:
+                super::Store {
+                    ingredients_vec,
+                    pools,
+                    ..
+                },
+            ..
+        } = &mut *self.zalsa;
+        dispatch_mut(
+            ingredients_vec,
+            index,
+            StopRecording {
+                reading: pools.reading(),
+            },
+        );
     }
 
     /// See [`ReclaimingFunction::layer_slots`].
@@ -1202,11 +1414,33 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         created: &crate::hash::FxHashSet<Id>,
         emptied: Vec<Id>,
     ) -> Vec<Id> {
-        let access = self.reclamation();
-        let Some(function) = access.function(index) else {
-            return Vec::new();
+        // What is put back is judged from the storage as it is, and then the memos are taken out, which the storage is borrowed exclusively for.
+        let verdicts = {
+            let access = self.reclamation();
+            let Some(function) = access.function(index) else {
+                return Vec::new();
+            };
+            function.judge_replaced_makers()
         };
-        function.layer_slots(created, emptied)
+        let Zalsa {
+            store:
+                super::Store {
+                    ingredients_vec,
+                    pools,
+                    ..
+                },
+            ..
+        } = &mut *self.zalsa;
+        dispatch_mut(
+            ingredients_vec,
+            index,
+            TakeLayerSlots {
+                reading: pools.reading(),
+                created,
+                emptied,
+                verdicts,
+            },
+        )
     }
 
     /// See [`ReclaimingFunction::empty_slots`].

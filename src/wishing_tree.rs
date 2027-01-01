@@ -37,7 +37,7 @@
 
 use std::marker::PhantomData;
 
-pub use self::core::{Grant, Pool, Tag};
+pub use self::core::{Dead, Grant, Pool, Tag};
 
 /// What a slot is made of: an item that is kept as atomic words, so that a slot that is shared can be written by whoever holds its tag
 /// and read by whoever holds a reference to what was stored, with no `unsafe`. On the targets we run on a relaxed load or store of a word
@@ -336,6 +336,14 @@ mod core {
                 .map(|chunk| &mut chunk.cells[tag.index.get() & (CH - 1)])
         }
 
+        /// The cells of the slot at `index`, to be changed: the pool is borrowed exclusively, so no reader of them is alive.
+        pub fn cells_at_mut(&mut self, index: u32) -> Option<&mut [C; LEN]> {
+            let at = Index::<SLOTS>::new(index & (SLOTS as u32 - 1))?;
+            self.chunks
+                .get_mut(at.get() / CH)
+                .map(|chunk| &mut chunk.cells[index as usize & (CH - 1)])
+        }
+
         /// The cells of the slot at `index`, as a word names it: any index is read as a slot (it is masked), and one whose chunk was never
         /// made names nothing, so a word that was not made by this pool reads as nothing and is not a fault.
         #[inline(always)]
@@ -553,6 +561,70 @@ mod core {
             });
         }
     }
+
+    /// The right to bury a slot that a place named and no longer does: what [`Entry::name`](super::Entry::name) gives for the list it
+    /// displaced, to the one caller whose swap displaced it. It is a token as a [`Tag`] is, with no reference to the pool, so that it can be
+    /// kept where the pool cannot be borrowed from (the queue beside it): the pool is shown when it is buried ([`Pool::bury_dead`]) or,
+    /// exclusively, when it is given back whole ([`Pool::reclaim_with`]). The value in the slot is not dropped while it waits: a reader that
+    /// got it from the entry before the swap may still hold it. A token that is dropped leaves its slot out of the pool for good.
+    #[must_use = "a dead slot is out of the pool until it is buried or reclaimed"]
+    pub struct Dead<C: Cell, B, const SLOTS: usize, const LEN: usize> {
+        index: Index<SLOTS>,
+        _of: PhantomData<fn() -> (C, B)>,
+    }
+
+    impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Dead<C, B, SLOTS, LEN> {
+        /// The dead of the slot that a place named by `slot`, which the place gave up by a swap (so that no other place names it).
+        pub(super) fn of(slot: u32) -> Option<Self> {
+            Some(Self {
+                index: Index::<SLOTS>::new(slot)?,
+                _of: PhantomData,
+            })
+        }
+    }
+
+    impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Pool<C, B, SLOTS, LEN, CH> {
+        /// Deals one slot with no lane: from the stack if it has one, else the next that was never given out. A lane takes a batch of them at
+        /// once and is the way where a thread deals often; this is for a pool that no lane is kept for.
+        #[inline]
+        pub fn grant(&self) -> Result<Grant<'_, C, B, SLOTS, LEN, CH>, super::Full> {
+            let tag = match self.pop() {
+                Some(tag) => tag,
+                None => self.fresh(1).next().ok_or(super::Full)?,
+            };
+            Grant::of(self, tag).ok_or(super::Full)
+        }
+
+        /// Gives the slot of a dead token to the dead: its value is not dropped until the pool is swept, which needs the pool exclusively.
+        pub fn bury_dead(&self, dead: Dead<C, B, SLOTS, LEN>) {
+            self.bury(dead.index.0);
+        }
+
+        /// Gives the slot of a dead token back whole: `empty` is shown its cells, which nothing else reads (the pool is borrowed exclusively,
+        /// and the slot is named by no place), and says what it took out of them; the slot is dealt again after. A slot whose chunk was
+        /// never made is not one of this pool: nothing is given.
+        #[cfg(any(test, feature = "persistence"))]
+        pub fn reclaim_with<R>(
+            &mut self,
+            dead: Dead<C, B, SLOTS, LEN>,
+            empty: impl FnOnce(&mut [C; LEN]) -> R,
+        ) -> Option<R> {
+            let index = dead.index;
+            let chunk = self.chunks.get_mut(index.get() / CH)?;
+            let taken = empty(&mut chunk.cells[index.get() & (CH - 1)]);
+            self.push(Tag {
+                index,
+                _of: PhantomData,
+            });
+            Some(taken)
+        }
+
+        /// The cells of a dead slot, which are not emptied until it is swept or reclaimed.
+        #[inline(always)]
+        pub fn cells_of_dead<'p>(&'p self, dead: &Dead<C, B, SLOTS, LEN>) -> Option<&'p [C; LEN]> {
+            self.cells_at(dead.index.0)
+        }
+    }
 }
 
 /// A number of items, at most the length of a slot.
@@ -631,6 +703,12 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Word<C, B, SLOTS, LEN> {
     pub const fn len(self) -> usize {
         (self.0 >> Self::LEN_SHIFT) as usize
     }
+
+    /// The number of the slot the word names.
+    #[inline(always)]
+    const fn slot(self) -> u32 {
+        self.0 & ((1 << Self::LEN_SHIFT) - 1)
+    }
 }
 
 impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Held<Stored<C, B, SLOTS, LEN>> {
@@ -643,6 +721,72 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Held<Stored<C, B, SLOTS, 
             tag.index_bits() | (len.0 << Word::<C, B, SLOTS, LEN>::LEN_SHIFT),
             PhantomData,
         )
+    }
+}
+
+/// A place that names a list by a word, shared: the name is an atomic number (one more than the word, so that zero names nothing), and a
+/// list is named by being swapped in. What a reader gets is borrowed from the pool, and the swap that displaces a list gives that one
+/// caller the [`Dead`] of its slot, so a list is buried once, by whoever took its name away, and never while the entry names it.
+///
+/// A list is written (its cells set, by [`Grant::fill`] or [`Grant::place`]) before it is named, and the swap that names it is a release
+/// that a reader's acquire load pairs with: that pairing is the proof that what the entry names is written.
+pub struct Entry<C: Cell, B, const SLOTS: usize, const LEN: usize>(
+    std::sync::atomic::AtomicU32,
+    PhantomData<fn() -> (C, B)>,
+);
+
+impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Entry<C, B, SLOTS, LEN> {
+    /// A word's bits are below `2^32 - 1`, so that one more than them is a number: a length is below 15.
+    const OK: () = {
+        let () = Word::<C, B, SLOTS, LEN>::OK;
+        assert!(LEN < 15, "an entry names lists of fewer than 15 items");
+    };
+
+    /// An entry that names nothing.
+    pub const fn empty() -> Self {
+        let () = Self::OK;
+        Self(std::sync::atomic::AtomicU32::new(0), PhantomData)
+    }
+
+    /// The word that the entry names, if it names one.
+    #[inline(always)]
+    pub fn word(&self) -> Option<Word<C, B, SLOTS, LEN>> {
+        let named = self.0.load(std::sync::atomic::Ordering::Acquire);
+        named.checked_sub(1).map(Word::from_bits)
+    }
+
+    /// The dead of the slot of the word that a swap displaced.
+    fn displaced(before: u32) -> Option<Dead<C, B, SLOTS, LEN>> {
+        let word = Word::<C, B, SLOTS, LEN>::from_bits(before.checked_sub(1)?);
+        Dead::of(word.slot())
+    }
+
+    /// Names the list, which is written: what the entry named before is given dead to this caller, if it named anything. The entry has no
+    /// pool to show: what it names is a number, and the pool is shown to whoever reads it or buries what it displaced.
+    #[inline]
+    pub fn name(&self, list: Held<Stored<C, B, SLOTS, LEN>>) -> Option<Dead<C, B, SLOTS, LEN>> {
+        let named = list.into_word().bits() + 1;
+        let before = self.0.swap(named, std::sync::atomic::Ordering::AcqRel);
+        Self::displaced(before)
+    }
+
+    /// Makes the entry name nothing: what it named is given dead to this caller, if it named anything. Of two callers at once, one is
+    /// given it.
+    #[inline]
+    pub fn take(&self) -> Option<Dead<C, B, SLOTS, LEN>> {
+        let before = self.0.swap(0, std::sync::atomic::Ordering::AcqRel);
+        Self::displaced(before)
+    }
+}
+
+impl<T: Send + Sync, B, const SLOTS: usize> Entry<Once<T>, B, SLOTS, 1> {
+    /// The value that the entry names, if it names one: borrowed from the pool, which does not drop it while it is shared.
+    #[inline(always)]
+    pub fn get<'p, const CH: usize>(
+        &self,
+        pool: &'p Pool<Once<T>, B, SLOTS, 1, CH>,
+    ) -> Option<&'p T> {
+        pool.get_at(self.word()?)
     }
 }
 
@@ -912,6 +1056,21 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Default
 /// until the slot is recycled. The items it holds are none: it is read by [`Pool::get`].
 pub struct Once<T>(std::sync::OnceLock<T>);
 
+impl<T> Once<T> {
+    /// The value, if it was written.
+    #[inline(always)]
+    pub fn get(&self) -> Option<&T> {
+        self.0.get()
+    }
+
+    /// Takes the value out, if it was written: the cell is borrowed exclusively, so no reader of it is alive.
+    #[cfg(any(test, feature = "persistence"))]
+    #[inline]
+    pub fn take(&mut self) -> Option<T> {
+        self.0.take()
+    }
+}
+
 impl<T: Send + Sync> Cell for Once<T> {
     type Item = ();
 
@@ -928,15 +1087,25 @@ impl<T: Send + Sync> Cell for Once<T> {
     }
 }
 
-impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Grant<'_, Once<T>, B, SLOTS, 1, CH> {
+impl<'g, T: Send + Sync, B, const SLOTS: usize, const CH: usize>
+    Grant<'g, Once<T>, B, SLOTS, 1, CH>
+{
     /// Writes the value to the slot. The slot is vacant: it was never used, or it was recycled, which empties it.
     #[inline]
     pub fn place(self, value: T) -> Held<Stored<Once<T>, B, SLOTS, 1>> {
-        self.cells()[0].0.get_or_init(|| value);
-        Held::new(Stored {
+        self.place_ref(value).0
+    }
+
+    /// [`Self::place`], and the value as it is in the slot, borrowed from the pool: what a publisher hands to its readers is the value that
+    /// it wrote, even when another names a newer one in the entry before it looks.
+    #[inline]
+    pub fn place_ref(self, value: T) -> (Held<Stored<Once<T>, B, SLOTS, 1>>, &'g T) {
+        let placed = self.cells()[0].0.get_or_init(|| value);
+        let held = Held::new(Stored {
             tag: self.into_tag(),
             len: Len::saturating(1),
-        })
+        });
+        (held, placed)
     }
 }
 
@@ -945,8 +1114,6 @@ impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Pool<Once<T>, B, SL
     /// the function of its class, which gives back what the value owns (a memo's edges are slots of other pools) and then drops it. The
     /// pool is borrowed exclusively, as for any sweep, so nothing reads the value.
     ///
-    /// Used only by tests until a class that owns slots of other pools (the memo) is kept in a pool: that is its caller.
-    #[cfg(test)]
     pub fn sweep_with(&mut self, mut give_back: impl FnMut(T)) -> usize {
         self.sweep_each(|[cell]| {
             if let Some(value) = cell.0.take() {
@@ -959,6 +1126,13 @@ impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Pool<Once<T>, B, SL
     #[inline(always)]
     pub fn get_at(&self, word: Word<Once<T>, B, SLOTS, 1>) -> Option<&T> {
         self.list_at(word).first()?.0.get()
+    }
+
+    /// The value of the slot that a word names, to be changed: the pool is borrowed exclusively, so no reader of it is alive.
+    #[inline]
+    pub fn get_mut_at(&mut self, word: Word<Once<T>, B, SLOTS, 1>) -> Option<&mut T> {
+        let [cell] = self.cells_at_mut(word.slot())?;
+        cell.0.get_mut()
     }
 
     #[cfg(test)]
@@ -1197,6 +1371,134 @@ mod tests {
         assert_eq!(std::sync::Arc::strong_count(&value), 1 + THREADS * EACH);
         assert_eq!(pool.sweep(), THREADS * EACH);
         assert_eq!(std::sync::Arc::strong_count(&value), 1);
+    }
+
+    /// A place that is named by a word, shared: what is in it is read by reference, and what it is given displaces what was there.
+    #[test]
+    fn an_entry_names_a_value_and_gives_the_displaced_one_dead() {
+        use std::sync::Arc;
+        let mut pool = Pool::<Once<Arc<u32>>, Brand, 8, 1>::new();
+        let entry = Entry::<Once<Arc<u32>>, Brand, 8, 1>::empty();
+        assert!(entry.get(&pool).is_none());
+
+        let first = Arc::new(1);
+        let dead = entry.name(pool.grant().unwrap().place(first.clone()));
+        assert!(dead.is_none(), "nothing was there to displace");
+        assert_eq!(entry.get(&pool).map(|v| **v), Some(1));
+
+        let second = Arc::new(2);
+        let dead = entry
+            .name(pool.grant().unwrap().place(second.clone()))
+            .expect("the first was displaced");
+        assert_eq!(entry.get(&pool).map(|v| **v), Some(2));
+        // The displaced value is dead and not dropped: a reader of it could not be ruled out, and it can still be read by its token.
+        assert_eq!(
+            pool.cells_of_dead(&dead)
+                .and_then(|[cell]| cell.0.get())
+                .map(|v| **v),
+            Some(1)
+        );
+        assert_eq!(Arc::strong_count(&first), 2);
+        pool.bury_dead(dead);
+        assert_eq!(Arc::strong_count(&first), 2);
+        assert_eq!(pool.sweep(), 1);
+        assert_eq!(Arc::strong_count(&first), 1);
+        assert_eq!(Arc::strong_count(&second), 2);
+
+        // Taken out, it names nothing, and what was in it is dead; given back whole to the one that holds the pool exclusively, it is
+        // the value itself, and its slot is dealt again.
+        let dead = entry.take().expect("the second was named");
+        assert!(entry.get(&pool).is_none());
+        assert!(entry.take().is_none());
+        let value = pool.reclaim_with(dead, |[cell]| cell.0.take()).flatten();
+        assert_eq!(value.map(|v| *v), Some(2));
+        assert_eq!(Arc::strong_count(&second), 1);
+        assert_eq!(pool.sweep(), 0, "a reclaimed slot is not dead");
+        let again = entry.name(pool.grant().unwrap().place(Arc::new(3)));
+        assert!(again.is_none());
+        assert_eq!(entry.get(&pool).map(|v| **v), Some(3));
+    }
+
+    /// A pool that is asked for a slot with no lane deals from the stack and then from the slots never given out, and says it is full when it
+    /// has neither.
+    #[test]
+    fn a_pool_deals_one_slot_with_no_lane_and_says_when_it_is_full() {
+        let mut pool = Pool::<Once<u8>, Brand, 2, 1>::new();
+        let entry = Entry::<Once<u8>, Brand, 2, 1>::empty();
+        let other = Entry::<Once<u8>, Brand, 2, 1>::empty();
+        assert!(entry.name(pool.grant().unwrap().place(1)).is_none());
+        assert!(other.name(pool.grant().unwrap().place(2)).is_none());
+        assert!(pool.grant().is_err(), "both slots are named");
+        let dead = entry.take().unwrap();
+        assert!(pool.grant().is_err(), "a slot that is dead is not dealt");
+        pool.bury_dead(dead);
+        assert!(
+            pool.grant().is_err(),
+            "nor is one that is buried, until the sweep"
+        );
+        assert_eq!(pool.sweep(), 1);
+        assert!(entry.name(pool.grant().unwrap().place(3)).is_none());
+        assert_eq!(entry.get(&pool), Some(&3));
+        assert_eq!(other.get(&pool), Some(&2));
+    }
+
+    /// Threads that name values in one entry at once: every value is read whole by whoever reads it, each displaced value is given dead to
+    /// exactly one of them, and what is left after the sweep is the one that the entry names.
+    #[test]
+    fn values_named_in_one_entry_by_many_threads_are_each_given_dead_once() {
+        use std::sync::Arc;
+        const THREADS: usize = 4;
+        const EACH: usize = 300;
+        let mut pool = Pool::<Once<Arc<usize>>, Brand, 2048, 1>::new();
+        let entry = Entry::<Once<Arc<usize>>, Brand, 2048, 1>::empty();
+        let counted = Arc::new(0usize);
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                let (pool, entry, counted) = (&pool, &entry, &counted);
+                scope.spawn(move || {
+                    let mut lane = Lane::new();
+                    for _ in 0..EACH {
+                        let held = lane.grant(pool).unwrap().place(Arc::clone(counted));
+                        if let Some(dead) = entry.name(held) {
+                            pool.bury_dead(dead);
+                        }
+                        // Whatever is read is a whole value: the one named by the entry at that moment.
+                        assert_eq!(entry.get(pool).map(|v| **v), Some(0));
+                    }
+                    lane.release(pool);
+                });
+            }
+        });
+        // One value is named; every other was displaced once and is dead, and none is dropped before the sweep.
+        assert_eq!(Arc::strong_count(&counted), 1 + THREADS * EACH);
+        assert_eq!(pool.sweep(), THREADS * EACH - 1);
+        assert_eq!(Arc::strong_count(&counted), 2);
+    }
+
+    /// What an entry names is taken by one of the threads that race to take it, and the others are given nothing.
+    #[test]
+    fn of_threads_that_take_what_an_entry_names_one_is_given_it() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering::Relaxed;
+        const THREADS: usize = 8;
+        for _ in 0..200 {
+            let pool = Pool::<Once<u8>, Brand, 8, 1>::new();
+            let entry = Entry::<Once<u8>, Brand, 8, 1>::empty();
+            assert!(entry.name(pool.grant().unwrap().place(7)).is_none());
+            let given = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for _ in 0..THREADS {
+                    scope.spawn(|| {
+                        if let Some(dead) = entry.take() {
+                            pool.bury_dead(dead);
+                            given.fetch_add(1, Relaxed);
+                        }
+                    });
+                }
+            });
+            assert_eq!(given.load(Relaxed), 1);
+            assert!(entry.get(&pool).is_none());
+        }
     }
 
     type Held1024 = Word<Once<std::sync::Arc<()>>, Brand, 1024, 1>;

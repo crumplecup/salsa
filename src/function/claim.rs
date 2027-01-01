@@ -105,7 +105,7 @@ pub trait Ending<'db, C: Configuration> {
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Valued<C>,
-    ) -> Fetched<'db, C>
+    ) -> Result<Fetched<'db, C>, crate::Stopped>
     where
         C: Inputs;
 }
@@ -213,14 +213,14 @@ impl<'db, C: Configuration> Ending<'db, C> for Alone<'db, C::DbView> {
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Valued<C>,
-    ) -> Fetched<'db, C>
+    ) -> Result<Fetched<'db, C>, crate::Stopped>
     where
         C: Inputs,
     {
-        match self {
-            Alone::Final => claim.publish(unlost, ingredient, memo.into_memo()).into(),
+        Ok(match self {
+            Alone::Final => claim.publish(unlost, ingredient, memo.into_memo())?.into(),
             Alone::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, memo).into(),
-        }
+        })
     }
 }
 
@@ -239,17 +239,17 @@ impl<'db, C: Configuration> Ending<'db, C> for Ended<'db, C::DbView> {
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Valued<C>,
-    ) -> Fetched<'db, C>
+    ) -> Result<Fetched<'db, C>, crate::Stopped>
     where
         C: Inputs,
     {
-        match self {
-            Ended::Final => claim.publish(unlost, ingredient, memo.into_memo()).into(),
+        Ok(match self {
+            Ended::Final => claim.publish(unlost, ingredient, memo.into_memo())?.into(),
             Ended::Unfinished(unfinished) => claim.hand_up(unlost, unfinished, memo).into(),
             Ended::Converged(converged) => claim
-                .publish_cycle(unlost, converged, ingredient, memo.into_memo())
+                .publish_cycle(unlost, converged, ingredient, memo.into_memo())?
                 .into(),
-        }
+        })
     }
 }
 
@@ -546,40 +546,43 @@ impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
 
     /// Publishes the result of the query and is done with the claim: given up, which wakes whoever waits on it after the memo
     /// is there, or left for the head of its cycle.
+    ///
+    /// A pool that has no room for the memo (`Full`) refuses it: the query is stopped, as it is where a run has no room for what it made, and
+    /// the claim is given up as a stopped one is.
     #[inline(always)]
     pub(super) fn publish(
-        self,
+        mut self,
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> Current<'db, C> {
-        let published = self.insert(unlost.right(), ingredient, memo);
+    ) -> Result<Current<'db, C>, crate::Stopped> {
+        let published = self.insert(unlost.right(), ingredient, memo)?;
         self.guard.done();
-        published
+        Ok(published)
     }
 
     /// Publishes the head of a cycle that converged, and with it every member: each is made final here, under the claim that the
     /// head's task still holds of it, and not by whoever next reads it, which may be nobody.
     fn publish_cycle(
-        self,
+        mut self,
         unlost: Unlost,
         converged: Converged<'db, C::DbView>,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> Current<'db, C>
+    ) -> Result<Current<'db, C>, crate::Stopped>
     where
         C: Inputs,
     {
         let mut round = converged.into_round();
         // What the head made on its way is superseded by the memo it publishes.
         round.forget::<C>(self.at.tag);
-        let head = self.insert(unlost.right(), ingredient, memo);
+        let head = self.insert(unlost.right(), ingredient, memo)?;
         settle_members(&mut Published {
             claim: &self.guard,
             round,
         });
         self.guard.done();
-        head
+        Ok(head)
     }
 
     /// Hands up what a run made that is a cycle's: it is put in the round the query runs under, and the claim is left for the head to give
@@ -619,21 +622,34 @@ impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> Current<'db, C> {
-        self.insert(unlost.right(), ingredient, memo)
+    ) -> Result<Current<'db, C>, crate::wishing_tree::Full> {
+        self.put_in_slot(unlost.right(), ingredient, memo)
     }
 
+    /// Puts the memo in the slot of the claim: the pool has no room for it when it is full.
     #[inline(always)]
-    fn insert(
+    fn put_in_slot(
         &self,
         right: MayPublish,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
-    ) -> Current<'db, C> {
+    ) -> Result<Current<'db, C>, crate::wishing_tree::Full> {
         let key = self.guard.database_key_index();
         #[cfg(feature = "persistence")]
         return ingredient.insert_memo_at(key, memo, &self.at.slot, right);
         #[cfg(not(feature = "persistence"))]
         ingredient.insert_memo(key.slot(), memo, &self.at.slot, right)
+    }
+
+    /// [`Self::put_in_slot`], where a pool that is full stops the query.
+    #[inline(always)]
+    fn insert(
+        &mut self,
+        right: MayPublish,
+        ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
+        memo: Memo<C>,
+    ) -> Result<Current<'db, C>, crate::Stopped> {
+        self.put_in_slot(right, ingredient, memo)
+            .map_err(|full| self.guard.zalsa_local().exhausted(full))
     }
 }

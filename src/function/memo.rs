@@ -16,10 +16,21 @@ use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryOriginRef, QueryRevisions};
 use crate::{Event, EventKind, Id, Revision};
 
+/// What publishing a memo in its slot gives: the memo as it is read from the slot, and the one it displaced, which is buried when it is
+/// dropped.
+#[cfg(any(
+    not(feature = "persistence"),
+    all(test, feature = "macros", not(shuttle))
+))]
+pub(super) type Published<'db, C> = (
+    super::Current<'db, C>,
+    Option<super::delete::BuryOnDrop<'db, Memo<C>>>,
+);
+
 impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C>, C::DbView> {
-    /// Publish an owned allocation and retain a displaced memo on every unwind path.
-    /// The returned guard can transfer ownership to another retention path; simply
-    /// dropping it keeps the old allocation alive until exclusive cleanup.
+    /// Publish a memo and bury the one it displaced on every unwind path. The returned guard can hand the displaced memo to another
+    /// retention path; simply dropping it gives the memo to the dead, which drops it when the column is swept. The pool is full when it has
+    /// no slot for the memo, which is then given back its slots and not published.
     #[cfg(any(
         not(feature = "persistence"),
         all(test, feature = "macros", not(shuttle))
@@ -30,24 +41,29 @@ impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         memo: Box<Memo<C>>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
-    ) -> (
-        super::Current<'db, C>,
-        Option<super::delete::RetireOnDrop<'db, Memo<C>>>,
-    ) {
+    ) -> Result<Published<'db, C>, crate::wishing_tree::Full> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
         this.touched.touch();
-        let (new, old) = slot.publish(memo, right);
+        let (new, old) = match slot.publish(memo, right) {
+            Ok(published) => published,
+            Err(memo) => {
+                drop(crate::table::memo::Slotted::taken(
+                    memo,
+                    zalsa.reading().pools(),
+                ));
+                return Err(crate::wishing_tree::Full);
+            }
+        };
         // The slot holds it now: it is the slot's, and it was made in this revision.
         let settled = super::Current::published(new);
-        // The guard immediately queues the displaced allocation, including on unwinding.
-        let old = old.map(|old| {
-            let old = super::delete::SharedBox::displaced(old, zalsa);
-            super::delete::RetireOnDrop::new(&this.deleted_entries, old)
-        });
+        // The guard buries the displaced memo, including on unwinding.
+        let old = old.map(|old| super::delete::BuryOnDrop::new(slot.column().pool(), old));
         #[cfg(feature = "persistence")]
         if let Some(old) = &old
-            && let Some(ownership) = old.as_ref().header.revisions.ownership(zalsa.reading())
+            && let Some(ownership) = old
+                .memo()
+                .and_then(|old| old.header.revisions.ownership(zalsa.reading()))
         {
             ownership.supersede();
         }
@@ -57,7 +73,7 @@ impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         {
             ownership.attach(&zalsa.store.owner_index, this.database_key_index(id));
         }
-        (settled, old)
+        Ok((settled, old))
     }
 }
 
@@ -129,7 +145,7 @@ impl<C: super::Inputs> IngredientImpl<C> {
     /// with an equivalent memo that has no value. If the memo is untracked
     /// or has values assigned as output of another query, this has no effect.
     pub(super) fn evict_value_from_memo_for(
-        column: &crate::table::column::Column<Memo<C>, C::StructShape>,
+        column: &mut crate::table::column::Column<Memo<C>, C::StructShape>,
         guard: &mut SlotGuardMut<'_>,
         reading: crate::reading::Reading<'_, C::DbView>,
     ) -> Eviction {
@@ -300,28 +316,27 @@ pub(super) fn verified<Db: Database>(
     verify_header(zalsa, header, key)
 }
 
-/// What of an ingredient [`publish_memo`] marks, and hands what a memo replaced to: the queue is the one of memos of type `M`, as what is
-/// published is, so what the queue is given of what a publication displaced is of its type.
+/// What of an ingredient [`publish_typed`] marks, and what it says when a publication displaced a memo.
 #[cfg(feature = "persistence")]
-pub(super) struct Retention<'a, Db: crate::Database, M: 'static> {
+pub(super) struct Retention<'a, Db: crate::Database> {
     pub(super) touched: &'a crate::generation::Touched,
-    pub(super) deleted: &'a super::delete::DeletedEntries<M>,
     pub(super) layers: &'a super::layers::Layers<Db>,
 }
 
 /// Where a memo that a newer one replaced went, when [`publish_typed`] could not say it is freed.
 #[cfg(feature = "persistence")]
-pub(super) enum Replaced<M: 'static> {
-    /// It, if there was one, is queued to be freed.
+pub(super) enum Replaced<M: crate::table::memo::Memo> {
+    /// It, if there was one, is buried: it is dropped when the column is swept.
     Retired,
     /// A layer is recorded or a kept result waits for its memo, and it, if there was one, is the
     /// ingredient's to place.
-    ToLayers(Option<super::delete::SharedBox<M>>),
+    ToLayers(Option<super::delete::Retained<M>>),
 }
 
-/// Publish a memo of `C` that has not been boxed: it makes the allocation, and gives the memo as the one the table now holds.
+/// Publish a memo of `C` that has not been boxed: it makes the allocation, and gives the memo as the one the table now holds. A column that
+/// is full has no slot for it, and the memo is given back its slots and not published.
 ///
-/// The table, and the queue that retains what the memo displaces, are borrowed for `'db`, so the
+/// The table, and the layers that retain what the memo displaces, are borrowed for `'db`, so the
 /// memo is valid for as long.
 #[cfg(feature = "persistence")]
 #[inline(always)]
@@ -330,30 +345,42 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     slot: &crate::table::memo::TypedSlot<'db, Memo<C>, C::StructShape>,
     memo: Memo<C>,
     key: DatabaseKeyIndex,
-    ingredient: Retention<'db, C::DbView, Memo<C>>,
+    ingredient: Retention<'db, C::DbView>,
     right: MayPublish,
-) -> (super::Current<'db, C>, Replaced<Memo<C>>) {
+) -> Result<(super::Current<'db, C>, Replaced<Memo<C>>), crate::wishing_tree::Full> {
     // Before the table holds it: what it owns is a member of the owners of its payload from the moment it can be read, and
     // the memo it displaces is each its own. Said here, where the memo is of its type, and not through the owner that has
     // forgotten it.
-    if memo.has_ram_payload()
-        && let Some(ownership) = memo.header.revisions.ownership(zalsa.reading())
-    {
-        ownership.attach(&zalsa.store.owner_index, key);
-    }
-    let (new, displaced) = slot.publish(Box::new(memo), right);
-    // What the publication displaced is a `Memo<C>`, as the column of the slot holds only memos of its query.
-    let old = displaced.map(|displaced| super::delete::SharedBox::displaced(displaced, zalsa));
-    let Retention {
-        touched,
-        deleted,
-        layers,
-    } = ingredient;
+    let attached = memo.has_ram_payload()
+        && memo
+            .header
+            .revisions
+            .ownership(zalsa.reading())
+            .inspect(|ownership| ownership.attach(&zalsa.store.owner_index, key))
+            .is_some();
+    let (new, displaced) = match slot.publish(Box::new(memo), right) {
+        Ok(published) => published,
+        Err(memo) => {
+            // Nothing holds it: it is no member of the owners of its payload, and it gives back what it holds.
+            if attached && let Some(ownership) = memo.header.revisions.ownership(zalsa.reading()) {
+                ownership.supersede();
+            }
+            drop(crate::table::memo::Slotted::taken(
+                memo,
+                zalsa.reading().pools(),
+            ));
+            return Err(crate::wishing_tree::Full);
+        }
+    };
+    let Retention { touched, layers } = ingredient;
     touched.touch();
-    // The guard queues the displaced allocation, including on unwinding.
-    let old = old.map(|old| super::delete::RetireOnDrop::new(deleted, old));
+    // The guard buries the displaced memo, including on unwinding.
+    let old =
+        displaced.map(|displaced| super::delete::BuryOnDrop::new(slot.column().pool(), displaced));
     if let Some(old) = &old
-        && let Some(ownership) = old.as_ref().header.revisions.ownership(zalsa.reading())
+        && let Some(ownership) = old
+            .memo()
+            .and_then(|old| old.header.revisions.ownership(zalsa.reading()))
     {
         ownership.supersede();
     }
@@ -362,9 +389,12 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     {
         Replaced::Retired
     } else {
-        Replaced::ToLayers(old.map(|old| old.into_inner()))
+        Replaced::ToLayers(
+            old.and_then(super::delete::BuryOnDrop::into_inner)
+                .map(super::delete::Retained::Parked),
+        )
     };
-    (super::Current::published(new), replaced)
+    Ok((super::Current::published(new), replaced))
 }
 
 /// Whether `header` is the header of a current answer, which is then as recent as can be said.
@@ -1725,8 +1755,10 @@ mod publication_tests {
             .into()
         }));
         let slot = TypedSlot::of_live(ingredient, key.tag());
-        let (replacement, retired) =
-            ingredient.insert_memo_into_table_for(key.id(), memo, &slot, MayPublish::for_test());
+        let (replacement, retired) = ingredient
+            .insert_memo_into_table_for(key.id(), memo, &slot, MayPublish::for_test())
+            .ok()
+            .unwrap();
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _retired = retired;
             panic!("interrupted before choosing a retention path");
@@ -1747,8 +1779,10 @@ mod publication_tests {
             .unwrap()
             .into()
         }));
-        let (latest, retired) =
-            ingredient.insert_memo_into_table_for(key.id(), memo, &slot, MayPublish::for_test());
+        let (latest, retired) = ingredient
+            .insert_memo_into_table_for(key.id(), memo, &slot, MayPublish::for_test())
+            .ok()
+            .unwrap();
         drop(retired);
         assert_eq!(original, "original");
         assert_eq!(
@@ -1903,8 +1937,6 @@ mod validity_tests {
 
 #[cfg(feature = "persistence")]
 impl<C: Configuration> super::delete::Headed for Memo<C> {
-    type Db = C::DbView;
-
     fn header(&self) -> &MemoHeader<C::DbView> {
         &self.header
     }

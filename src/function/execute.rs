@@ -569,16 +569,20 @@ where
             return None;
         };
         this.decode_kept(id.erase(), &mut kept.entries, zalsa.reading());
+        let pool = this.column.pool();
         let views: Vec<Option<KeptView<'_, C::DbView>>> = kept
             .entries
             .iter()
             .map(|result| {
-                result.held.as_ref().map(|(read, memo)| KeptView {
-                    read,
-                    header: &memo.as_ref().header,
-                    holds_value: memo.as_ref().holds_value(),
-                    reclaimable: memo.can_reclaim(zalsa),
-                    has_saved: result.saved.is_some(),
+                result.held.as_ref().and_then(|(read, memo)| {
+                    let kept = memo.get(pool)?;
+                    Some(KeptView {
+                        read,
+                        header: &kept.header,
+                        holds_value: kept.holds_value(),
+                        reclaimable: memo.is_owned(),
+                        has_saved: result.saved.is_some(),
+                    })
                 })
             })
             .collect();
@@ -615,7 +619,7 @@ where
         }
         let mut taken = kept.entries.swap_remove(found?);
         let (read, boxed) = taken.held.take()?;
-        let boxed = match boxed.try_into_box(zalsa) {
+        let boxed = match boxed.owned() {
             Ok(boxed) => boxed,
             Err(boxed) => {
                 taken.held = Some((read, boxed));
@@ -661,7 +665,8 @@ where
         }
         crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
         let unlost = claim.unlost()?;
-        Some(claim.publish_and_keep(unlost, bound, memo))
+        // A pool with no slot for the memo (`Full`) reuses nothing: the query runs.
+        claim.publish_and_keep(unlost, bound, memo).ok()
     }
 }
 
@@ -795,7 +800,7 @@ where
             claim.guard_mut().zalsa_local().publishing(zalsa),
         )
         .map_err(|full| claim.guard_mut().zalsa_local().exhausted(full))?;
-        Ok(ending.publish(claim, unlost, self, new_memo))
+        ending.publish(claim, unlost, self, new_memo)
     }
 
     /// Runs a query that cannot recover from a cycle: once, on the stack of the queries.
@@ -1956,23 +1961,21 @@ fn flatten_cycle_dependencies<'r, Db: Database>(
 #[cfg(all(test, feature = "persistence", not(shuttle)))]
 mod variant_search_tests {
     use super::VariantSearch;
-    use crate::function::delete::SharedBox;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// What a queue of strings gives back as it frees them: nothing.
-    impl crate::function::delete::Retire for String {
-        type Pools = ();
+    /// Counts how many times it is dropped.
+    struct Held(Arc<AtomicUsize>);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     #[test]
-    fn validation_unwinding_returns_published_memos_without_freeing_them() {
-        let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
-            crate::event::TraceEvents,
-            crate::NoSpill,
-        );
-        let owner = SharedBox::published(Box::new(String::from("published value")), &zalsa);
-        let pointer = owner.pointer();
-        // SAFETY: The retained map keeps this allocation alive until after the last read below.
-        let reader = unsafe { pointer.as_ref() };
+    fn validation_unwinding_returns_the_kept_results_without_dropping_them() {
+        let drops = Arc::new(AtomicUsize::new(0));
         let id = crate::Id::clamped(0);
         let variants = std::sync::Mutex::new(crate::hash::FxHashMap::default());
         variants.lock().unwrap().insert(
@@ -1984,7 +1987,7 @@ mod variant_search_tests {
                             crate::variants::Read::<
                                 crate::DatabaseImpl<crate::storage_layout::Empty>,
                             >::default(),
-                            owner,
+                            Held(drops.clone()),
                         ),
                     ),
                 saved: None,
@@ -1999,15 +2002,9 @@ mod variant_search_tests {
             panic!("dependency validation panicked");
         }));
         assert!(result.is_err());
-        assert_eq!(reader, "published value");
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
         assert_eq!(variants.lock().unwrap()[&id].len(), 1);
-        // Published memos free only through retirement, as an ingredient's drop retires them.
-        let mut queue = crate::function::delete::DeletedEntries::default();
-        for kept in variants.into_inner().unwrap().into_values().flatten() {
-            if let Some((_, memo)) = kept.held {
-                queue.push_owned(memo);
-            }
-        }
-        assert_eq!(queue.clear(&mut ()), 1);
+        drop(variants);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 }

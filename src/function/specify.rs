@@ -216,10 +216,14 @@ where
         match claim.unlost() {
             Some(unlost) => {
                 // Made of the heads of this query's own frame, and read by no query: there is nothing the frame does not know of it.
-                placed
-                    .alone(caught)
-                    .publish(claim, unlost, this, memo)
-                    .unread();
+                match placed.alone(caught).publish(claim, unlost, this, memo) {
+                    Ok(published) => published.unread(),
+                    // A pool with no slot for the memo refuses it: nothing was specified, and the query is stopped.
+                    Err(_stopped) => {
+                        zalsa_local.mark_stopped();
+                        return;
+                    }
+                }
             }
             None => drop(claim),
         }

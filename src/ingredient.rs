@@ -81,6 +81,19 @@ pub trait PersistBase<Db: Database> {}
 #[cfg(not(feature = "persistence"))]
 impl<Db: Database, T> PersistBase<Db> for T {}
 
+/// What is done with a memo that made tracked structs and was replaced while a layer was recorded, for the layer that ends.
+#[cfg(feature = "persistence")]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MakerVerdict {
+    /// A later replacement of a key that was replaced before: the first is the one that was there before, so this is freed.
+    Later,
+    /// What it made is what the run that replaced it made, so it is put back.
+    PutBack,
+    /// What it made is not, so it is freed with the next sweep, and the key is made out of date at each swap.
+    Stale,
+}
+
 pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + Sync {
     /// What a layer holds of the fields of this ingredient's structs: `()` for an ingredient that has none to keep.
     #[cfg(feature = "persistence")]
@@ -353,21 +366,40 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         None
     }
 
-    /// Start or stop keeping the memos that running a query again replaces (see `Zalsa::record_memo_layer`).
+    /// Start keeping the memos that running a query again replaces (see `Zalsa::record_memo_layer`).
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn record_replaced_memos(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _on: bool) {}
+    fn start_recording_replaced_memos(&self) {}
+
+    /// Stop keeping them, and free what was kept. The ingredient is borrowed exclusively, as is the storage it is in, so a memo that was
+    /// parked in a slot, where a reader could have borrowed it, is taken out of it.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn stop_recording_replaced_memos(&mut self, _reading: crate::reading::Reading<'_, Db>) {}
+
+    /// Which of the memos that made tracked structs, and were replaced while recording, are put back (see
+    /// [`layer_slots`](Ingredient::layer_slots)): read from the storage the ingredient is in, as the memos of other queries are, which is
+    /// why it is a step of its own, and the ingredient is not borrowed exclusively by it.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn judge_replaced_makers(
+        &self,
+        _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
+    ) -> Vec<MakerVerdict> {
+        Vec::new()
+    }
 
     /// The memos replaced while recording, as they were, the first of each key (recording stops), and those of the keys in `emptied`, as a set of
     /// the memos of this query, which [`take_slots`](Ingredient::take_slots) takes; and the keys of the memos that made tracked structs and
-    /// cannot be put back.
+    /// cannot be put back. `verdicts` are what [`judge_replaced_makers`](Ingredient::judge_replaced_makers) said, and nothing recorded since.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn layer_slots(
-        &self,
-        _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
+        &mut self,
+        _reading: crate::reading::Reading<'_, Db>,
         _created: &crate::hash::FxHashSet<Id<Self::Key>>,
         _emptied: Vec<Id<Self::Key>>,
+        _verdicts: Vec<MakerVerdict>,
     ) -> Vec<Id<Self::Key>> {
         Vec::new()
     }
@@ -376,12 +408,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// in the set.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn empty_slots(
-        &self,
-        _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
-        _ids: Vec<Id<Self::Key>>,
-    ) {
-    }
+    fn empty_slots(&self, _ids: Vec<Id<Self::Key>>) {}
 
     /// The slots that the pinned links in the values just restored into this ingredient name, which take their pins once everything is
     /// restored. Nothing for an ingredient that has no fields that hold pins.
@@ -597,7 +624,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// The mutation is of this ingredient, as it is the one that was called, and excludes memo borrowers.
     #[cfg(feature = "persistence")]
     fn drop_value_in_memory(
-        &self,
+        &mut self,
         _access: crate::zalsa::OwnMemo<'_, Db>,
         _include_persisted: bool,
     ) -> bool {
@@ -615,7 +642,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     ///
     /// The mutation is of this ingredient, as it is the one that was called, and excludes memo borrowers.
     fn retire_owned_value(
-        &self,
+        &mut self,
         _access: crate::zalsa::OwnMemo<'_, Db>,
         #[cfg(feature = "persistence")] _batch: Option<
             &mut crate::spill::SpillBatch<'_, <Db as crate::storage_layout::HasJars>::Spill>,
@@ -627,7 +654,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
 
     #[cfg(feature = "persistence")]
     /// Require replay while retaining the memo's payload and output identities.
-    fn invalidate_memo(&self, _access: crate::zalsa::OwnMemo<'_, Db>) {}
+    fn invalidate_memo(&mut self, _access: crate::zalsa::OwnMemo<'_, Db>) {}
 
     /// Say that a memo the ingredient holds was replaced.
     #[cfg(feature = "persistence")]
@@ -891,7 +918,7 @@ pub trait PersistIngredient<Db: Database> {
     ///
     /// The spill transaction retains exclusive access from preparation to commit.
     fn commit_spill(
-        &self,
+        &mut self,
         _access: crate::zalsa::OwnMemo<'_, Db>,
         _flushed: &mut crate::spill::FlushedSpills,
         _counters: &crate::spill::SpillCounters,

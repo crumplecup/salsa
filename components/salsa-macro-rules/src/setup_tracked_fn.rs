@@ -153,6 +153,14 @@ macro_rules! setup_tracked_fn {
                     }
                 }
 
+                #[inline(always)]
+                fn ingredient_in_mut(jars: &mut <$DB as $zalsa::HasJars>::Jars) -> &mut $zalsa::function::IngredientImpl<Self> {
+                    let jar = <$DB as $zalsa::StoresJar<$fn_name>>::jar_in_mut(jars);
+                    $zalsa::macro_if! {
+                        if $needs_interner { &mut jar.0 } else { jar }
+                    }
+                }
+
                 #[inline]
                 fn guard_of_live(zalsa: &$zalsa::Zalsa<$DB>, tag: $zalsa::Id<Self::StructShape>) -> $zalsa::SlotGuard<'_, Self::StructShape> {
                     $zalsa::macro_if! {

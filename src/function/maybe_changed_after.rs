@@ -728,9 +728,11 @@ pub(super) fn settle_unfinished<'z, C: crate::function::Inputs>(
         };
         let key = ingredient.function_key(tag);
         #[cfg(feature = "persistence")]
-        this.insert_memo_at(key, memo.into_memo(), keyed.slot(), right);
+        let settled = this.insert_memo_at(key, memo.into_memo(), keyed.slot(), right);
         #[cfg(not(feature = "persistence"))]
-        this.insert_memo(key.slot(), memo.into_memo(), keyed.slot(), right);
+        let settled = this.insert_memo(key.slot(), memo.into_memo(), keyed.slot(), right);
+        // A pool that has no slot for the member (`Full`) settles nothing of it: it is read again when something asks for it.
+        drop(settled);
     }
 }
 

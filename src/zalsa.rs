@@ -404,7 +404,7 @@ impl<'z, Db: Database> Decoding<'z, Db> {
     /// before publication; what the input ingredient says of the slot is checked when the decode ends.
     pub(crate) fn restore_memo<C: crate::function::Inputs<DbView = Db>>(
         &mut self,
-        ingredient: &crate::function::IngredientImpl<C>,
+        ingredient: &mut crate::function::IngredientImpl<C>,
         input: u32,
         id: Id,
         memo: crate::table::memo::Slotted<'z, crate::function::Memo<C>>,
@@ -432,12 +432,18 @@ impl<'z, Db: Database> Decoding<'z, Db> {
         );
         let (_, mut guard) = self.table.ingredient_and_guard_mut(slot);
         use crate::table::memo::HasColumn;
-        let reading = self.reading;
-        drop(
-            ingredient
-                .column()
-                .replace(&mut guard, memo.into_box(), reading.pools()),
-        );
+        let pools = self.reading.pools();
+        let column = ingredient.column_mut();
+        // What was in the slot is given back whole, and what the pool has no room for is given back and said.
+        let displaced = column
+            .replace(&mut guard, memo.into_box())
+            .map_err(|memo| {
+                drop(crate::table::memo::Slotted::taken(memo, pools));
+                crate::RestoreStateError::PoolFull
+            })?;
+        if let Some(old) = displaced.and_then(|dead| column.reclaim(dead)) {
+            drop(crate::table::memo::Slotted::taken(old, pools));
+        }
         self.decoded_memos.push(DecodedMemo { query, input, id });
         Ok(())
     }
@@ -553,16 +559,6 @@ impl<Db: Database> Zalsa<Db> {
         spill: <Db as crate::storage_layout::HasJars>::Spill,
     ) -> Self {
         Self::with_events(Some(events), spill, true)
-    }
-
-    /// A storage that takes no claim on the process, for a test that needs two of one type of database (what the types otherwise
-    /// make unrepresentable): the internal checks that are meant for it are made on storages that are not of one database.
-    #[cfg(all(test, feature = "persistence"))]
-    pub(crate) fn new_unleased(
-        events: <Db as crate::storage_layout::HasJars>::Events,
-        spill: <Db as crate::storage_layout::HasJars>::Spill,
-    ) -> Self {
-        Self::with_events(Some(events), spill, false)
     }
 
     fn with_events(

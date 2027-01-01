@@ -1748,18 +1748,12 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn record_replaced_memos(
-        &self,
-        _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
-        _on: bool,
-    ) {
+    pub(crate) fn start_recording_replaced_memos(&self) {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, 'p1, Db: Database> {
-            _access: crate::zalsa::OwnReclamation<'p0, 'p1, Db>,
-            _on: bool,
+        struct Op<'o, Db: Database> {
             _o: Marker<'o, Db>,
         }
-        impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
+        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
                 = ()
             where
@@ -1768,7 +1762,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.record_replaced_memos(self._access, self._on)
+                ingredient.start_recording_replaced_memos()
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1782,8 +1776,6 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 self.jars,
                 slot,
                 Op {
-                    _access,
-                    _on,
                     _o: ::std::marker::PhantomData,
                 },
             ),
@@ -1792,43 +1784,31 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn layer_slots(
+    pub(crate) fn judge_replaced_makers(
         &self,
         _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
-        _created: &crate::hash::FxHashSet<Id>,
-        _emptied: Vec<Id>,
-    ) -> Vec<Id> {
+    ) -> Vec<crate::ingredient::MakerVerdict> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, Db: Database> {
             _access: crate::zalsa::OwnReclamation<'p0, 'p1, Db>,
-            _created: &'o crate::hash::FxHashSet<Id>,
-            _emptied: Vec<Id>,
             _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
             type Out<'a>
-                = Vec<Id>
+                = Vec<crate::ingredient::MakerVerdict>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                ingredient
-                    .layer_slots(
-                        self._access,
-                        &self._created.iter().map(|id| id.of_kind()).collect(),
-                        self._emptied.into_iter().map(Id::of_kind).collect(),
-                    )
-                    .into_iter()
-                    .map(Id::erase)
-                    .collect()
+                ingredient.judge_replaced_makers(self._access)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                <Vec<Id> as Absent>::absent()
+                <Vec<crate::ingredient::MakerVerdict> as Absent>::absent()
             }
         }
         match self.slot {
@@ -1837,28 +1817,21 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 slot,
                 Op {
                     _access,
-                    _created,
-                    _emptied,
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Vec<Id> as Absent>::absent(),
+            None => <Vec<crate::ingredient::MakerVerdict> as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn empty_slots(
-        &self,
-        _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
-        _ids: Vec<Id>,
-    ) {
+    pub(crate) fn empty_slots(&self, _ids: Vec<Id>) {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, 'p1, Db: Database> {
-            _access: crate::zalsa::OwnReclamation<'p0, 'p1, Db>,
+        struct Op<'o, Db: Database> {
             _ids: Vec<Id>,
             _o: Marker<'o, Db>,
         }
-        impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
+        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
                 = ()
             where
@@ -1867,10 +1840,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.empty_slots(
-                    self._access,
-                    self._ids.into_iter().map(Id::of_kind).collect(),
-                )
+                ingredient.empty_slots(self._ids.into_iter().map(Id::of_kind).collect())
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -1884,7 +1854,6 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 self.jars,
                 slot,
                 Op {
-                    _access,
                     _ids,
                     _o: ::std::marker::PhantomData,
                 },
@@ -2418,178 +2387,6 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 },
             ),
             None => <u64 as Absent>::absent(),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn drop_value_in_memory(
-        &self,
-        _access: crate::zalsa::OwnMemo<'_, Db>,
-        _include_persisted: bool,
-    ) -> bool {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'p0, Db>,
-            _include_persisted: bool,
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
-            type Out<'a>
-                = bool
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.drop_value_in_memory(self._access, self._include_persisted)
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <bool as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _access,
-                    _include_persisted,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <bool as Absent>::absent(),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn retire_owned_value(
-        &self,
-        _access: crate::zalsa::OwnMemo<'_, Db>,
-        _batch: Option<
-            &mut crate::spill::SpillBatch<'_, <Db as crate::storage_layout::HasJars>::Spill>,
-        >,
-        _report: &mut crate::OwnerRetirementReport,
-    ) -> Result<(), crate::ownership::RetireError> {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, 'p1, 'p2, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'p0, Db>,
-            _batch: Option<
-                &'p2 mut crate::spill::SpillBatch<
-                    'p1,
-                    <Db as crate::storage_layout::HasJars>::Spill,
-                >,
-            >,
-            _report: &'o mut crate::OwnerRetirementReport,
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, 'p0, 'p1, 'p2, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, 'p2, Db> {
-            type Out<'a>
-                = Result<(), crate::ownership::RetireError>
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.retire_owned_value(self._access, self._batch, self._report)
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <Result<(), crate::ownership::RetireError> as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _access,
-                    _batch,
-                    _report,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <Result<(), crate::ownership::RetireError> as Absent>::absent(),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn invalidate_memo(&self, _access: crate::zalsa::OwnMemo<'_, Db>) {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'p0, Db>,
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
-            type Out<'a>
-                = ()
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.invalidate_memo(self._access)
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <() as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _access,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <() as Absent>::absent(),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn touch_memos(&self) {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
-            type Out<'a>
-                = ()
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.touch_memos()
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <() as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <() as Absent>::absent(),
         }
     }
 
@@ -3166,53 +2963,6 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 },
             ),
             None => <Result<(), crate::SpillWriteError> as Absent>::absent(),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn commit_spill(
-        &self,
-        _access: crate::zalsa::OwnMemo<'_, Db>,
-        _flushed: &mut crate::spill::FlushedSpills,
-        _counters: &crate::spill::SpillCounters,
-    ) -> bool {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'p0, Db>,
-            _flushed: &'o mut crate::spill::FlushedSpills,
-            _counters: &'o crate::spill::SpillCounters,
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
-            type Out<'a>
-                = bool
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.commit_spill(self._access, self._flushed, self._counters)
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <bool as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _access,
-                    _flushed,
-                    _counters,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <bool as Absent>::absent(),
         }
     }
 

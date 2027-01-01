@@ -12,10 +12,30 @@ use std::marker::PhantomData;
 
 use crate::IngredientIndex;
 use crate::sync::Arc;
-use crate::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use crate::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::table::memo::Memo;
 use crate::table::{PAGE_LEN, SlotIndex};
+use crate::wishing_tree::{Dead, Entry, Once, Pool};
 use std::sync::OnceLock;
+
+/// The brand of the pool of the memos of one query: its slots are named by the entries of the pages of its column, and by nothing else.
+pub struct Memos<M>(PhantomData<fn() -> M>);
+
+/// How many memos the pool of a query can hold, and how many a chunk of it has: a query that runs for a few structs makes one small chunk.
+pub(crate) const MEMOS: usize = 1 << 28;
+pub(crate) const MEMO_CHUNK: usize = 64;
+
+/// The memos of one query, each in a slot of its own: a memo is written once, where it is dealt, and read by reference until the pool is
+/// swept, which needs the pool exclusively.
+pub(crate) type MemoPool<M> = Pool<Once<Box<M>>, Memos<M>, MEMOS, 1, MEMO_CHUNK>;
+
+/// Where a page names the memo of a slot.
+type MemoEntry<M> = Entry<Once<Box<M>>, Memos<M>, MEMOS, 1>;
+
+/// The slot of a memo that a page named and no longer does, which readers of the column may still borrow: it is buried in the pool of the
+/// column ([`Column::bury`]) and dropped when the pool is swept, or given back whole to the one that holds the column exclusively
+/// ([`Column::reclaim`]).
+pub(crate) type Displaced<M> = Dead<Once<Box<M>>, Memos<M>, MEMOS, 1>;
 
 /// The position of a struct slot in the columns: what the page of the slot says (which ingredient it is of, and its number among
 /// the pages of that ingredient), and the slot within the page.
@@ -109,20 +129,20 @@ pub struct Many;
 #[doc(hidden)]
 pub trait Shape: 'static {
     /// What a column of this shape finds its pages by.
-    type Dirs<M>: Send + Sync;
+    type Dirs<M: Memo>: Send + Sync;
 
     /// The directories of a column for the struct ingredients `structs`.
     ///
     /// # Panics
     ///
     /// If the shape is of one struct and these are not one.
-    fn dirs<M>(structs: &[IngredientIndex]) -> Self::Dirs<M>;
+    fn dirs<M: Memo>(structs: &[IngredientIndex]) -> Self::Dirs<M>;
 
     /// The directory of the struct ingredient that `pos` is of, if the column has one: for a guard that says nothing of it.
-    fn dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> Option<&Dir<M>>;
+    fn dir<M: Memo>(dirs: &Self::Dirs<M>, pos: SlotPos) -> Option<&Dir<M>>;
 
     /// The directory for a guard of this shape.
-    fn typed_dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> &Dir<M>;
+    fn typed_dir<M: Memo>(dirs: &Self::Dirs<M>, pos: SlotPos) -> &Dir<M>;
 
     /// A guard of this shape as one of the shape of many: the slot is held, whichever of the struct ingredients it is of.
     fn many(guard: SlotGuard<'_, Self>) -> SlotGuard<'_, Many>
@@ -136,13 +156,13 @@ pub trait Shape: 'static {
 
 /// The directory of a column of one struct ingredient.
 #[doc(hidden)]
-pub struct OneDir<M> {
+pub struct OneDir<M: Memo> {
     ingredient: IngredientIndex,
     dir: Dir<M>,
 }
 
 impl<T: 'static> Shape for One<T> {
-    type Dirs<M> = OneDir<M>;
+    type Dirs<M: Memo> = OneDir<M>;
 
     #[inline(always)]
     fn holds_slot_type(slot: std::any::TypeId) -> bool {
@@ -154,7 +174,7 @@ impl<T: 'static> Shape for One<T> {
         SlotGuard::new(guard.pos)
     }
 
-    fn dirs<M>(structs: &[IngredientIndex]) -> OneDir<M> {
+    fn dirs<M: Memo>(structs: &[IngredientIndex]) -> OneDir<M> {
         let [ingredient] = *structs else {
             panic!("a query of the slots of one type is of one struct ingredient, not {structs:?}")
         };
@@ -164,18 +184,18 @@ impl<T: 'static> Shape for One<T> {
         }
     }
 
-    fn dir<M>(dirs: &OneDir<M>, pos: SlotPos) -> Option<&Dir<M>> {
+    fn dir<M: Memo>(dirs: &OneDir<M>, pos: SlotPos) -> Option<&Dir<M>> {
         (dirs.ingredient.as_u32() == pos.ingredient_number()).then_some(&dirs.dir)
     }
 
     #[inline(always)]
-    fn typed_dir<M>(dirs: &OneDir<M>, _: SlotPos) -> &Dir<M> {
+    fn typed_dir<M: Memo>(dirs: &OneDir<M>, _: SlotPos) -> &Dir<M> {
         &dirs.dir
     }
 }
 
 impl Shape for Many {
-    type Dirs<M> = Box<[(IngredientIndex, Dir<M>)]>;
+    type Dirs<M: Memo> = Box<[(IngredientIndex, Dir<M>)]>;
 
     #[inline(always)]
     fn many(guard: SlotGuard<'_, Self>) -> SlotGuard<'_, Many> {
@@ -186,18 +206,18 @@ impl Shape for Many {
         false
     }
 
-    fn dirs<M>(structs: &[IngredientIndex]) -> Self::Dirs<M> {
+    fn dirs<M: Memo>(structs: &[IngredientIndex]) -> Self::Dirs<M> {
         structs.iter().map(|&s| (s, Dir::default())).collect()
     }
 
-    fn dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> Option<&Dir<M>> {
+    fn dir<M: Memo>(dirs: &Self::Dirs<M>, pos: SlotPos) -> Option<&Dir<M>> {
         dirs.iter()
             .find(|(s, _)| s.as_u32() == pos.ingredient_number())
             .map(|(_, dir)| dir)
     }
 
     #[inline(always)]
-    fn typed_dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> &Dir<M> {
+    fn typed_dir<M: Memo>(dirs: &Self::Dirs<M>, pos: SlotPos) -> &Dir<M> {
         match Self::dir(dirs, pos) {
             Some(dir) => dir,
             None => not_of_a_struct(pos),
@@ -282,8 +302,9 @@ impl Default for PageVisits {
 }
 
 /// A column page: the memos of the slots of one page of a struct ingredient.
-struct ColumnPage<M> {
-    entries: [AtomicPtr<M>; PAGE_LEN],
+struct ColumnPage<M: Memo> {
+    /// The memo of each slot, as the word of its slot in the pool of the column: nothing, or a memo that was published.
+    entries: [MemoEntry<M>; PAGE_LEN],
     /// The claim of each slot: who is computing the memo of the slot, if anyone. A separate array, so that a read of a memo does not
     /// share its cache lines with the cells of claims, which only a query that is run or verified takes.
     claims: [ClaimCell; PAGE_LEN],
@@ -309,17 +330,17 @@ impl ClaimCell {
     }
 }
 
-impl<M> ColumnPage<M> {
+impl<M: Memo> ColumnPage<M> {
     fn new() -> Box<Self> {
         Box::new(Self {
-            entries: [const { AtomicPtr::new(std::ptr::null_mut()) }; PAGE_LEN],
+            entries: [const { MemoEntry::<M>::empty() }; PAGE_LEN],
             claims: [const { ClaimCell::new() }; PAGE_LEN],
             visits: PageVisits::new(),
         })
     }
 
     #[inline(always)]
-    fn entry(&self, slot: SlotIndex) -> &AtomicPtr<M> {
+    fn entry(&self, slot: SlotIndex) -> &MemoEntry<M> {
         slot.entry_of(&self.entries)
     }
 
@@ -329,29 +350,15 @@ impl<M> ColumnPage<M> {
     }
 }
 
-impl<M> Drop for ColumnPage<M> {
-    fn drop(&mut self) {
-        // A page goes with its column, which is the storage's, or a layer's that outlives it: the pools its memos hold slots of go too.
-        for entry in &mut self.entries {
-            let memo = std::mem::replace(entry.get_mut(), std::ptr::null_mut());
-            if !memo.is_null() {
-                // SAFETY: A non-null entry is a `Box<M>` that was leaked when it was published, and this page owns it. Dropping the
-                // page needs `&mut`, so no reader holds a reference to a memo of it.
-                drop(unsafe { Box::from_raw(memo) });
-            }
-        }
-    }
-}
-
 /// The pages of the column that are of one struct ingredient, by the number of the page among that ingredient's pages.
 ///
 /// A page is made when the first memo of it is, and so are the pages before it, which are empty: a read is of a page that is
 /// there or of none, and finds it by its number alone.
-pub struct Dir<M> {
+pub struct Dir<M: Memo> {
     pages: boxcar::Vec<Box<ColumnPage<M>>>,
 }
 
-impl<M> Default for Dir<M> {
+impl<M: Memo> Default for Dir<M> {
     fn default() -> Self {
         Self {
             pages: boxcar::Vec::new(),
@@ -359,7 +366,7 @@ impl<M> Default for Dir<M> {
     }
 }
 
-impl<M> Dir<M> {
+impl<M: Memo> Dir<M> {
     #[inline(always)]
     fn page(&self, local: u32) -> Option<&ColumnPage<M>> {
         self.pages.get(local as usize).map(|page| &**page)
@@ -379,29 +386,31 @@ impl<M> Dir<M> {
 }
 
 /// A guarded slot, and the page of its memos that it is in: what [`Column::page_of`] finds.
-pub(crate) struct SlotPage<'db, M> {
+pub(crate) struct SlotPage<'db, M: Memo> {
     page: &'db ColumnPage<M>,
+    /// The pool the memos of the page are in.
+    pool: &'db MemoPool<M>,
     slot: SlotIndex,
 }
 
-impl<M> Clone for SlotPage<'_, M> {
+impl<M: Memo> Clone for SlotPage<'_, M> {
     #[inline(always)]
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<M> Copy for SlotPage<'_, M> {}
+impl<M: Memo> Copy for SlotPage<'_, M> {}
 
-impl<'db, M> SlotPage<'db, M> {
-    /// The memo at the slot, if one was published.
+impl<'db, M: Memo> SlotPage<'db, M> {
+    /// The memo at the slot, if one was published: borrowed from the pool, which drops it only when it is swept, and the sweep needs the
+    /// pool exclusively, which the borrow `'db` of the column excludes.
     #[inline(always)]
     pub(crate) fn get(&self) -> Option<&'db M> {
-        let memo = self.page.entry(self.slot).load(Ordering::Acquire);
-        // SAFETY: A non-null entry is a `Box<M>` leaked by `publish`. A memo is freed only under exclusive access to the
-        // storage (a displaced one when it retires, the rest when the struct is torn down or the column dropped), and the guard
-        // this was found with holds the borrow `'db` of the storage that excludes it.
-        unsafe { memo.as_ref() }
+        self.page
+            .entry(self.slot)
+            .get(self.pool)
+            .map(|memo| &**memo)
     }
 
     /// What a policy keeps of the slots of the page.
@@ -412,22 +421,10 @@ impl<'db, M> SlotPage<'db, M> {
 }
 
 /// The memos of one query, as the type they are, for the slots of structs of the shape `Sh`.
-pub(crate) struct Column<M, Sh: Shape> {
+pub(crate) struct Column<M: Memo, Sh: Shape> {
     dirs: Sh::Dirs<M>,
-}
-
-/// A memo that a column published and then displaced, which readers of the column may still borrow: dropping it leaks the
-/// allocation, and only the retirement path frees it, once its readers cannot remain.
-#[must_use = "dropping a displaced memo leaks it"]
-pub(crate) struct Displaced<M> {
-    memo: std::ptr::NonNull<M>,
-}
-
-impl<M> Displaced<M> {
-    /// Give up the allocation without freeing it.
-    pub(crate) fn into_raw(self) -> std::ptr::NonNull<M> {
-        self.memo
-    }
+    /// Where the memos are: a page names a memo by the slot it is in.
+    pool: MemoPool<M>,
 }
 
 impl<M: Memo, Sh: Shape> Column<M, Sh> {
@@ -442,6 +439,7 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
         structs.dedup();
         Self {
             dirs: Sh::dirs(&structs),
+            pool: Pool::new(),
         }
     }
 
@@ -479,6 +477,7 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
         let page = Sh::typed_dir(&self.dirs, guard.pos).page(guard.pos.local())?;
         Some(SlotPage {
             page,
+            pool: &self.pool,
             slot: guard.pos.slot,
         })
     }
@@ -494,6 +493,7 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
         };
         SlotPage {
             page,
+            pool: &self.pool,
             slot: guard.pos.slot,
         }
     }
@@ -504,35 +504,34 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
         Some(&self.dir_of(pos)?.page(pos.local())?.visits)
     }
 
-    /// Publish a memo at the guarded slot, and say the memo it displaced, which readers may still borrow.
+    /// Publish a memo at the guarded slot, and say the memo it displaced, which readers may still borrow. What is given back is the memo
+    /// as it is in its slot, which is the one published even if another names a newer memo at once. The pool has no slot for it when it
+    /// is full, and then nothing is published and the memo is given back.
     pub(super) fn publish<'db>(
         &'db self,
         guard: &SlotGuard<'db, Sh>,
         memo: Box<M>,
-    ) -> (&'db M, Option<Displaced<M>>) {
+    ) -> Result<(&'db M, Option<Displaced<M>>), Box<M>> {
         let dir = Sh::typed_dir(&self.dirs, guard.pos);
         let page = match dir.page(guard.pos.local()) {
             Some(page) => page,
             None => dir.page_or_create(guard.pos),
         };
-        let memo = std::ptr::NonNull::from(Box::leak(memo));
-        let old = page
-            .entry(guard.pos.slot)
-            .swap(memo.as_ptr(), Ordering::AcqRel);
-        // SAFETY: The column owns the allocation from here on; it is freed as `get` says.
-        let new = unsafe { memo.as_ref() };
-        let old = std::ptr::NonNull::new(old).map(|memo| Displaced { memo });
-        (new, old)
+        let Ok(grant) = self.pool.grant() else {
+            return Err(memo);
+        };
+        let (held, placed) = grant.place_ref(memo);
+        let old = page.entry(guard.pos.slot).name(held);
+        Ok((&**placed, old))
     }
 
-    /// Publish a memo at a slot that nothing else holds, and give back the memo it displaced: no reader borrows it.
+    /// Publish a memo at a slot that nothing else holds, and give back the slot of the memo it displaced, or the memo if the pool is full.
     #[cfg(feature = "persistence")]
-    pub(crate) fn replace<'p>(
+    pub(crate) fn replace(
         &self,
         guard: &mut SlotGuardMut<'_>,
         memo: Box<M>,
-        pools: &'p crate::reading::Pools<M::Db>,
-    ) -> Option<crate::table::memo::Slotted<'p, M>> {
+    ) -> Result<Option<Displaced<M>>, Box<M>> {
         let dir = self
             .dir_of(guard.pos)
             .unwrap_or_else(|| not_of_a_struct(guard.pos));
@@ -540,13 +539,10 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
             Some(page) => page,
             None => dir.page_or_create(guard.pos),
         };
-        let old = page
-            .entry(guard.pos.slot)
-            .swap(Box::into_raw(memo), Ordering::AcqRel);
-        // SAFETY: A non-null entry is a `Box<M>`, and the guard says that no reader has a reference to it, so this takes the
-        // only ownership.
-        (!old.is_null())
-            .then(|| crate::table::memo::Slotted::taken(unsafe { Box::from_raw(old) }, pools))
+        let Ok(grant) = self.pool.grant() else {
+            return Err(memo);
+        };
+        Ok(page.entry(guard.pos.slot).name(grant.place(memo)))
     }
 
     /// The memo at a slot of a struct that nothing says, if the query is of it and one was published: the guard is compared with the
@@ -554,37 +550,47 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
     #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     pub(crate) fn get_checked<'db>(&'db self, guard: &SlotGuard<'db, Erased>) -> Option<&'db M> {
         let page = self.dir_of(guard.pos)?.page(guard.pos.local())?;
-        let memo = page.entry(guard.pos.slot).load(Ordering::Acquire);
-        // SAFETY: As in `get`.
-        unsafe { memo.as_ref() }
+        page.entry(guard.pos.slot)
+            .get(&self.pool)
+            .map(|memo| &**memo)
     }
 
-    /// Take the memo out of a slot that nothing else holds.
-    pub(crate) fn take<'p>(
-        &self,
-        guard: &mut SlotGuardMut<'_>,
-        pools: &'p crate::reading::Pools<M::Db>,
-    ) -> Option<crate::table::memo::Slotted<'p, M>> {
+    /// Makes a slot that nothing else holds name no memo, and gives the slot of the memo it named, if it named one.
+    pub(crate) fn take(&self, guard: &mut SlotGuardMut<'_>) -> Option<Displaced<M>> {
         let page = self.dir_of(guard.pos)?.page(guard.pos.local())?;
-        let old = page
-            .entry(guard.pos.slot)
-            .swap(std::ptr::null_mut(), Ordering::AcqRel);
-        // SAFETY: As in `replace`.
-        (!old.is_null())
-            .then(|| crate::table::memo::Slotted::taken(unsafe { Box::from_raw(old) }, pools))
+        page.entry(guard.pos.slot).take()
     }
 
-    /// Call `f` on the memo of a slot that nothing else holds.
+    /// The pool the memos are in, for what buries or reads a displaced memo where the column is not at hand.
+    #[inline(always)]
+    pub(crate) fn pool(&self) -> &MemoPool<M> {
+        &self.pool
+    }
+
+    /// Call `f` on the memo of a slot that nothing else holds. The column is borrowed exclusively, so no reader of the memo is alive.
     pub(crate) fn map<R>(
-        &self,
+        &mut self,
         guard: &mut SlotGuardMut<'_>,
         f: impl FnOnce(&mut M) -> R,
     ) -> Option<R> {
-        let page = self.dir_of(guard.pos)?.page(guard.pos.local())?;
-        let memo = page.entry(guard.pos.slot).load(Ordering::Acquire);
-        // SAFETY: A non-null entry is a `Box<M>`, and the guard says that no other reference to it is live.
-        let memo = unsafe { memo.as_mut() }?;
+        let word = {
+            let page = self.dir_of(guard.pos)?.page(guard.pos.local())?;
+            page.entry(guard.pos.slot).word()?
+        };
+        let memo = self.pool.get_mut_at(word)?;
         Some(f(memo))
+    }
+
+    /// The memo of a displaced slot as the box it was made as, which is the one that holds it from here on: the slot is dealt again.
+    #[cfg(any(test, feature = "persistence"))]
+    pub(crate) fn reclaim(&mut self, dead: Displaced<M>) -> Option<Box<M>> {
+        self.pool.reclaim_with(dead, |[cell]| cell.take()).flatten()
+    }
+
+    /// Drops the memos that were buried, each by `give_back`, which gives back what the memo owns in other pools and drops it, and says how
+    /// many there were. The column is borrowed exclusively, as the readers of what is dropped borrow it.
+    pub(crate) fn sweep(&mut self, give_back: impl FnMut(Box<M>)) -> usize {
+        self.pool.sweep_with(give_back)
     }
 }
 
@@ -786,9 +792,12 @@ mod tests {
             );
             assert!(column.get(&a).is_none());
             // A page far from the first is made with the cells between, and a read of a page that has none is empty.
-            assert_eq!(column.publish(&b, probe(2, &drops)).0.value, 2);
+            assert_eq!(
+                column.publish(&b, probe(2, &drops)).ok().unwrap().0.value,
+                2
+            );
             assert!(column.get(&a).is_none());
-            let (first, displaced) = column.publish(&a, probe(1, &drops));
+            let (first, displaced) = column.publish(&a, probe(1, &drops)).ok().unwrap();
             assert_eq!(first.value, 1);
             assert!(displaced.is_none());
             assert_eq!(column.get(&a).map(|m| m.value), Some(1));
@@ -804,40 +813,59 @@ mod tests {
         });
     }
 
+    /// A memo that a publication displaced is still there for whoever borrowed it, is dropped when the column is swept and not before, and
+    /// is given to the function of its class once.
     #[test]
-    fn a_displaced_memo_is_given_not_freed_and_replace_gives_it_back_owned() {
+    fn a_displaced_memo_is_buried_and_dropped_at_the_sweep() {
         crate::in_execution(|| {
             let drops = Arc::new(AtomicUsize::new(0));
-            let column = Column::<Probe, One<Probe>>::new([IngredientIndex::new(1)]);
+            let mut column = Column::<Probe, One<Probe>>::new([IngredientIndex::new(1)]);
             let guard = SlotGuard::new(pos(1, 2, 3));
-            column.publish(&guard, probe(1, &drops));
-            let (new, displaced) = column.publish(&guard, probe(2, &drops));
+            column.publish(&guard, probe(1, &drops)).ok().unwrap();
+            let (new, displaced) = column.publish(&guard, probe(2, &drops)).ok().unwrap();
             assert_eq!(new.value, 2);
             let displaced = displaced.expect("the first was displaced");
+            let [cell] = column.pool().cells_of_dead(&displaced).unwrap();
+            assert_eq!(cell.get().map(|m| m.value), Some(1));
+            column.pool().bury_dead(displaced);
             assert_eq!(drops.load(Ordering::Relaxed), 0, "a reader may hold it");
-            // SAFETY: (test) nothing reads it, and it is the allocation `publish` leaked.
-            drop(unsafe { Box::from_raw(displaced.into_raw().as_ptr()) });
+            let mut given = Vec::new();
+            assert_eq!(column.sweep(|memo| given.push(memo.value)), 1);
+            assert_eq!(given, [1]);
+            assert_eq!(column.sweep(|_| unreachable!("nothing is dead")), 0);
+            // What `give_back` dropped is dropped: the function of the class is the memo's last owner.
             assert_eq!(drops.load(Ordering::Relaxed), 1);
+            assert_eq!(column.get(&guard).map(|m| m.value), Some(2));
+        });
+    }
 
+    /// A memo that is taken out of a slot by one that holds the column exclusively is the box it was made as, and changed in place by the
+    /// one that holds it so.
+    #[test]
+    fn an_exclusive_column_changes_a_memo_in_place_and_takes_it_out_whole() {
+        crate::in_execution(|| {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let mut column = Column::<Probe, One<Probe>>::new([IngredientIndex::new(1)]);
+            let guard = SlotGuard::new(pos(1, 2, 3));
+            column.publish(&guard, probe(1, &drops)).ok().unwrap();
             let mut exclusive = SlotGuardMut::new(pos(1, 2, 3));
-            let pools = crate::reading::Pools::default();
-            #[cfg(feature = "persistence")]
-            {
-                let old = column
-                    .replace(&mut exclusive, probe(3, &drops), &pools)
-                    .expect("one was there");
-                assert_eq!(old.value, 2);
-            }
-            let taken = column
-                .take(&mut exclusive, &pools)
-                .expect("the replacement");
-            // Without `replace` (it is for what keeps results) the memo that is taken is the one that was published.
             assert_eq!(
-                taken.value,
-                if cfg!(feature = "persistence") { 3 } else { 2 }
+                column.map(&mut exclusive, |m| std::mem::replace(&mut m.value, 7)),
+                Some(1)
             );
-            assert!(column.take(&mut exclusive, &pools).is_none());
+            assert_eq!(column.get(&guard).map(|m| m.value), Some(7));
+            let dead = column.take(&mut exclusive).expect("one was there");
+            assert!(column.get(&guard).is_none());
+            assert!(column.take(&mut exclusive).is_none());
             assert_eq!(column.map(&mut exclusive, |m| m.value), None);
+            let memo = column.reclaim(dead).expect("the slot was intact");
+            assert_eq!(memo.value, 7);
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
+            drop(memo);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+            // Its slot is dealt again.
+            column.publish(&guard, probe(8, &drops)).ok().unwrap();
+            assert_eq!(column.get(&guard).map(|m| m.value), Some(8));
         });
     }
 
@@ -845,21 +873,26 @@ mod tests {
     fn a_column_of_an_enum_has_a_directory_for_each_struct_and_tears_down() {
         crate::in_execution(|| {
             let drops = Arc::new(AtomicUsize::new(0));
-            let column = Arc::new(Column::<Probe, Many>::new([
-                IngredientIndex::new(2),
-                IngredientIndex::new(1),
-            ]));
+            let column =
+                Column::<Probe, Many>::new([IngredientIndex::new(2), IngredientIndex::new(1)]);
             let (one, two) = (SlotGuard::new(pos(1, 0, 0)), SlotGuard::new(pos(2, 0, 0)));
-            column.publish(&one, probe(10, &drops));
-            column.publish(&two, probe(20, &drops));
+            column.publish(&one, probe(10, &drops)).ok().unwrap();
+            column.publish(&two, probe(20, &drops)).ok().unwrap();
             assert_eq!(column.get(&one).map(|m| m.value), Some(10));
             assert_eq!(column.get(&two).map(|m| m.value), Some(20));
 
             let mut exclusive = SlotGuardMut::new(pos(2, 0, 0));
-            let pools = crate::reading::Pools::default();
-            assert!(column.take(&mut exclusive, &pools).is_some());
-            assert!(column.take(&mut exclusive, &pools).is_none());
-            assert_eq!(drops.load(Ordering::Relaxed), 1);
+            let dead = column.take(&mut exclusive);
+            assert!(dead.is_some());
+            assert!(column.take(&mut exclusive).is_none());
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
+            column.pool().bury_dead(dead.unwrap());
+            drop(column);
+            assert_eq!(
+                drops.load(Ordering::Relaxed),
+                2,
+                "a column frees what it holds, buried or not"
+            );
         });
     }
 
