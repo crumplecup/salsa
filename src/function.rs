@@ -31,7 +31,9 @@ use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Table;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
-use crate::zalsa_local::{Local, QueryEdge};
+#[cfg(feature = "accumulator")]
+use crate::zalsa_local::Local;
+use crate::zalsa_local::QueryEdge;
 use crate::{Id, Revision};
 
 #[cfg(feature = "accumulator")]
