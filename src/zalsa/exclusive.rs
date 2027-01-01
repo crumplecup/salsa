@@ -296,19 +296,24 @@ impl<'a, Db: Database> Inspected<'a, Db> {
 
     #[cfg(feature = "persistence")]
     #[inline]
-    pub(crate) fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.ingredient.serialize(self.inspection, serializer)
+    pub(crate) fn serialize<S: serde::Serializer>(
+        &self,
+        form: crate::blob::Form,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        self.ingredient.serialize(self.inspection, form, serializer)
     }
 
     #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn serialize_with_errors<S: serde::Serializer>(
         &self,
+        form: crate::blob::Form,
         errors: &'a crate::save::SaveContext,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         self.ingredient
-            .serialize_with_errors(self.inspection, errors, serializer)
+            .serialize_with_errors(self.inspection, form, errors, serializer)
     }
 
     #[cfg(feature = "persistence")]

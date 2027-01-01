@@ -1348,6 +1348,19 @@ structs), which are plain serde over the user's field types; (c) the salsa-owned
 - *Order inside floor 1:* first the salsa-owned ones (each is small and closes a cell for good, and none needs a user type to change); then the handle `Persist` with the visit; last the `Serialize for Id` and `Restoring::current` are deleted, which is the test that no ambient path is left.
   **Forbidden at the end:** `thread_local!` and process-global atomics under `src/persist*`, `restore*`, `restoring*`, `stamps*`, `blob*`, `variants*`, `flatten*`, `keyed*`; checked by a grep that the plan end runs.
 
+**Requirement (user, 2027-01-01): where the API is exposed to the user, it includes the proofs.** Internally every state transition is already an exchange in theory (tokens given, tokens taken); the
+requirement is that the exchange does not stop at the crate edge. For persistence: a save returns the proof of what it saved (which ingredients, at which revision, in which `Form`), not `()`; a restore returns a
+`Restored` proof that carries the frame it ran under (the revision it restored to, the form, the pins it took) and is what the caller passes to anything that is only valid after a restore; a handle that a restore made is
+a `Restored<Handle>` (the value and the evidence together), and a handle read from a live session is the session's `Branded` key, so a function that takes a handle says which of the two it needs, in its type; the
+context types of the traversal (`Persist`'s writer and reader) are public, documented, and are what a user's own `Persist` impl receives, so a user composes guarantees the way the engine does and does not revalidate.
+A public function that returns a bare value where it could return a value with its proof is a defect to list in the API audit at plan end. This also settles the handle encoding: `Persist::load` for a handle **returns the
+handle with its evidence**, so `Restoring::current()` (which returned `Option<evidence>` from a thread) has no replacement that is not a parameter.
+
+**Floor 1, slice A built (2027-01-01).** `stamps::RESTORED` and `blob::{WRITING, READING}` are gone. A restore runs under a `restore::Frame { saved_at, form }` made from the header of the state and given to each ingredient in
+`zalsa::Decoding` (`frame()`); a save gives each ingredient the `blob::Form` (`Blobs` | `Fields`, a type and not an `Option<bool>`) as an argument of `Ingredient::serialize`/`serialize_with_errors` (public, exported in
+`plumbing`). The memo decode is a seed (`SavedMemo`) that is told the revision a memo saved as current is current as of: the state's for a restore, the first revision for a kept result decoded when it is looked at (which
+the cell answered `None` for, so nothing changes). The reads that panicked (`blob::reading()`'s `expect`) are gone with the cell. Still ambient in the blob module: the two scratch buffers (`ENTRY`, `VALUE`).
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on

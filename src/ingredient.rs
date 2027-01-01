@@ -676,13 +676,14 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         false
     }
 
-    /// Serialize the ingredient with `serializer`.
+    /// Serialize the ingredient with `serializer`, its entries in the `form` the state being saved says.
     ///
     /// The inspection retains exclusive storage access until this returns.
     #[cfg(feature = "persistence")]
     fn serialize<'db, S: serde::Serializer>(
         &'db self,
         _inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        _form: crate::blob::Form,
         _serializer: S,
     ) -> Result<S::Ok, S::Error> {
         Err(serde::ser::Error::custom(
@@ -697,10 +698,11 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn serialize_with_errors<'db, S: serde::Serializer>(
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        form: crate::blob::Form,
         _errors: &'db crate::save::SaveContext,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        self.serialize(inspection, serializer)
+        self.serialize(inspection, form, serializer)
     }
 
     /// Deserialize the ingredient from `deserializer`.

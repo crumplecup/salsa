@@ -9,8 +9,8 @@
 //! A format meant to be read by a person (JSON) keeps its entries as they are. Which of the two a state has is
 //! written in it, as its format number, by the serializer that saved its header: a restore does what the state says
 //! and not what its own deserializer would have done, so that what was saved restores whichever serializers and
-//! deserializers a caller uses on either side. [`Writing`] and [`Reading`] hold the choice while the ingredients of a
-//! state are saved or restored, on the thread that does it.
+//! deserializers a caller uses on either side. The choice is a [`Form`], which the save or the restore of a state is given
+//! and gives to each ingredient it saves or restores: it is carried in the call, and is nowhere else.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -24,63 +24,30 @@ thread_local! {
     static ENTRY: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
     /// The bytes of a value being saved within an entry.
     static VALUE: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
-    static WRITING: Cell<Option<bool>> = const { Cell::new(None) };
-    static READING: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-/// For as long as it is held, ingredients are saved with their entries as bytes of their own, or not, as given.
-#[must_use = "the choice holds while this is held"]
-pub(crate) struct Writing(Option<bool>);
+/// How the entries of the ingredients of a state are, which the state says in its format number: as bytes of their own, or as the
+/// fields they are. There are two, and each is a state of a save or of a restore, so a value that says which is not a flag.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// Each entry is the bytes of its own: one value to the format.
+    Blobs,
+    /// Each entry is the fields it has, as a person reads them.
+    Fields,
+}
 
-impl Writing {
-    pub(crate) fn enter(blobs: bool) -> Self {
-        Self(WRITING.replace(Some(blobs)))
+impl Form {
+    /// The form that says whether entries are bytes of their own.
+    pub const fn of(blobs: bool) -> Self {
+        if blobs { Self::Blobs } else { Self::Fields }
     }
 }
 
-impl Drop for Writing {
-    fn drop(&mut self) {
-        WRITING.set(self.0);
-    }
-}
-
-/// For as long as it is held, ingredients are restored with their entries as the state says they were saved.
-#[must_use = "the choice holds while this is held"]
-pub(crate) struct Reading(Option<bool>);
-
-impl Reading {
-    pub(crate) fn enter(blobs: bool) -> Self {
-        Self(READING.replace(Some(blobs)))
-    }
-}
-
-impl Drop for Reading {
-    fn drop(&mut self) {
-        READING.set(self.0);
-    }
-}
-
-/// Whether the entries of the ingredient being saved are saved as bytes of their own. An ingredient is only saved
-/// by a save of a state, which says so (see [`Writing`]).
-pub(crate) fn writing() -> bool {
-    WRITING
-        .get()
-        .expect("an ingredient is saved inside the save of a state, which says how its entries are")
-}
-
-/// Whether the entries of the ingredient being restored were saved as bytes of their own. An ingredient is only
-/// restored by a restore of a state, which says so (see [`Reading`]).
-pub(crate) fn reading() -> bool {
-    READING.get().expect(
-        "an ingredient is restored inside the restore of a state, which says how its entries are",
-    )
-}
-
-/// Writes an entry of `map`: as bytes of its own when `blobs`, or else as it is. `failed` says what an
+/// Writes an entry of `map`: as bytes of its own in the form of blobs, or else as it is. `failed` says what an
 /// encoding error becomes, which is where a save keeps the error it was given.
 pub(crate) fn serialize_entry<M, K, V>(
     map: &mut M,
-    blobs: bool,
+    form: Form,
     key: &K,
     value: &V,
     failed: impl FnOnce(rmp_serde::encode::Error) -> M::Error,
@@ -90,7 +57,7 @@ where
     K: ?Sized + serde::Serialize,
     V: ?Sized + serde::Serialize,
 {
-    if !blobs {
+    if form == Form::Fields {
         return map.serialize_entry(key, value);
     }
     // The bytes of each entry are written into the buffer the last was, so that it is not grown from nothing for each.
@@ -137,18 +104,43 @@ impl Drop for ValueBytes {
     }
 }
 
-/// Reads the value of an entry of `map`: from the bytes it was saved as when `blobs`, or else as it is.
-pub(crate) fn next_value<'de, M, V>(access: &mut M, blobs: bool) -> Result<V, M::Error>
+/// Reads the value of an entry of `map`: from the bytes it was saved as in the form of blobs, or else as it is.
+pub(crate) fn next_value<'de, M, V>(access: &mut M, form: Form) -> Result<V, M::Error>
 where
     M: de::MapAccess<'de>,
     V: DeserializeOwned,
 {
-    if !blobs {
+    if form == Form::Fields {
         return access.next_value();
     }
     let mut bytes = Cow::Borrowed(&[][..]);
     access.next_value_seed(Blob(&mut bytes))?;
     decode(&bytes)
+}
+
+/// Reads the value of an entry of `map` by `seed`: as [`next_value`] does, for a value that is read with something it is given.
+pub(crate) fn next_seed<'de, M, S, V>(access: &mut M, form: Form, seed: S) -> Result<V, M::Error>
+where
+    M: de::MapAccess<'de>,
+    S: for<'a> de::DeserializeSeed<'a, Value = V>,
+{
+    if form == Form::Fields {
+        return access.next_value_seed(seed);
+    }
+    let mut bytes = Cow::Borrowed(&[][..]);
+    access.next_value_seed(Blob(&mut bytes))?;
+    decode_seed(&bytes, seed)
+}
+
+/// Reads a value by `seed` from the bytes of an entry, keeping the error of the format for what restores it.
+pub(crate) fn decode_seed<S, V, E>(bytes: &[u8], seed: S) -> Result<V, E>
+where
+    S: for<'a> de::DeserializeSeed<'a, Value = V>,
+    E: de::Error,
+{
+    let mut deserializer = rmp_serde::Deserializer::from_read_ref(bytes);
+    seed.deserialize(&mut deserializer)
+        .map_err(crate::restore::decode_error)
 }
 
 /// Reads the runs of the sets of a table (see `flatten::SavedSets`): a list of lists of `(start, length)`.
@@ -160,12 +152,12 @@ where
 /// gives the error or the same runs.
 pub(crate) fn next_runs<'de, M>(
     access: &mut M,
-    blobs: bool,
+    form: Form,
 ) -> Result<Vec<Vec<(u32, u32)>>, M::Error>
 where
     M: de::MapAccess<'de>,
 {
-    if !blobs {
+    if form == Form::Fields {
         return access.next_value();
     }
     let mut bytes = Cow::Borrowed(&[][..]);
@@ -394,20 +386,30 @@ mod tests {
         ])
     }
 
-    impl serde::Serialize for Entries {
+    /// The entries as a state saves them, in the form it says.
+    struct Saving<'a>(&'a Entries, Form);
+
+    impl serde::Serialize for Saving<'_> {
         fn serialize<S: ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            let blobs = writing();
-            let mut map = serializer.serialize_map(Some(self.0.len()))?;
-            for (key, entry) in &self.0 {
-                serialize_entry(&mut map, blobs, key, entry, ser::Error::custom)?;
+            let mut map = serializer.serialize_map(Some(self.0.0.len()))?;
+            for (key, entry) in &self.0.0 {
+                serialize_entry(&mut map, self.1, key, entry, ser::Error::custom)?;
             }
             map.end()
         }
     }
 
-    impl<'de> de::Deserialize<'de> for Entries {
-        fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct Visitor(bool);
+    /// The entries as a state restores them, in the form it says.
+    struct Loading(Form);
+
+    impl<'de> de::DeserializeSeed<'de> for Loading {
+        type Value = Entries;
+
+        fn deserialize<D: de::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Entries, D::Error> {
+            struct Visitor(Form);
 
             impl<'de> de::Visitor<'de> for Visitor {
                 type Value = Entries;
@@ -425,25 +427,31 @@ mod tests {
                 }
             }
 
-            deserializer.deserialize_map(Visitor(reading()))
+            deserializer.deserialize_map(Visitor(self.0))
         }
     }
 
-    /// Saves the entries as a state does: with the choice a header says, by the serializer given.
-    fn saved(blobs: bool, save: impl FnOnce(&Entries) -> Vec<u8>) -> Vec<u8> {
-        let _writing = Writing::enter(blobs);
-        save(&entries())
+    fn restored<'de, D: de::Deserializer<'de>>(form: Form, from: D) -> Result<Entries, D::Error> {
+        de::DeserializeSeed::deserialize(Loading(form), from)
+    }
+
+    /// Saves the entries as a state does: in the form a header says, by the serializer given.
+    fn saved(form: Form, save: impl FnOnce(&Saving<'_>) -> Vec<u8>) -> Vec<u8> {
+        save(&Saving(&entries(), form))
     }
 
     #[test]
     fn binary_formats_save_bytes_and_restore_them_borrowed_or_not() {
-        let bytes = saved(true, |entries| rmp_serde::to_vec(entries).unwrap());
+        let bytes = saved(Form::Blobs, |entries| rmp_serde::to_vec(entries).unwrap());
         // The entries are binary values of their own, not arrays of fields.
         assert!(bytes.windows(3).any(|window| window == b"one"));
-        let _reading = Reading::enter(true);
         for restored in [
-            rmp_serde::from_slice::<Entries>(&bytes).unwrap(),
-            rmp_serde::from_read::<_, Entries>(&bytes[..]).unwrap(),
+            restored(Form::Blobs, &mut rmp_serde::Deserializer::new(&bytes[..])).unwrap(),
+            restored(
+                Form::Blobs,
+                &mut rmp_serde::Deserializer::from_read_ref(&bytes[..]),
+            )
+            .unwrap(),
         ] {
             assert_eq!(restored.0, entries().0);
         }
@@ -451,53 +459,46 @@ mod tests {
 
     #[test]
     fn human_readable_formats_keep_their_entries_readable() {
-        let text = {
-            let _writing = Writing::enter(false);
-            serde_json::to_string(&entries()).unwrap()
-        };
+        let text = serde_json::to_string(&Saving(&entries(), Form::Fields)).unwrap();
         assert_eq!(
             text,
             r#"{"1":{"name":"one","numbers":[1,2,3]},"2":{"name":"two","numbers":[]}}"#
         );
-        let _reading = Reading::enter(false);
-        assert_eq!(
-            serde_json::from_str::<Entries>(&text).unwrap().0,
-            entries().0
-        );
+        let restored =
+            restored(Form::Fields, &mut serde_json::Deserializer::from_str(&text)).unwrap();
+        assert_eq!(restored.0, entries().0);
     }
 
     /// What a state says is what restores it, whatever the deserializer calls itself: this is a deserializer that says it
     /// is for people to read, given the bytes of a serializer that said it was not.
     #[test]
     fn the_state_says_how_its_entries_are_saved_and_not_the_deserializer() {
-        let bytes = saved(true, |entries| rmp_serde::to_vec(entries).unwrap());
-        let _reading = Reading::enter(true);
+        let bytes = saved(Form::Blobs, |entries| rmp_serde::to_vec(entries).unwrap());
         let mut readable = rmp_serde::Deserializer::new(&bytes[..]).with_human_readable();
-        let restored = <Entries as serde::Deserialize>::deserialize(&mut readable).unwrap();
-        assert_eq!(restored.0, entries().0);
+        let restored_blobs = restored(Form::Blobs, &mut readable).unwrap();
+        assert_eq!(restored_blobs.0, entries().0);
 
-        let fields = {
-            let _writing = Writing::enter(false);
-            rmp_serde::to_vec(&entries()).unwrap()
-        };
-        let _reading = Reading::enter(false);
-        let restored = rmp_serde::from_slice::<Entries>(&fields).unwrap();
-        assert_eq!(restored.0, entries().0);
+        let fields = rmp_serde::to_vec(&Saving(&entries(), Form::Fields)).unwrap();
+        let restored_fields =
+            restored(Form::Fields, &mut rmp_serde::Deserializer::new(&fields[..])).unwrap();
+        assert_eq!(restored_fields.0, entries().0);
     }
 
     #[test]
     fn a_damaged_entry_is_an_error_with_the_format_error_kept() {
-        let mut bytes = saved(true, |entries| rmp_serde::to_vec(entries).unwrap());
+        let mut bytes = saved(Form::Blobs, |entries| rmp_serde::to_vec(entries).unwrap());
         // Break the string of the first entry: "one" becomes a length that runs past its entry.
         let at = bytes
             .windows(3)
             .position(|window| window == b"one")
             .unwrap();
         bytes[at - 1] = 0xa9;
-        let _reading = Reading::enter(true);
         let context = crate::restore::RestoreContext::enter();
         let error = context
-            .finish(rmp_serde::from_slice::<Entries>(&bytes))
+            .finish(restored(
+                Form::Blobs,
+                &mut rmp_serde::Deserializer::new(&bytes[..]),
+            ))
             .unwrap_err();
         assert_eq!(error.kind(), crate::RestoreErrorKind::Deserialize);
         let mut cause: &dyn std::error::Error = &error;

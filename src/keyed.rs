@@ -441,6 +441,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     fn serialize<'db, S: serde::Serializer>(
         &'db self,
         _inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        _form: crate::blob::Form,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         // A map, as every ingredient is, sorted by its keys so that a state saved again is the same whatever order the

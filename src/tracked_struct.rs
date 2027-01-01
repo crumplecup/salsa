@@ -1685,11 +1685,13 @@ where
     fn serialize<'db, S: serde::Serializer>(
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        form: crate::blob::Form,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serde::Serialize::serialize(
             &persistence::SerializeIngredient {
                 inspection,
+                form,
                 ingredient: self,
             },
             serializer,
@@ -1702,10 +1704,11 @@ where
         zalsa: crate::zalsa::Decoding<'_, Db>,
         deserializer: D,
     ) -> Result<(), D::Error> {
+        let form = zalsa.frame().form();
         let deserialize = persistence::DeserializeIngredient {
             zalsa,
             ingredient: self,
-            blobs: false,
+            form,
         };
 
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
@@ -2386,8 +2389,9 @@ mod slot_lifecycle_tests {
             // The page of the saved slot is made first, as a restore makes the pages its state says.
             zalsa.restore_pages(&[index.as_u32()]).unwrap();
             let (ingredient, mut decoding) =
-                zalsa
-                    .decoding_of_jar::<<Output<'static> as crate::plumbing::HasJar<TestDb>>::Jar>();
+                zalsa.decoding_of_jar::<<Output<'static> as crate::plumbing::HasJar<TestDb>>::Jar>(
+                    crate::restore::Frame::new(crate::Revision::start(), crate::blob::Form::Blobs),
+                );
             RetiredSlot::restore(ingredient, &mut decoding, id, value).unwrap();
             assert_eq!(ingredient.free_list.len(), 1);
             assert!(matches!(
@@ -2415,8 +2419,9 @@ mod slot_lifecycle_tests {
         let pages = zalsa.table().page_count();
         {
             let (ingredient, mut decoding) =
-                zalsa
-                    .decoding_of_jar::<<Output<'static> as crate::plumbing::HasJar<TestDb>>::Jar>();
+                zalsa.decoding_of_jar::<<Output<'static> as crate::plumbing::HasJar<TestDb>>::Jar>(
+                    crate::restore::Frame::new(crate::Revision::start(), crate::blob::Form::Blobs),
+                );
             assert_eq!(
                 RetiredSlot::restore(ingredient, &mut decoding, far, value),
                 Err(slot::RestoreSlotError::PageOutOfRange)
@@ -2692,6 +2697,8 @@ mod persistence {
         C: Configuration,
     {
         pub inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        /// The form the entries are saved in, which the state being saved says.
+        pub form: crate::blob::Form,
         pub ingredient: &'db IngredientImpl<C>,
     }
 
@@ -2705,8 +2712,10 @@ mod persistence {
         {
             let Self {
                 inspection,
+                form,
                 ingredient,
             } = self;
+            let form = *form;
             let zalsa = inspection.storage();
 
             // Deleted values remain allocated for reuse with `updated_at == None`, and a live value may sit in a slot
@@ -2742,7 +2751,6 @@ mod persistence {
                 |value: &Value<C>| !value.changed.load(std::sync::atomic::Ordering::Acquire);
 
             // Each slot, and each run that stands for a chunk, is an entry; the length is not known before the runs are.
-            let blobs = crate::blob::writing();
             let mut map = serializer.serialize_map(None)?;
             let (mut reused_chunks, mut reused_slots) = (0_u64, 0_u64);
             let mut at = 0;
@@ -2771,7 +2779,7 @@ mod persistence {
                 }
                 crate::blob::serialize_entry(
                     &mut map,
-                    blobs,
+                    form,
                     key,
                     &SerializeValue(value, inspection),
                     serde::ser::Error::custom,
@@ -2851,8 +2859,8 @@ mod persistence {
     {
         pub zalsa: crate::zalsa::Decoding<'db, Db>,
         pub ingredient: &'db mut IngredientImpl<C>,
-        /// Whether the values are saved as bytes of their own: set from the deserializer that reads them.
-        pub blobs: bool,
+        /// The form the entries are in, which the state being restored says.
+        pub form: crate::blob::Form,
     }
 
     impl<'de, C, Db: crate::Database> de::DeserializeSeed<'de> for DeserializeIngredient<'_, C, Db>
@@ -2865,8 +2873,7 @@ mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
-            let blobs = crate::blob::reading();
-            deserializer.deserialize_map(Self { blobs, ..self })
+            deserializer.deserialize_map(self)
         }
     }
 
@@ -2887,13 +2894,13 @@ mod persistence {
             let DeserializeIngredient {
                 mut zalsa,
                 ingredient,
-                blobs,
+                form,
             } = self;
             let _decoding = crate::restoring::Decoding::of_the_slots_of_a_saved_state();
 
             let mut restored_before = 0_u64;
             while let Some(id) = access.next_key::<String>()? {
-                let value: DeserializeValue<C> = crate::blob::next_value(&mut access, blobs)?;
+                let value: DeserializeValue<C> = crate::blob::next_value(&mut access, form)?;
                 restored_before += 1;
                 let id = Id::from_bits(id.parse::<u64>().map_err(|error| {
                     de::Error::custom(format_args!(

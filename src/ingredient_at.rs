@@ -2394,11 +2394,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn serialize<S: serde::Serializer>(
         &self,
         inspection: crate::zalsa::IngredientInspection<'z, Db>,
+        form: crate::blob::Form,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'p0, Db: Database, S> {
             inspection: crate::zalsa::IngredientInspection<'p0, Db>,
+            form: crate::blob::Form,
             serializer: S,
         }
         impl<'p0, Db: Database, S: serde::Serializer> Dispatch<Db> for Op<'p0, Db, S> {
@@ -2410,7 +2412,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.serialize(self.inspection, self.serializer)
+                ingredient.serialize(self.inspection, self.form, self.serializer)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -2423,6 +2425,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         let op = Op {
             inspection,
+            form,
             serializer,
         };
         match self.slot {
@@ -2435,12 +2438,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn serialize_with_errors<S: serde::Serializer>(
         &self,
         inspection: crate::zalsa::IngredientInspection<'z, Db>,
+        form: crate::blob::Form,
         errors: &'z crate::save::SaveContext,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database, S> {
             inspection: crate::zalsa::IngredientInspection<'p0, Db>,
+            form: crate::blob::Form,
             errors: &'o crate::save::SaveContext,
             serializer: S,
         }
@@ -2453,7 +2458,12 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                ingredient.serialize_with_errors(self.inspection, self.errors, self.serializer)
+                ingredient.serialize_with_errors(
+                    self.inspection,
+                    self.form,
+                    self.errors,
+                    self.serializer,
+                )
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
@@ -2466,6 +2476,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         let op = Op {
             inspection,
+            form,
             errors,
             serializer,
         };

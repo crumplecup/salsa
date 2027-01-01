@@ -541,11 +541,13 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
     fn serialize<'db, S: serde::Serializer>(
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        form: crate::blob::Form,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serde::Serialize::serialize(
             &persistence::SerializeIngredient {
                 inspection,
+                form,
                 _ingredient: self,
             },
             serializer,
@@ -558,10 +560,11 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
         zalsa: crate::zalsa::Decoding<'_, Db>,
         deserializer: D,
     ) -> Result<(), D::Error> {
+        let form = zalsa.frame().form();
         let deserialize = persistence::DeserializeIngredient {
             zalsa,
             ingredient: self,
-            blobs: false,
+            form,
         };
 
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
@@ -703,6 +706,8 @@ mod persistence {
         C: Configuration,
     {
         pub inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        /// The form the entries are saved in, which the state being saved says.
+        pub form: crate::blob::Form,
         pub _ingredient: &'db IngredientImpl<C>,
     }
 
@@ -716,7 +721,7 @@ mod persistence {
         {
             let zalsa = self.inspection.storage();
 
-            let blobs = crate::blob::writing();
+            let form = self.form;
             let entries: Vec<(Id, &Value<C>)> = self
                 ._ingredient
                 .pages
@@ -778,7 +783,7 @@ mod persistence {
                 let (id, value) = entries[at];
                 crate::blob::serialize_entry(
                     &mut map,
-                    blobs,
+                    form,
                     &id.as_bits(),
                     value,
                     serde::ser::Error::custom,
@@ -833,8 +838,8 @@ mod persistence {
     {
         pub zalsa: crate::zalsa::Decoding<'db, Db>,
         pub ingredient: &'db mut IngredientImpl<C>,
-        /// Whether the values are saved as bytes of their own: set from the deserializer that reads them.
-        pub blobs: bool,
+        /// The form the entries are in, which the state being restored says.
+        pub form: crate::blob::Form,
     }
 
     impl<'de, C, Db: crate::Database> de::DeserializeSeed<'de> for DeserializeIngredient<'_, C, Db>
@@ -847,8 +852,7 @@ mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
-            let blobs = crate::blob::reading();
-            deserializer.deserialize_map(Self { blobs, ..self })
+            deserializer.deserialize_map(self)
         }
     }
 
@@ -869,12 +873,12 @@ mod persistence {
             let DeserializeIngredient {
                 mut zalsa,
                 ingredient,
-                blobs,
+                form,
             } = self;
             let _decoding = crate::restoring::Decoding::of_the_slots_of_a_saved_state();
 
             while let Some(id) = access.next_key::<u64>()? {
-                let value: DeserializeValue<C> = crate::blob::next_value(&mut access, blobs)?;
+                let value: DeserializeValue<C> = crate::blob::next_value(&mut access, form)?;
                 let id = crate::restore::restored_id::<M::Error>(id)?;
                 let value = Value::<C> {
                     fields: value.fields.0,

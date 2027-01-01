@@ -1599,14 +1599,30 @@ pub(crate) mod persistence {
         }
     }
 
-    impl<'de, C> serde::Deserialize<'de> for super::DetachedMemo<C>
+    /// A memo as it is saved, read with the revision that a memo saved as current is current as of: the one of the state it is
+    /// restored from, or the first where it is read after the restore (a kept result, which is decoded when it is looked at).
+    pub(in crate::function) struct SavedMemo<C: Configuration>(
+        Revision,
+        std::marker::PhantomData<fn() -> C>,
+    );
+
+    impl<C: Configuration> SavedMemo<C> {
+        pub(in crate::function) const fn current_as_of(revision: Revision) -> Self {
+            Self(revision, std::marker::PhantomData)
+        }
+    }
+
+    impl<'de, C> serde::de::DeserializeSeed<'de> for SavedMemo<C>
     where
         C: Configuration,
     {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        type Value = super::DetachedMemo<C>;
+
+        fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
         where
             D: serde::Deserializer<'de>,
         {
+            let current = self.0;
             #[derive(Deserialize)]
             #[serde(rename = "Memo", bound = "")]
             pub struct DeserializeMemo<Db: Database> {
@@ -1663,7 +1679,7 @@ pub(crate) mod persistence {
             let saved_as_current = memo.verified_at == 0;
             let out_of_date = memo.verified_at == OUT_OF_DATE;
             let verified_at = if saved_as_current {
-                crate::stamps::restored_current().unwrap_or_else(Revision::start)
+                current
             } else if out_of_date {
                 Revision::start()
             } else {

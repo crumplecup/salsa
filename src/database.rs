@@ -754,13 +754,13 @@ mod persistence {
             zalsa.begin_save();
             let _ends = zalsa.save_ends();
             // Measured as a binary state is, which is what the sizes are of.
-            let _blobs = crate::blob::Writing::enter(true);
+            let form = crate::blob::Form::Blobs;
             inspection
                 .ingredients()
                 .filter(|ingredient| ingredient.ingredient_ref().should_serialize())
                 .map(|ingredient| {
                     let name = ingredient.ingredient_ref().debug_name();
-                    let saved = SerializeIngredient(ingredient, None);
+                    let saved = SerializeIngredient(ingredient, form, None);
                     (name, measure.size(&saved))
                 })
                 .collect()
@@ -853,7 +853,7 @@ mod persistence {
                     .collect(),
             })?;
             // The ingredients are saved as the header says, whatever serializers they are given to.
-            let _blobs = crate::blob::Writing::enter(format.blobs());
+            let form = crate::blob::Form::of(format.blobs());
             // A memo is saved with the edges it was restored with; which of its own edges are saved
             // as the watermark depends on the durability of what they read, so a write that changed
             // one makes the memos of every function suspect.
@@ -899,7 +899,7 @@ mod persistence {
                         "an ingredient is saved from what it holds, and not copied whole"
                     );
                 }
-                sink.segment(named, &SerializeIngredient(inspected, errors))?;
+                sink.segment(named, &SerializeIngredient(inspected, form, errors))?;
             }
             Ok(())
         }
@@ -936,9 +936,11 @@ mod persistence {
         where
             D: serde::Deserializer<'db>,
         {
-            let _blobs = crate::blob::Reading::enter(header._format.blobs());
+            let frame = crate::restore::Frame::new(
+                header.runtime.current_revision(),
+                crate::blob::Form::of(header._format.blobs()),
+            );
             let zalsa = self.zalsa_mut(outside);
-            let _restoring = crate::stamps::Restoring::enter(header.runtime.current_revision());
             // The pages the header lists are made before the first slot is written; once they are, this finds them there, so each segment
             // may be the first this database is given.
             zalsa
@@ -948,7 +950,7 @@ mod persistence {
             zalsa.invalidate_memo_layers();
             let started = std::time::Instant::now();
             let result = zalsa
-                .decode_ingredient(index, deserializer)
+                .decode_ingredient(index, frame, deserializer)
                 .map_err(crate::restore::state_error)?;
             let name = zalsa.ingredient_at(index).debug_name();
             crate::tracing::event!(
@@ -1287,12 +1289,13 @@ mod persistence {
                     actual: index,
                 }));
             }
-            let _restoring =
-                crate::stamps::Restoring::enter(self.header.runtime.current_revision());
-            let _blobs = crate::blob::Reading::enter(self.header._format.blobs());
+            let frame = crate::restore::Frame::new(
+                self.header.runtime.current_revision(),
+                crate::blob::Form::of(self.header._format.blobs()),
+            );
             let index = IngredientIndex::from_stored(index); // validated by begin_restore
             let result = staged
-                .decode_ingredient(index, deserializer)
+                .decode_ingredient(index, frame, deserializer)
                 .map_err(|error| errors.state(error))?;
             errors.finish(result)?;
             #[cfg(feature = "accumulator")]
@@ -1386,7 +1389,7 @@ mod persistence {
             let zalsa = inspection.storage();
             let _ends = zalsa.save_ends();
             // The format written before this was the one of this serializer's kind, and it is the same serializer.
-            let _blobs = crate::blob::Writing::enter(!serializer.is_human_readable());
+            let form = crate::blob::Form::of(!serializer.is_human_readable());
 
             let mut ingredients = inspection
                 .ingredients()
@@ -1401,7 +1404,7 @@ mod persistence {
             for ingredient in ingredients {
                 map.serialize_entry(
                     &ingredient.ingredient_ref().ingredient_index().as_u32(),
-                    &SerializeIngredient(ingredient, *errors),
+                    &SerializeIngredient(ingredient, form, *errors),
                 )?;
             }
 
@@ -1411,6 +1414,7 @@ mod persistence {
 
     struct SerializeIngredient<'db, Db: Database>(
         crate::zalsa::Inspected<'db, Db>,
+        crate::blob::Form,
         Option<&'db SaveContext>,
     );
 
@@ -1419,9 +1423,9 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            match self.1 {
-                Some(errors) => self.0.serialize_with_errors(errors, serializer),
-                None => self.0.serialize(serializer),
+            match self.2 {
+                Some(errors) => self.0.serialize_with_errors(self.1, errors, serializer),
+                None => self.0.serialize(self.1, serializer),
             }
         }
     }
@@ -1477,10 +1481,12 @@ mod persistence {
             self.0
                 .restore_pages(&pages)
                 .map_err(crate::restore::state_error)?;
-            let _restoring = crate::stamps::Restoring::enter(runtime.current_revision());
-            let _blobs = crate::blob::Reading::enter(format.blobs());
+            let frame = crate::restore::Frame::new(
+                runtime.current_revision(),
+                crate::blob::Form::of(format.blobs()),
+            );
             let () = seq
-                .next_element_seed(DeserializeIngredients(self.0))?
+                .next_element_seed(DeserializeIngredients(self.0, frame))?
                 .ok_or_else(|| de::Error::invalid_length(3, &self))?;
 
             // Every slot is restored: the values that hold pins take them.
@@ -1543,11 +1549,12 @@ mod persistence {
                                 "the runtime must come before the ingredients",
                             ));
                         };
-                        let _restoring =
-                            crate::stamps::Restoring::enter(Runtime::current_revision(runtime));
-                        let _blobs =
-                            crate::blob::Reading::enter(format.is_some_and(FormatVersion::blobs));
-                        ingredients = Some(map.next_value_seed(DeserializeIngredients(self.0))?);
+                        let frame = crate::restore::Frame::new(
+                            Runtime::current_revision(runtime),
+                            crate::blob::Form::of(format.is_some_and(FormatVersion::blobs)),
+                        );
+                        ingredients =
+                            Some(map.next_value_seed(DeserializeIngredients(self.0, frame))?);
                     }
                 }
             }
@@ -1577,7 +1584,7 @@ mod persistence {
         })
     }
 
-    struct DeserializeIngredients<'db, Db: Database>(&'db mut Zalsa<Db>);
+    struct DeserializeIngredients<'db, Db: Database>(&'db mut Zalsa<Db>, crate::restore::Frame);
 
     impl<'de, Db: Database> serde::de::Visitor<'de> for DeserializeIngredients<'_, Db> {
         type Value = ();
@@ -1590,7 +1597,7 @@ mod persistence {
         where
             M: serde::de::MapAccess<'de>,
         {
-            let DeserializeIngredients(zalsa) = self;
+            let DeserializeIngredients(zalsa, frame) = self;
 
             zalsa.invalidate_memo_layers();
 
@@ -1622,6 +1629,7 @@ mod persistence {
                 let result = access.next_value_seed(DeserializeIngredient {
                     zalsa: &mut *zalsa,
                     index,
+                    frame,
                 });
                 let name = zalsa.ingredient_at(index).debug_name();
                 crate::tracing::event!(
@@ -1654,6 +1662,7 @@ mod persistence {
     struct DeserializeIngredient<'db, Db: Database> {
         zalsa: &'db mut Zalsa<Db>,
         index: IngredientIndex,
+        frame: crate::restore::Frame,
     }
 
     impl<'de, Db: Database> serde::de::DeserializeSeed<'de> for DeserializeIngredient<'_, Db> {
@@ -1664,7 +1673,7 @@ mod persistence {
             D: serde::Deserializer<'de>,
         {
             self.zalsa
-                .decode_ingredient(self.index, deserializer)
+                .decode_ingredient(self.index, self.frame, deserializer)
                 .map_err(crate::restore::state_error)?
         }
     }

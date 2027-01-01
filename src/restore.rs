@@ -300,6 +300,31 @@ thread_local! {
     static DECODING: RefCell<Option<Option<Box<dyn Error + Send + Sync>>>> = const { RefCell::new(None) };
 }
 
+/// What a restore of a state runs under, which the restore gives to each ingredient it restores and which is nowhere else: the revision
+/// the state was saved at (what the stamps that stand for "valid as of the save" are restored as) and the form its entries are in. It is
+/// made from the header of the state, so an ingredient that is given one is restored as that state says.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Frame {
+    saved_at: crate::Revision,
+    form: crate::blob::Form,
+}
+
+impl Frame {
+    pub(crate) const fn new(saved_at: crate::Revision, form: crate::blob::Form) -> Self {
+        Self { saved_at, form }
+    }
+
+    /// The revision the state was saved at.
+    pub(crate) const fn saved_at(self) -> crate::Revision {
+        self.saved_at
+    }
+
+    /// The form the entries of the state are in.
+    pub(crate) const fn form(self) -> crate::blob::Form {
+        self.form
+    }
+}
+
 pub(crate) struct RestoreContext {
     previous: Option<Option<RestoreErrorKind>>,
     previous_decoding: Option<Option<Box<dyn Error + Send + Sync>>>,

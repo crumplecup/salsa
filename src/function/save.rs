@@ -755,7 +755,7 @@ pub(super) fn variant_parts<Db: Database>(
 /// The list of edges the sets are positions in, and the sets: both, when they were made; else the chunks of the last state they are in, and what was added to those.
 pub(super) fn write_table<M: serde::ser::SerializeMap>(
     map: &mut M,
-    blobs: bool,
+    form: crate::blob::Form,
     table: Option<&crate::flatten::LocalSets>,
     table_taken: Option<&(Vec<usize>, usize)>,
     appended: Option<&crate::flatten::LocalSets>,
@@ -766,18 +766,18 @@ pub(super) fn write_table<M: serde::ser::SerializeMap>(
             // through the erasure of the restore.
             crate::blob::serialize_entry(
                 map,
-                blobs,
+                form,
                 "universe",
                 universe,
                 serde::ser::Error::custom,
             )?;
             crate::blob::serialize_entry(
                 map,
-                blobs,
+                form,
                 "sets",
                 &crate::set_table::Table {
                     sets: table,
-                    packed: blobs,
+                    packed: form == crate::blob::Form::Blobs,
                 },
                 serde::ser::Error::custom,
             )?;
@@ -789,18 +789,18 @@ pub(super) fn write_table<M: serde::ser::SerializeMap>(
             if let Some((universe, table)) = appended {
                 crate::blob::serialize_entry(
                     map,
-                    blobs,
+                    form,
                     &format!("universe+{}", chunks.len()),
                     universe,
                     serde::ser::Error::custom,
                 )?;
                 crate::blob::serialize_entry(
                     map,
-                    blobs,
+                    form,
                     &format!("sets+{}", chunks.len()),
                     &crate::set_table::Table {
                         sets: table,
-                        packed: blobs,
+                        packed: form == crate::blob::Form::Blobs,
                     },
                     serde::ser::Error::custom,
                 )?;

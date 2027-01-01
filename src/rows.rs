@@ -806,6 +806,7 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
     fn serialize<'db, S: serde::Serializer>(
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        form: crate::blob::Form,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         let (pages, promoted) = self.table.pages_to_save();
@@ -815,6 +816,7 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
                 pages,
                 promoted,
                 plan,
+                form,
             },
             serializer,
         )
@@ -822,12 +824,15 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
 
     fn deserialize<'de, D: serde::Deserializer<'de>>(
         &mut self,
-        _zalsa: crate::zalsa::Decoding<'_, Db>,
+        zalsa: crate::zalsa::Decoding<'_, Db>,
         deserializer: D,
     ) -> Result<(), D::Error> {
         let mut pages = Vec::new();
         serde::de::DeserializeSeed::deserialize(
-            DeserializeRows { pages: &mut pages },
+            DeserializeRows {
+                pages: &mut pages,
+                form: zalsa.frame().form(),
+            },
             deserializer,
         )?;
         self.table = Arc::new(RowTable::from_pages(pages));
@@ -889,6 +894,8 @@ struct SerializeRows {
     /// How many of the pages are in a file: the others were made since.
     promoted: usize,
     plan: Option<Arc<Vec<crate::chunks::PlannedChunk>>>,
+    /// The form the entries are saved in, which the state being saved says.
+    form: crate::blob::Form,
 }
 
 /// The bytes of a page, which are bytes to the format and not a list of numbers.
@@ -903,7 +910,7 @@ impl serde::Serialize for PageBytes<'_> {
 impl serde::Serialize for SerializeRows {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        let blobs = crate::blob::writing();
+        let form = self.form;
         let keys: Vec<String> = self
             .pages
             .iter()
@@ -950,7 +957,7 @@ impl serde::Serialize for SerializeRows {
             let (first, bytes) = &self.pages[at];
             crate::blob::serialize_entry(
                 &mut map,
-                blobs,
+                form,
                 &u64::from(*first),
                 &PageBytes(bytes),
                 serde::ser::Error::custom,
@@ -1003,6 +1010,7 @@ impl<'de> serde::Deserialize<'de> for PageBuf {
 
 struct DeserializeRows<'a> {
     pages: &'a mut Vec<Page>,
+    form: crate::blob::Form,
 }
 
 impl<'de> serde::de::DeserializeSeed<'de> for DeserializeRows<'_> {
@@ -1022,9 +1030,8 @@ impl<'de> serde::de::Visitor<'de> for DeserializeRows<'_> {
 
     fn visit_map<M: serde::de::MapAccess<'de>>(self, mut access: M) -> Result<(), M::Error> {
         use serde::de::Error;
-        let blobs = crate::blob::reading();
         while let Some(first) = access.next_key::<u64>()? {
-            let bytes: PageBuf = crate::blob::next_value(&mut access, blobs)?;
+            let bytes: PageBuf = crate::blob::next_value(&mut access, self.form)?;
             let first = u32::try_from(first).map_err(Error::custom)?;
             let expected = self
                 .pages

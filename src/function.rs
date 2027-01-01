@@ -1541,11 +1541,13 @@ where
     fn serialize<'db, S: serde::Serializer>(
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
+        form: crate::blob::Form,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serde::Serialize::serialize(
             &persistence::SerializeIngredient {
                 inspection,
+                form,
                 ingredient: self,
                 errors: None,
             },
@@ -1557,12 +1559,14 @@ where
     fn serialize_with_errors<'db, S: serde::Serializer>(
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
+        form: crate::blob::Form,
         errors: &'db crate::save::SaveContext,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serde::Serialize::serialize(
             &persistence::SerializeIngredient {
                 inspection,
+                form,
                 ingredient: self,
                 errors: Some(errors),
             },
@@ -1576,10 +1580,11 @@ where
         zalsa: crate::zalsa::Decoding<'_, C::DbView>,
         deserializer: D,
     ) -> Result<(), D::Error> {
+        let form = zalsa.frame().form();
         let deserialize = persistence::DeserializeIngredient {
             zalsa,
             ingredient: self,
-            blobs: false,
+            form,
         };
 
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
@@ -2239,6 +2244,8 @@ mod persistence {
         C: super::Inputs,
     {
         pub inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        /// The form the entries are saved in, which the state being saved says.
+        pub form: crate::blob::Form,
         pub ingredient: &'db IngredientImpl<C>,
         pub errors: Option<&'db crate::save::SaveContext>,
     }
@@ -2290,9 +2297,10 @@ mod persistence {
             let Self {
                 ingredient,
                 inspection,
+                form,
                 errors,
             } = self;
-            let blobs = crate::blob::writing();
+            let form = *form;
             let reader = crate::zalsa::MemoReader::snapshot(inspection);
             let zalsa = reader.storage();
 
@@ -2391,7 +2399,7 @@ mod persistence {
             // The list of edges the sets are positions in, then the sets.
             super::save::write_table(
                 &mut map,
-                blobs,
+                form,
                 table.as_ref(),
                 table_taken.as_ref(),
                 appended.as_ref(),
@@ -2458,7 +2466,7 @@ mod persistence {
                 };
                 writing[1] += lap.elapsed();
                 let lap = std::time::Instant::now();
-                let written = crate::blob::serialize_entry(map, blobs, key, &mapped, |source| {
+                let written = crate::blob::serialize_entry(map, form, key, &mapped, |source| {
                     crate::save::encode_error(
                         *errors,
                         crate::SaveErrorKind::Memo {
@@ -3118,7 +3126,10 @@ mod persistence {
             };
             let mut de = rmp_serde::Deserializer::from_read_ref(elements);
             let said = Vec::deserialize(&mut de)?;
-            let memo = super::memo::DetachedMemo::deserialize(&mut de)?;
+            let memo = serde::de::DeserializeSeed::deserialize(
+                super::memo::persistence::SavedMemo::<C>::current_as_of(crate::Revision::start()),
+                &mut de,
+            )?;
             let output_fingerprints = if len == 3 {
                 Option::deserialize(&mut de)?
             } else {
@@ -3182,7 +3193,7 @@ mod persistence {
         pub zalsa: crate::zalsa::Decoding<'db, C::DbView>,
         pub ingredient: &'db mut IngredientImpl<C>,
         /// Whether the memos are saved as bytes of their own: set from the deserializer that reads them.
-        pub blobs: bool,
+        pub form: crate::blob::Form,
     }
 
     impl<'de, C> de::DeserializeSeed<'de> for DeserializeIngredient<'_, C>
@@ -3195,8 +3206,7 @@ mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
-            let blobs = crate::blob::reading();
-            deserializer.deserialize_map(Self { blobs, ..self })
+            deserializer.deserialize_map(self)
         }
     }
 
@@ -3217,10 +3227,11 @@ mod persistence {
             let DeserializeIngredient {
                 zalsa,
                 ingredient,
-                blobs,
+                form,
             } = self;
 
-            let mut restoring = super::restore::Restoring::new(zalsa, blobs);
+            let frame = zalsa.frame();
+            let mut restoring = super::restore::Restoring::new(zalsa, form);
             let mut key = std::borrow::Cow::Borrowed("");
             while access.next_key_seed(IngredientKey(&mut key))?.is_some() {
                 match restoring.entry(&ingredient.layers, &mut access, &key)? {
@@ -3246,8 +3257,13 @@ mod persistence {
                             .store(true, std::sync::atomic::Ordering::Release);
                     }
                     super::restore::Entry::Memo => {
-                        let memo: super::memo::DetachedMemo<C> =
-                            crate::blob::next_value(&mut access, blobs)?;
+                        let memo = crate::blob::next_seed(
+                            &mut access,
+                            form,
+                            super::memo::persistence::SavedMemo::<C>::current_as_of(
+                                frame.saved_at(),
+                            ),
+                        )?;
                         let memo =
                             memo.attach(restoring.zalsa().reading().pools())
                                 .map_err(|_full| {

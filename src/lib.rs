@@ -510,6 +510,8 @@ pub mod plumbing {
     #[cfg(feature = "accumulator")]
     pub use crate::accumulator::Accumulator;
     pub use crate::attach::{attach, attach_query};
+    #[cfg(feature = "persistence")]
+    pub use crate::blob::Form;
     pub use crate::cycle::CycleRecoveryStrategy;
     #[cfg(feature = "persistence")]
     pub use crate::database::live_struct_ids;

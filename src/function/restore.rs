@@ -23,7 +23,7 @@ pub(super) enum Entry {
 /// The state of reading the map of one ingredient.
 pub(super) struct Restoring<'a, Db: crate::Database> {
     zalsa: crate::zalsa::Decoding<'a, Db>,
-    blobs: bool,
+    form: crate::blob::Form,
     /// The sets the memos' dependencies are saved as, until the last memo is read.
     _sets: crate::flatten::RestoringSets,
     restored_sets: Option<SavedSets>,
@@ -45,10 +45,10 @@ fn key_of<E: de::Error>(text: &str, what: &'static str) -> Result<Id, E> {
 }
 
 impl<'a, Db: crate::Database> Restoring<'a, Db> {
-    pub(super) fn new(zalsa: crate::zalsa::Decoding<'a, Db>, blobs: bool) -> Self {
+    pub(super) fn new(zalsa: crate::zalsa::Decoding<'a, Db>, form: crate::blob::Form) -> Self {
         Self {
             zalsa,
-            blobs,
+            form,
             _sets: crate::flatten::RestoringSets::enter(),
             restored_sets: None,
             universe: None,
@@ -81,7 +81,7 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
         access: &mut M,
         key: &str,
     ) -> Result<Entry, M::Error> {
-        let blobs = self.blobs;
+        let form = self.form;
         if !crate::chunks::is_table_key(key) && self.restored_sets.is_none() && self.sets.is_some()
         {
             self.install()?;
@@ -90,7 +90,7 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
             if self.universe.is_some() || self.restored_sets.is_some() || self.saw_memo {
                 return Err(out_of_order("universe"));
             }
-            self.universe = Some(crate::blob::next_value(access, blobs)?);
+            self.universe = Some(crate::blob::next_value(access, form)?);
             return Ok(Entry::Done);
         }
         if key.starts_with("universe+") {
@@ -103,7 +103,7 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
             else {
                 return Err(out_of_order("universe+"));
             };
-            let added: Vec<QueryEdge> = crate::blob::next_value(access, blobs)?;
+            let added: Vec<QueryEdge> = crate::blob::next_value(access, form)?;
             universe.extend(added);
             return Ok(Entry::Done);
         }
@@ -112,7 +112,7 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
             let Some(sets) = self.sets.as_mut().filter(|_| !restored && !saw_memo) else {
                 return Err(out_of_order("sets+"));
             };
-            let added = crate::blob::next_runs(access, blobs)?;
+            let added = crate::blob::next_runs(access, form)?;
             sets.extend(added);
             return Ok(Entry::Done);
         }
@@ -154,7 +154,7 @@ impl<'a, Db: crate::Database> Restoring<'a, Db> {
             if self.sets.is_some() || self.restored_sets.is_some() || self.saw_memo {
                 return Err(out_of_order("sets"));
             }
-            self.sets = Some(crate::blob::next_runs(access, blobs)?);
+            self.sets = Some(crate::blob::next_runs(access, form)?);
             return Ok(Entry::Done);
         }
         self.saw_memo = true;

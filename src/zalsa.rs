@@ -373,6 +373,8 @@ pub struct Decoding<'z, Db: crate::Database> {
     decoded_memos: &'z mut Vec<DecodedMemo>,
     /// What lets what the memos it installs hold in the pools be read.
     reading: crate::reading::Reading<'z, Db>,
+    /// What the restore of the state that this is a decode of runs under.
+    frame: crate::restore::Frame,
 }
 
 /// A memo that was installed, whose input is still to be checked against the ingredient it names.
@@ -385,6 +387,11 @@ pub(crate) struct DecodedMemo {
 
 #[cfg(feature = "persistence")]
 impl<'z, Db: Database> Decoding<'z, Db> {
+    /// What the restore of the state that this is a decode of runs under.
+    pub(crate) const fn frame(&self) -> crate::restore::Frame {
+        self.frame
+    }
+
     /// What lets what the memos it installs hold in the pools be read.
     pub(crate) const fn reading(&self) -> crate::reading::Reading<'z, Db> {
         self.reading
@@ -733,6 +740,7 @@ impl<Db: Database> Zalsa<Db> {
     #[cfg(all(test, feature = "persistence", feature = "macros", not(shuttle)))]
     pub(crate) fn decoding_of_jar<J: Jar<Db>>(
         &mut self,
+        frame: crate::restore::Frame,
     ) -> (
         &mut <J::Ingredients as crate::storage_layout::Headed<Db>>::Head,
         Decoding<'_, Db>,
@@ -748,6 +756,7 @@ impl<Db: Database> Zalsa<Db> {
             owner_index: &store.owner_index,
             decoded_memos: &mut store.decoded_memos,
             reading: store.pools.reading(),
+            frame,
         };
         (
             crate::storage_layout::Headed::head_mut(<Db as StoresJar<J>>::jar_in_mut(
@@ -1077,6 +1086,7 @@ impl<Db: Database> Zalsa<Db> {
     pub(crate) fn decode_ingredient<'de, D: serde::Deserializer<'de>>(
         &mut self,
         index: IngredientIndex,
+        frame: crate::restore::Frame,
         deserializer: D,
     ) -> Result<Result<(), D::Error>, crate::RestoreStateError> {
         let decoding = Decoding {
@@ -1085,6 +1095,7 @@ impl<Db: Database> Zalsa<Db> {
             owner_index: &self.store.owner_index,
             decoded_memos: &mut self.store.decoded_memos,
             reading: self.store.pools.reading(),
+            frame,
         };
         let decode = Decode {
             decoding,
@@ -2054,6 +2065,7 @@ impl<'de, Db: Database, D: serde::Deserializer<'de>> crate::storage_layout::Disp
             owner_index: self.decoding.owner_index,
             decoded_memos: &mut *self.decoding.decoded_memos,
             reading: self.decoding.reading,
+            frame: self.decoding.frame,
         };
         crate::restore::deserialize_ingredient(ingredient, decoding, deserializer)
     }
