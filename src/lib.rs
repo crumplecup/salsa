@@ -419,7 +419,7 @@ pub(crate) fn eviction_label(ingredient: &str) -> String {
 pub use self::accumulator::{Accumulator, AccumulatorReadError};
 pub use self::active_query::Backtrace;
 pub use self::cancelled::Cancelled;
-pub use self::failed::{CycleFound, Defect, Failed, Reason, Stopped, Unmet, Unsupported};
+pub use self::failed::{CycleFound, Failed, Reason, Stopped, Unmet, Unsupported};
 pub use self::round::Provisional;
 pub use self::zalsa::Has;
 

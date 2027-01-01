@@ -40,15 +40,6 @@ pub enum Reason {
     Cancelled(Cancelled),
     /// A query did what a fixpoint iteration does not support.
     Unsupported(Unsupported),
-    /// What salsa keeps of a cycle does not hold together. It is a defect of salsa and not of the query that was read, which gave no value
-    /// and published nothing.
-    Defect(Defect),
-}
-
-/// What salsa found in its own account of a cycle that cannot be.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Defect {
-    message: String,
 }
 
 /// What a fixpoint iteration does not support, and was asked to.
@@ -97,11 +88,6 @@ impl Failed {
     }
 
     #[cold]
-    pub(crate) fn defect(message: String) -> Self {
-        Self(Box::new(Reason::Defect(Defect { message })))
-    }
-
-    #[cold]
     pub(crate) fn unsupported(kind: Unmet, message: String) -> Self {
         Self(Box::new(Reason::Unsupported(Unsupported { kind, message })))
     }
@@ -117,11 +103,6 @@ impl std::fmt::Display for Failed {
             Reason::Cycle(found) => f.write_str(&found.message),
             Reason::Cancelled(cancelled) => write!(f, "{cancelled}"),
             Reason::Unsupported(unsupported) => f.write_str(&unsupported.message),
-            Reason::Defect(defect) => write!(
-                f,
-                "salsa found a cycle in a state it cannot be in: {}",
-                defect.message
-            ),
         }
     }
 }

@@ -130,6 +130,19 @@ impl<Db: HasJars> Clone for Caught<Db> {
 impl<Db: HasJars> Copy for Caught<Db> {}
 
 impl<Db: HasJars> Caught<Db> {
+    /// What drives the query, if a round does.
+    pub(crate) fn driven(self) -> Option<Driven<Db>> {
+        match self {
+            Self::Head => None,
+            Self::Participant(driven) | Self::HeadDriven(driven) => Some(driven),
+        }
+    }
+
+    /// Whether the body read the head itself again, which is what makes it the head of a cycle when it held the memo of the lap before.
+    pub(crate) fn is_head(self) -> bool {
+        matches!(self, Self::Head | Self::HeadDriven(_))
+    }
+
     /// What it is once the heads that it depends on are resolved: the heads that completed say of their own heads that they depend on
     /// `me`, which a read of what drives it did not say, and then what it read was driven by a query that depends on it, and it is a head
     /// of that cycle too. It is the one transition that no read makes, because it is the completion of another head that brings it.
@@ -329,18 +342,39 @@ impl<'a, C: crate::function::Inputs> Held<'a, C> {
     }
 }
 
-/// The proof that the query that heads a cycle was read by what runs under it in the lap its round is at, with the memo that was read
-/// (which is in its own round, or in the round it runs under, when a lap before it was nested): the head is the head of a cycle that
-/// this lap of its iteration went round, and it is a head of nothing else. Only the round makes one, from what a reader marked.
-pub struct Hit<'a, C: crate::function::Inputs> {
-    unsettled: Unsettled<'a, C>,
+/// What a lap of a head starts from, which decides who says whether the head is a head. It is what a read of the head in this lap is
+/// given as it is, found by the rule that the read asks (`adoptable`): the memo that the head carried from the lap before, or one that an
+/// earlier lap of a round above left and that names the head. A head that holds one knows it went round, and the reads of the body say
+/// whether it does again. A head that holds none has no cycle until a reader makes one, which is the reader putting the value it starts
+/// from in the head's own round: the round says, and what the body says of itself is not asked. What a round above holds and does not
+/// name the head is nothing that a read is given, so it is nothing that the round says.
+pub enum Last<'a, C: crate::function::Inputs> {
+    Adopted(Unsettled<'a, C>),
+    Unseeded,
 }
 
-impl<'a, C: crate::function::Inputs> Hit<'a, C> {
-    /// The memo that was read.
+impl<'a, C: crate::function::Inputs> Last<'a, C> {
     #[inline(always)]
-    pub(crate) fn unsettled(self) -> Unsettled<'a, C> {
-        self.unsettled
+    pub(crate) fn of(held: Option<Unsettled<'a, C>>) -> Self {
+        held.map_or(Self::Unseeded, Self::Adopted)
+    }
+
+    /// The memo that the head compares what it made with, if it is the head of a cycle: what it holds, if the body read the head again
+    /// (`read`), or what a reader put in the head's own round, if it held none. Not a head, otherwise.
+    #[inline(always)]
+    pub(crate) fn seed<Db: HasJars>(
+        self,
+        read: bool,
+        round: &'a Round<'a, Db>,
+        tag: Id<C::StructShape>,
+    ) -> Option<Unsettled<'a, C>>
+    where
+        C: crate::function::Inputs<DbView = Db>,
+    {
+        match self {
+            Self::Adopted(held) => read.then_some(held),
+            Self::Unseeded => round.newest::<C>(tag).map(Held::unsettled),
+        }
     }
 }
 
@@ -719,24 +753,6 @@ impl<'p, Db: HasJars> Round<'p, Db> {
             driver,
             memo,
         })
-    }
-
-    /// The memo of the struct `tag` that was read in this lap, which the query that iterates here was if it names itself among the heads
-    /// that it depends on (`own` is its entry of itself): what it is the head of. It is found where the reader found it, in the rounds
-    /// this one runs under.
-    pub(crate) fn hit<C>(
-        &self,
-        tag: Id<C::StructShape>,
-        _own: crate::cycle::HeadKey<Db>,
-    ) -> Option<Hit<'_, C>>
-    where
-        C: crate::function::Inputs<DbView = Db>,
-    {
-        self.chain()
-            .find_map(|round| round.newest::<C>(tag))
-            .map(|held| Hit {
-                unsettled: held.unsettled(),
-            })
     }
 
     /// Takes what was put in `from`, of the query of `C`, and puts it here: the round it ran under takes what a query that ended without

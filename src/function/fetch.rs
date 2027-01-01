@@ -10,7 +10,7 @@ use crate::function::{
     ColumnPages, Current, Fetched, IngredientImpl, Old, Reentrancy, Settled, start_again,
 };
 use crate::ingredient_cache::Bound;
-use crate::round::{Held, Unsettled};
+use crate::round::Unsettled;
 use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
@@ -555,29 +555,21 @@ where
             ));
         };
         let round = iterating.round();
-        let last_unsettled = round
-            .chain()
-            .find_map(|round| round.newest::<C>(id))
-            .map(Held::unsettled)
-            .filter(|unsettled| unsettled.header().verified_at.load() == zalsa.current_revision());
+        let last_unsettled = super::memo::verified_head::<C>(round, id, zalsa);
         let last_provisional_memo = last_unsettled.map(Unsettled::header);
-        if let Some(unsettled) = last_unsettled {
-            let revisions = &unsettled.header().revisions;
-            // An existing cycle head can reuse its memo directly. Otherwise, call
-            // `cycle_initial` below so the callback can introduce a cycle marker or
-            // choose to preserve the previous participant value.
-            if let Some(own) = revisions
-                .cycle_heads(zalsa.reading())
-                .head_of(&database_key_index)
-            {
-                crate::tracing::debug!(
-                    "hit cycle at {database_key_index:#?}, \
+        // An existing cycle head can reuse its memo directly. Otherwise, call
+        // `cycle_initial` below so the callback can introduce a cycle marker or
+        // choose to preserve the previous participant value.
+        if let Some((unsettled, own)) = last_unsettled
+            .and_then(|unsettled| super::memo::adoptable(unsettled, &database_key_index, zalsa))
+        {
+            crate::tracing::debug!(
+                "hit cycle at {database_key_index:#?}, \
                             returning last provisional value: {:#?}",
-                    revisions
-                );
+                unsettled.header().revisions
+            );
 
-                return Ok(super::Head::read(unsettled, own).into());
-            }
+            return Ok(super::Head::read(unsettled, own).into());
         }
 
         crate::tracing::debug!(

@@ -15,8 +15,7 @@ use crate::function::memo::{Memo, MemoHeader, Previous, Valued};
 use crate::function::{Fetched, IngredientImpl, Inputs, Old, Run};
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient_cache::Bound;
-use crate::round::Caught;
-use crate::round::{Hit, Unsettled};
+use crate::round::{Last, Unsettled};
 use crate::session::run_callback;
 use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
@@ -928,10 +927,19 @@ where
         let outcome = loop {
             // The last of what the cycle was at, if it went round before: it is put in the round for the lap that reads it, and is the
             // round's for as long as the lap runs.
-            let last_provisional_memo_opt = carried
+            let carried_entry = carried
                 .take()
-                .map(|carried| carried.put_in(&round).unsettled())
-                .or(first_provisional.take());
+                .map(|carried| carried.put_in(&round).unsettled());
+            let last_provisional_memo_opt = carried_entry.or(first_provisional.take());
+            // What the reads of this lap are given of the head, if they are given one as it is: the memo that the lap carried in, which
+            // the head holds, or in the first lap one of a lap of a round above that names the head, by the rule that the reads ask.
+            let adopted = carried_entry.or_else(|| {
+                crate::function::memo::verified_head::<C>(&round, tag, zalsa)
+                    .and_then(|unsettled| {
+                        crate::function::memo::adoptable(unsettled, &function_key, zalsa)
+                    })
+                    .map(|(unsettled, _)| unsettled)
+            });
             let mut zalsa_local = cancelled.local().under(&round);
             let mut active_query = zalsa_local.push_own_query(function_key);
 
@@ -973,8 +981,16 @@ where
                 ));
             }
 
-            let (mut active_query, cycle_heads, anchored, outer, cycle_iteration, hit) =
-                match try_complete_query::<C>(zalsa, &round, tag, placed, active_query, iteration) {
+            let (mut active_query, cycle_heads, anchored, outer, cycle_iteration, seed) =
+                match try_complete_query::<C>(
+                    zalsa,
+                    &round,
+                    tag,
+                    placed,
+                    Last::of(adopted),
+                    active_query,
+                    iteration,
+                ) {
                     QueryExecutionOutcome::Stopped(stopped) => break Err(stopped.into()),
                     QueryExecutionOutcome::Completed(completed_query) => {
                         break Ok((new_value, completed_query, unlost, Finish::Final));
@@ -1027,21 +1043,21 @@ where
                         anchored,
                         outer,
                         cycle_iteration,
-                        hit,
+                        seed,
                     } => (
                         active_query,
                         cycle_heads,
                         anchored,
                         outer,
                         cycle_iteration,
-                        hit,
+                        seed,
                     ),
                 };
 
             // Get the last provisional value for this query so that we can compare it with the new value
             // to test if the cycle converged.
             // The last of what the cycle was at, or, the first time round, the memo that the body read of the head.
-            let last_unsettled = last_provisional_memo_opt.unwrap_or_else(|| hit.unsettled());
+            let last_unsettled = seed;
             let last_provisional_memo = last_unsettled.header();
 
             let last_provisional_value = last_unsettled.provisional();
@@ -1511,8 +1527,8 @@ enum QueryExecutionOutcome<'db, 'r, 'f, C: Inputs> {
         anchored: Anchored<C::DbView>,
         outer: Option<Outer<'db, C::DbView>>,
         cycle_iteration: IterationStamp,
-        /// What the body read of the head in this lap.
-        hit: Hit<'r, C>,
+        /// The memo that the lap started from, which this lap's value is compared with.
+        seed: Unsettled<'r, C>,
     },
 }
 
@@ -1579,6 +1595,7 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
     round: &'r crate::round::Round<'r, C::DbView>,
     tag: Id<C::StructShape>,
     placed: Placed<'db, C::DbView>,
+    last: Last<'r, C>,
     mut active_query: ActiveQueryGuard<'f, C::DbView, Running, crate::function::StandingOf<'f, C>>,
     iteration: IterationStamp,
 ) -> QueryExecutionOutcome<'db, 'r, 'f, C> {
@@ -1589,21 +1606,7 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
 
     // If it read nothing that a round holds, it has no cycle heads: break out of the loop.
     let Some((caught, mut cycle_heads)) = reach.into_caught() else {
-        // There's no cycle iteration state to preserve.
-        let iteration = if iteration.is_initial_iteration() {
-            IterationStamp::default()
-        } else {
-            match next_iteration(zalsa, database_key_index, iteration) {
-                Ok(next) => next,
-                Err(failed) => {
-                    return QueryExecutionOutcome::Stopped(active_query.local().refused(failed));
-                }
-            }
-        };
-
-        return QueryExecutionOutcome::Completed(
-            active_query.pop(iteration, zalsa.reading().pools()),
-        );
+        return complete_without_cycle(zalsa, active_query, iteration);
     };
 
     let (anchored, max_iteration) = Anchored::resolve(
@@ -1615,36 +1618,27 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
 
     let caught = caught.resolved(&cycle_heads, database_key_index);
 
-    // What it is of the cycle, from what it read and where it runs. Under a round, a head that read what a head drives is driven by it,
-    // and what only that drives is a member of it, which finishes later. Under none, nothing drives it: what it read of rounds is its own,
-    // by the rows of its standing, and what the fact says of a driver is not its business.
-    let outer = match (placed, caught) {
-        (Placed::Under(parent), Caught::Participant(driven)) => {
-            return QueryExecutionOutcome::Participant {
-                active_query,
-                cycle_heads,
-                outer: Outer::of(parent, driven),
-            };
-        }
-        (Placed::Under(parent), Caught::HeadDriven(driven)) => Some(Outer::of(parent, driven)),
-        (Placed::Under(_), Caught::Head) | (Placed::Outside, _) => None,
+    // What drives it, from what it read and where it runs: under a round, the head that a read said drives it, which finishes what it
+    // made later. Under none, nothing drives it: what it read of rounds is its own, by the rows of its standing.
+    let outer = match (placed, caught.driven()) {
+        (Placed::Under(parent), Some(driven)) => Some(Outer::of(parent, driven)),
+        (Placed::Under(_), None) | (Placed::Outside, _) => None,
     };
 
-    // Did what the body read, in this lap, include our own provisional value, in a cycle? The reads said so (`Reach`), and the round holds
-    // the memo of this key. A head that is driven and finds none leaves its cycle to the head that drives it.
-    let Some(hit) = round.hit::<C>(tag, round.head()) else {
-        let Some(outer) = outer else {
-            return QueryExecutionOutcome::Stopped(active_query.local().refused(
-                crate::Failed::defect(format!(
-                    "{database_key_index:?} is the head of the outermost cycle {cycle_heads:?}, but the round holds no memo of it"
-                )),
-            ));
-        };
-
-        return QueryExecutionOutcome::Participant {
-            active_query,
-            cycle_heads,
-            outer,
+    // Whether it is the head of a cycle of its own, which is said by what the lap started from: a head that holds the memo of the lap
+    // before says it by what the body read of it, and one that holds none says it by whether a reader put the value to start from in its
+    // round. Nothing is asked of both, so the two cannot disagree.
+    let seed = last.seed(caught.is_head(), round, tag);
+    let Some(seed) = seed else {
+        return match outer {
+            // Not the head of a cycle, and driven: a member of the cycle of the head that drives it, which finishes it later.
+            Some(outer) => QueryExecutionOutcome::Participant {
+                active_query,
+                cycle_heads,
+                outer,
+            },
+            // Not the head of a cycle and driven by none: there is no cycle of it to iterate.
+            None => complete_without_cycle(zalsa, active_query, iteration),
         };
     };
 
@@ -1668,8 +1662,30 @@ fn try_complete_query<'db: 'r, 'r, 'f, C: Inputs>(
         anchored,
         outer,
         cycle_iteration,
-        hit,
+        seed,
     }
+}
+
+/// The query completes with no cycle of its own to iterate, and none that drives it: it is final.
+fn complete_without_cycle<'db, 'r, 'f, C: Inputs>(
+    zalsa: &'db Zalsa<C::DbView>,
+    mut active_query: ActiveQueryGuard<'f, C::DbView, Running, crate::function::StandingOf<'f, C>>,
+    iteration: IterationStamp,
+) -> QueryExecutionOutcome<'db, 'r, 'f, C> {
+    let database_key_index = active_query.database_key_index;
+    // There's no cycle iteration state to preserve.
+    let iteration = if iteration.is_initial_iteration() {
+        IterationStamp::default()
+    } else {
+        match next_iteration(zalsa, database_key_index, iteration) {
+            Ok(next) => next,
+            Err(failed) => {
+                return QueryExecutionOutcome::Stopped(active_query.local().refused(failed));
+            }
+        }
+    };
+
+    QueryExecutionOutcome::Completed(active_query.pop(iteration, zalsa.reading().pools()))
 }
 
 /// For as long as it lives, a cancellation raised on this thread is not acted on: it holds the state that what runs under it is lent, and

@@ -920,9 +920,20 @@ it depends on" (two writes that must agree). Order from here, each standing on n
    none, nothing drives the query and what it read of rounds is its own, so the fact's driver is not looked at. The type split of
    `Round` by nesting that I proposed was not needed: the frame's state is untyped (frames are one stack of one type), so a typed `Top`
    would still have had the arms; the match on the placement that is already a value is total, and has no state it cannot give a meaning.
-   **(a) stays**, as the one `Defect`: the head of the outermost cycle whose round holds no memo of it. It is a cross-check of two sources
-   (the frame says it read its own round; the round holds the entry), and the first implies the second by the protocol of a read of a
-   head. Closing it needs the read to hand the entry's witness to the completion, and the frame holds no lifetime; it waits for 4.3.
+   **(a) is gone too (2026-12-31), and `Reason::Defect` with it.** It was a cross-check of two sources (the frame says it read its own
+   round; the round holds the entry) that I first took to need a token that the frame carries, and so the arena. It needed neither: the two
+   never decide the same question, because what the lap *started from* says who decides (`Last`). A head that holds the memo that a read of
+   it is given as it is (`Last::Adopted`: the memo it carried in, which it holds; or, in the first lap, one that a round above left and that
+   names the head, found by the rule that the read asks, `memo::adoptable`, asked of the same round) is a head when the body read it again
+   (the frame's fact), and its seed is the memo it holds, so nothing is looked up. A head that holds none (`Last::Unseeded`) has no cycle
+   until a reader puts the value to start from in the head's own round, so the round says, by its own entry and not the chain's: an entry
+   in a round above that does not name the head is not given to any read, so it is nothing the round says. The arm "a head with no memo"
+   is then "not a head", and it is driven (a participant) or not (final). `resolved` is the fact's transition for `Adopted` only.
+   *Currency of facts* needs no `admit`: a fact lives in a frame, which is made again for every lap, or in a memo that a read is given only
+   if it is `Reusable`, which is the lap in its type, so an earlier lap's completion cannot be read in this one. That rests on those two
+   facts, and whoever changes either revisits it. The first version of the slot (the chain's newest entry, any lap) disagreed with the
+   body's fact 205 times in the cycle tests and failed 4, all with the entry in a round above: that was the state "an entry above that
+   is not adopted", which has its own rule now.
 3. The three roles (`Free`, `Under`, `Owns`) and the doors, with `Driven` a unit.
 4. Then the defects have nothing left to be, and `Provenance` (4.5).
 

@@ -1909,3 +1909,38 @@ impl<C: Configuration> super::delete::Headed for Memo<C> {
         &self.header
     }
 }
+
+/// The memo of a head that a read of it may be given: the newest that the rounds of the path hold of the struct `tag`, if it was verified
+/// in this revision. It is also what the read puts the initial value's iteration and previous result on.
+#[inline(always)]
+pub(super) fn verified_head<'r, C: super::Inputs>(
+    round: &'r crate::round::Round<'r, C::DbView>,
+    tag: Id<C::StructShape>,
+    zalsa: &Zalsa<C::DbView>,
+) -> Option<crate::round::Unsettled<'r, C>> {
+    round
+        .chain()
+        .find_map(|round| round.newest::<C>(tag))
+        .map(crate::round::Held::unsettled)
+        .filter(|unsettled| unsettled.header().verified_at.load() == zalsa.current_revision())
+}
+
+/// The head's own entry in a memo that is verified, if the memo says that the head is one of its heads: the memo a read of the head is
+/// given as it is, with what it names the head as. It is the one rule, and the head that starts a lap and the read that finds the head
+/// running both ask it of the same round, so what a lap starts from is what the reads in it are given.
+#[inline(always)]
+pub(super) fn adoptable<'r, C: super::Inputs>(
+    unsettled: crate::round::Unsettled<'r, C>,
+    me: &crate::cycle::FunctionKey,
+    zalsa: &Zalsa<C::DbView>,
+) -> Option<(
+    crate::round::Unsettled<'r, C>,
+    crate::cycle::HeadKey<C::DbView>,
+)> {
+    let own = unsettled
+        .header()
+        .revisions
+        .cycle_heads(zalsa.reading())
+        .head_of(me)?;
+    Some((unsettled, own))
+}
