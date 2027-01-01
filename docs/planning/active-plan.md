@@ -57,7 +57,7 @@ row is in "The work from here, researched against the code", which follows, with
 |---|---|---|---|
 | 1 | Step 1, the session token | Done in code: the old doors are deleted (`with_query(`: 0 uses), every writer takes `&mut Outside`. **Left:** the book, and the uses of the public `salsa::attach` (11) | W8 |
 | 2 | Step 2, an unfinished value is its round's | Built. **Open, not researched:** the tracked structs, accumulated values and persistence layers of a round | W8 |
-| 0 | **The floor** (table, ids, the claim, the memo slot) | Read as exchanges; 5 gaps found: the claim of the process, untrusted bits, the `Many` guard, the memo slot's deref, the thread's attachment. **Done first** | F1 to F5 |
+| 0 | **The floor, as a safe allocator** (table, ids, the claim, the memo slot, interned's slots) | Read as exchanges: 5 gaps, F1 to F5, which are mostly one allocator missing pillars (growth, allocation, reclamation, index). **Done first, in the order of "The allocator"** | F1 to F5, the allocator section |
 | 3 | Step 4, a cycle's proofs | Built, with A (a driver is a position). **Held by an invariant, not a type:** the cell of the census (step 4, "B"). **Left:** the small sites, the frame as a type, provenance | W1, W2, W3, W4, W5 |
 | 4 | Step 3, proofs are handed on | `holds` and `lost_above` are done (they are `Unlost` and `Lost`). **Left:** the typed engine (`Many` searches and panics), typed edges, the audit of the public surface | W7, W2b |
 | 5 | After these | A memo owned and not a raw pointer (38 `unsafe` lines in 15 files; design blocked, W6); `async`; jung and Cordial notes; the book | W6, W8 |
@@ -344,6 +344,74 @@ is `read` of another guard shape), which would be 5 of the floor's 7, and the ga
 against the token. That is the honest size of what islands buy: **not fewer `unsafe` keywords at the core, but no `unsafe` above it and
 a token for every one that is left.** The count to keep is the number of islands (7 with the interned fields counted separately from `Protected`) and the number of sites outside them (0).
 
+
+## The allocator: four pillars, each with its own tokens (user, 2026-12-31; read at `050f0f78`)
+
+**The decision.** What the floor and the unsafe census have been finding is one thing: **we are writing a safe allocator.** The locks
+(`Table.non_full_pages`, the interned shards), the erasure (the table's pages re-typed by `TypeId`, `ErasedQueue`), the `unsafe`
+(`Entry`, `Retire`, interned's fields) and the panics (`from_bits`, `foreign_handle`, the pool's `spare_cells` fallback) are each a
+place where an allocator's guarantee is kept in a comment or a check and not in a token. `std::alloc::Allocator` is stable here
+(compiled on `rustc 1.100.1`, 2026-12-31); its `unsafe fn deallocate(ptr, layout)` is the promise that our tag replaces: **the fork's
+`Lane::retire(Stored)` is `deallocate` with the proof as an argument.**
+
+**The pillars** (growth and reclamation are their own disciplines, not parts of the slot):
+
+| Pillar | Spatial semantics (data: where, how big, what alignment) | Operational semantics (states and transitions) | Gives |
+|---|---|---|---|
+| **Growth** | the class: cell, `SLOTS`, `LEN`, `CH` as type parameters; chunks | append-only, never moved while a reader can hold it; moved only under `Quiescent` | `Segment`: a run of never-used slots handed to one caller |
+| **Allocation** | which slot, an index below `SLOTS` by type | Fresh → Granted → Held → Shared, and back by retire | `Tag`: the right to one slot, not `Clone` |
+| **Reclamation** | none: it decides *when*, and changes nothing about *where* | Live → Dead (a reader cannot be ruled out) → Swept (needs `&mut`) → Free | the proof that a slot may go back |
+| **Index** | a key's cell: the key, the slot it names | Empty → Claiming → Full, and the way out of Full (open) | `Found(slot)` or `Vacancy`, and from `Vacancy` with a `Tag`, an entry |
+
+Each operation is an exchange: **what is turned in → what is given**. A triangle is three valid points turned in; a reuse of a slot
+is a `Stale` proof and the old key's cell turned in, for a `Tag` and a `Vacancy`.
+
+### What exists, read side by side (2026-12-31)
+
+| Where | Growth | Allocation | Reclamation | Index | Read |
+|---|---|---|---|---|---|
+| `wishing_tree::Pool` | `fresh(n)` → `Segment`, `ensure` builds a chunk by one store | `pop` (a versioned CAS stack) / `Segment` → `Tag`; `Grant` → `Held` → `Shared` | `bury` (dead stack), `sweep(&mut)`, `Shared::reclaim(&Quiescent)` | none | fully: lines 255-486 |
+| `table/owned.rs` `OwnedPages<T>` | `page_or_insert` into a two-level `Level`/`Leaf`, `OnceCell` slots | `allocate_owned(&mut PageWriter)`: a bump of the page; **never freed** (interned reuses its slot in place, below) | none | none | the list of fns only |
+| `table.rs` `Table` (pages of the memo columns) | `boxcar` push (`PageIndex::pushed`, an assert at the limit) | `PageWriter` from `push_writer`, or from `non_full_pages: Mutex<FxHashMap<..>>`: **a lock** | none | none | earlier reading |
+| `table/column.rs` (the memo word) | none | **the global allocator** (`Box::new` leaked into an `AtomicPtr`) | `Displaced` → `DeletedEntries` → `Expired` (tokens, in `delete.rs`) | none | earlier reading |
+| `interned.rs` | `OwnedPages` (above) | the LRU list under the shard `Mutex`: reuse of a stale slot in place | `is_stale` (revision queue), `is_retained`, pins, generation leak | `KeyMap` (a hash table) under the same `Mutex` | `oldest_stale`, `is_retained`, `assert_validated` |
+
+**So the pool is the one that is near complete and nothing else uses it for memos or interned values.** `Once<T>` (a write-once cell,
+`place`/`get`) is already in the module: a memo as a `Once<M>` in a pool is `get` on an index, with no `unsafe`.
+
+### What makes the pool "halfway" (each is in the code, and each is a missing token by the alarm rule)
+
+| Site | What is there | What is missing |
+|---|---|---|
+| `wishing_tree.rs:267,316,331,340,350` | a lookup of a chunk that is not there "is answered with the pool's spare cells, so that nothing here can panic" (`spare_cells`, `spare_link`) | a state that is said "not reachable" is given a value: a tag is made only for a slot whose chunk is there, and the type does not say so |
+| `take_back(index: u32)`, `bury(index: u32)` (`:358`, `:394`) | `Keeps::kept()` gives a typed `Word` (`:624`), which `take_from`/`bury_from` turn into a number, and a tag is made from it after `Index::new` and `chunk(at).is_some()` checks | a `Word` is typed by class and brand, and a brand is a type: **two pools of one brand type could be shown each other's word, and the chunk check is what catches it (not checked whether that can happen; `take_from`'s body not read)**. A brand per pool, as F1's, would make the check unnecessary |
+| `Directory`, `.try_into().unwrap_or_else(unreachable!)` (`:253`) | a `Vec` made into `[_; CH]` | `std::array::from_fn` (the small table above) |
+| `const SLOTS` | capacity is a type parameter, at most 2^31, and `Full` is the grant's answer | growth past it is not a state; fine for edges, **not read for a memo or an interned value** (their counts are not bounded by a class) |
+| `Quiescent<'o>` (`:735`) | a struct of the module | `table::Quiescent` and `table::Exclusive` are traits for the same fact: one proof, two types |
+| reclamation policy | the pool takes `bury` and `sweep` calls | *when* is the caller's (interned's LRU, the revision queue, `Expired`), with no type that says "stale" |
+| `B` (brand) | "whose pool it is: the tags it makes are of this brand" | it is what F1's "one storage" would be if it were a brand: **to discuss**, see `prototypes/brand` |
+| index | absent | the fourth pillar |
+
+### The order (bottom up; each is read, then its three answers are heard, then built)
+
+1. **Read the rest of the pool and the other two allocators**: `Lane`, `Keeps`, `Word`, `Directory`; `OwnedPages`'s `Level`/`Leaf` and
+   `PageWriter`; what `Table`'s `non_full_pages` does that a tag pool does not. Write what the four share as **a trait whose
+   associated types are the tokens** (class, `Tag`, `Segment`, `Full`), so the implementations are a closed set and dispatch is
+   monomorphized. This is the exchange semantics written once, which forces every user to take the same route.
+2. **Close the pool** (the table above): no `spare_cells`, no raw-number tags, `from_fn`, one `Quiescent`.
+3. **The memo word becomes a slot of a pool of `Once<M>`** (this is F4, and `Entry<M>`, the 7 `unsafe` sites of `column.rs`, and the
+   `Box::from_raw` of `delete.rs:139`, dissolve into `get` and `sweep`), with the open question that `take` by value needs `&mut` to
+   the cell, which `SlotGuardMut` does not give today. Growth here is a chunk, and the class is the query's `M`.
+4. **Table's pages** as the same allocator: `non_full_pages` (a lock) is a pile of `PageWriter`s, and a pile of tags is a stack, as the
+   pool's is (F1's neighbour, and the lock-free one).
+5. **Interned**: allocation is the pool's; **reclamation** is a separate type (`Stale` made by the revision queue, turned in with the
+   key's cell for a `Claimed` slot); the **index** is the hard one and is researched last (growth of a lookup table by chunks, and
+   the removal of a key without breaking probe chains).
+6. **F1** (the process claim) once the brand question is settled; **F2**, **F3** and the small table as they are.
+
+**Not known, and said so:** whether one trait can serve a fixed-capacity pool and a growing page vector; whether a lock-free index
+with removal has the shape of the pool (I have not read one in the tree); what the cost is of the memo in a pool against a leaked
+`Box` (a measurement, one small bench, by the checkpoint method); whether `Once<M>` can give `take` at all.
 
 ## The work from here, researched against the code (2026-12-31, at `4cc19ef4`)
 
