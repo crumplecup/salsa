@@ -50,6 +50,9 @@ pub struct Lists {
 
 impl Lists {
     pub(crate) fn sweep(&mut self) {
+        // The pools of lists that hold words have nothing dead: what a sweep does for them is deal again what threads gave back.
+        self.packed.sweep();
+        self.wide.sweep();
         self.long_packed.sweep();
         self.long_wide.sweep();
     }

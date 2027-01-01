@@ -4623,16 +4623,27 @@ mod tests {
 
     #[test]
     fn a_slot_that_was_given_back_is_dealt_again() {
-        let pools = crate::reading::Pools::<TestDb>::default();
+        let mut pools = crate::reading::Pools::<TestDb>::default();
         let mut lanes = crate::reading::Lanes::default();
         let input = QueryEdge::input(key(231, 10_842_122, 41));
         let mut first = pooled_in(&pools, &mut lanes, &[input]);
         let slot = first.metadata;
         first.give_back(&pools);
-        // The slot went to the stack of the pool, and a lane that is out of slots takes what is there.
+        // The slot went to the lane, which gave it to the pool when it was released: it is the reserve after the sweep, and a lane that is
+        // out of slots takes what is there.
         lanes.release(&pools);
-        let second = pooled_in(&pools, &mut lanes, &[input]);
-        assert_eq!(second.metadata & 0x0FFF_FFFF, slot & 0x0FFF_FFFF);
+        pools.sweep();
+        // It is one of the slots the lane is dealt (which one is the order of the reserve), and it is dealt once.
+        let dealt: Vec<_> = (0..16)
+            .map(|_| pooled_in(&pools, &mut lanes, &[input]).metadata & 0x0FFF_FFFF)
+            .collect();
+        assert_eq!(
+            dealt
+                .iter()
+                .filter(|&&dealt| dealt == slot & 0x0FFF_FFFF)
+                .count(),
+            1
+        );
     }
 
     /// Revisions of `origin`, with an extra whose iteration is not the first if `extra` is.

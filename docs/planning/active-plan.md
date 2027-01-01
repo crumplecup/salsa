@@ -1124,6 +1124,30 @@ chunks (its entry has an `active` flag and a bucket computation); the memory a c
 once (it is lock-free by its own account, not wait-free); that `boxcar::Vec::get_mut`, `into_iter` and a take under `&mut` do what the
 sweep needs. Each of these is a micro-bench or a read, and comes after the shape compiles, per the standing rule.
 
+**Built (2027-01-01): the pool has no step that waits for another thread.** `wishing_tree.rs` is on `boxcar::Vec` chunks, with no
+shared stack, no links, no version, no `fresh` counter, no `Directory`, no `OnceLock` chunks. The shape differs from the sketch above in one
+way that matters, and it was found by the memo column: a lane-less `grant` (the memo pool's, whose cell type is per query, so no `Local` can
+hold a lane of it) has nowhere to keep the rest of a chunk that it made. So the chunk is not a lane's; it is the **open chunk**:
+- `deal(n)`: the lane's own tags first; then the *reserve* (a slice written only under `&mut`, taken by `fetch_add` on a cursor); then the
+  *open* chunk (`fetch_add` on its offset); then, when the offset ran off the end, the thread **makes a chunk of its own** (an append), takes
+  what it wants from the front, and offers the rest as the open chunk with one `try_update` that is retried only when the open chunk changed
+  under it. A chunk that lost the offer gives its slots to `returned`. Nothing is waited for; a racing thread that finds the chunk count
+  at its limit while another is mid-offer is told `Full`, which is the same rule as for a slot in another lane: *Full means nothing is
+  available to this thread, and custody is why*.
+- A slot given back by a thread that does not deal it again (lane overflow, a dropped `Grant`, `take_from`, a released lane) is one append to
+  `returned`; a buried slot is one append to `dead`. Both are read only by `sweep_each` under `&mut`, which empties the dead, folds both
+  into the reserve, and resets the cursor. **So `Lists::sweep` now sweeps the word pools too** (`packed`, `wide`): without it their returned
+  slots would never be dealt again.
+- A chunk's limit is `min(CH, SLOTS)`, so a pool with fewer slots than a chunk has counts its one chunk as spent at `SLOTS`.
+- Not measured: the waste when several threads reach the end of a chunk together (each makes one; the losers' rest waits for the sweep); the
+  `boxcar::get` read path against the directory; memory held by returned slots between sweeps in a revision with heavy list churn.
+- Tests that waited for another thread to give back (`lists_made_on_many_threads…`) were rewritten to the new rule: each thread deals from its
+  own lane, and what they gave back is dealt again, once, after the sweep. Checked: 21 pool tests (three runs), 230 default and 419
+  all-features lib and integration tests, clippy both sets, fmt. Not run (plan end): shuttle, full suite, doc tests.
+- **Still blocking, found while reading, not yet changed:** `Once<T>` wraps `std::sync::OnceLock`, whose `get_or_init` blocks a racing caller; a
+  slot has exactly one writer (the grant's holder) so it is not contended today, but the type does not say so. The next slab is to give
+  `Once` a single-writer type (the `Grant` consumed by `place`) and nothing that can block. The same is true of the other `OnceLock` uses in the table.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on

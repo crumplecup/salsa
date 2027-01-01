@@ -8,19 +8,23 @@
 //!   it makes, so a tag of one class is not a tag of another, and an index is below the number of slots because the type says so (it is
 //!   masked, which the compiler sees through: there is no range check).
 //! - **A tag is made in one place, from a proof of disjointness.** Inside [`core`] (the only code that can write `Tag { .. }`) a tag comes from
-//!   exactly three things: a slot that the stack of given-back slots gave up (a pop removes it, so nobody else holds it), a `Segment`, the
-//!   run of never-used slots that one atomic update handed to one caller (no other update can hand out any of them), and a [`Word`] that its
-//!   holder gave up in exchange ([`Pool::take_from`], for cells that a new list overwrites): the place that keeps the word is shown
-//!   exclusively, and made to forget it, so it gives the slot once. Nothing else can make a tag, and a `Tag` is not `Clone`, so there is one of each slot.
+//!   exactly three things: a range of the reserve that one `fetch_add` handed to one caller (the reserve is written by nobody while threads
+//!   run, and the adds hand out disjoint ranges), a range of the open chunk that one `fetch_add` handed to one caller (the same), a chunk that
+//!   the caller made itself, and a [`Word`] that its holder gave up in exchange ([`Pool::take_from`], for cells that a new list
+//!   overwrites): the place that keeps the word is shown exclusively, and made to forget it, so it gives the slot once. Nothing else can
+//!   make a tag, and a `Tag` is not `Clone`, so there is one of each slot.
 //! - **A tag is owned.** Whoever holds it is the only one that can write the slot it names. A list is written by the [`Grant`] that holds
 //!   the slot (and the cells it found there), and a grant that is dropped gives its slot back; a grant that is filled is then a [`Stored`], which is read by reference (`&Stored` cannot be retired) and given back by value ([`Lane::retire`]),
 //!   which is the whole of the protocol for the slot being free.
 //! - **A length is bounded by its type.** [`Len`] is at most the slot's length, and what reads a list is `take(len)` of the slot: no
 //!   slice index, no assert.
-//! - **A lane is a thread's.** A [`Lane`] holds only the tags that its thread has been dealt (it does not borrow the pool, which is shown
-//!   to each call, so a lane can live in a thread's handle beside the storage that owns the pool), so a grant is a pop of a vector. A lane takes
-//!   more from the pool (a batch of the slots that were given back, or a segment of those never given out) only when it has none, with one
-//!   atomic operation for the batch: that is the one place threads meet, and it is the cold one.
+//! - **A lane is a thread's, and no thread waits for another.** A [`Lane`] holds only the tags that its thread has been dealt (it does not
+//!   borrow the pool, which is shown to each call, so a lane can live in a thread's handle beside the storage that owns the pool), so a grant is
+//!   a pop of a vector, and a slot that the thread gives back is kept by its lane. A lane takes more from the pool only when it has none,
+//!   with one `fetch_add` for a batch, and what it cannot hold goes to an append-only vector that only the exclusive phase reads. A slot
+//!   given back by a thread that does not deal it again is dealt again after the next [`Pool::sweep`], which is the exclusive phase's:
+//!   what threads share while they run is a counter, a cursor, and appends, and none of them has a step that waits for another thread.
+//!   (A pool is *spent* for a thread when nothing is left that is not in another thread's custody: [`Full`] is a value, not a wait.)
 //!
 //! - **Custody is a type.** What a thread is making or reading is [`Held`], which is not `Send`: a list (or a future that holds one across
 //!   an `.await`) cannot move to another thread by accident. The ways out are gates, each a function that consumes the state it leaves:
@@ -63,13 +67,14 @@ pub trait Cell: Sync + Sized {
 /// exclusively: nothing reads it then.
 pub trait Overwrite: Cell {}
 
-/// The storage, the stack and the counter, and the only code that makes a [`Tag`]: what is outside this module can hold and move tags and
-/// cannot make one. Every operation is total.
+/// The storage and the ways slots are dealt, and the only code that makes a [`Tag`]: what is outside this module can hold and move tags
+/// and cannot make one. Every operation is total, and none waits for another thread: a step is a load, a `fetch_add`, an append to a
+/// lock-free vector, or one compare-and-swap that is tried again only when another thread has changed what it looked at.
 mod core {
     use std::marker::PhantomData;
-    use std::sync::atomic::AtomicU32;
     use std::sync::atomic::AtomicU64;
-    use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 
     use super::Cell;
 
@@ -84,10 +89,16 @@ mod core {
             "the number of slots must be a power of two, and at most 2^31"
         );
 
-        /// The index `at`, if it is below the number of slots: the one check, made where a run or a stack gives one up.
+        /// The index `at`, if it is below the number of slots: the one check, made where a run or a list gives one up.
         fn new(at: u32) -> Option<Self> {
             let () = Self::OK;
             ((at as usize) < SLOTS).then_some(Self(at))
+        }
+
+        /// The index of the slot `offset` of chunk `chunk`, if there is such a slot.
+        fn of_chunk(chunk: usize, offset: usize, slots_in_chunk: usize) -> Option<Self> {
+            let at = chunk.checked_mul(slots_in_chunk)?.checked_add(offset)?;
+            Self::new(u32::try_from(at).ok()?)
         }
 
         #[inline(always)]
@@ -105,139 +116,23 @@ mod core {
     }
 
     impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Tag<C, B, SLOTS, LEN> {
+        fn of(index: Index<SLOTS>) -> Self {
+            Self {
+                index,
+                _of: PhantomData,
+            }
+        }
+
         /// The index of the slot, for a word.
         pub(super) fn index_bits(&self) -> u32 {
             self.index.0
         }
     }
 
-    /// A run of slots that no other run holds a slot of: what one update of the counter of never-used slots handed to one caller. It is the
-    /// proof that the tags it gives are disjoint from every other tag, and it gives each once.
-    pub struct Segment<C: Cell, B, const SLOTS: usize, const LEN: usize> {
-        next: u32,
-        end: u32,
-        _of: PhantomData<fn() -> (C, B)>,
-    }
-
-    impl<C: Cell, B, const SLOTS: usize, const LEN: usize> Iterator for Segment<C, B, SLOTS, LEN> {
-        type Item = Tag<C, B, SLOTS, LEN>;
-
-        fn next(&mut self) -> Option<Self::Item> {
-            if self.next >= self.end {
-                return None;
-            }
-            let index = Index::<SLOTS>::new(self.next)?;
-            self.next += 1;
-            Some(Tag {
-                index,
-                _of: PhantomData,
-            })
-        }
-    }
-
-    /// The cells of `CH` slots, and the link of each. `CH` is how many slots one allocation holds: a power of two, so that the position in a
-    /// chunk is a mask, and a pool of values that are rare has fewer, so that the first of them does not make an allocation of thousands.
+    /// The cells of `CH` slots. `CH` is how many slots one allocation holds: a power of two, so that the position in a chunk is a mask,
+    /// and a pool of values that are rare has fewer, so that the first of them does not make an allocation of thousands.
     struct Chunk<C: Cell, const LEN: usize, const CH: usize> {
         cells: Box<[[C; LEN]; CH]>,
-        links: Box<[AtomicU32; CH]>,
-    }
-
-    /// Where the chunks of a pool are found, which grows as slots are dealt and never moves what it has: the first `FIRST` are in the pool
-    /// itself (no allocation to make the pool, and no pointer to follow to one of them), and then each segment is a table of twice as many
-    /// as the one before, made when its first chunk is wanted. Every level is write-once, so a chunk that a reader has is where it was.
-    struct Directory<C: Cell, const LEN: usize, const CH: usize> {
-        first: [std::sync::OnceLock<Chunk<C, LEN, CH>>; FIRST],
-        more: [Table<C, LEN, CH>; SEGMENTS],
-    }
-
-    /// A table of chunks, made when its first chunk is wanted.
-    type Table<C, const LEN: usize, const CH: usize> =
-        std::sync::OnceLock<Box<[std::sync::OnceLock<Chunk<C, LEN, CH>>]>>;
-
-    /// How many chunks are in the pool itself: a power of two.
-    const FIRST: usize = 16;
-
-    /// How many segments there can be: the segment `k` holds the chunks from `FIRST << k` to `FIRST << (k + 1)`, so these hold `FIRST << SEGMENTS`
-    /// chunks, which is more than a pool of chunks of 256 slots has room for in the 2^28 slots of a word.
-    const SEGMENTS: usize = 20;
-
-    impl<C: Cell, const LEN: usize, const CH: usize> Directory<C, LEN, CH> {
-        fn new() -> Self {
-            Self {
-                first: std::array::from_fn(|_| std::sync::OnceLock::new()),
-                more: std::array::from_fn(|_| std::sync::OnceLock::new()),
-            }
-        }
-
-        /// The place of chunk number `c`, which is only a place to look: the chunk is there if it was made. (A number with no place is not one
-        /// that is dealt.)
-        #[inline(always)]
-        fn place(&self, c: usize) -> Option<&std::sync::OnceLock<Chunk<C, LEN, CH>>> {
-            if c < FIRST {
-                return self.first.get(c);
-            }
-            let k = (c.ilog2() - FIRST.ilog2()) as usize;
-            self.more.get(k)?.get()?.get(c - (FIRST << k))
-        }
-
-        #[inline(always)]
-        fn get(&self, c: usize) -> Option<&Chunk<C, LEN, CH>> {
-            self.place(c)?.get()
-        }
-
-        fn get_mut(&mut self, c: usize) -> Option<&mut Chunk<C, LEN, CH>> {
-            if c < FIRST {
-                return self.first.get_mut(c)?.get_mut();
-            }
-            let k = (c.ilog2() - FIRST.ilog2()) as usize;
-            self.more
-                .get_mut(k)?
-                .get_mut()?
-                .get_mut(c - (FIRST << k))?
-                .get_mut()
-        }
-
-        /// Makes chunk number `c`, and the segment it is in if that is not there. Both are built before they are set, so that what is done
-        /// where others wait is a store.
-        #[cold]
-        fn ensure(&self, c: usize) {
-            if c < FIRST {
-                if let Some(slot) = self.first.get(c)
-                    && slot.get().is_none()
-                {
-                    let _ = slot.set(Chunk::new());
-                }
-                return;
-            }
-            let k = (c.ilog2() - FIRST.ilog2()) as usize;
-            let Some(segment) = self.more.get(k) else {
-                return;
-            };
-            if segment.get().is_none() {
-                let _ = segment.set(
-                    (0..FIRST << k)
-                        .map(|_| std::sync::OnceLock::new())
-                        .collect(),
-                );
-            }
-            if let Some(slot) = segment.get().and_then(|table| table.get(c - (FIRST << k)))
-                && slot.get().is_none()
-            {
-                let _ = slot.set(Chunk::new());
-            }
-        }
-
-        /// How many chunks have been made.
-        #[cfg(test)]
-        fn made(&self) -> usize {
-            self.first.iter().filter(|c| c.get().is_some()).count()
-                + self
-                    .more
-                    .iter()
-                    .filter_map(|segment| segment.get())
-                    .map(|table| table.iter().filter(|c| c.get().is_some()).count())
-                    .sum::<usize>()
-        }
     }
 
     impl<C: Cell, const LEN: usize, const CH: usize> Chunk<C, LEN, CH> {
@@ -245,13 +140,8 @@ mod core {
             let cells: Vec<[C; LEN]> = (0..CH)
                 .map(|_| std::array::from_fn(|_| C::vacant()))
                 .collect();
-            let links: Vec<AtomicU32> = (0..CH).map(|_| AtomicU32::new(0)).collect();
             Self {
                 cells: cells
-                    .into_boxed_slice()
-                    .try_into()
-                    .unwrap_or_else(|_| unreachable!("there are CH of them")),
-                links: links
                     .into_boxed_slice()
                     .try_into()
                     .unwrap_or_else(|_| unreachable!("there are CH of them")),
@@ -259,19 +149,36 @@ mod core {
         }
     }
 
-    /// Every slot of a class, made once, in chunks that are allocated when the first slot of one is first dealt: a tag is made only for a
-    /// slot whose chunk is there, so what a tag names is found. (A lookup that finds none, which is not a state that can be reached, is
-    /// answered with `None`, as any lookup of a word that names nothing is: no cells are made up for it.)
+    /// Every slot of a class, made once, in chunks that are allocated when the slots of one are first wanted, and kept in an append-only
+    /// vector that never moves what it holds: a tag is made only for a slot of a chunk that is there, so what a tag names is found. (A
+    /// lookup that finds none, which is not a state that can be reached, is answered with `None`, as any lookup of a word that names
+    /// nothing is: no cells are made up for it.)
+    ///
+    /// **Dealing has no waiting step, and a slot is never dealt to two threads.** Where a slot comes from, in the order a deal tries them:
+    /// - the thread's own lane (nothing shared: see [`Lane`](super::Lane));
+    /// - the *reserve*, a run of slots that was given to the pool by the exclusive phase ([`Pool::sweep_each`]) and is read by every
+    ///   thread and written by none, taken by one `fetch_add` on a cursor (no loop: disjoint ranges are what the adds give);
+    /// - the *open* chunk, where the slots never dealt are, taken by one `fetch_add` on the offset in the chunk;
+    /// - a chunk of the thread's own: one that the offset ran off the end of is not waited for, and the thread that ran off makes another,
+    ///   takes what it wants of it first, and offers the rest as the open chunk (one compare-and-swap that is tried again only if the open
+    ///   chunk changed under it). A chunk that lost the offer is not lost: its slots are given back to the reserve.
+    ///
+    /// A slot that is given back while threads are dealing goes to the lane that gave it, or to `returned`, an append that is read only by
+    /// the exclusive phase. A slot that is dead is appended to `dead`, and emptied there. So what threads share while they run is a
+    /// counter, two cursors, and two append-only vectors, and what they must wait for is nothing.
     pub struct Pool<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize = 4096> {
-        chunks: Directory<C, LEN, CH>,
-        /// The head of the stack of slots that were given back: a version (so that a slot that is popped and pushed again is not mistaken
-        /// for the one that was read) in the high half, and the slot's index plus one in the low half, which is zero for no slot.
-        head: AtomicU64,
-        /// The slots that are dead: given up while a reader of their value could not be ruled out, and not yet swept (same shape as `head`).
-        /// A slot is on one stack or on none, so the link of a slot serves whichever it is on.
-        dead: AtomicU64,
-        /// The slots never given out are the ones from this index on.
-        fresh: AtomicU32,
+        chunks: boxcar::Vec<Chunk<C, LEN, CH>>,
+        /// The chunk that slots are taken from: its number in the high half and the offset of the next slot in the low half. It is at
+        /// `CH` when the chunk has none to give (which it is when the pool is new).
+        open: AtomicU64,
+        /// Slots that are dealt before any of the open chunk: written only while the pool is borrowed exclusively.
+        reserve: Vec<Index<SLOTS>>,
+        /// How much of the reserve has been taken. It may pass the end of the reserve, which is then spent.
+        cursor: AtomicUsize,
+        /// Slots that were given back and are not in a lane: they are the reserve after the next sweep.
+        returned: boxcar::Vec<Index<SLOTS>>,
+        /// The slots that are dead: given up while a reader of their value could not be ruled out, and not yet swept.
+        dead: boxcar::Vec<Index<SLOTS>>,
         /// Whose pool it is: the tags it makes are of this brand, and no other pool's tag is taken by it.
         _brand: PhantomData<fn() -> B>,
     }
@@ -280,14 +187,23 @@ mod core {
         /// The slots of a chunk are found by a mask, so there are a power of two of them.
         const CHUNK_IS_A_POWER_OF_TWO: () = assert!(CH.is_power_of_two());
 
+        /// How many chunks the slots of the pool fill.
+        const CHUNKS: usize = SLOTS.div_ceil(CH);
+
+        /// How many slots of a chunk are slots of the pool: all of them, unless the pool has fewer slots than a chunk has. A chunk whose
+        /// offset has reached this has none left to give.
+        const LIMIT: usize = if SLOTS < CH { SLOTS } else { CH };
+
         pub fn new() -> Self {
             let () = Index::<SLOTS>::OK;
             let () = Self::CHUNK_IS_A_POWER_OF_TWO;
             Self {
-                chunks: Directory::new(),
-                head: AtomicU64::new(0),
-                dead: AtomicU64::new(0),
-                fresh: AtomicU32::new(0),
+                chunks: boxcar::Vec::new(),
+                open: AtomicU64::new(Self::LIMIT as u64),
+                reserve: Vec::new(),
+                cursor: AtomicUsize::new(0),
+                returned: boxcar::Vec::new(),
+                dead: boxcar::Vec::new(),
                 _brand: PhantomData,
             }
         }
@@ -295,26 +211,13 @@ mod core {
         /// How many chunks have been allocated.
         #[cfg(test)]
         pub fn chunks_made(&self) -> usize {
-            self.chunks.made()
+            self.chunks.count()
         }
 
         /// The chunk that holds slot `index`, if it has been made.
         #[inline(always)]
         fn chunk(&self, index: Index<SLOTS>) -> Option<&Chunk<C, LEN, CH>> {
             self.chunks.get(index.get() / CH)
-        }
-
-        /// The link of a slot, if its chunk has been made: a slot that was dealt has one.
-        #[inline(always)]
-        fn link(&self, index: Index<SLOTS>) -> Option<&AtomicU32> {
-            self.chunk(index)
-                .map(|chunk| &chunk.links[index.get() & (CH - 1)])
-        }
-
-        /// Makes the chunk that holds `index`. The chunk is built before it is set, so that what is done where others wait is a store.
-        #[cold]
-        fn ensure(&self, index: u32) {
-            self.chunks.ensure(index as usize / CH);
         }
 
         /// The cells of the slot a tag names, if its chunk has been made, which it has for a tag that was dealt: a tag is made only for a
@@ -342,10 +245,10 @@ mod core {
                 .map(|chunk| &chunk.cells[index as usize & (CH - 1)])
         }
 
-        /// Gives the slot at `index` back to the stack, for a word whose list is no longer named by whoever held the word: the holder took
-        /// the word out of what it owned (so that nothing names the list), and the cells of a slot of [`Overwrite`] are overwritten by
-        /// the next list, so there is nothing to empty. This is the one place a tag is made from a number, and it is made at once for the
-        /// stack, which is where a tag from a pop would be. A slot whose chunk was never made is not a slot of this pool: nothing is given.
+        /// Gives the slot at `index` back, for a word whose list is no longer named by whoever held the word: the holder took the word
+        /// out of what it owned (so that nothing names the list), and the cells of a slot of [`Overwrite`] are overwritten by the next
+        /// list, so there is nothing to empty. This is the one place a tag is made from a number, and it is made at once to be given back.
+        /// A slot whose chunk was never made is not a slot of this pool: nothing is given.
         pub(super) fn take_back(&self, index: u32)
         where
             C: super::Overwrite,
@@ -354,34 +257,14 @@ mod core {
                 return;
             };
             if self.chunk(at).is_some() {
-                self.push(Tag {
-                    index: at,
-                    _of: PhantomData,
-                });
+                self.give_back(Tag::of(at));
             }
         }
 
-        /// Gives a slot back to the stack. Only a tag can be given, and it is moved: nobody holds the slot after.
-        pub fn push(&self, tag: Tag<C, B, SLOTS, LEN>) {
-            self.push_on(&self.head, tag);
-        }
-
-        /// Puts a slot on the stack that has `head`.
-        fn push_on(&self, onto: &AtomicU64, tag: Tag<C, B, SLOTS, LEN>) {
-            // A tag is made for a slot of a chunk that is there, so a slot with no link is not one that is given.
-            let Some(link) = self.link(tag.index) else {
-                return;
-            };
-            let mut head = onto.load(Relaxed);
-            loop {
-                link.store(head as u32, Relaxed);
-                let version = (head >> 32).wrapping_add(1);
-                let next = (version << 32) | (u64::from(tag.index.0) + 1);
-                match onto.compare_exchange_weak(head, next, Release, Relaxed) {
-                    Ok(_) => return,
-                    Err(seen) => head = seen,
-                }
-            }
+        /// Gives a slot back. Only a tag can be given, and it is moved: nobody holds the slot after. The slot is dealt again after the next
+        /// sweep, or at once if a lane that holds it is the one that deals it.
+        pub fn give_back(&self, tag: Tag<C, B, SLOTS, LEN>) {
+            self.returned.push(tag.index);
         }
 
         /// Gives the slot at `index` to the dead, for a word whose holder was made to forget it: the value in the slot is not dropped
@@ -391,18 +274,12 @@ mod core {
                 return;
             };
             if self.chunk(at).is_some() {
-                self.push_on(
-                    &self.dead,
-                    Tag {
-                        index: at,
-                        _of: PhantomData,
-                    },
-                );
+                self.dead.push(at);
             }
         }
 
-        /// Empties the slots of the dead and gives them to the stack to be dealt again, and says how many. The pool is borrowed
-        /// exclusively: what a reader holds is borrowed from it, so no value that is dropped here is read.
+        /// Empties the slots of the dead, and deals them again with the ones that were given back, and says how many were dead. The pool
+        /// is borrowed exclusively: what a reader holds is borrowed from it, so no value that is dropped here is read.
         pub fn sweep(&mut self) -> usize {
             self.sweep_each(|cells| {
                 for cell in cells {
@@ -414,72 +291,121 @@ mod core {
         /// The sweep of [`Self::sweep`], with the emptying of each dead slot left to `empty`, which is shown the cells of the slot and
         /// is the only one that is: what a class does with what it held (drop it, or hand it to a function that gives back what it owns
         /// in other pools) is its own. The slot is dealt again after `empty` has run on it, once.
+        ///
+        /// This is also where the slots that were given back become the reserve, so a pool that only gives back and never buries is
+        /// swept here too.
         pub fn sweep_each(&mut self, mut empty: impl FnMut(&mut [C; LEN])) -> usize {
             let mut swept = 0;
-            loop {
-                let head = *self.dead.get_mut();
-                let Some(top) = (head as u32).checked_sub(1) else {
-                    return swept;
-                };
-                let Some(index) = Index::<SLOTS>::new(top) else {
-                    *self.dead.get_mut() = 0;
-                    return swept;
-                };
-                let Some(below) = self.link(index).map(|link| link.load(Relaxed)) else {
-                    *self.dead.get_mut() = 0;
-                    return swept;
-                };
-                *self.dead.get_mut() = (((head >> 32).wrapping_add(1)) << 32) | u64::from(below);
+            let mut dealt_again = Vec::new();
+            for index in std::mem::take(&mut self.dead) {
                 if let Some(chunk) = self.chunks.get_mut(index.get() / CH) {
                     empty(&mut chunk.cells[index.get() & (CH - 1)]);
                 }
-                self.push(Tag {
-                    index,
-                    _of: PhantomData,
-                });
+                dealt_again.push(index);
                 swept += 1;
             }
+            let taken = (*self.cursor.get_mut()).min(self.reserve.len());
+            self.reserve.drain(..taken);
+            *self.cursor.get_mut() = 0;
+            self.reserve.extend(std::mem::take(&mut self.returned));
+            self.reserve.extend(dealt_again);
+            swept
         }
 
-        /// Takes a slot off the stack, if there is one. The compare-and-swap that removes it is what makes the tag the only one.
-        pub fn pop(&self) -> Option<Tag<C, B, SLOTS, LEN>> {
-            let mut head = self.head.load(Acquire);
+        /// Deals up to `n` slots, each to `give`, and says how many there were: none when the pool has no slot left to give. Where a slot
+        /// comes from is in the documentation of the pool; no step of it waits for another thread.
+        pub(super) fn deal(&self, n: u32, mut give: impl FnMut(Tag<C, B, SLOTS, LEN>)) -> usize {
+            let want = (n as usize).max(1);
             loop {
-                let top = (head as u32).checked_sub(1)?;
-                let index = Index::<SLOTS>::new(top)?;
-                let below = self.link(index)?.load(Relaxed);
-                let version = (head >> 32).wrapping_add(1);
-                let next = (version << 32) | u64::from(below);
-                match self.head.compare_exchange_weak(head, next, AcqRel, Acquire) {
-                    Ok(_) => {
-                        return Some(Tag {
-                            index,
-                            _of: PhantomData,
-                        });
+                let reserved = self.reserve.len();
+                if self.cursor.load(Relaxed) < reserved {
+                    let first = self.cursor.fetch_add(want, Relaxed);
+                    let end = first.saturating_add(want).min(reserved);
+                    if let Some(run) = self.reserve.get(first..end)
+                        && !run.is_empty()
+                    {
+                        for &index in run {
+                            give(Tag::of(index));
+                        }
+                        return run.len();
                     }
-                    Err(seen) => head = seen,
+                }
+                if (self.open.load(Relaxed) as u32 as usize) < Self::LIMIT {
+                    let seen = self.open.fetch_add(want as u64, Acquire);
+                    let (chunk, first) = ((seen >> 32) as usize, seen as u32 as usize);
+                    if first < Self::LIMIT {
+                        let end = first.saturating_add(want).min(Self::LIMIT);
+                        let mut dealt = 0;
+                        for offset in first..end {
+                            if let Some(index) = Index::of_chunk(chunk, offset, CH) {
+                                give(Tag::of(index));
+                                dealt += 1;
+                            }
+                        }
+                        if dealt > 0 {
+                            return dealt;
+                        }
+                    }
+                }
+                match self.grow(want, &mut give) {
+                    Grown::Dealt(dealt) => return dealt,
+                    Grown::Spent => return 0,
+                    Grown::Again => {}
                 }
             }
         }
 
-        /// Takes up to `n` of the slots that were never given out, with one atomic operation. No other call is given any of them.
-        pub fn fresh(&self, n: u32) -> Segment<C, B, SLOTS, LEN> {
-            let first = self
-                .fresh
-                .try_update(Relaxed, Relaxed, |fresh| {
-                    (fresh < SLOTS as u32).then(|| fresh.saturating_add(n).min(SLOTS as u32))
+        /// The open chunk is spent: makes a chunk of the caller's own, deals the caller what it wants from the front of it, and offers the
+        /// rest as the open chunk. A chunk that is not taken up (another was made open first) gives its slots to `returned`, which is
+        /// swept into the reserve; and the chunk is the caller's to have made either way, so nothing is waited for.
+        #[cold]
+        fn grow(&self, want: usize, give: &mut impl FnMut(Tag<C, B, SLOTS, LEN>)) -> Grown {
+            // Another thread that ran off the end first has made a chunk open: its slots are taken, and one is not made for nothing.
+            if (self.open.load(Acquire) as u32 as usize) < Self::LIMIT {
+                return Grown::Again;
+            }
+            if self.chunks.count() >= Self::CHUNKS {
+                return Grown::Spent;
+            }
+            let chunk = self.chunks.push(Chunk::new());
+            let mine = want.min(Self::LIMIT);
+            let mut dealt = 0;
+            for offset in 0..mine {
+                if let Some(index) = Index::of_chunk(chunk, offset, CH) {
+                    give(Tag::of(index));
+                    dealt += 1;
+                }
+            }
+            if dealt == 0 {
+                // Not a chunk of this pool's slots (racing threads made more than it holds): nothing in it is dealt.
+                return Grown::Spent;
+            }
+            let rest = ((chunk as u64) << 32) | mine as u64;
+            let offered = self
+                .open
+                .try_update(AcqRel, Acquire, |seen| {
+                    ((seen as u32 as usize) >= Self::LIMIT).then_some(rest)
                 })
-                .unwrap_or(SLOTS as u32);
-            let end = first.saturating_add(n).min(SLOTS as u32);
-            for chunk in (first as usize / CH)..end.div_ceil(CH as u32) as usize {
-                self.ensure((chunk * CH) as u32);
+                .is_ok();
+            if !offered {
+                for offset in mine..Self::LIMIT {
+                    if let Some(index) = Index::of_chunk(chunk, offset, CH) {
+                        self.returned.push(index);
+                    }
+                }
             }
-            Segment {
-                next: first,
-                end,
-                _of: PhantomData,
-            }
+            Grown::Dealt(dealt)
         }
+    }
+
+    /// What making a chunk came to.
+    enum Grown {
+        /// The caller was dealt this many slots.
+        Dealt(usize),
+        /// The pool has no slot left to give.
+        Spent,
+        /// Another thread opened a chunk while this one looked: deal from that.
+        Again,
     }
 
     impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Default
@@ -492,7 +418,7 @@ mod core {
 
     /// A slot that is being written: the right to one slot, with the cells of it that were found where it was dealt, so that writing it
     /// looks nothing up and has no case for a slot that is not there. The exchange of abandoning it is its `Drop`: a grant that is dropped
-    /// gives its slot back to the stack of the pool (nothing was written, so nothing is left in it). It is moved out by [`Grant::fill`] or
+    /// gives its slot back to the pool (nothing was written, so nothing is left in it). It is moved out by [`Grant::fill`] or
     /// [`Grant::place`], which make the list, and then it is not dropped.
     ///
     /// The slot is held as a copy of its index and not as a [`Tag`], so that it can be given back from `drop` and be turned into a tag
@@ -508,8 +434,8 @@ mod core {
     impl<'g, C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize>
         Grant<'g, C, B, SLOTS, LEN, CH>
     {
-        /// The grant of a slot that was taken from the stack or from a run of fresh ones. A slot whose chunk is not there is not one that
-        /// was dealt, and is no grant: the tag is given up.
+        /// The grant of a slot that was dealt. A slot whose chunk is not there is not one that was dealt, and is no grant: the tag is
+        /// given up.
         pub(super) fn of(
             pool: &'g Pool<C, B, SLOTS, LEN, CH>,
             tag: Tag<C, B, SLOTS, LEN>,
@@ -531,10 +457,7 @@ mod core {
         /// The right to the slot, for the list that is made of it: the grant is spent, and its slot is not given back.
         #[inline(always)]
         pub(super) fn into_tag(self) -> Tag<C, B, SLOTS, LEN> {
-            let tag = Tag {
-                index: self.index,
-                _of: PhantomData,
-            };
+            let tag = Tag::of(self.index);
             std::mem::forget(self);
             tag
         }
@@ -544,10 +467,7 @@ mod core {
         for Grant<'_, C, B, SLOTS, LEN, CH>
     {
         fn drop(&mut self) {
-            self.pool.push(Tag {
-                index: self.index,
-                _of: PhantomData,
-            });
+            self.pool.give_back(Tag::of(self.index));
         }
     }
 
@@ -573,15 +493,13 @@ mod core {
     }
 
     impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Pool<C, B, SLOTS, LEN, CH> {
-        /// Deals one slot with no lane: from the stack if it has one, else the next that was never given out. A lane takes a batch of them at
-        /// once and is the way where a thread deals often; this is for a pool that no lane is kept for.
+        /// Deals one slot with no lane: from the reserve if it has one, else from the open chunk. A lane takes a batch of them at once and
+        /// is the way where a thread deals often; this is for a pool that no lane is kept for.
         #[inline]
         pub fn grant(&self) -> Result<Grant<'_, C, B, SLOTS, LEN, CH>, super::Full> {
-            let tag = match self.pop() {
-                Some(tag) => tag,
-                None => self.fresh(1).next().ok_or(super::Full)?,
-            };
-            Grant::of(self, tag).ok_or(super::Full)
+            let mut dealt = None;
+            self.deal(1, |tag| dealt = Some(tag));
+            Grant::of(self, dealt.ok_or(super::Full)?).ok_or(super::Full)
         }
 
         /// Gives the slot of a dead token to the dead: its value is not dropped until the pool is swept, which needs the pool exclusively.
@@ -601,10 +519,9 @@ mod core {
             let index = dead.index;
             let chunk = self.chunks.get_mut(index.get() / CH)?;
             let taken = empty(&mut chunk.cells[index.get() & (CH - 1)]);
-            self.push(Tag {
-                index,
-                _of: PhantomData,
-            });
+            let cursor = self.cursor.get_mut();
+            *cursor = (*cursor).min(self.reserve.len());
+            self.reserve.push(index);
             Some(taken)
         }
 
@@ -906,7 +823,7 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Lane<C, 
         if self.held.len() < HELD {
             self.held.push(tag);
         } else {
-            pool.push(tag);
+            pool.give_back(tag);
         }
     }
 
@@ -937,21 +854,14 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Lane<C, 
 
     #[cold]
     fn refill(&mut self, pool: &Pool<C, B, SLOTS, LEN, CH>) {
-        for _ in 0..BATCH {
-            match pool.pop() {
-                Some(tag) => self.held.push(tag),
-                None => break,
-            }
-        }
-        if self.held.is_empty() {
-            self.held.extend(pool.fresh(BATCH));
-        }
+        let held = &mut self.held;
+        pool.deal(BATCH, |tag| held.push(tag));
     }
 
     /// Gives every slot the lane holds back to the pool, for a thread that is done.
     pub fn release(&mut self, pool: &Pool<C, B, SLOTS, LEN, CH>) {
         for tag in self.held.drain(..) {
-            pool.push(tag);
+            pool.give_back(tag);
         }
     }
 }
@@ -1144,14 +1054,18 @@ mod tests {
         }
     }
 
-    /// A grant that is dropped is the exchange of abandoning it: its slot goes back to the stack, and nothing of the pool is lost.
+    /// A grant that is dropped is the exchange of abandoning it: its slot is given back to the pool, and nothing of the pool is lost. It is
+    /// dealt again when the pool is swept, which is when what threads gave back is given to the reserve: no thread waits for another to
+    /// deal it sooner.
     #[test]
     fn a_grant_that_is_dropped_gives_its_slot_back() {
-        let pool = Pool::<Pair, Brand, 2, 4>::new();
+        let mut pool = Pool::<Pair, Brand, 2, 4>::new();
         let mut lane = Lane::new();
-        for _ in 0..10 {
+        for _ in 0..2 {
             drop(lane.grant(&pool).unwrap());
         }
+        assert!(lane.grant(&pool).is_err());
+        assert_eq!(pool.sweep(), 0);
         let a = lane.grant(&pool).unwrap().fill([(1, 1)]);
         let b = lane.grant(&pool).unwrap().fill([(2, 2)]);
         assert!(lane.grant(&pool).is_err());
@@ -1200,6 +1114,7 @@ mod tests {
         let mut dealt = 0;
         let mut kept = Vec::new();
         lane.release(&pool);
+        assert_eq!(pool.sweep(), 0);
         while let Ok(grant) = lane.grant(&pool) {
             kept.push(grant.place(std::sync::Arc::new(())));
             dealt += 1;
@@ -1230,6 +1145,7 @@ mod tests {
 
         // The pool has four slots, and every one of them is dealt again, none twice.
         lane.release(&pool);
+        assert_eq!(pool.sweep_with(|value| handed.push(value)), 0);
         let mut dealt = 0;
         let mut kept = Vec::new();
         while let Ok(grant) = lane.grant(&pool) {
@@ -1257,7 +1173,8 @@ mod tests {
     fn values_buried_on_many_threads_are_all_swept() {
         const THREADS: usize = 4;
         const EACH: usize = 200;
-        let mut pool = Pool::<Once<std::sync::Arc<()>>, Brand, 1024, 1>::new();
+        // Small chunks and room for many: threads that reach the end of a chunk together each make one, and only one is the open chunk.
+        let mut pool = Pool::<Once<std::sync::Arc<()>>, Brand, 16384, 1, 16>::new();
         let value = std::sync::Arc::new(());
         std::thread::scope(|scope| {
             for _ in 0..THREADS {
@@ -1353,8 +1270,8 @@ mod tests {
         use std::sync::Arc;
         const THREADS: usize = 4;
         const EACH: usize = 300;
-        let mut pool = Pool::<Once<Arc<usize>>, Brand, 2048, 1>::new();
-        let entry = Entry::<Once<Arc<usize>>, Brand, 2048, 1>::empty();
+        let mut pool = Pool::<Once<Arc<usize>>, Brand, 16384, 1, 16>::new();
+        let entry = Entry::<Once<Arc<usize>>, Brand, 16384, 1>::empty();
         let counted = Arc::new(0usize);
         std::thread::scope(|scope| {
             for _ in 0..THREADS {
@@ -1405,12 +1322,12 @@ mod tests {
         }
     }
 
-    type Held1024 = Word<Once<std::sync::Arc<()>>, Brand, 1024, 1>;
+    type Held16384 = Word<Once<std::sync::Arc<()>>, Brand, 16384, 1>;
 
-    struct SizedKeeper(Option<Held1024>);
+    struct SizedKeeper(Option<Held16384>);
 
-    impl Keeps<Once<std::sync::Arc<()>>, Brand, 1024, 1> for SizedKeeper {
-        fn kept(&self) -> Option<Held1024> {
+    impl Keeps<Once<std::sync::Arc<()>>, Brand, 16384, 1> for SizedKeeper {
+        fn kept(&self) -> Option<Held16384> {
             self.0
         }
 
@@ -1421,7 +1338,7 @@ mod tests {
 
     #[test]
     fn a_list_as_a_word_is_read_and_given_back() {
-        let pool = Small::new();
+        let mut pool = Small::new();
         let mut lane = Lane::new();
         let word = lane
             .grant(&pool)
@@ -1441,8 +1358,9 @@ mod tests {
         let mut keeper = Keeper(Some(word));
         pool.take_from(&mut keeper);
         assert!(keeper.0.is_none());
-        // A place that forgot has nothing to give, so the slot is on the stack once.
+        // A place that forgot has nothing to give, so the slot is given back once.
         pool.take_from(&mut keeper);
+        assert_eq!(pool.sweep(), 0);
         let again = lane.grant(&pool).unwrap().fill([(9, 9)]);
         assert_eq!(pool.items(&again).collect::<Vec<_>>(), [(9, 9)]);
         // Given twice, a slot would be dealt twice and the pool would deal more lists than it has slots.
@@ -1470,13 +1388,14 @@ mod tests {
 
     #[test]
     fn a_lane_that_is_released_gives_what_it_holds_to_the_others() {
-        let pool = Small::new();
+        let mut pool = Small::new();
         {
             let mut lane = Lane::new();
             drop(lane.grant(&pool).unwrap());
             // The lane took a batch (all eight were never given out) and holds seven.
             lane.release(&pool);
         }
+        assert_eq!(pool.sweep(), 0);
         let mut other = Lane::new();
         let all: Vec<_> = (0..8)
             .map(|i| other.grant(&pool).unwrap().fill([(i, i)]))
@@ -1606,10 +1525,10 @@ mod tests {
         assert_eq!(placed.len(), 4);
     }
 
-    /// A lane never grows, so it never allocates: what it cannot hold goes to the pool, and is dealt again from there.
+    /// A lane never grows, so it never allocates: what it cannot hold goes to the pool, and is dealt again from there once the pool is swept.
     #[test]
     fn a_lane_never_grows_and_what_it_cannot_hold_goes_to_the_pool() {
-        let pool = Pool::<Pair, Brand, 256, 4>::new();
+        let mut pool = Pool::<Pair, Brand, 256, 4>::new();
         let mut lane = Lane::new();
         let capacity = lane.held.capacity();
         let stored: Vec<_> = (0..200)
@@ -1620,6 +1539,7 @@ mod tests {
         }
         assert_eq!(lane.held.capacity(), capacity);
         assert_eq!(lane.held.len(), HELD);
+        assert_eq!(pool.sweep(), 0);
         // All 200 are still to be had, from the lane and from the pool.
         let again: Vec<_> = (0..256)
             .map(|i| lane.grant(&pool).unwrap().fill([(i, i)]))
@@ -1629,35 +1549,49 @@ mod tests {
     }
 
     /// Threads that make lists, read them and give them back through one pool: every list is as it was written, and no slot is on two
-    /// lists at once.
+    /// lists at once. No thread waits for another to give a slot back: each deals from its own lane, and when the threads are done what they
+    /// gave back is dealt once more, and only once.
     #[test]
     fn lists_made_on_many_threads_are_read_whole_and_slots_are_not_shared() {
         const THREADS: u32 = 4;
-        const EACH: u32 = 5_000;
-        let pool = Pool::<Pair, Brand, 256, 4>::new();
+        const ROUNDS: u32 = 2_000;
+        const AT_ONCE: u32 = 8;
+        let mut pool = Pool::<Pair, Brand, 4096, 4, 16>::new();
         std::thread::scope(|scope| {
             for thread in 0..THREADS {
                 let pool = &pool;
                 scope.spawn(move || {
                     let mut lane = Lane::new();
-                    for i in 0..EACH {
-                        let id = thread * EACH + i;
-                        // The pool has 256 slots: when it is spent, wait for the others to give some back.
-                        let stored = loop {
-                            match lane.grant(pool) {
-                                Ok(grant) => break grant.fill([(id, 1), (id, 2)]),
-                                Err(Full) => std::thread::yield_now(),
-                            }
-                        };
+                    for round in 0..ROUNDS {
+                        let lists: Vec<_> = (0..AT_ONCE)
+                            .map(|k| {
+                                let id = (thread * ROUNDS + round) * AT_ONCE + k;
+                                let stored = lane.grant(pool).unwrap().fill([(id, 1), (id, 2)]);
+                                (id, stored)
+                            })
+                            .collect();
                         // A slot that another thread was dealt too would be overwritten by it in the meantime.
                         std::thread::yield_now();
-                        assert_eq!(pool.items(&stored).collect::<Vec<_>>(), [(id, 1), (id, 2)]);
-                        lane.retire(pool, stored);
-                        // Keep few in this lane, so that the others find slots in the stack.
-                        lane.release(pool);
+                        for (id, stored) in &lists {
+                            assert_eq!(
+                                pool.items(stored).collect::<Vec<_>>(),
+                                [(*id, 1), (*id, 2)]
+                            );
+                        }
+                        for (_, stored) in lists {
+                            lane.retire(pool, stored);
+                        }
                     }
+                    lane.release(pool);
                 });
             }
         });
+        assert_eq!(pool.sweep(), 0);
+        let mut lane = Lane::new();
+        let mut all = Vec::new();
+        while let Ok(grant) = lane.grant(&pool) {
+            all.push(grant.fill([(0, 0)]));
+        }
+        assert_eq!(all.len(), 4096);
     }
 }
