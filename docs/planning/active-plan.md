@@ -57,10 +57,10 @@ row is in "The work from here, researched against the code", which follows, with
 |---|---|---|---|
 | 1 | Step 1, the session token | Done in code: the old doors are deleted (`with_query(`: 0 uses), every writer takes `&mut Outside`. **Left:** the book, and the uses of the public `salsa::attach` (11) | W8 |
 | 2 | Step 2, an unfinished value is its round's | Built. **Open, not researched:** the tracked structs, accumulated values and persistence layers of a round | W8 |
-| 0 | **The floor, as a safe allocator** (table, ids, the claim, the memo slot, interned's slots) | Read as exchanges: 5 gaps, F1 to F5, which are mostly one allocator missing pillars (growth, allocation, reclamation, index). **Done first, in the order of "The allocator"** | F1 to F5, the allocator section |
+| 0 | **The floor, as a safe allocator** (table, ids, the claim, the memo slot, interned's slots) | Read as exchanges: 5 gaps, F1 to F5, which are mostly one allocator missing pillars (growth, allocation, reclamation, index). **Done first, in the order of "The allocator".** The allocator is specified (2027-01-01: hung tags, one keeper, one machine, two kinds of names) and the memo path is read; **next: read the struct slot's allocator (`OwnedPages`, `Table`, interned's key map, `Id`)** | F1 to F5, the allocator section |
 | 3 | Step 4, a cycle's proofs | Built, with A (a driver is a position). **Held by an invariant, not a type:** the cell of the census (step 4, "B"). **Left:** the small sites, the frame as a type, provenance | W1, W2, W3, W4, W5 |
 | 4 | Step 3, proofs are handed on | `holds` and `lost_above` are done (they are `Unlost` and `Lost`). **Left:** the typed engine (`Many` searches and panics), typed edges, the audit of the public surface | W7, W2b |
-| 5 | After these | A memo owned and not a raw pointer (38 `unsafe` lines in 15 files; design blocked, W6); `async`; jung and Cordial notes; the book | W6, W8 |
+| 5 | After these | A memo owned and not a raw pointer (38 `unsafe` lines in 15 files; **no longer blocked: a cell of the query's pool, in the allocator section's order (step 5)**, W6); `async`; jung and Cordial notes; the book | W6, W8 |
 | 6 | At the end of the whole plan, once | The full suite and `cargo test --all-features --doc`; shuttle; Miri if the `unsafe` diff is not empty; `cargo clippy --features persistence --bench wide_queries`; `claim_path` in instructions, default and `persistence`, including the size of `Fetched`, `Reusable`, `Head`, `Reach` and the cold read per role | |
 
 What I will not do again: build above a floor that the plan says is missing, and call a guarantee closed when it is held by how the
@@ -231,6 +231,13 @@ the one to talk about, not to design: what does `SlotGuardMut` give, a `&mut` to
 `Option<Box<M>>` and `take` is safe), or only a promise? `exclusive_guard(&'a self, &'a mut impl SlotExclusion)` borrows the table
 shared, so today it is a promise. **Code understood: 40%.**
 
+**Answered 2027-01-01 (the allocator section; the memo path read).** What the slot is: a name in the column's entry, for one cell of
+a pool that the ingredient owns. `take` needs no memo by value (it reads `&M` and drops; the layers take `DetachedMemo<C>`, which is
+owned data), and the `&mut` the evictor needs is `&mut` of the ingredient's pool, held at `reset_for_new_revision` and (once
+those methods take `&mut self`) under `OwnMemo`. So `SlotGuardMut` is not the proof that gives `&mut` to a cell; the exclusive borrow of
+the pool's owner is, and `SlotGuardMut` says only which slot. **Code understood: about 70% of the memo path; the struct slot's
+allocator is not read.**
+
 ### F5. The thread's attachment is a second check on a fact the types might carry (exchange 3)
 
 `attach_query` panics "Cannot change database mid-query" if the thread is attached to another handle (`attach.rs`, `attach_unattached`), and resets the
@@ -322,7 +329,9 @@ three: **`Entry<M>`** (the memo word as a leaked `Box<M>`, which only `publish` 
 epoch, a number today), and the **range of a shard index** (by an array type). The islands are seven: **Entry**, **Retire**, **Protected** (tracked structs, 6 sites, already one module), **Interned fields** (8 sites, not yet one),
 **Shrink**, **Scratch**, **FFI**, and the work is to make each a module whose public surface takes the token and returns a reference.
 
-1. **`Entry<M>`** (`column.rs`, 7 sites → one type): `Entry::read(&self, &SlotGuard<'db,_>) -> Option<&'db M>`,
+1. **`Entry<M>`** (`column.rs`, 7 sites → one type; **2027-01-01: this island is not built. The memo as a cell of a pool has no
+   `unsafe` at all, so the seven sites dissolve and none is wrapped; see F4 and the allocator section**):
+   `Entry::read(&self, &SlotGuard<'db,_>) -> Option<&'db M>`,
    `publish(&self, Box<M>, &SlotGuard<'db,_>) -> (&'db M, Option<Displaced<M>>)`, `take(&self, &mut SlotGuardMut) -> Option<Box<M>>`,
    `map`, and the `Drop`. `Column`'s code above it holds no `unsafe`. The one fact that is not a token today is that the words of
    a page are all written by these functions, which a private field says.
@@ -345,93 +354,33 @@ against the token. That is the honest size of what islands buy: **not fewer `uns
 a token for every one that is left.** The count to keep is the number of islands (7 with the interned fields counted separately from `Protected`) and the number of sites outside them (0).
 
 
-## The allocator: four pillars, each with its own tokens (user, 2026-12-31; read at `050f0f78`)
+## The allocator: four pillars, each with its own tokens (user, 2026-12-31 and 2027-01-01; rewritten 2027-01-01 at `73e76b91`)
 
 **The decision.** What the floor and the unsafe census have been finding is one thing: **we are writing a safe allocator.** The locks
 (`Table.non_full_pages`, the interned shards), the erasure (the table's pages re-typed by `TypeId`, `ErasedQueue`), the `unsafe`
 (`Entry`, `Retire`, interned's fields) and the panics (`from_bits`, `foreign_handle`, the pool's `spare_cells` fallback) are each a
 place where an allocator's guarantee is kept in a comment or a check and not in a token. `std::alloc::Allocator` is stable here
 (compiled on `rustc 1.100.1`, 2026-12-31); its `unsafe fn deallocate(ptr, layout)` is the promise that our tag replaces: **the fork's
-`Lane::retire(Stored)` is `deallocate` with the proof as an argument.**
-
-**The pillars** (growth and reclamation are their own disciplines, not parts of the slot):
-
-| Pillar | Spatial semantics (data: where, how big, what alignment) | Operational semantics (states and transitions) | Gives |
-|---|---|---|---|
-| **Growth** | the class: cell, `SLOTS`, `LEN`, `CH` as type parameters; chunks | append-only, never moved while a reader can hold it; moved only under `Quiescent` | `Segment`: a run of never-used slots handed to one caller |
-| **Allocation** | which slot, an index below `SLOTS` by type | Fresh → Granted → Held → Shared, and back by retire | `Tag`: the right to one slot, not `Clone` |
-| **Reclamation** | none: it decides *when*, and changes nothing about *where* | Live → Dead (a reader cannot be ruled out) → Swept (needs `&mut`) → Free | the proof that a slot may go back |
-| **Index** | a key's cell: the key, the slot it names | Empty → Claiming → Full, and the way out of Full (open) | `Found(slot)` or `Vacancy`, and from `Vacancy` with a `Tag`, an entry |
+`Lane::retire(Stored)` is `deallocate` with the proof as an argument.** Without this bottom nothing above it can be safe, because a
+layer can only be as safe as what it allocates from, and each one re-proves what the bottom does not give.
 
 Each operation is an exchange: **what is turned in → what is given**. A triangle is three valid points turned in; a reuse of a slot
 is a `Stale` proof and the old key's cell turned in, for a `Tag` and a `Vacancy`.
 
-### What exists, read side by side (2026-12-31)
+### What each layer builds for itself, because the bottom does not give it
 
-| Where | Growth | Allocation | Reclamation | Index | Read |
-|---|---|---|---|---|---|
-| `wishing_tree::Pool` | `fresh(n)` → `Segment`, `ensure` builds a chunk by one store | `pop` (a versioned CAS stack) / `Segment` → `Tag`; `Grant` → `Held` → `Shared` | `bury` (dead stack), `sweep(&mut)`, `Shared::reclaim(&Quiescent)` | none | fully: lines 255-486 |
-| `table/owned.rs` `OwnedPages<T>` | `page_or_insert` into a two-level `Level`/`Leaf`, `OnceCell` slots | `allocate_owned(&mut PageWriter)`: a bump of the page; **never freed** (interned reuses its slot in place, below) | none | none | the list of fns only |
-| `table.rs` `Table` (pages of the memo columns) | `boxcar` push (`PageIndex::pushed`, an assert at the limit) | `PageWriter` from `push_writer`, or from `non_full_pages: Mutex<FxHashMap<..>>`: **a lock** | none | none | earlier reading |
-| `table/column.rs` (the memo word) | none | **the global allocator** (`Box::new` leaked into an `AtomicPtr`) | `Displaced` → `DeletedEntries` → `Expired` (tokens, in `delete.rs`) | none | earlier reading |
-| `interned.rs` | `OwnedPages` (above) | the LRU list under the shard `Mutex`: reuse of a stale slot in place | `is_stale` (revision queue), `is_retained`, pins, generation leak | `KeyMap` (a hash table) under the same `Mutex` | `oldest_stale`, `is_retained`, `assert_validated` |
-
-**So the pool is the one that is near complete and nothing else uses it for memos or interned values.** `Once<T>` (a write-once cell,
-`place`/`get`) is already in the module: a memo as a `Once<M>` in a pool is `get` on an index, with no `unsafe`.
-
-### What makes the pool "halfway" (each is in the code, and each is a missing token by the alarm rule)
-
-| Site | What is there | What is missing |
+| Layer | What it builds | What it stands in for |
 |---|---|---|
-| `wishing_tree.rs:267,316,331,340,350` | a lookup of a chunk that is not there "is answered with the pool's spare cells, so that nothing here can panic" (`spare_cells`, `spare_link`) | a state that is said "not reachable" is given a value: a tag is made only for a slot whose chunk is there, and the type does not say so |
-| `take_back(index: u32)`, `bury(index: u32)` (`:358`, `:394`) | `Keeps::kept()` gives a typed `Word` (`:624`), which `take_from`/`bury_from` turn into a number, and a tag is made from it after `Index::new` and `chunk(at).is_some()` checks | a `Word` is typed by class and brand, and a brand is a type: **two pools of one brand type could be shown each other's word, and the chunk check is what catches it (not checked whether that can happen; `take_from`'s body not read)**. A brand per pool, as F1's, would make the check unnecessary |
-| `Directory`, `.try_into().unwrap_or_else(unreachable!)` (`:253`) | a `Vec` made into `[_; CH]` | `std::array::from_fn` (the small table above) |
-| `const SLOTS` | capacity is a type parameter, at most 2^31, and `Full` is the grant's answer | growth past it is not a state; fine for edges, **not read for a memo or an interned value** (their counts are not bounded by a class) |
-| `Quiescent<'o>` (`:735`) | a struct of the module | `table::Quiescent` and `table::Exclusive` are traits for the same fact: one proof, two types |
-| reclamation policy | the pool takes `bury` and `sweep` calls | *when* is the caller's (interned's LRU, the revision queue, `Expired`), with no type that says "stale" |
-| `B` (brand) | "whose pool it is: the tags it makes are of this brand" | it is what F1's "one storage" would be if it were a brand: **to discuss**, see `prototypes/brand` |
-| index | absent | the fourth pillar |
-
-### The order (bottom up; each is read, then its three answers are heard, then built)
-
-1. **Read the rest of the pool and the other two allocators**: `Lane`, `Keeps`, `Word`, `Directory`; `OwnedPages`'s `Level`/`Leaf` and
-   `PageWriter`; what `Table`'s `non_full_pages` does that a tag pool does not. Write what the four share as **a trait whose
-   associated types are the tokens** (class, `Tag`, `Segment`, `Full`), so the implementations are a closed set and dispatch is
-   monomorphized. This is the exchange semantics written once, which forces every user to take the same route.
-2. **Close the pool** (the table above): no `spare_cells`, no raw-number tags, `from_fn`, one `Quiescent`.
-3. **The memo word becomes a slot of a pool of `Once<M>`** (this is F4, and `Entry<M>`, the 7 `unsafe` sites of `column.rs`, and the
-   `Box::from_raw` of `delete.rs:139`, dissolve into `get` and `sweep`), with the open question that `take` by value needs `&mut` to
-   the cell, which `SlotGuardMut` does not give today. Growth here is a chunk, and the class is the query's `M`.
-4. **Table's pages** as the same allocator: `non_full_pages` (a lock) is a pile of `PageWriter`s, and a pile of tags is a stack, as the
-   pool's is (F1's neighbour, and the lock-free one).
-5. **Interned**: allocation is the pool's; **reclamation** is a separate type (`Stale` made by the revision queue, turned in with the
-   key's cell for a `Claimed` slot); the **index** is the hard one and is researched last (growth of a lookup table by chunks, and
-   the removal of a key without breaking probe chains).
-6. **F1** (the process claim) once the brand question is settled; **F2**, **F3** and the small table as they are.
-
-**Not known, and said so:** whether one trait can serve a fixed-capacity pool and a growing page vector; whether a lock-free index
-with removal has the shape of the pool (I have not read one in the tree); what the cost is of the memo in a pool against a leaked
-`Box` (a measurement, one small bench, by the checkpoint method); whether `Once<M>` can give `take` at all.
-
-### The allocator, specified from the bottom (user, 2027-01-01; written at `b455f0f6` after reading the whole memo path)
-
-**This replaces the growth row of the pillar table above, and it is what the memo sections below were missing.** The memo path was
-read (in full: `reading.rs`, `table/memo.rs`, `table/column.rs`, `function/layers.rs`, `function/layer_slots.rs`, `ownership.rs`; in
-part: `function/memo.rs` to line 1474 of 1942, `function/delete.rs` to line 560, `function/claim.rs` to line 330,
-`zalsa/exclusive.rs` 1-450, 690-920 and 1040-1150, `function.rs` 1150-1430 and 1690-1760, `zalsa_local.rs` 1000-1260 and 1960-2070, and `wishing_tree.rs`'s `Directory`). What it found is
-that every layer above the bottom builds its own substitute for a guarantee the bottom does not give, and the substitutes are where
-the `unsafe`, the erasure, the locks and the panics are:
-
-| Layer | What it builds for itself | What it stands in for |
-|---|---|---|
-| column (`column.rs`) | pages that mirror the table's (`StructColumns::next_local`), `Shape`/`One`/`Many`/`Erased`, `holds_slot_type(TypeId)`, `typed_dir`, `not_of_a_struct` | a name that says which struct a slot is of |
-| deferral (`delete.rs`) | `ErasedQueue`, `SharedBox` (nonce and revision), `Expired`'s four proofs, `Owned`'s `unsafe impl Send/Sync`, `LEAKED_PUBLICATIONS` | a Dead state and a sweep |
+| column (`table/column.rs`) | pages that mirror the table's (`StructColumns::next_local`), `Shape`/`One`/`Many`/`Erased`, `holds_slot_type(TypeId)`, `typed_dir`, `not_of_a_struct` | a name that says which struct a slot is of |
+| deferral (`function/delete.rs`) | `ErasedQueue`, `SharedBox` (nonce and revision), `Expired`'s four proofs, `Owned`'s `unsafe impl Send/Sync`, `LEAKED_PUBLICATIONS` | a Dead state and a sweep |
 | `SlotGuard`, `SlotGuardMut` | proofs that are "a promise"; `Column::map`'s `as_mut` | liveness and exclusivity issued by the allocator |
 | interned, tracked structs | their own stamps, the shard `Mutex`, generation compares | cell states, and the name of record |
-| `ownership.rs` | `OwnerIndex(Mutex<..>)`, a token compare in `remove` | an index entry tied to its cell |
-| the pool | racing `OnceLock` growth, `spare_cells`, a `deal` that aborts | hung tags, and a `Full` that is a result |
+| `ownership.rs` | `OwnerIndex(Mutex<..>)`, a publication-token compare in `remove` | an index entry tied to its cell |
+| the pool (`wishing_tree.rs`) | racing `OnceLock` growth, `spare_cells`, a `deal` that aborts | hung tags, and a `Full` that is a result |
 
-**The discipline: tags are hung, not grabbed.** Two roles, and only one of them allocates memory.
+### The discipline: tags are hung, not grabbed
+
+Two roles, and only one of them allocates memory.
 - **The dealer takes hung tags.** It pops the free stack, or advances a counter over a range that is already hung. With none hung it
   returns `Full`. It never builds, never waits, never races another dealer for memory.
 - **The keeper hangs them.** It builds buckets, extends the hung range and sweeps the dead. There is one, so no two builders meet. The
@@ -440,14 +389,16 @@ the `unsafe`, the erasure, the locks and the panics are:
   &mut Pools)` already has `&mut` on the ingredient and the pools) and when the storage is opened (a capacity hint).
 - **No consumer grows anything.** The directory changes only under `&mut`, so in the shared phase it is plain data and a read of it
   has nothing to wait on. `OnceLock` stays only as a *cell*: a cell has one initializer (the holder of its `Tag`), so its `set` cannot
-  wait (that is my reading of std, not checked in its source). A dealer that runs low adds to a demand tally, which is data the keeper
-  reads at the next `tend`; the dealer touches no memory.
+  wait (my reading of std, not checked in its source). A dealer that runs low adds to a demand tally, which is data the keeper reads
+  at the next `tend`; the dealer touches no memory.
 - **`Full` is live.** A phase's stock is what was hung. Each class names what its caller holds when none was: a struct slot, an error
   to the query; a memo, a computed value that is in no slot (the fetch needs a state for it: **not designed**); an edge list, one of
   those, by caller. The provision is the forethought: the open's hint, then `tend` sizing each class from its tally. A cold first
   revision is the hard case.
 
-**One machine for every class.** The states are on the handles. The memory is shared and does not change type; the handle does.
+### One machine for every class
+
+The states are on the handles. The memory is shared and does not change type; the handle does.
 
 | State | Handle | Guarantee |
 |---|---|---|
@@ -458,25 +409,27 @@ the `unsafe`, the erasure, the locks and the panics are:
 | Dead | `Dead`, which carries the pool | nothing names it; a reader may still hold it |
 | Swept | none | Vacant again, under `&mut` |
 
-**Tokens, each an aggregate of guarantees from different needs** (the triangle: three points turned in for a triangle):
+### Tokens: each an aggregate of guarantees from different needs
+
 - `Tag` = unique index ∧ hung bucket ∧ index below capacity.
-- `Word` = hung ∧ written ∧ of this pool. Only a `Held` that was filled makes one. The numbers are private to the module: no `bits`, no
-  `from_bits`, not `Copy` (restore, which keeps words as numbers in saved files, is where a number has to come back: **not read**).
-- `Live<'db>` (for a shared name) = of this pool ∧ generation matches ∧ not swept while borrowed. It is what `SlotGuard` should be, and
-  it is issued by the allocator's validation and not by the table.
-- `Dead` = the sole right to bury a slot nothing names; its `Drop` buries it.
+- `Word` = hung ∧ written ∧ of this pool. Only a `Held` that was filled makes one. The numbers are private to the module: no `bits`,
+  no `from_bits`, not `Copy` (restore keeps words as numbers in saved files, and is where a number has to come back: **not read**).
+- `Live<'db>` (for a shared name) = of this pool ∧ generation matches ∧ not swept while borrowed. It is what `SlotGuard` should be,
+  issued by the allocator's validation and not by the table.
+- `Dead` = the sole right to bury a slot nothing names; its `Drop` buries it (`Slotted` and `RetireOnDrop` do this today).
 - `Lease` = a lane's tags. The release at a thread's end is the exchange (`zalsa_local.rs:948` releases the lanes; *the function around
   it, and whether a drop calls it, not read*).
 - a retire right for a shared name = the protocol's own proof (`WriteSlot`, `Stale`), which turns a Named cell into Dead.
 
-**Two kinds of names.**
-- **Unique names** are affine words in one owner: a memo, an edge list, an extra. Liveness is ownership. A read needs no check; the only
-  failure is `Full` at the deal. Displacing one is a swap, which gives a `Dead`.
-- **Shared names** are `Id`s: `Copy`, held by users and by memos' edges, so they outlive cells. Liveness is a generation in the name, and
-  the sweep that makes a slot Vacant again bumps it; the next `Tag` carries it into the new name. Validating an `Id` is an irreducible
-  fact about data, `Gone`, and it yields `Live<'db>`, after which reads are total.
+### Two kinds of names
 
-**The exchanges.**
+- **Unique names** are affine words in one owner: a memo, an edge list, an extra. Liveness is ownership. A read needs no check; the
+  only failure is `Full` at the deal. Displacing one is a swap, which gives a `Dead`.
+- **Shared names** are `Id`s: `Copy`, held by users and by memos' edges, so they outlive cells. Liveness is a generation in the name;
+  the sweep that makes a slot Vacant again bumps it, and the next `Tag` carries it into the new name. Validating an `Id` is an
+  irreducible fact about data, `Gone`, and it yields `Live<'db>`, after which reads are total.
+
+### The exchanges
 
 | Exchange | Takes | Gives |
 |---|---|---|
@@ -492,49 +445,99 @@ the `unsafe`, the erasure, the locks and the panics are:
 | `release` | a lane, the pool | its tags back to the stack |
 | abandon (`Drop`) | `Grant`, `Held`, `Dead` | cancel, overwrite and vacate, bury |
 
-**Dealers are a trait with two implementations.** `Lane` batches, for the classes that are a closed set per database (they are concrete
-fields of `ZalsaLocal`, as `Lanes` and `ExtraLanes` are today). `Direct` is a ZST that takes per call, for the classes that are one per
+**Dealers are a trait with two implementations.** `Lane` batches, for the classes that are a closed set per database (they are
+concrete fields of `ZalsaLocal`: `Lanes` and `ExtraLanes<Db>`). `Direct` is a ZST that takes per call, for the classes that are one per
 query, which `ZalsaLocal` cannot hold typed lanes of without erasure.
 
-**The semantics that types do carry** (the two I had called "what types cannot say"):
+### What the types do carry
+
 - **Publication.** A name is stored with Release after its cell was set and loaded with Acquire. That pairing is the proof of
-  placement. The API type is `Option<&T>` where `None` is an entry that names nothing (data); the case of a name over a vacant cell
-  cannot occur and folds into the same defined answer.
+  placement. The API type is `Option<&T>` where `None` is an entry that names nothing (data); a name over a vacant cell cannot occur
+  and folds into the same defined answer.
 - **Ledger.** Handles are affine, so none is duplicated; each handle's `Drop` is the exchange for abandoning it, so none is lost but by
   `mem::forget`. A test that counts dealt against live, dead and free is the guard for that case alone.
 
-**The four pillars as this gives them.** *Growth*: `tend`, the only allocation; buckets geometric (the column's own `boxcar` is the
-existence proof of the shape: read in `buckets.rs`), index to bucket by arithmetic, built once, never moved. *Allocation*: `deal` of hung
-tags, `Full` a result. *Reclamation*: unique names by swap, shared names by the protocol's proof; both to Dead, then `tend`. *Index*: a
-key-to-name relation over cells whose entries follow the same machine (Empty, Claimed, Full, Dead): insertion is a CAS, removal marks
-Dead, compaction and growth happen under `&mut`. **Concurrent insert-if-absent and the removal of a key are not researched.**
+### The four pillars, as this gives them
 
-**What this withdraws from the sections below.**
-- The memo as a value split from its header (E, "(i) is the design"): the published unit is one pointer today (`Memo<C>`: the
-  non-generic `MemoHeader` and `Option<C::Output>`), and a split makes a state the code does not have, a new header with an old value.
-  One cell per query holds the whole memo.
-- "Eviction needs no exclusive point": the only evictor runs under `SlotGuardMut` at `reset_for_new_revision`, which is exclusive.
-- "A lane per query per thread is the next thing to discuss": the header is one class per database already (`MemoHeader<Db>`), the value
-  is per query, and `Direct` deals it.
-- "Keep" as the only layer state: there are two. The recording log keeps a displaced memo as it was, in the same storage. `MemoSlots`
-  swaps memos through `detach` and `attach`, because a layer can outlive its storage.
-- "Dead leaks": `RetireOnDrop` and `Slotted` already carry the pool and give back on drop.
+| Pillar | Spatial semantics (data: where, how big, what alignment) | Operational semantics (states and transitions) | Gives |
+|---|---|---|---|
+| **Growth** | the class: cell type (size and alignment by type), capacity a bounded `Index` type, buckets geometric (the column's `boxcar` is the existence proof of the shape, read in `buckets.rs`); index to bucket by arithmetic | Unbuilt → Built, only by `tend` under `&mut`; never moved; freed with the pool | hung tags |
+| **Allocation** | which slot: an index below capacity, by type | Vacant → Granted → Written → Named, and back | `Tag`, `Grant`, `Held` |
+| **Reclamation** | none: it decides *when*, and changes nothing about *where* | Named → Dead → Swept → Vacant; a unique name by swap, a shared name by the protocol's proof | `Dead` |
+| **Index** | a key's cell: the key, the name it holds | Empty → Claimed → Full → Dead; insertion a CAS, removal marks Dead, compaction and growth under `&mut` | `Found(name)` or `Vacancy` |
 
-**Not read, and so not claimed:** `OwnedPages` and `Table` bodies (the struct slot's allocator); the interned key map and its removal;
-`Id`'s layout and generation width, and what save and restore do with them; `function/claim.rs` after line 330; `function.rs`
-600-900 (publish for `specify`); `OriginAndExtra`'s extras methods; how `OwnMemo` is made from `ExclusiveMemos::mutation` (it
-destructures `Zalsa` into separate fields and takes `ingredients_vec` as shared; that `&mut` on the ingredient would be accepted is
-read off the destructure and **not compiled**).
+**Concurrent insert-if-absent and the removal of a key are not researched.** (A chained, append-only shape looks right: push a node,
+scan for an earlier equal key, the deepest equal key wins; deletion and the rehash are not worked out.)
 
-**What it is tested against next, bottom up:** the struct slot as a cell of a pool, with the tracked struct's `Protected` states and the
-interned states as states over the one machine (the two kinds of names decide how each is read), then the memo word in the slot.
-Cost is not a constraint on the shape at this stage (user, 2027-01-01): the shape is made right first, and counted after.
+### What exists, read side by side (2026-12-31)
+
+| Where | Growth | Allocation | Reclamation | Index | Read |
+|---|---|---|---|---|---|
+| `wishing_tree::Pool` | `fresh(n)` → `Segment`; `ensure` builds a chunk by one store, in a `Directory` of `OnceLock`s (16 inline, then 20 doubling segment tables) | `pop` (a versioned CAS stack) / `Segment` → `Tag`; `Grant` → `Held` → `Shared` | `bury` (dead stack), `sweep(&mut)` | none | fully: lines 120-344, 740-850 and earlier |
+| `table/owned.rs` `OwnedPages<T>` | `page_or_insert` into a two-level `Level`/`Leaf`, `OnceCell` slots | `allocate_owned(&mut PageWriter)`: a bump of the page; **never freed** (interned reuses its slot in place) | none | none | the list of fns only |
+| `table.rs` `Table` (pages of the memo columns) | `boxcar` push (`PageIndex::pushed`, an assert at the limit) | `PageWriter` from `push_writer`, or from `non_full_pages: Mutex<FxHashMap<..>>`: **a lock** | none | none | earlier reading |
+| `table/column.rs` (the memo word) | `boxcar::Vec<Box<ColumnPage<M>>>` per struct ingredient, pages numbered by `StructColumns::next_local` | **the global allocator** (`Box::new` leaked into an `AtomicPtr`) | `Displaced` → `DeletedEntries` → `Expired` | none | in full |
+| `interned.rs` | `OwnedPages` (above) | the LRU list under the shard `Mutex`: reuse of a stale slot in place | `is_stale` (revision queue), `is_retained`, pins, generation leak | `KeyMap` (a hash table) under the same `Mutex` | `oldest_stale`, `is_retained`, `assert_validated` |
+| `ownership.rs` | `FxHashMap` under `OwnerIndex`'s `Mutex` | memberships inserted by `attach` | `detach` / `remove` (matches a publication token) | root → keys | in full |
+
+### What makes the pool "halfway" (each is in the code, and each is a missing token or a missing exchange)
+
+| Site | What is there | What is missing |
+|---|---|---|
+| `Directory::ensure`, `Chunk` set (`wishing_tree.rs:145-260`) | growth by racing `OnceLock::set`: a second builder waits | growth is the keeper's alone: the directory is plain data under `&mut` (`tend`) |
+| `:267,316,331,340,350` | a lookup of a chunk that is not there "is answered with the pool's spare cells, so that nothing here can panic" | a state said "not reachable" is given a value: a hung tag is the proof that its bucket is built |
+| `take_back(index: u32)`, `bury(index: u32)` | `Keeps::kept()` gives a typed `Word`, which `take_from`/`bury_from` turn into a number; a tag is made from it after `Index::new` and `chunk(at).is_some()` checks | two pools of one brand type could be shown each other's word, and the chunk check is what catches it (*not checked whether that can happen*); `Reading<'z, Db>` is the per-storage proof, and `reading.rs:9-10` says the one-type brand `Edges` is to be replaced |
+| `Word::bits()`, `Word::from_bits()` (`pub const`), `Word: Copy` | a number can be made into a word by anyone, and a word duplicated | private numbers, not `Copy`; restore is where a number has to come back |
+| `Once<T>`'s word | `get_at`, `value_of_dead`, `peek_dead` answer `Option` for a cell that a word names only after `place` | the publication semantic: a placed word reads, `None` is an entry naming nothing |
+| `Grant` (`:851-854`) | "a grant that is dropped ... loses the slot" | `Drop` is the exchange: cancel |
+| `Lane::deal` (`:800-808`) | aborts on `Full` | a result at every caller, each class naming its answer |
+| `Lane::new` (`:766`) | allocates a `Vec` of 32 tags | a lane per (class, thread) is a lease; what holds it is the open question of the dealers |
+| `refill` (`:823`) | pops one tag per CAS; the module doc says a batch is taken "with one atomic operation" | the doc or the code |
+| `Directory`'s `try_into().unwrap_or_else(unreachable!)` (`:253`) | a `Vec` made into `[_; CH]` | `std::array::from_fn` |
+| `const SLOTS` | capacity is a type parameter, at most 2^31, and `Full` is the grant's answer | growth past it is not a state; *not read for a memo or an interned value* |
+| `Quiescent<'o>` (`:735`), `Shared`, `InFlight`, `recycle` | a struct of the module, and items that are `#[cfg(test)]` in `src`: production reclamation is `bury` and `sweep` only | `table::Quiescent` and `table::Exclusive` are traits for the same fact: one proof, not three types |
+| `sweep` / `Cell::clear(&mut self)` | empties a cell with no context | a cell's give-back runs in the sweep: a memo gives back its edge and extra slots (`Memo::give_back`, `Retire::retire(self, &mut Pools)`, run by `DeletedEntries::clear(&mut, pools)` today); a sweep that hands each dead value to its class's function (`sweep_with`) loses none |
+| reclamation policy | the pool takes `bury` and `sweep` calls | *when* is the caller's (interned's LRU, the revision queue, `Expired`), with no type that says "stale" |
+| index | absent | the fourth pillar |
+
+### The memo path, as the reading established it (facts, not design)
+
+| What | Where it is in the code |
+|---|---|
+| **The memo.** `Memo<C>` is `MemoHeader<Db>` (not generic over the query: `verified_at`, and `QueryRevisions` with `changed_at`, `durability`, `origin_and_extra`, flags) and `value: Option<C::Output>` and, with persistence, `spilled: Option<Box<Spilled<C>>>`. `MemoRef` is `&MemoHeader` and `has_value`: not erased (the doc of `Memo` about a base-address pointer is stale) | `function/memo.rs:234-249`, `:283-287`, `:507-514` |
+| **What a memo holds in pools.** Its revisions hold words into `Pools<Db>`: edge lists (`Lists`: packed, wide, and two long pools, brand `Edges`), extras, assigned extras. `Retire::retire(self: Box<Self>, &mut Pools)` gives them back | `reading.rs`, `function/memo.rs:736` |
+| **The column.** `Dir<M>` is a `boxcar::Vec<Box<ColumnPage<M>>>` per struct ingredient; a page has `entries: [AtomicPtr<M>; PAGE_LEN]`, `claims`, `visits`; the claim word is written under the shard lock | `table/column.rs:285-412` |
+| **Publish is four things in a sequence, and the two forms differ.** With persistence (`publish_typed`): owner `attach`, the swap, `SharedBox::displaced`, `touched`, `RetireOnDrop`, `supersede` of the old, then the layers decision (`Replaced::Retired` or `ToLayers`). Without (`insert_memo_into_table_for`): the swap first, and `attach` after | `function/memo.rs:328-368`, `:27-61` |
+| **The rights.** `Claim`, `Unlost` → `MayPublish` (made in `claim.rs` only, spent in the making), `MayPut`, `Carried`, `Valued<C>` (a memo a run made: always has a value) | `function/claim.rs` |
+| **The exclusive point.** `reset_for_new_revision(&mut self, &mut Table, &mut Pools)` evicts the LRU victims through `Column::map` and then `deleted_entries.clear(pools)`. The other mutators are `&self` methods given an `OwnMemo`: `drop_value_in_memory`, `retire_owned_value`, `commit_spill`, `invalidate_memo`, which reach the memo by `Column::map`. `ExclusiveMemos::mutation` destructures `Zalsa` into separate fields and takes `ingredients_vec` shared | `function.rs:1705-1742`, `:1320-1430`; `zalsa/exclusive.rs:696-896`, `:1053-1080` |
+| **Eviction eligibility** is `can_evict_value`: the origin is `Derived`. Its doc records why: evicting a provisional memo makes its reader unwind | `function/memo.rs:632-641` |
+| **The value's states.** In memory; or `Spilled { from_state, saved_as_current, at: Held(bytes) \| Stored(key), restored: OnceLock }`. Every move is under `&mut Memo` except the lazy decode (`decoded`: `get_or_init(restore)`), and a failed read calls `error.throw()`; `prepare_spill` returns a `Result` | `function/memo.rs:248-275`, `:939-1220` |
+| **Layers: two paths.** The recording `Log` (`Mutex`es) keeps a displaced memo as it was, in the same storage, and `Logged::reclaim(OwnReclamation)` frees it. `MemoSlots` swaps memos through `DetachedMemo<C>` (`detach` copies the edges and the extras out and gives the slots back; `attach` deals new ones), because a layer can outlive its storage | `function/delete.rs:38-102`, `function/layer_slots.rs`, `function/memo.rs:744-798` |
+| **Ownership.** `OwnerIndex(Mutex<IndexState>)`; per memo `MemoOwnership { membership: Mutex<Option<..>>, superseded: AtomicBool }`; `attach`, `supersede`, `detach`; `remove` removes an entry only if its publication token matches. `retire_owned_values` (`&mut db`, `Outside`) is what drives the eviction of owned payloads | `ownership.rs` |
+| **Deferral.** `DeletedEntries<T>` (`ErasedQueue` of `AtomicPtr<()>`, `Log`, `Holds<T>`); `SharedBox<T>` with `publication: Option<(Nonce, Revision)>`; `Expired` has four proofs: `of(&mut queue)`, `of_own_log(OwnReclamation)`, `by_revision` (a compare), `by_never_published` | `function/delete.rs` |
+| **Exclusive tokens that exist.** `ExclusiveMemos` (`&mut Zalsa`), `MemoInspection` (`Quiescent`), `MemoReclamation`, `OwnReclamation`, `MemoMutation`, `OwnMemo` | `zalsa/exclusive.rs` |
+
+### The work done before the bottom was specified
+
+The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
+the way here, and they are kept: each carries a dated status that says what stands, what changed, and what was withdrawn and by
+which reading. The prototype is a toy (one concrete `Memo` with a `u64` value, one query, no threads, stand-ins for the claim and
+the exclusive guard), so what it shows is about the pool; nothing in it is evidence about the real types.
 
 ### The memo word as a slot of a pool: the callers as evidence, not as the spec (2026-12-31, at `eefa823e`)
 
-**Built on the old bottom, and partly withdrawn (2027-01-01): read "The allocator, specified from the bottom" above first.** The
-tables here are evidence of what the callers do. The split value (E), "a lane per query is the next thing", and the decision that
-eviction needs no exclusive point are withdrawn there, with the reading that withdrew them.
+**Status (2027-01-01), item by item, after the memo path was read in full (see "The memo path, as the reading established it").**
+- *The callers table:* stands as evidence. Its last row (`map`, the eviction) is answered in E below.
+- *A* (a memo gives its slots back explicitly, so the sweep needs a closure): **stands**, and is stronger than it was written: the
+  closure exists in production as `Retire::retire(self: Box<Self>, &mut Pools)`, run by `DeletedEntries::clear(&mut, pools)` at
+  `reset_for_new_revision`. The pool's sweep takes a class's give-back as that closure.
+- *B* (`Expired`'s four proofs): **stands.** The first two are `&mut` of the pool and of the log's reclamation. The third
+  (`by_revision`, a compare) and `SharedBox`'s `publication` go with the deferral queue, which the pool's dead stack replaces. The
+  fourth is a memo that never had a name.
+- *C* (`Full` is a result): **stands**, and is sharpened: `Full` is live, because growth is the keeper's alone (see "The discipline").
+  What a publisher holds when none was hung is not designed.
+- *D* (the entry shrinks to a word): **stands**, unmeasured. Cost is parked (user, 2027-01-01).
+- *E* (eviction, the split): **(i) the split is withdrawn; (iii) is the design.** Its note is under E.
 
 **Correction (user, 2026-12-31): the current code is not the right measure.** The table below is what today's callers do, and each
 row is a place where the current design conflates two things or keeps a guarantee in a check (an in-place edit where a state
@@ -586,7 +589,24 @@ E. **Eviction is the hard site, and it is a missing split.** A memo is a header 
    `&mut` to the ingredient (the policy is then run at a quiescent point, if it is not already: *not read*). **The hit path decides:
    measure (i) against a `Box` deref before choosing, with the callgrind toggle, in a bench of its own.**
 
+   **Note (2027-01-01, after the memo path was read): (iii) is the design, (i) is withdrawn, and the hit path does not decide the
+   shape at this stage (user: cost is counted after the shape is right).** What was read: the only evictors run at exclusive points
+   (`reset_for_new_revision(&mut self, &mut Table, &mut Pools)` and the `OwnMemo` methods under `ExclusiveMemos`, which holds
+   `&mut Zalsa`), so the "not read" in (iii) is answered: the policy is already run at a quiescent point. And the published unit is one
+   pointer today (`Memo<C>`: the non-generic header and `Option<C::Output>`), so (i) makes a state the code does not have, a new header
+   over an old value. What (iii) needs is `&mut` to the ingredient's pool at that point. `ExclusiveMemos::mutation` destructures
+   `Zalsa` into separate fields and takes `ingredients_vec` shared; that `&mut` would be accepted is read off the destructure, **not
+   compiled**. The `&self` methods that take an `OwnMemo` (`drop_value_in_memory`, `retire_owned_value`, `commit_spill`) would take
+   `&mut self`. (ii) stays as the control: a grant and a copy of the edges.
+
 ### The memo from the guarantees (derived, 2026-12-31; what is read and what is not is said in each line)
+
+**Status (2027-01-01).** G1 to G5 and the lifecycle table **stand**, and the allocator section's machine is their generalisation (the
+lifecycle's `Made`, `Published`, `Dead`, `Free` are its Granted/Written, Named, Dead, Vacant). Two things in the text below changed
+with the reading: the decision (b) is no longer narrowed by the split (the split is withdrawn, see E), and the value is not its own
+cell. The `MayPublish` that G1 marks "not read" was read: it is made in `function/claim.rs` only (`Unlost::right`, the proof that the
+claim is still held, spent in the making; and `Published::right`); the module's doc says a `Claim` and an `InCycle` make one too, and
+the code of those after line 330 is *not read*. So the claim **is** G1's proof, as written.
 
 **What must never happen** (the guarantees, each a token): (G1) two writers of one slot's word; (G2) a reader holding `&M` (or `&V`, the
 value) of something that changes or is freed while the borrow lives; (G3) a memo's edge slots lost; (G4) a word naming a cell that
@@ -610,7 +630,7 @@ points), and the word's write is a store that publishes, not a contended swap. *
 via `ingredient_and_guard_mut`). **The proof and the data are owned in two places**: readers' `'db` borrows the table (so `&mut Table` excludes
 them), but the memo's cells are owned by the ingredient's column, reached through `&self`. That mismatch is the `unsafe` in `column.rs`,
 and `SlotGuardMut` being "a promise" is the same thing. The exchange is complete only if **the exclusivity proof is a borrow of the owner
-of the cells**. **Decided (user's correction, 2026-12-31: the current code is not the measure, and a timing that changes is the point of rewriting it): (b). Narrowed the same day by the prototype: under the split value only the free is deferred, not the eviction (see "The prototype's result").**
+of the cells**. **Decided (user's correction, 2026-12-31: the current code is not the measure, and a timing that changes is the point of rewriting it): (b), and it stands (2027-01-01). The narrowing that the prototype gave it the same day, "under the split value only the free is deferred", is withdrawn with the split: eviction and discard are carried out at the exclusive point, as `reset_for_new_revision` and `OwnMemo` already do.**
 Eviction and discard are **requests carried out where `Expired` is made today**, the exclusive reclamation, where `&mut` to the ingredient's pool
 is the proof: `Present → EvictRequested → Evicted`. (a), typed pools inside a table that erases its pages by `TypeId`, is the erasure we are
 removing, so it is out. What changes is *when* an eviction happens, which is a semantic the new states define; a test that depends on the old
@@ -620,7 +640,17 @@ timing is rewritten to the new one when it fails, and is not a reason to keep th
 (*not read*); whether the value is its own cell or part of the memo's cell, which is the split of E above and follows from G2; the third
 `Expired` (`by_revision`) is G5, which a brand per storage states and a nonce compare checks.
 
+*Answered 2027-01-01:* the value is part of the memo's cell (the published unit is one pointer, and a split makes a header over an
+old value). G5 is stated by `Reading<'z, Db>`, the per-storage proof of the pools, whose one-type brand `Edges` is to become a
+generative one (`reading.rs:9-10`); the nonce compare goes with `SharedBox`. *Still open:* whether `Evicted` keeps the header and
+what `verified_at` does then: `can_evict_value` says only `Derived` origins are evicted, and a fetch that finds no value re-executes,
+but the code of that fetch is *not read*.
+
 ### The prototype (`prototypes/memo/`, untracked, a copy of `wishing_tree.rs`: it holds no `crate::` path)
+
+**Status (2027-01-01):** criteria 1 to 4 and 6 were met, as tests of the pool on a toy memo. Criterion 5's (i) is withdrawn (see E).
+The exit criteria were the right ones for the question asked; the question was too small: the prototype had one concrete memo and no
+threads, and the reading of the real types is what answered what it could not.
 
 Three answers. (1) **Never:** a reader holds `&M` of a cell that was swept or reused; two words name one cell; a dead memo's edge slots
 are lost. (2) **Entitled values:** `Tag` (from `Lane::grant`, to write), `Word` (from a `Stored`, to name), `&mut Pool` (to sweep and to
@@ -641,6 +671,12 @@ fixed by the states, and it does not choose the shape. If 5 has no answer that s
 
 `rustc --edition 2024 --test prototypes/memo/lib.rs --out-dir target/proto-memo`, `#![forbid(unsafe_code)]` over both files, no warnings.
 
+**Status (2027-01-01).** What held, held for the pool: `AtomicWord`, `Dead`, `sweep_with` and `place_ref` compose in safe code, and the
+control shows a sweep without the give-back loses slots. 17 of the 24 tests are the pool's own, copied in, and the 7 memo tests use a
+memo with a `u64` value; nothing here is evidence that the real `Memo<C>` fits. Rows 1 to 4 **stand** for the four additions. The
+eviction paragraph is **withdrawn**. The pool findings below **stand** and are in the "halfway" table. The six "not solved" items each
+have a status under them.
+
 **What holds, in safe code** (the exit criteria, one by one):
 
 | # | Criterion | Result |
@@ -652,7 +688,7 @@ fixed by the states, and it does not choose the shape. If 5 has no answer that s
 | 5 | eviction both ways (E) | both written; see below |
 | 6 | where it cannot be done | see "Not solved" |
 
-**Eviction under the split (i) changes the decision above.** `evict(&self, &ValuePool)` is a swap and a `bury_dead`: **a shared-reference
+**Withdrawn 2027-01-01 (see the note under E): eviction under the split (i) changes the decision above.** `evict(&self, &ValuePool)` is a swap and a `bury_dead`: **a shared-reference
 operation, with no exclusive point and no request.** A reader that holds the value keeps it until the sweep (the test holds `&V` across
 an eviction, and the sweep's `&mut` is refused by the borrow until the reader is done); a new reader finds none. That is the same exchange
 as superseding a memo, so **what is deferred to the exclusive point is the free, never the eviction**: the "requests carried out where
@@ -678,16 +714,70 @@ copy of the edges (new slots, so the old memo's are given back on their own); **
    a lookup on the publish path (a miss: cold). *Not measured.* The std allocator's answer is a class of a size and an alignment, which is
    erasure by layout and the exact thing the monomorphized closed set was to avoid; **the question is whether classes are per query or per
    (size, align) bucket with a typed wrapper**, and it is the next thing to discuss.
+   **Status 2027-01-01: answered by the reading.** A (size, align) bucket is erasure and is out. `MemoHeader<Db>` is already one class per
+   database, so its lane is a concrete field of `ZalsaLocal` like `Lanes`; the per-query class is the cell `Memo<C>`, in a pool owned by
+   the ingredient, and it is dealt by `Direct`, a dealer with no lane (a publish is a miss). The claim about the cost of 32 tags per
+   (query, thread) was right (`Lane::new` allocates `Vec::with_capacity(32)`), and it is why the per-query class has no lane.
 2. **The hit path.** `AtomicWord::get` is a load, `list_at` (mask, chunk lookup, a slice, `first`), and `OnceLock::get`: several `Option` steps
    where a `Box` deref is one load. *Not compiled to assembly, not counted.* The bar stays the project's (instruction counts, neutral or better).
+   **Status 2027-01-01: parked by the user** ("now is not the time to fret over instruction counts, because we are changing the
+   paradigm"): the shape is made right first and counted after. Two facts read meanwhile, for when it is counted: a hit today is the
+   column's `boxcar` bucket lookup, the entry's pointer, and the deref (`Dir::page`, `SlotPage::get`); the pool's directory is 16
+   inline chunks and then 20 doubling tables, so past chunk 16 a lookup is three or four dependent loads. The growth pillar's
+   geometric buckets are chosen from principle (non-moving, append-only, small start), and the column's `boxcar` has the same shape.
 3. **The brand is a type, not a pool.** Two `MemoPool`s of one brand accept each other's words and nothing in the types says otherwise (G5);
    the nonce compare of `Expired::by_revision` is what stands for it today. It is F1's brand question.
+   **Status 2027-01-01: narrowed, not closed.** `Reading<'z, Db>` is the per-storage proof that a storage's pools are readable, and
+   `reading.rs:9-10` says the one-type brand `Edges` is to be replaced by a generative brand (`prototypes/brand`). With the column and
+   its pool in one owner (the ingredient), a word meets only its own pool by construction; the brand question remains for the pools of
+   a storage that several owners share.
 4. **Layers.** A memo kept by a layer's log is a `Dead` held and buried later, which fits, but `Logged`, `by_revision` and the replay are not
    modeled.
+   **Status 2027-01-01: read, and there are two states, not one.** The recording `Log` keeps a displaced memo as it was, in the same
+   storage (that is the `Dead` held and buried later, and `Logged::reclaim(OwnReclamation)` is its exchange). `MemoSlots` swaps memos
+   through `DetachedMemo<C>`: `detach` copies the edges and extras out and gives the slots back, `attach` deals new ones, because a
+   layer can outlive its storage. Both are states in the memo's machine (Kept; Detached). The replay is *not read*.
 5. **The exclusive point.** The test owns its pools, so `sweep_with(&mut)` is free there; in the fork the pool is in the ingredient, and `&mut`
    of it is `OwnReclamation`'s, where `Expired` is made. That the two coincide is read, not built.
+   **Status 2027-01-01: read further.** The exclusive point is `reset_for_new_revision(&mut self, &mut Table, &mut Pools)`: it holds
+   `&mut` on the ingredient and on the pools, which is what `sweep` and `tend` need. The `OwnMemo` path is different: the ingredient
+   is shared there (`Placed::new(&*ingredients_vec, ..)`), and its methods take `&self`; they would take `&mut self`, which the
+   destructure in `ExclusiveMemos::mutation` looks to allow (**not compiled**).
 6. **Persistence** (a memo's words in saved files, restore) and **concurrency** (no thread ever runs in the prototype: the publish/swap/bury
    orderings are those of the pool's tests and `AcqRel`, and no shuttle or Miri run covers `AtomicWord`).
+   **Status 2027-01-01: persistence read in part, concurrency still not.** The value's states under persistence are
+   `Spilled { from_state, saved_as_current, at: Held(bytes) | Stored(key), restored: OnceLock }`; every move is under `&mut Memo`
+   except the lazy decode, and a failed read calls `error.throw()` where this branch (`fetch-returns-result`) wants a `Result`. How
+   restore keeps words as numbers in saved files is *not read*. No shuttle or Miri run covers the new exchanges; none exists yet.
+
+### Not read, and so not claimed
+
+`OwnedPages` and `Table` bodies (the struct slot's allocator); the interned key map and its removal; `Id`'s layout and generation
+width, and what save and restore do with them; `function/claim.rs` after line 330; `function.rs` 600-900 (publish for `specify`);
+`function/memo.rs` after 1474; `OriginAndExtra`'s extras methods; how `OwnMemo` is made for every caller. That `&mut` on the
+ingredient would be accepted by the borrow checker in `ExclusiveMemos::mutation` is read off the destructure and **not compiled**.
+
+### The order (bottom up; each is read before it is designed)
+
+Cost is not a constraint on the shape at this stage (user, 2027-01-01): the shape is made right first, and counted after.
+
+1. **Read the struct slot's allocator**: `OwnedPages`'s `Level`/`Leaf` and `PageWriter`; `Table` and what `non_full_pages` does that a
+   tag pool does not; the interned key map, LRU and removal; `Id`'s layout, generation and `from_bits`; what persistence does with ids.
+2. **Write the allocator as a trait whose associated types are the tokens** (class, `Tag`, `Grant`, `Held`, `Dead`, `Full`, the name
+   kinds), so the implementations are a closed set and dispatch is monomorphized. This is the exchange semantics written once, which
+   forces every user to take the same route.
+3. **Close the pool to this section**: `tend` as the only growth, handles whose `Drop` is their exchange, no doors, no spare cells, a
+   `Result` from every deal, the sweep's closure, one `Quiescent`.
+4. **The struct slot as a cell of a pool**: the tracked struct's `Protected` states and the interned states as states over the one
+   machine; the two kinds of names decide how each is read; interned's index is the hard one and is researched last.
+5. **The memo in the slot**: one cell per query in the ingredient's pool, its word in the column entry or the slot (which one is
+   decided by step 4); what a publisher holds on `Full`; the layers' two states; the owner index as an index with its cell; the spill
+   read as a `Result`. This is F4, and `Entry<M>`, the 7 `unsafe` sites of `column.rs`, and `delete.rs:139` dissolve into it.
+6. **F1** (the process claim) once the brand question is settled; **F2**, **F3** and the small table as they are.
+
+**Not known, and said so:** whether one trait can serve a fixed-capacity pool and a growing page vector; whether a lock-free index
+with removal has the shape of the pool (I have not read one in the tree); where a struct's memo words live without erasure (the
+queries of a struct are known when the storage is made, and the struct's type is defined before them); the width of a generation.
 
 ## The work from here, researched against the code (2026-12-31, at `4cc19ef4`)
 
@@ -931,7 +1021,10 @@ Each read, each with its answer; none stands on anything open.
 
 ### W6. A memo owned and not a raw pointer: the census, and the design that is blocked
 
-**Superseded by F4 (2026-12-31): read F4 first; what follows is the first reading.**
+**Superseded by F4 (2026-12-31): read F4 first; what follows is the first reading.** **And by the allocator section (2027-01-01):** the
+design that "is not blocked" here (an `Arc<M>` handed to a layer) is not needed: a layer's memo is `DetachedMemo<C>` (owned data with
+no words), a displaced memo is a `Dead` that the pool's sweep frees, and a memo is a cell of a pool, so none of the seven `Box::from_raw`
+and `as_ref` sites is left. The census below still counts the `unsafe` that goes.
 
 `unsafe` in `src`, counted at `4cc19ef4` (lines, without comments, tests apart): `column.rs` 9 (`AtomicPtr<M>` slots: `get`, `publish`, `replace`,
 `take`, `map`, drop), `delete.rs` 9 (the queue of displaced memos, `Box::from_raw` of an erased allocation), `interned.rs` 7
