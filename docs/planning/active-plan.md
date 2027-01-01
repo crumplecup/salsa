@@ -1146,6 +1146,19 @@ Cost is not a constraint on the shape at this stage (user, 2027-01-01): the shap
    and the interned slot.
 3. **Close the pool to this section**: `tend` as the only growth, handles whose `Drop` is their exchange, no doors, no spare cells, a
    `Result` from every deal, the sweep's closure, one `Quiescent`.
+   **Poured so far (2027-01-01, in `src/wishing_tree.rs` and its callers; each with its targeted set green):** (a) no spare cells and
+   no spare link: a lookup of a slot whose chunk is not there answers `None`, and a grant finds its cells where it is dealt
+   (`f945d45c`); (b) a `Grant`'s `Drop` is its abandonment, with a test that failed before (`f945d45c`); (c) **a `Result` from every
+   deal**: `Lane::deal` (which ended the process) is gone, and `Full` travels as `Reason::Exhausted`/`Stopped` to a running query, as
+   `RestoreStateError::PoolFull` to a restore, and as a memo the layer does not have to a layer swap; where two slots are wanted the
+   first is given back, and where an old extra is buried the new one is dealt first (`73b3a789`); (d) the sweep has one walk,
+   `sweep_each`, and `sweep_with` hands each dead value to its class's function once (`adaceec8`; the memo pool is its caller, so it is
+   `cfg(test)` until then). **Still open in step 3:** growth by `tend` (the dealer still builds chunks in `fresh`, and what provision
+   a cold first revision gets is the hard case: a `Full` now has a live answer, so the provision can be sized from a tally, but the
+   tally and the open's hint are not designed); the `Stored` handle's own `Drop` (needs the handle to carry the pool, so a `'g`, and the
+   test-only `Shared`/`InFlight`/`recycle` scaffolding goes with it: production reclaims by `bury` and `sweep`); the `Word`'s numbers
+   and `Copy` (the origin keeps a word as a `u32` in a packed struct: the origin has to hold typed words, which is a layout question);
+   the generative brand; one `Quiescent`.
 4. **The struct slot as a cell of a pool**: the tracked struct's `Protected` states and the interned states as states over the one
    machine; the two kinds of names decide how each is read; interned's index is the hard one and is researched last. **Criteria (user,
    2027-01-01): no `UnsafeCell`** (both go: a rewrite in place is a publication), **and the machines that were already built lock in
