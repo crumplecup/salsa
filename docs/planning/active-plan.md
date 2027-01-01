@@ -891,6 +891,96 @@ queries of a struct are known when the storage is made, the struct is defined be
 without a lookup per read; the memory ordering of `retain`'s CAS against `claim`'s (the code's `lock_for` loop and `claim`'s CAS are the
 model, and shuttle is the test); the index sketch; the graphs' keys and the supertype's `as_id`.
 
+### The table, laid out as guarantees, states and exchanges (design, 2027-01-01; user asked for it; read: `table.rs`, `table/owned.rs`, `protected.rs`, `id.rs`; not compiled)
+
+**What the table is, today and then.** Today: a list of page headers (`ingredient`, `allocated`, `meta: TypeId`, `columns`, `local`), a
+`Mutex<HashMap<IngredientIndex, Vec<PageWriter>>>` of non-full pages, ids in one index space shared by every ingredient (a page belongs to
+one), and the slots themselves in each ingredient's `OwnedPages<T>` (`OnceLock` slots). Every fact the header holds is a fact the types
+could hold: who owns an index (`TypeId` compare, `foreign_handle` panic), whether it was written (`allocated`), which pool deals it (the
+mutex). Then: **a `Table` is a set of typed record pools, one per struct ingredient, `Records<R>`, with no header.** An index space per
+`R`; `Id<R>` is `(index, generation)` and its type is its owner. A key of the database is a sum whose variant is the ingredient, so no
+number is ever asked whose it is. The mutex is a `Lane` per thread holding a segment of tags. `PageIndex`, `SlotIndex`, `PageWriter`,
+`OwnedMeta`, `non_full_pages`, `StructColumns`' mirror and `foreign_handle` are not translated; they have no counterpart.
+
+**Program invariants (each is a sentence that a token or a state carries, and none is checked at a use).**
+1. *Ownership by type*: an `Id<R>` names a record of `Records<R>` or of nothing; there is no `Id` whose owner is asked.
+2. *Hung*: a record that an `Id` or a `Tag` names has a chunk behind it, and its index is below the capacity of the pool.
+3. *One writer*: at most one `Rec<Held>` of a record exists, and while it does no `Live` of the record can be made.
+4. *Frozen for the revision*: a `Live<'db>` of a record exists only while the record is `Stamped(current)`, and a stamped record is not claimed,
+   renewed or retired until the revision ends, which needs the table exclusively, which `'db` forbids.
+5. *Generation only under the writer*: a record's generation is stored only by its `Held`, and is compared only after the record is frozen,
+   so a number that names an older incarnation is `Gone::Replaced` and the freeze it took is harmless (today's behaviour: `lock_for`
+   then the generation check). There is no ABA, because the generation is not part of what the CAS compares and is not read unfrozen.
+6. *A cell is written once and replaced by naming another*: a field, the identity part, a memo, an edge list. The displaced cell is
+   `Dead`, is read by no one after the revision that displaced it, and is swept under `&mut` at `tend`. So there is no `UnsafeCell`:
+   what is rewritten in place is a record's atomics, and what holds content is a cell.
+7. *Capacity is a value*: the last index, and a generation that cannot advance, are `Full` and `Leaked`, not a panic and not a wrap.
+8. *A number from outside is not an `Id`*: it becomes one only by `admit`, which checks it against the pool's hung count.
+
+**The states, in two layers that the exchanges join.** The word (shared memory, one atomic per record) and the handle (custody in one thread's
+hands, a type).
+
+| Word state | Meaning | Today |
+|---|---|---|
+| `Vacant` | no incarnation: on the free stack, or in the hung range, or dealt and not yet initialised | a deleted slot (`stamp: None`, in the free list); a page slot not yet allocated |
+| `Held` | one writer; no reader can freeze it | `stamp: None` with a `Claim` |
+| `Stamped(r)` | an incarnation, last read in revision `r`. `r == current`: **read** (frozen). `r < current`: **idle** (claimable) | `stamp: Some(r)` |
+| `Leaked` | generation exhausted: no transition leaves it | `next_generation() == None` |
+
+`Idle` and `Read` are not two words: they are `Stamped(r)` seen against a `CurrentRevision`, which is a proof that already exists. The
+stamp's `None` had two meanings (deleted, and being written); here they are `Vacant` and `Held`, and `retain` says `Gone::Held` for one and
+`Gone::Deleted` for the other. The word is 64 bits (2 kind bits, 62 of revision), so it is one `AtomicU64`; the generation is a second word.
+
+| Handle | What the hand has | Made by | Consumed by |
+|---|---|---|---|
+| `Tag<R>` | the right to initialise index `i` at generation `g`: unique, hung, below capacity (the pool's `Tag`, which carries `g`) | `deal`, `deal_at` | `init` |
+| `Rec<Held<How>>` | the exclusive right to write the record and to name its cells; `How` is `Fresh`, `Claimed(was)` or `Renewing(was)`, which is what `give_up` and `retire` need | `init`, `claim`, `&mut Table` (no CAS) | `publish`, `give_up`, `name` (keeps), `renew`, `retire` |
+| `Live<'db, R>` | frozen for a revision that `'db` keeps open, and the incarnation is the one the `Id` names; its reads of cells are total | `retain` | dropped (a lifetime) |
+| `Retired<R>` | a `Vacant` record whose children are all `Dead` and buried, with the right to go on the free stack | `retire` | `free` |
+| `Stale<'memo>` | the authority to retire: a struct that a query's previous run made and this run did not | draining the query's previous list | `retire` |
+
+**The ZSTs, as they are named (each a guarantee, docked by a newtype with `PhantomData`, none carrying data):**
+`Of<R>` (the class brand: whose pool, and so whose tags), `Hung` (the chunk is there), `Fresh` / `Claimed` / `Renewing` (how a writer came to
+be: the variant of `Held`), `Frozen<'db>` (stamped current, revision held open), `Quiet` (nothing reads this record's cells: the issuers are
+`&mut Table` and a `Rec<Held>`, as the plan already said), `Incarnation` (the generation matched, proved once by `retain`), `Buried`
+(a child cell that is `Dead` and pushed), and the existing `CurrentRevision`, `Bound`, `Gone`. A data-carrying token (a `Tag` has an
+index and a generation; a `Word` has a slot and a length) is a newtype around the data with one of these docked; the ZST is not the
+number.
+
+**The exchanges: what goes in, what comes out, and what happens to the word.**
+
+| Exchange | In | Word | Out |
+|---|---|---|---|
+| `deal` | a lane, the pool | none (pop a stack, or take a fresh index) | `Result<Tag<R>, Full>` |
+| `init` | `Tag`, first cells (written), durability | store generation, then `Vacant -> Held` (release) | `Rec<Held<Fresh>>` |
+| `publish` | `Rec<Held<_>>`, `CurrentRevision` | `Held -> Stamped(current)` (release) | `Id<R>` and the record is read for the revision |
+| `retain` | `Id<R>`, `CurrentRevision` | load; `Stamped(r<cur) -> Stamped(cur)` by CAS, or already `cur`; then compare generation | `Result<Live<'db,R>, Gone>`; `Gone::{Held, Deleted, Replaced}` |
+| `claim` | `Id<R>`, `CurrentRevision` | `Stamped(r<cur) -> Held` by CAS | `Result<Rec<Held<Claimed>>, Refused>`; `Refused::{ReadThisRevision, Held, Deleted, Replaced}` |
+| `name` | `Rec<Held<_>>`, a new cell (written, `Held` of the cell pool) | none: the record's word for the cell is swapped (a store; the writer is alone) | the displaced cell as `Dead`; the new cell is named and readable after `publish` |
+| `renew` | `Rec<Held<Claimed>>` | generation + 1 (a store), or `Leaked` | `Rec<Held<Renewing>>` or `Leaked`; every old cell `Dead`, memos discarded, key unindexed |
+| `give_up` | `Rec<Held<Claimed>>` | `Held -> Stamped(was)` | nothing: the record is as it was |
+| `retire` | `Rec<Held<Claimed>>`, `Stale<'memo>`, every child's `Dead` | `Held -> Vacant` | `Retired<R>` |
+| `free` | `Retired<R>` | none | the index is on the free stack; the next `deal` of it carries `g + 1` |
+| `sweep` | `&mut Records<R>`, a give-back per class | none | every `Dead` cell emptied and dealt again; the record pool needs none |
+| `admit` | a number, the pool | none | `Result<Id<R>, NotOf>`: below the hung count, at a generation no greater than the record's |
+| `deal_at` | `&mut Records<R>`, an index | none | `Result<Tag<R>, OutOfOrder>`: restore writes in order, as today |
+| `set` (inputs) | `&mut Records<R>`, a field, a value | none (`&mut` is `Quiet`: no `Held` needed) | the displaced cell as `Dead` |
+
+**Reads.** `Live::field::<I>() -> &'db T` is total: the cell word of field `I` is born full, so it is one load, a chunk lookup that the
+`Hung` proof makes total, and a reference that `'db` bounds. A tracked field's stamp (changed-at) is a second atomic beside the word, in
+the same record; a field that did not change keeps its cell and its stamp.
+
+**What this takes out:** `Protected`'s `UnsafeCell` and `unsafe impl Sync`, `Claim::contents_mut`, the page header and its `TypeId`
+compare, `foreign_handle`, the `Mutex` of `non_full_pages`, `expect`s on `publish` and `give_up`, `assert_validated`, `PageIndex::pushed`'s
+assert. **What it does not yet answer** (not claimed): (a) where a record's memo words live without erasure (per query, in the struct's
+record, typed by the queries known when the storage is made); (b) the shape of a record as a type when a tracked struct has many fields
+(one cell pool per field is a class each; whether that is a tuple of pools or one pool of records with a word per field); (c) the memory
+order of `retain`'s CAS against `claim`'s, which is the code's `lock_for` loop and is the test for shuttle; (d) `Table` as a set of
+pools built with the storage and reached from an `Ingredient` without a lookup: the macro knows the jar, so `Inputs`' typed access
+(`ingredient_in_mut`) is the model; (e) interned's index, and its stale reuse, which is `claim` with a policy and a key map that is the
+index machine, left to M3; (f) **the order of work**: inputs first (`Vacant -> Held -> Stamped`, `set` under `&mut`, no claim, no renew, no
+retire, generation 0), because they exercise the table, the record, the cell and `admit` with none of the reuse.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
