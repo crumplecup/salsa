@@ -1159,6 +1159,11 @@ Cost is not a constraint on the shape at this stage (user, 2027-01-01): the shap
    test-only `Shared`/`InFlight`/`recycle` scaffolding goes with it: production reclaims by `bury` and `sweep`); the `Word`'s numbers
    and `Copy` (the origin keeps a word as a `u32` in a packed struct: the origin has to hold typed words, which is a layout question);
    the generative brand; one `Quiescent`.
+   **Since (2027-01-01, `8296606e`, `e027c1bb`):** the memo pool is `sweep_with`'s caller (no longer `cfg(test)`); the test-only custody gates
+   (`Held::post`/`publish`, `InFlight`, `Shared`, `Quiescent`, `Pool::recycle`) are removed, because production leaves the hand only through
+   `Held::into_word` and `Entry::name`, and reclaims only by `bury_dead` and a sweep under `&mut Pool` (which is the one quiescence proof
+   there is). What `Stored`'s own `Drop` still needs is the handle carrying the pool (`Grant` already does), which `into_word` and
+   `Entry::name` would have to consume.
 4. **The struct slot as a cell of a pool**: the tracked struct's `Protected` states and the interned states as states over the one
    machine; the two kinds of names decide how each is read; interned's index is the hard one and is researched last. **Criteria (user,
    2027-01-01): no `UnsafeCell`** (both go: a rewrite in place is a publication), **and the machines that were already built lock in
