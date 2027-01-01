@@ -47,6 +47,23 @@ is missing. This applies to obstacles met on the way, which is where it has been
 Eviction benchmark at `b00359ab` (callgrind, `no_eviction`): `fast_path` 94319, `fill_and_evict` 466747. Full suite last run there:
 982 passed, plus doctests. Since then only the tests of each change have run.
 
+## Where it stands, and what is left (2026-12-31, at `83e642e4`)
+
+This section is the order. It is changed by a dated note under an item, and the items are not rewritten: what went wrong in step 4 was
+that the step was appended to and restated until it could not be followed. An item is done when its gates are green.
+
+| # | Item | State |
+|---|---|---|
+| 1 | Step 1, the session token | The old doors are deleted and every writer takes `&mut Outside` (see the list in step 1). **Not done:** the book, which still describes the pre-session API. The line "the guarantee does not hold yet" and its count of 428 calls in step 1 are from before that list and were not re-counted |
+| 2 | Step 2, an unfinished value is its round's | Built and committed. **Open:** the tracked structs, the accumulated values and the persistence layers that a member of an unfinished round makes have no cells in it ("Missing tokens" in step 2): not looked at |
+| 3 | Step 4, a cycle's proofs | Built: facts, the lent iteration, `Reach`, `Placed`, `Start` and `Last`, and (A) a driver as a position. **Held by an invariant and not by a type:** the cell of the census (step 4, "B"). **Left, in order:** (a) the small sites: `active_query.rs` `debug_assert!` at the frame's begin and end, `specify.rs` `debug_assert_eq!`; (b) the `Option<&Round>` argument through `Ingredient` (about ten implementations ignore it), which goes when the standing is what a `Local` holds; (c) 4.5 `Provenance`, which the plan already says waits for the heads to leave `QueryRevisions` (six readers of `was_cycle_participant`), so it is decided after (a) and (b) |
+| 4 | Step 3, proofs are handed on | **Not started:** the engine keeps the case (a typed store for each variant of a supertype, measured in instructions and code size); the `bool` facts `ClaimGuard::holds` and `Claims::lost_above`; `assert_supertype_no_overlap`; the audit of the public surface |
+| 5 | After these | A memo owned and not a raw pointer (about eleven `unsafe` sites); `async` tracked functions; the migration notes for jung and Cordial (`jung-migration.md` does not have the list below); the book |
+| 6 | At the end of the whole plan, once | The full suite and `cargo test --all-features --doc`; shuttle (claim, sync and custody changed); Miri if the `unsafe` diff is not empty; `cargo clippy --features persistence --bench wide_queries`; `claim_path` in instructions, default and `persistence`, including the size of `Fetched` (`Reusable` and `Head` grew by a `Depth`), of `Reach`, and the duplication of the cold read per role |
+
+What I will not do again: build above a floor that the plan says is missing, and call a guarantee closed when it is held by how the
+functions happen to be called. Where that is all that can be had, the item says so, once, with the invariant.
+
 ## Step 1: a session cannot be opened inside a query
 
 | | |
