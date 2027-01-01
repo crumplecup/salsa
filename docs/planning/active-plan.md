@@ -489,11 +489,11 @@ points), and the word's write is a store that publishes, not a contended swap. *
 via `ingredient_and_guard_mut`). **The proof and the data are owned in two places**: readers' `'db` borrows the table (so `&mut Table` excludes
 them), but the memo's cells are owned by the ingredient's column, reached through `&self`. That mismatch is the `unsafe` in `column.rs`,
 and `SlotGuardMut` being "a promise" is the same thing. The exchange is complete only if **the exclusivity proof is a borrow of the owner
-of the cells**. Two ways to make it so, and neither is chosen:
-(a) the cells live where the proof borrows from (the table), which needs a typed pool inside a table that today erases its pages by `TypeId`;
-(b) the proof is `&mut` of the ingredient's pool, which is available at the exclusive reclamation (`OwnReclamation`: where `Expired` is made),
-so **eviction and discard become requests that are carried out there**: `Present → EvictRequested → Evicted`. That changes *when* an eviction
-happens (at the next exclusive point, not at the call): *not read: what calls `function.rs:1719`'s path, or whether a deferral is visible*.
+of the cells**. **Decided (user's correction, 2026-12-31: the current code is not the measure, and a timing that changes is the point of rewriting it): (b). Narrowed the same day by the prototype: under the split value only the free is deferred, not the eviction (see "The prototype's result").**
+Eviction and discard are **requests carried out where `Expired` is made today**, the exclusive reclamation, where `&mut` to the ingredient's pool
+is the proof: `Present → EvictRequested → Evicted`. (a), typed pools inside a table that erases its pages by `TypeId`, is the erasure we are
+removing, so it is out. What changes is *when* an eviction happens, which is a semantic the new states define; a test that depends on the old
+timing is rewritten to the new one when it fails, and is not a reason to keep the old one.
 
 **What is not derived and is open:** whether `Evicted` keeps the header (a fetch that finds it re-executes) and what `verified_at` does then
 (*not read*); whether the value is its own cell or part of the memo's cell, which is the split of E above and follows from G2; the third
@@ -515,6 +515,58 @@ reclamation and not from `&db`.
 6. Where it cannot be done without `unsafe`, a lock, a panic or erasure: **the finding, stated, not worked around.**
 The bar on the hit path is the project's (instruction counts neutral or better, by the callgrind toggle), measured once the shape is
 fixed by the states, and it does not choose the shape. If 5 has no answer that satisfies the states, the work goes back to this plan.
+
+### The prototype's result (2026-12-31; `prototypes/memo/`, untracked: `lib.rs`, a copy of `wishing_tree.rs` with five additions; run: 24 tests pass, 7 of them the memo's)
+
+`rustc --edition 2024 --test prototypes/memo/lib.rs --out-dir target/proto-memo`, `#![forbid(unsafe_code)]` over both files, no warnings.
+
+**What holds, in safe code** (the exit criteria, one by one):
+
+| # | Criterion | Result |
+|---|---|---|
+| 1 | no `unsafe` | met: the column's entry is an `AtomicWord` (an `AtomicU32` that keeps a `Word`, shows no number) and every read is `Pool::get_at` |
+| 2 | callers change to the exchanges | done in the test `World`: `publish(&MayPublish, &mut Lane, &Pool, slot, memo) -> Result<(&M, Option<Dead>), Full>`, `take(&Excluded, slot) -> Option<Dead>`, and a replace is a publish |
+| 3 | a typed proof at each end | claim + grant in, word out; the swap gives the displaced `Dead` to one caller; `bury_dead(Dead)` consumes it. `Dead` is not `Copy` and has no constructor but the swap |
+| 4 | `sweep_with` gives back the edge slots (A) | met, and the control is met: 100 publish/sweep cycles through a 16-slot edge pool pass with `give_back`, and the pool is spent without it (`a_sweep_that_only_empties_loses_the_edge_slots…`) |
+| 5 | eviction both ways (E) | both written; see below |
+| 6 | where it cannot be done | see "Not solved" |
+
+**Eviction under the split (i) changes the decision above.** `evict(&self, &ValuePool)` is a swap and a `bury_dead`: **a shared-reference
+operation, with no exclusive point and no request.** A reader that holds the value keeps it until the sweep (the test holds `&V` across
+an eviction, and the sweep's `&mut` is refused by the borrow until the reader is done); a new reader finds none. That is the same exchange
+as superseding a memo, so **what is deferred to the exclusive point is the free, never the eviction**: the "requests carried out where
+`Expired` is made" of (b) are not needed for the value. (b) stands for the sweep only. And **`map`'s `&mut M` is gone**: a published memo is
+immutable but for atomics (`verified_at`, the value's word). Eviction by replacement (ii) works (`without_value`) and costs a grant and a
+copy of the edges (new slots, so the old memo's are given back on their own); **(i) is the design, (ii) is the control.**
+
+**What the prototype found in the pool** (add to "what makes the pool halfway"):
+- `Once<T>`'s word does not say the cell is placed: `get_at`, `value_of_dead` and `peek_dead` answer `Option` for a cell that a word names only
+  after `place`. `place_ref` fixed the write side (it returns the `&T` it wrote, so `publish` has no `Option`); **the read side still has a
+  state the type does not carry.** A word of a `Once` should be a placed word.
+- `Word::bits()` and `Word::from_bits()` are `pub const`, and `Word` is `Copy`: a number can be made into a word by anyone, and a word duplicated
+  (G4). `AtomicWord` keeps the numbers inside, which is what the column needs; the doors should be private to the module, and restore (which
+  keeps words as numbers in saved files) is where the number has to come back: **not read**.
+- `#[must_use]` on `Dead` only warns; a `Dead` that is dropped leaves its slot out of the pool for good (safe, and a state that should not be
+  reachable: it is the alarm for a drop that a type should settle).
+- `Shared`, `Quiescent`, `InFlight`, `Pool::recycle` are `#[cfg(test)]` in `src`: production reclamation is `bury` and `sweep` only, and the plan's
+  "allocator" table, which names `Shared::reclaim(&Quiescent)` as reclamation, is corrected here.
+
+**Not solved, and not modeled:**
+1. **A lane per query per thread.** A pool is a class and a class is a type, so each query's memos have their own pool and `publish` needs a
+   `&mut Lane` of it: a `Vec` of up to 32 tags for each (query, thread). For an application with thousands of queries that is a cost in memory and
+   a lookup on the publish path (a miss: cold). *Not measured.* The std allocator's answer is a class of a size and an alignment, which is
+   erasure by layout and the exact thing the monomorphized closed set was to avoid; **the question is whether classes are per query or per
+   (size, align) bucket with a typed wrapper**, and it is the next thing to discuss.
+2. **The hit path.** `AtomicWord::get` is a load, `list_at` (mask, chunk lookup, a slice, `first`), and `OnceLock::get`: several `Option` steps
+   where a `Box` deref is one load. *Not compiled to assembly, not counted.* The bar stays the project's (instruction counts, neutral or better).
+3. **The brand is a type, not a pool.** Two `MemoPool`s of one brand accept each other's words and nothing in the types says otherwise (G5);
+   the nonce compare of `Expired::by_revision` is what stands for it today. It is F1's brand question.
+4. **Layers.** A memo kept by a layer's log is a `Dead` held and buried later, which fits, but `Logged`, `by_revision` and the replay are not
+   modeled.
+5. **The exclusive point.** The test owns its pools, so `sweep_with(&mut)` is free there; in the fork the pool is in the ingredient, and `&mut`
+   of it is `OwnReclamation`'s, where `Expired` is made. That the two coincide is read, not built.
+6. **Persistence** (a memo's words in saved files, restore) and **concurrency** (no thread ever runs in the prototype: the publish/swap/bury
+   orderings are those of the pool's tests and `AcqRel`, and no shuttle or Miri run covers `AtomicWord`).
 
 ## The work from here, researched against the code (2026-12-31, at `4cc19ef4`)
 
