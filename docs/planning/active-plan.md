@@ -1075,6 +1075,55 @@ rule 5, which I over-read:
   is small, as the analogy says: a lane (go), `Starved` (stop, until the next plan), a bigger or smaller batch at `tend` (speed up,
   slow down), a claim phase (verify, then execute).
 
+#### The allocator has no step that waits for another thread (user, 2027-01-01: "you keep putting lock structures back in; without a lock-free allocation system we cannot build the rest of our design, we remain blocked")
+
+**What I put back, in the text above.** (1) `Starved` as an order to *stop until the next plan*: a thread that is refused an allocation and
+waits for the exclusive phase is blocked on the allocator for the rest of the revision, which is a lock with a longer hold. An allocating thread
+is **never** stopped: it is given a slot by a step that cannot fail because of another thread, and the only refusal is `Full`, which is
+the pool's capacity, a value. (2) "a thread that finds the creator's claim held is stopped on that claim": that is the query runtime's
+existing block-on-claim, which I leaned on as if it were the control. It is a wait, and it is not the allocator's; nothing in the table
+or the allocator may depend on it, and it is its own problem, later. The top-down picture stands (phase, lane, claim phases); the
+waiting does not belong in it.
+
+**Audit of `wishing_tree.rs` as it is, by what a stalled thread can do to the others** (read 2027-01-01; the code above):
+
+| Step | Class today | Why |
+|---|---|---|
+| grant from the lane's `held` | thread-local | no shared word |
+| `pop` of the free stack | lock-free, CAS loop; ABA held off by a 32-bit version that wraps | retries under contention |
+| `push_on` (free stack and the dead stack, from `Lane::keep`, `bury`, `Grant::drop`) | lock-free, CAS loop | retries |
+| `fresh` | lock-free, a `try_update` CAS loop (not a `fetch_add`) | retries |
+| `ensure` of a chunk, `OnceLock::set` | **blocking**: racing callers wait in std's `Once` while one initialises; two lanes whose `BATCH` ranges fall in one chunk race here | a preempted initialiser stalls the others |
+| the second-level table, `segment.set` | **blocking**, the same | the same |
+| `Once<T>` cell `set` by the grant's holder | never contended: one publisher; readers `get` and do not wait | none |
+| `sweep` | exclusive | none |
+
+**The shape that has no waiting step** (a design, not yet built; the parts that are measured are named):
+- **Growth is an append, not a publication.** The chunks are a `boxcar::Vec<Chunk>` (already a dependency: `Table.pages`; its source has no
+  mutex, spin, park or yield, its `get` and `push` are lock-free and constant time, addresses are stable, and a `get` of an entry not yet
+  written answers `None` rather than waiting). A lane that needs slots **pushes a whole new chunk**, and the chunk's number is the
+  index the push returns. So the chunk has exactly one owner from its birth, no two lanes share one, and there is no `fresh` counter, no
+  `Directory`, no `OnceLock` chunk cell, no `ensure`, no second-level table. `Full` is `arena.count() == SLOTS / CH` checked before the push
+  (a few racing lanes may overshoot by one chunk each; those chunks' indexes fail `Index::new` and are never dealt; bounded, and only at exhaustion).
+- **A free slot never crosses threads in the shared phase.** A freed slot goes on the freeing lane's own list (custody). What a lane
+  cannot hold (its cap) and what a finished lane holds go into `returns: boxcar::Vec<Vec<Tag>>`, one append. A buried (`Dead`) slot
+  is one append to `dead: boxcar::Vec<Index>`. Both are drained **only under `&mut`** (the sweep, `tend`). So `head`, `links`, the
+  version, `pop`, `push_on`, `take_back`'s push, and the whole ABA question are gone: there is no shared stack to pop.
+- **Reuse is a cursor over a slice that no one writes.** At `tend` the owner builds `reserve: Vec<Index>` (the returns and the swept dead)
+  and sets `cursor = 0`. In the shared phase a lane that is empty takes `fetch_add(BATCH)` on the cursor (**wait-free**: one instruction,
+  no loop, no retry) and reads its batch out of the immutable slice; a cursor past the end means the reserve is spent, and the lane
+  pushes a new chunk. Two threads can never be given the same index: their `fetch_add` ranges are disjoint.
+- **What is left that is shared, and its class:** `reserve`'s cursor (wait-free), `arena.push` (lock-free, constant time),
+  `returns.push` and `dead.push` (the same), and `arena.get` (a load). No step waits for another thread to make progress.
+- **The top-down orders are then advisory and cannot block anything:** `BATCH` is sized from last revision's tally (speed up, slow down),
+  and a wrong size costs memory or an extra push, never a stop.
+
+**Not known, and what would show it:** the cost of `boxcar`'s `get` on the read path against the current direct array for the first
+chunks (its entry has an `active` flag and a bucket computation); the memory a chunk per active lane costs for a pool with a large
+`CH` (so `CH` wants to be small, and the chunk is the unit of a lane's ownership); `boxcar`'s contention behaviour when many lanes push at
+once (it is lock-free by its own account, not wait-free); that `boxcar::Vec::get_mut`, `into_iter` and a take under `&mut` do what the
+sweep needs. Each of these is a micro-bench or a read, and comes after the shape compiles, per the standing rule.
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
