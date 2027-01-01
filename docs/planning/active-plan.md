@@ -413,10 +413,15 @@ is a `Stale` proof and the old key's cell turned in, for a `Tag` and a `Vacancy`
 with removal has the shape of the pool (I have not read one in the tree); what the cost is of the memo in a pool against a leaked
 `Box` (a measurement, one small bench, by the checkpoint method); whether `Once<M>` can give `take` at all.
 
-### The memo word as a slot of a pool, driven by its callers (2026-12-31, at `eefa823e`)
+### The memo word as a slot of a pool: the callers as evidence, not as the spec (2026-12-31, at `eefa823e`)
 
-Read this before `prototypes/memo/`. What each caller of the column needs is in the left column, copied from the code; the pool's answer is
-on the right. It corrects two things I said before: **`take` never needs the memo by value** (it reads `&M` and drops), and **the hard
+**Correction (user, 2026-12-31): the current code is not the right measure.** The table below is what today's callers do, and each
+row is a place where the current design conflates two things or keeps a guarantee in a check (an in-place edit where a state
+transition is meant; a memo handed around with a `Drop` that returns slots; a nonce compare where a brand is meant). It is evidence
+of what the states are, **not a requirement to reproduce**: the callers change to the exchanges, and the exchanges come from the
+guarantees (the section after this table). Read the table for what it shows, then the section.
+
+What each caller of the column does today is in the left column, copied from the code; the pool's answer is on the right. It corrects two things I said before: **`take` never needs the memo by value** (it reads `&M` and drops), and **the hard
 site is `map`** (an edit in place), not `take`.
 
 | Exchange | Callers (file:line) | What it needs today | In a pool of `Once<M>` |
@@ -460,6 +465,40 @@ E. **Eviction is the hard site, and it is a missing split.** A memo is a header 
    `&mut` to the ingredient (the policy is then run at a quiescent point, if it is not already: *not read*). **The hit path decides:
    measure (i) against a `Box` deref before choosing, with the callgrind toggle, in a bench of its own.**
 
+### The memo from the guarantees (derived, 2026-12-31; what is read and what is not is said in each line)
+
+**What must never happen** (the guarantees, each a token): (G1) two writers of one slot's word; (G2) a reader holding `&M` (or `&V`, the
+value) of something that changes or is freed while the borrow lives; (G3) a memo's edge slots lost; (G4) a word naming a cell that
+another memo holds; (G5) a memo published by one storage reclaimed by another.
+
+**The lifecycle, as states** (one value per state, each transition consumes the state it leaves):
+
+| State | Holder / proof | Readers | Transition out, and what it needs |
+|---|---|---|---|
+| `Made` | the execution that made it, with a `Tag` of a cell | none | `publish`: needs the **claim** (`Unlost`, `MayPublish`: *exist; not read*) and the `Tag`; gives a `Word` in the slot |
+| `Published(rev)` | the slot's word | any, for `'db` | `supersede` (a newer `publish`) or `discard` (the struct's slot is being rewritten: needs the slot's exclusion, `SlotExclusion`) |
+| `Dead(w)` | the dead stack | those that borrowed it before; none new (no place names it) | `sweep`: needs `&mut` to the owner of the cells |
+| `Free` | the pool's stack | none | `grant` → `Made` |
+| value `Present` | the header | as the memo | `evict`: **the value is immutable while readers can hold `&V` (G2), so `Present → Evicted` is a transition that can only happen with the proof that there are none**: an exclusive point, as `sweep` is |
+
+G1: the claim **is** the proof that one execution writes a slot's word at a time, which is why `publish` takes it today (`claim.rs:221`,
+`function/memo.rs:40`). A publish is then two proofs turned in for a third, the claim and the tag for a word (the triangle of three
+points), and the word's write is a store that publishes, not a contended swap. *Not read: `MayPublish`.*
+
+**The finding in the table above, read this way.** `map` (the eviction) needs `&mut M`, and the proof it has is `&mut Table` (`function.rs:1719`
+via `ingredient_and_guard_mut`). **The proof and the data are owned in two places**: readers' `'db` borrows the table (so `&mut Table` excludes
+them), but the memo's cells are owned by the ingredient's column, reached through `&self`. That mismatch is the `unsafe` in `column.rs`,
+and `SlotGuardMut` being "a promise" is the same thing. The exchange is complete only if **the exclusivity proof is a borrow of the owner
+of the cells**. Two ways to make it so, and neither is chosen:
+(a) the cells live where the proof borrows from (the table), which needs a typed pool inside a table that today erases its pages by `TypeId`;
+(b) the proof is `&mut` of the ingredient's pool, which is available at the exclusive reclamation (`OwnReclamation`: where `Expired` is made),
+so **eviction and discard become requests that are carried out there**: `Present → EvictRequested → Evicted`. That changes *when* an eviction
+happens (at the next exclusive point, not at the call): *not read: what calls `function.rs:1719`'s path, or whether a deferral is visible*.
+
+**What is not derived and is open:** whether `Evicted` keeps the header (a fetch that finds it re-executes) and what `verified_at` does then
+(*not read*); whether the value is its own cell or part of the memo's cell, which is the split of E above and follows from G2; the third
+`Expired` (`by_revision`) is G5, which a brand per storage states and a nonce compare checks.
+
 ### The prototype (`prototypes/memo/`, untracked, a copy of `wishing_tree.rs`: it holds no `crate::` path)
 
 Three answers. (1) **Never:** a reader holds `&M` of a cell that was swept or reused; two words name one cell; a dead memo's edge slots
@@ -469,12 +508,13 @@ reclamation and not from `&db`.
 
 **Exit criteria, fixed before writing it:**
 1. `#![forbid(unsafe_code)]` over the whole prototype, the column page as an `AtomicU32` array.
-2. The reader is `fn get(&self, slot) -> Option<&M>`, the shape of `SlotPage::get`, so that no caller changes.
+2. The reader is whatever the states give; the callers are changed to the exchanges (**not** kept as they are).
 3. publish, take, replace are exchanges with the **typed** proof at each end (`Tag` in, `Word` out; `Word` in, dead word out).
 4. `sweep_with` hands each dead memo to a function, and a test counts that the edge slots come back (A).
 5. Eviction, with (i) and (ii) both written against the same test (E), and the one line that says what each costs.
 6. Where it cannot be done without `unsafe`, a lock, a panic or erasure: **the finding, stated, not worked around.**
-If 5 has no answer that keeps the hit path at a `Box` deref, the work goes back to this plan, not forward.
+The bar on the hit path is the project's (instruction counts neutral or better, by the callgrind toggle), measured once the shape is
+fixed by the states, and it does not choose the shape. If 5 has no answer that satisfies the states, the work goes back to this plan.
 
 ## The work from here, researched against the code (2026-12-31, at `4cc19ef4`)
 
