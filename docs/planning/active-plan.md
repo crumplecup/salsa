@@ -1257,6 +1257,14 @@ only through a table lookup. The rule that replaces it:
   where they are made. This is the breaking change the user allowed; it is the larger slab, and it is what makes the table header unnecessary, not merely smaller.
 - **Order stays:** the typed lane first (independent of all of the above), then input records on the pool, with `Located` introduced where an input's id meets the engine.
 
+**Built (2027-01-01): a thread's lane of each ingredient's pool is typed by the layout, and the memo column deals from it.** `Ingredient::Lane` (`()` unless the ingredient has a
+pool), `IngredientSet::Lane`/`Jars::Lane` (a tuple in the shape of the jars, composed by `Pair`), `StoresJar::lane_in_mut` (generated beside `unfinished_in_mut`), and `Inputs::lane_mut`
+(the macro's, `.0` when the jar also holds an interner) give a query its place in what a thread holds with no lookup. `DbLocal`/`Pooled` hold `ingredient_lanes`, lent with the
+session and given back with it; `release_lanes(jars, ..)` gives every slot back when the handle is done (`Lent::drop`, `Storage::drop` and `take_back` now carry the jars). `Column::publish`
+takes the lane, so the memo pool is dealt from a thread's own slots (`Claim::put_in_slot(&mut self)`, and `Published` holds the claim's `Local` so that the members of a cycle settle
+from the same lane). The lane-less `Pool::grant()` remains for `Column::replace` (the restore, under exclusive access) and for tests. Checked: 230 default and 419 all-features tests, clippy
+both sets, fmt, `--no-default-features` and `--features persistence`, and a test that the jars give a dealt lane back. **For plan end:** trybuild output of the macros (a new method in the generated `StoresJar` impl).
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on

@@ -720,6 +720,8 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
 
     type Unfinished = ();
 
+    type Lane = ();
+
     type Key = crate::table::column::Erased;
 
     #[cfg(feature = "persistence")]

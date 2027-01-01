@@ -89,6 +89,7 @@ impl<Db: HasStorage> Drop for Storage<Db> {
         self.parked.release(
             self.handle.zalsa_impl.table(),
             self.handle.zalsa_impl.reading().pools(),
+            self.handle.zalsa_impl.jars(),
         );
     }
 }

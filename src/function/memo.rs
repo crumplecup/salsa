@@ -41,11 +41,12 @@ impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         memo: Box<Memo<C>>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
+        lane: &mut crate::table::column::MemoLane<Memo<C>>,
     ) -> Result<Published<'db, C>, crate::wishing_tree::Full> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
         this.touched.touch();
-        let (new, old) = match slot.publish(memo, right) {
+        let (new, old) = match slot.publish(memo, right, lane) {
             Ok(published) => published,
             Err(memo) => {
                 drop(crate::table::memo::Slotted::taken(
@@ -347,6 +348,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     key: DatabaseKeyIndex,
     ingredient: Retention<'db, C::DbView>,
     right: MayPublish,
+    lane: &mut crate::table::column::MemoLane<Memo<C>>,
 ) -> Result<(super::Current<'db, C>, Replaced<Memo<C>>), crate::wishing_tree::Full> {
     // Before the table holds it: what it owns is a member of the owners of its payload from the moment it can be read, and
     // the memo it displaces is each its own. Said here, where the memo is of its type, and not through the owner that has
@@ -358,7 +360,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
             .ownership(zalsa.reading())
             .inspect(|ownership| ownership.attach(&zalsa.store.owner_index, key))
             .is_some();
-    let (new, displaced) = match slot.publish(Box::new(memo), right) {
+    let (new, displaced) = match slot.publish(Box::new(memo), right, lane) {
         Ok(published) => published,
         Err(memo) => {
             // Nothing holds it: it is no member of the owners of its payload, and it gives back what it holds.
@@ -1723,6 +1725,29 @@ mod publication_tests {
 
     impl Needs for TestDb {}
 
+    /// Deals one slot of the memo pool of `ingredient` from the lane of the thread that `lanes` is the state of, and says how many it holds.
+    fn deal_one<C: crate::function::Inputs>(
+        ingredient: &crate::function::IngredientImpl<C>,
+        lanes: &mut crate::zalsa_local::IngredientLanes<C::DbView>,
+    ) -> usize {
+        let lane = C::lane_mut(lanes);
+        drop(lane.grant(ingredient.column.pool()).ok().unwrap());
+        lane.held()
+    }
+
+    /// What a thread was dealt of the memo pool of a query is given back with the jars that it was dealt it from, so that a thread that is
+    /// done takes no slots with it.
+    #[test]
+    fn the_lane_of_a_thread_is_given_back_through_the_jars() {
+        let (db, _outside) = TestDb::open();
+        let zalsa = db.zalsa();
+        let ingredient = payload::fn_ingredient_(&db, zalsa);
+        let mut lanes = crate::zalsa_local::IngredientLanes::<TestDb>::default();
+        assert!(deal_one(ingredient.ingredient(), &mut lanes) > 0);
+        crate::storage_layout::Jars::release_lanes(zalsa.jars(), &mut lanes);
+        assert_eq!(deal_one(ingredient.ingredient(), &mut lanes), 15);
+    }
+
     #[test]
     fn publication_retires_displaced_allocations_on_unwinding_and_normal_drop() {
         let (db, mut outside) = TestDb::open();
@@ -1756,7 +1781,13 @@ mod publication_tests {
         }));
         let slot = TypedSlot::of_live(ingredient, key.tag());
         let (replacement, retired) = ingredient
-            .insert_memo_into_table_for(key.id(), memo, &slot, MayPublish::for_test())
+            .insert_memo_into_table_for(
+                key.id(),
+                memo,
+                &slot,
+                MayPublish::for_test(),
+                &mut Default::default(),
+            )
             .ok()
             .unwrap();
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1780,7 +1811,13 @@ mod publication_tests {
             .into()
         }));
         let (latest, retired) = ingredient
-            .insert_memo_into_table_for(key.id(), memo, &slot, MayPublish::for_test())
+            .insert_memo_into_table_for(
+                key.id(),
+                memo,
+                &slot,
+                MayPublish::for_test(),
+                &mut Default::default(),
+            )
             .ok()
             .unwrap();
         drop(retired);

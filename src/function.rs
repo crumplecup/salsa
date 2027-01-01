@@ -216,6 +216,12 @@ pub trait Inputs: Configuration {
         cells: &mut crate::round::Cells<Self::DbView>,
     ) -> &mut crate::round::Made<Self>;
 
+    /// What a thread was dealt of the pool of this query's memos, to publish to: a constant place in what the thread holds, as the jars
+    /// say.
+    fn lane_mut(
+        lanes: &mut <<Self::DbView as crate::storage_layout::HasJars>::Jars as crate::storage_layout::Jars<Self::DbView>>::Lane,
+    ) -> &mut crate::table::column::MemoLane<Memo<Self>>;
+
     /// The ingredient of this query in the jars of the database, to change: what holds the jars exclusively holds its column so.
     fn ingredient_in_mut(
         jars: &mut <Self::DbView as crate::storage_layout::HasJars>::Jars,
@@ -767,6 +773,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
+        lane: &mut crate::table::column::MemoLane<Memo<C>>,
     ) -> Result<Current<'db, C>, crate::wishing_tree::Full> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
@@ -780,6 +787,7 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
                 layers: &this.layers,
             },
             right,
+            lane,
         )?;
         if let memo::Replaced::ToLayers(replaced) = replaced {
             self.retain_replaced_in_layers(key.slot().erase(), replaced, zalsa.reading());
@@ -794,10 +802,11 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
         memo: memo::Memo<C>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         right: MayPublish,
+        lane: &mut crate::table::column::MemoLane<Memo<C>>,
     ) -> Result<Current<'db, C>, crate::wishing_tree::Full> {
         // The displaced memo is buried when the guard is dropped, and dropped when the column is swept.
         let (memo, _displaced) =
-            self.insert_memo_into_table_for(id.erase(), Box::new(memo), slot, right)?;
+            self.insert_memo_into_table_for(id.erase(), Box::new(memo), slot, right, lane)?;
         Ok(memo)
     }
 }
@@ -928,6 +937,12 @@ where
     type Accumulated = ();
 
     type Unfinished = crate::round::Made<C>;
+
+    type Lane = crate::table::column::MemoLane<Memo<C>>;
+
+    fn release_lane(&self, lane: &mut Self::Lane) {
+        self.column.release(lane);
+    }
 
     type Key = C::StructShape;
 

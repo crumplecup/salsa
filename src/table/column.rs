@@ -15,7 +15,7 @@ use crate::sync::Arc;
 use crate::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::table::memo::Memo;
 use crate::table::{PAGE_LEN, SlotIndex};
-use crate::wishing_tree::{Dead, Entry, Once, Pool};
+use crate::wishing_tree::{Dead, Entry, Lane, Once, Pool};
 use std::sync::OnceLock;
 
 /// The brand of the pool of the memos of one query: its slots are named by the entries of the pages of its column, and by nothing else.
@@ -28,6 +28,10 @@ pub(crate) const MEMO_CHUNK: usize = 64;
 /// The memos of one query, each in a slot of its own: a memo is written once, where it is dealt, and read by reference until the pool is
 /// swept, which needs the pool exclusively.
 pub(crate) type MemoPool<M> = Pool<Once<Box<M>>, Memos<M>, MEMOS, 1, MEMO_CHUNK>;
+
+/// What a thread has been dealt of a pool of memos: the slots it publishes its memos to, which are its own until it gives them back.
+#[doc(hidden)]
+pub type MemoLane<M> = Lane<Once<Box<M>>, Memos<M>, MEMOS, 1, MEMO_CHUNK>;
 
 /// Where a page names the memo of a slot.
 type MemoEntry<M> = Entry<Once<Box<M>>, Memos<M>, MEMOS, 1>;
@@ -511,13 +515,14 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
         &'db self,
         guard: &SlotGuard<'db, Sh>,
         memo: Box<M>,
+        lane: &mut MemoLane<M>,
     ) -> Result<(&'db M, Option<Displaced<M>>), Box<M>> {
         let dir = Sh::typed_dir(&self.dirs, guard.pos);
         let page = match dir.page(guard.pos.local()) {
             Some(page) => page,
             None => dir.page_or_create(guard.pos),
         };
-        let Ok(grant) = self.pool.grant() else {
+        let Ok(grant) = lane.grant(&self.pool) else {
             return Err(memo);
         };
         let (held, placed) = grant.place_ref(memo);
@@ -559,6 +564,11 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
     pub(crate) fn take(&self, guard: &mut SlotGuardMut<'_>) -> Option<Displaced<M>> {
         let page = self.dir_of(guard.pos)?.page(guard.pos.local())?;
         page.entry(guard.pos.slot).take()
+    }
+
+    /// Gives what a lane was dealt back to the pool, for a thread that is done.
+    pub(crate) fn release(&self, lane: &mut MemoLane<M>) {
+        lane.release(&self.pool);
     }
 
     /// The pool the memos are in, for what buries or reads a displaced memo where the column is not at hand.
@@ -796,11 +806,19 @@ mod tests {
             assert!(column.get(&a).is_none());
             // A page far from the first is made with the cells between, and a read of a page that has none is empty.
             assert_eq!(
-                column.publish(&b, probe(2, &drops)).ok().unwrap().0.value,
+                column
+                    .publish(&b, probe(2, &drops), &mut MemoLane::default())
+                    .ok()
+                    .unwrap()
+                    .0
+                    .value,
                 2
             );
             assert!(column.get(&a).is_none());
-            let (first, displaced) = column.publish(&a, probe(1, &drops)).ok().unwrap();
+            let (first, displaced) = column
+                .publish(&a, probe(1, &drops), &mut MemoLane::default())
+                .ok()
+                .unwrap();
             assert_eq!(first.value, 1);
             assert!(displaced.is_none());
             assert_eq!(column.get(&a).map(|m| m.value), Some(1));
@@ -824,8 +842,14 @@ mod tests {
             let drops = Arc::new(AtomicUsize::new(0));
             let mut column = Column::<Probe, One<Probe>>::new([IngredientIndex::new(1)]);
             let guard = SlotGuard::new(pos(1, 2, 3));
-            column.publish(&guard, probe(1, &drops)).ok().unwrap();
-            let (new, displaced) = column.publish(&guard, probe(2, &drops)).ok().unwrap();
+            column
+                .publish(&guard, probe(1, &drops), &mut MemoLane::default())
+                .ok()
+                .unwrap();
+            let (new, displaced) = column
+                .publish(&guard, probe(2, &drops), &mut MemoLane::default())
+                .ok()
+                .unwrap();
             assert_eq!(new.value, 2);
             let displaced = displaced.expect("the first was displaced");
             let [cell] = column.pool().cells_of_dead(&displaced).unwrap();
@@ -850,7 +874,10 @@ mod tests {
             let drops = Arc::new(AtomicUsize::new(0));
             let mut column = Column::<Probe, One<Probe>>::new([IngredientIndex::new(1)]);
             let guard = SlotGuard::new(pos(1, 2, 3));
-            column.publish(&guard, probe(1, &drops)).ok().unwrap();
+            column
+                .publish(&guard, probe(1, &drops), &mut MemoLane::default())
+                .ok()
+                .unwrap();
             let mut exclusive = SlotGuardMut::new(pos(1, 2, 3));
             assert_eq!(
                 column.map(&mut exclusive, |m| std::mem::replace(&mut m.value, 7)),
@@ -867,7 +894,10 @@ mod tests {
             drop(memo);
             assert_eq!(drops.load(Ordering::Relaxed), 1);
             // Its slot is dealt again.
-            column.publish(&guard, probe(8, &drops)).ok().unwrap();
+            column
+                .publish(&guard, probe(8, &drops), &mut MemoLane::default())
+                .ok()
+                .unwrap();
             assert_eq!(column.get(&guard).map(|m| m.value), Some(8));
         });
     }
@@ -879,8 +909,14 @@ mod tests {
             let column =
                 Column::<Probe, Many>::new([IngredientIndex::new(2), IngredientIndex::new(1)]);
             let (one, two) = (SlotGuard::new(pos(1, 0, 0)), SlotGuard::new(pos(2, 0, 0)));
-            column.publish(&one, probe(10, &drops)).ok().unwrap();
-            column.publish(&two, probe(20, &drops)).ok().unwrap();
+            column
+                .publish(&one, probe(10, &drops), &mut MemoLane::default())
+                .ok()
+                .unwrap();
+            column
+                .publish(&two, probe(20, &drops), &mut MemoLane::default())
+                .ok()
+                .unwrap();
             assert_eq!(column.get(&one).map(|m| m.value), Some(10));
             assert_eq!(column.get(&two).map(|m| m.value), Some(20));
 

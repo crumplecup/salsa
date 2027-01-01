@@ -1427,6 +1427,8 @@ where
 
     type Unfinished = ();
 
+    type Lane = ();
+
     type Key = crate::table::column::One<Value<C>>;
 
     #[cfg(feature = "persistence")]

@@ -175,6 +175,8 @@ impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
 
     type Unfinished = ();
 
+    type Lane = ();
+
     type Key = crate::table::column::Erased;
 
     #[cfg(feature = "persistence")]

@@ -244,6 +244,9 @@ pub struct DbLocal<Db: crate::storage_layout::HasJars> {
     core: ZalsaLocal,
     /// The slots of the pools of extras that this thread has been dealt (the pools of extras are of the database, so the lanes are).
     extra_lanes: crate::reading::ExtraLanes<Db>,
+    /// The slots of the pools of the ingredients (the memos of each query) that this thread has been dealt: the lane of each ingredient,
+    /// in the shape of the jars, so that which one is a constant of the type and is not looked up.
+    pub(crate) ingredient_lanes: IngredientLanes<Db>,
     /// The frames of queries that have finished, clean, so that a query starts on allocations that are there.
     spare: Vec<Spare<Db>>,
     /// The scopes that do not record, where no query runs.
@@ -903,6 +906,7 @@ impl<Db: crate::storage_layout::HasJars> DbLocal<Db> {
         Self {
             core: ZalsaLocal::new(),
             extra_lanes: crate::reading::ExtraLanes::default(),
+            ingredient_lanes: Default::default(),
             spare: Vec::new(),
             #[cfg(feature = "persistence")]
             outside: Scope::new(),
@@ -916,6 +920,7 @@ impl<Db: crate::storage_layout::HasJars> DbLocal<Db> {
         self.core.most_recent_pages = from.pages;
         self.core.lanes = from.lanes;
         self.extra_lanes = from.extra_lanes;
+        self.ingredient_lanes = from.ingredient_lanes;
         self.core.cancelled = cancelled.clone();
     }
 
@@ -925,9 +930,14 @@ impl<Db: crate::storage_layout::HasJars> DbLocal<Db> {
             pages: std::mem::take(&mut self.core.most_recent_pages),
             lanes: std::mem::take(&mut self.core.lanes),
             extra_lanes: std::mem::take(&mut self.extra_lanes),
+            ingredient_lanes: std::mem::take(&mut self.ingredient_lanes),
         }
     }
 }
+
+/// What a thread has been dealt of the pools of the ingredients of a database: one lane for each that has a pool, in the shape of its jars.
+pub type IngredientLanes<Db> =
+    <<Db as crate::storage_layout::HasJars>::Jars as crate::storage_layout::Jars<Db>>::Lane;
 
 /// What a thread has been dealt of the pools of a storage: the pages it writes to, and the slots of the pools of edges and of extras.
 /// It is the thread's alone, and is held by whatever runs on the thread: the handle between sessions, and the state of a session while it runs.
@@ -935,6 +945,7 @@ pub struct Pooled<Db: crate::storage_layout::HasJars> {
     pages: FxHashMap<IngredientIndex, PageWriter>,
     lanes: crate::reading::Lanes,
     extra_lanes: crate::reading::ExtraLanes<Db>,
+    ingredient_lanes: IngredientLanes<Db>,
 }
 
 impl<Db: crate::storage_layout::HasJars> Default for Pooled<Db> {
@@ -943,13 +954,20 @@ impl<Db: crate::storage_layout::HasJars> Default for Pooled<Db> {
             pages: FxHashMap::default(),
             lanes: crate::reading::Lanes::default(),
             extra_lanes: crate::reading::ExtraLanes::default(),
+            ingredient_lanes: Default::default(),
         }
     }
 }
 
 impl<Db: crate::storage_layout::HasJars> Pooled<Db> {
     /// Gives back what was dealt: the unfilled pages to the table and the slots to the pools, for a handle that is done.
-    pub(crate) fn release(mut self, table: &Table, pools: &crate::reading::Pools<Db>) {
+    pub(crate) fn release(
+        mut self,
+        table: &Table,
+        pools: &crate::reading::Pools<Db>,
+        jars: &Db::Jars,
+    ) {
+        crate::storage_layout::Jars::release_lanes(jars, &mut self.ingredient_lanes);
         self.pages
             .drain()
             .for_each(|(ingredient, page)| table.record_unfilled_page(ingredient, page));
@@ -991,11 +1009,12 @@ impl<Db: crate::storage_layout::HasJars> Parked<Db> {
         back: Pooled<Db>,
         table: &Table,
         pools: &crate::reading::Pools<Db>,
+        jars: &Db::Jars,
     ) {
         let mut parked = self.pooled.borrow_mut();
         match &*parked {
             None => *parked = Some(back),
-            Some(_) => back.release(table, pools),
+            Some(_) => back.release(table, pools, jars),
         }
     }
 
@@ -1006,9 +1025,14 @@ impl<Db: crate::storage_layout::HasJars> Parked<Db> {
     }
 
     /// Gives back what is kept, for a handle that is done.
-    pub(crate) fn release(&mut self, table: &Table, pools: &crate::reading::Pools<Db>) {
+    pub(crate) fn release(
+        &mut self,
+        table: &Table,
+        pools: &crate::reading::Pools<Db>,
+        jars: &Db::Jars,
+    ) {
         if let Some(pooled) = self.pooled.get_mut().take() {
-            pooled.release(table, pools);
+            pooled.release(table, pools, jars);
         }
     }
 }

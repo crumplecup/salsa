@@ -69,14 +69,22 @@ impl MayPublish {
 /// still. Only [`Ending::publish`] makes one, after putting the head there: what judges members takes it, so members are neither
 /// judged against a provisional head nor once their claims are gone.
 pub struct Published<'g, 'db, Db: crate::Database> {
-    claim: &'g ClaimGuard<'g, 'db, Db>,
+    /// The state of the claim that published the head, lent for as long as its members are settled: what they are settled with is
+    /// dealt from it.
+    local: crate::zalsa_local::Local<'g, 'db, Db>,
+    zalsa: &'db crate::zalsa::Zalsa<Db>,
     /// What the cycle made and has not settled: its members, with what the head's rounds made on the way.
     round: crate::round::Round<'db, Db>,
 }
 
-impl<'db, Db: crate::Database> Published<'_, 'db, Db> {
+impl<'g, 'db, Db: crate::Database> Published<'g, 'db, Db> {
     pub(super) fn zalsa(&self) -> &'db crate::zalsa::Zalsa<Db> {
-        self.claim.zalsa()
+        self.zalsa
+    }
+
+    /// The state that the members are settled with, to deal from.
+    pub(crate) fn local_mut(&mut self) -> &mut crate::zalsa_local::Local<'g, 'db, Db> {
+        &mut self.local
     }
 
     /// What the cycle made and has not settled.
@@ -577,8 +585,10 @@ impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
         // What the head made on its way is superseded by the memo it publishes.
         round.forget::<C>(self.at.tag);
         let head = self.insert(unlost.right(), ingredient, memo)?;
+        let zalsa = self.guard.zalsa();
         settle_members(&mut Published {
-            claim: &self.guard,
+            local: self.guard.zalsa_local(),
+            zalsa,
             round,
         });
         self.guard.done();
@@ -618,7 +628,7 @@ impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
     #[cfg(feature = "persistence")]
     #[inline(always)]
     pub(super) fn publish_and_keep(
-        &self,
+        &mut self,
         unlost: Unlost,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
@@ -629,16 +639,18 @@ impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
     /// Puts the memo in the slot of the claim: the pool has no room for it when it is full.
     #[inline(always)]
     fn put_in_slot(
-        &self,
+        &mut self,
         right: MayPublish,
         ingredient: Bound<'db, IngredientImpl<C>, C::DbView>,
         memo: Memo<C>,
     ) -> Result<Current<'db, C>, crate::wishing_tree::Full> {
         let key = self.guard.database_key_index();
+        let mut local = self.guard.zalsa_local();
+        let lane = C::lane_mut(&mut local.ingredient_lanes);
         #[cfg(feature = "persistence")]
-        return ingredient.insert_memo_at(key, memo, &self.at.slot, right);
+        return ingredient.insert_memo_at(key, memo, &self.at.slot, right, lane);
         #[cfg(not(feature = "persistence"))]
-        ingredient.insert_memo(key.slot(), memo, &self.at.slot, right)
+        ingredient.insert_memo(key.slot(), memo, &self.at.slot, right, lane)
     }
 
     /// [`Self::put_in_slot`], where a pool that is full stops the query.

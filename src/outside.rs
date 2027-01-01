@@ -98,6 +98,7 @@ impl<Db: Database> Drop for Lent<'_, Db> {
             self.local.give_back(),
             zalsa.table(),
             zalsa.reading().pools(),
+            zalsa.jars(),
         );
     }
 }

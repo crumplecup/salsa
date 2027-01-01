@@ -193,8 +193,9 @@ impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
         &self,
         memo: Box<M>,
         _right: crate::function::MayPublish,
+        lane: &mut crate::table::column::MemoLane<M>,
     ) -> Result<(&'a M, Option<crate::table::column::Displaced<M>>), Box<M>> {
-        self.column.publish(&self.guard, memo)
+        self.column.publish(&self.guard, memo, lane)
     }
 
     /// The column the memo is in.

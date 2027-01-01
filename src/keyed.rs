@@ -349,6 +349,8 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
 
     type Unfinished = ();
 
+    type Lane = ();
+
     type Key = crate::table::column::Erased;
 
     #[cfg(feature = "persistence")]

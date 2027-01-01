@@ -372,6 +372,13 @@ impl DbMacro {
                     }
 
                     #[inline(always)]
+                    fn lane_in_mut(
+                        cells: &mut <#zalsa::Layout<Nest> as #zalsa::Jars<#db>>::Lane,
+                    ) -> &mut <#i as #zalsa::IngredientSet<#db>>::Lane {
+                        &mut cells #cells_path
+                    }
+
+                    #[inline(always)]
                     fn accumulated_in(
                         cells: &<#zalsa::Layout<Nest> as #zalsa::Jars<#db>>::Accumulated,
                     ) -> &<#i as #zalsa::IngredientSet<#db>>::Accumulated {

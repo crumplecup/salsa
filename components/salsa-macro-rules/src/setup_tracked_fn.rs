@@ -154,6 +154,16 @@ macro_rules! setup_tracked_fn {
                 }
 
                 #[inline(always)]
+                fn lane_mut(
+                    lanes: &mut <<$DB as $zalsa::HasJars>::Jars as $zalsa::Jars<$DB>>::Lane,
+                ) -> &mut $zalsa::MemoLane<$zalsa::function::Memo<Self>> {
+                    let jar = <$DB as $zalsa::StoresJar<$fn_name>>::lane_in_mut(lanes);
+                    $zalsa::macro_if! {
+                        if $needs_interner { &mut jar.0 } else { jar }
+                    }
+                }
+
+                #[inline(always)]
                 fn ingredient_in_mut(jars: &mut <$DB as $zalsa::HasJars>::Jars) -> &mut $zalsa::function::IngredientImpl<Self> {
                     let jar = <$DB as $zalsa::StoresJar<$fn_name>>::jar_in_mut(jars);
                     $zalsa::macro_if! {

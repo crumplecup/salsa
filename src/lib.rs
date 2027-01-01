@@ -553,7 +553,7 @@ pub mod plumbing {
         Construct, Either, HasJars, Headed, IngredientSet, Jars, Layout, Pair, SlotOf, Universal,
         Wire, Wired, Wires,
     };
-    pub use crate::table::column::{Many, One, Shape, SlotGuard};
+    pub use crate::table::column::{Many, MemoLane, One, Shape, SlotGuard};
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};
     #[cfg(feature = "persistence")]
     pub use crate::variants::{KeepPass, KeepWork};

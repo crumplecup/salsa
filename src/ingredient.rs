@@ -114,6 +114,14 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     type Unfinished: Default + 'static;
 
+    /// What a thread has been dealt of this ingredient's pool, and keeps while it runs: `()` for an ingredient that has no pool that is dealt from.
+    #[doc(hidden)]
+    type Lane: Default + Send + 'static;
+
+    /// Gives back what the thread was dealt of the pool, for a thread that is done.
+    #[doc(hidden)]
+    fn release_lane(&self, _lane: &mut Self::Lane) {}
+
     /// The kind of the ids that name what this ingredient is asked about (the slot of a struct, the key of a query, an entry): the
     /// operations that take an id take an `Id<Self::Key>`, so what they do with it needs no look at what it names. The one place that
     /// an id that came from an edge or a saved state is let in as this kind is [`crate::ingredient_at::IngredientAt`], which found

@@ -434,6 +434,8 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
 
     type Unfinished = ();
 
+    type Lane = ();
+
     type Key = crate::table::column::One<Value<C>>;
 
     #[cfg(feature = "persistence")]

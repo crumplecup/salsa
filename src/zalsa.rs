@@ -1750,6 +1750,13 @@ pub trait StoresJar<J: Jar<Self>>: Database {
     where
         J::Ingredients: crate::storage_layout::IngredientSet<Self>;
 
+    /// What a thread was dealt of the pools of the ingredients of the jar, to deal from.
+    fn lane_in_mut(
+        lanes: &mut <Self::Jars as crate::storage_layout::Jars<Self>>::Lane,
+    ) -> &mut <J::Ingredients as crate::storage_layout::IngredientSet<Self>>::Lane
+    where
+        J::Ingredients: crate::storage_layout::IngredientSet<Self>;
+
     /// The slot of the database that is the slot `local` of the ingredients of the jar: where the jar is in the database is a constant of
     /// the type of the database, so what is of the jar has its place in the database without a number to look up.
     fn slot_in(

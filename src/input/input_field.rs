@@ -69,6 +69,8 @@ where
 
     type Unfinished = ();
 
+    type Lane = ();
+
     type Key = crate::table::column::One<super::Value<C>>;
 
     fn owner_of_key(&self, zalsa: &Zalsa<Db>, key: Id<Self::Key>) -> IngredientIndex {

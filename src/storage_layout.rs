@@ -141,6 +141,12 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
     /// What a round keeps of each ingredient, in the shape of the set.
     type Unfinished: Default + 'static;
 
+    /// What a thread has been dealt of the pools of each ingredient, in the shape of the set: its lane of each.
+    type Lane: Default + Send + 'static;
+
+    /// Gives back what a thread was dealt of the pools of the ingredients of the set, for a thread that is done.
+    fn release_lanes(&self, lane: &mut Self::Lane);
+
     /// What a layer holds of the memos of the queries of the set: that of each ingredient, in the shape of the set.
     #[cfg(feature = "persistence")]
     type Slots: crate::zalsa::MemoSlotSet<Db> + Default;
@@ -198,6 +204,12 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
     type Accumulated = I::Accumulated;
 
     type Unfinished = I::Unfinished;
+
+    type Lane = I::Lane;
+
+    fn release_lanes(&self, lane: &mut I::Lane) {
+        self.release_lane(lane);
+    }
 
     #[cfg(feature = "persistence")]
     type Slots = I::Slots;
@@ -330,6 +342,13 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
 
     type Unfinished = (A::Unfinished, B::Unfinished);
 
+    type Lane = (A::Lane, B::Lane);
+
+    fn release_lanes(&self, (first, second): &mut Self::Lane) {
+        self.0.release_lanes(first);
+        self.1.release_lanes(second);
+    }
+
     #[cfg(feature = "persistence")]
     type Slots = (A::Slots, B::Slots);
 
@@ -424,6 +443,12 @@ pub trait Jars<Db>: Send + Sync + Sized + 'static {
 
     /// What a round keeps of each ingredient, in the shape of the jars.
     type Unfinished: Default + 'static;
+
+    /// What a thread has been dealt of the pools of each ingredient, in the shape of the jars: its lane of each.
+    type Lane: Default + Send + 'static;
+
+    /// Gives back what a thread was dealt of the pools of the ingredients, for a thread that is done.
+    fn release_lanes(&self, lane: &mut Self::Lane);
 
     /// What a layer holds of the memos of the queries of the database: one place for each ingredient, in the shape of the jars.
     #[cfg(feature = "persistence")]
@@ -660,6 +685,12 @@ impl<Db: Database, N: Nested<Db> + Construct<Db>> Jars<Db> for Layout<N> {
 
     type Unfinished = <N as IngredientSet<Db>>::Unfinished;
 
+    type Lane = <N as IngredientSet<Db>>::Lane;
+
+    fn release_lanes(&self, lane: &mut Self::Lane) {
+        IngredientSet::release_lanes(&self.0, lane);
+    }
+
     #[cfg(feature = "persistence")]
     type Slots = <N as IngredientSet<Db>>::Slots;
 
@@ -755,6 +786,10 @@ impl<Db: Database, I: Ingredient<Db> + Counted> IngredientSet<Db> for Fields<I> 
     type Accumulated = ();
 
     type Unfinished = ();
+
+    type Lane = ();
+
+    fn release_lanes(&self, (): &mut ()) {}
 
     #[cfg(feature = "persistence")]
     type Slots = ();
@@ -911,6 +946,10 @@ impl<Db: Database> IngredientSet<Db> for Universal {
 
     type Unfinished = ();
 
+    type Lane = ();
+
+    fn release_lanes(&self, (): &mut ()) {}
+
     #[cfg(feature = "persistence")]
     type Slots = ();
 
@@ -1017,6 +1056,10 @@ impl<Db> Jars<Db> for Empty {
     type Accumulated = ();
 
     type Unfinished = ();
+
+    type Lane = ();
+
+    fn release_lanes(&self, (): &mut ()) {}
 
     #[cfg(feature = "persistence")]
     type Slots = ();

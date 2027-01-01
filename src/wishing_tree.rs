@@ -931,6 +931,12 @@ impl<C: Cell, B, const SLOTS: usize, const LEN: usize, const CH: usize> Lane<C, 
         pool.deal(BATCH, |tag| held.push(tag));
     }
 
+    /// How many slots the lane holds.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.held.len()
+    }
+
     /// Gives every slot the lane holds back to the pool, for a thread that is done.
     pub fn release(&mut self, pool: &Pool<C, B, SLOTS, LEN, CH>) {
         for tag in self.held.drain(..) {
