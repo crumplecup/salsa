@@ -47,22 +47,334 @@ is missing. This applies to obstacles met on the way, which is where it has been
 Eviction benchmark at `b00359ab` (callgrind, `no_eviction`): `fast_path` 94319, `fill_and_evict` 466747. Full suite last run there:
 982 passed, plus doctests. Since then only the tests of each change have run.
 
-## Where it stands, and what is left (2026-12-31, at `83e642e4`)
+## Where it stands, and what is left (2026-12-31, at `4cc19ef4`)
 
 This section is the order. It is changed by a dated note under an item, and the items are not rewritten: what went wrong in step 4 was
-that the step was appended to and restated until it could not be followed. An item is done when its gates are green.
+that the step was appended to and restated until it could not be followed. An item is done when its gates are green. The work under each
+row is in "The work from here, researched against the code", which follows, with the code copied from the tree.
 
-| # | Item | State |
-|---|---|---|
-| 1 | Step 1, the session token | The old doors are deleted and every writer takes `&mut Outside` (see the list in step 1). **Not done:** the book, which still describes the pre-session API. The line "the guarantee does not hold yet" and its count of 428 calls in step 1 are from before that list and were not re-counted |
-| 2 | Step 2, an unfinished value is its round's | Built and committed. **Open:** the tracked structs, the accumulated values and the persistence layers that a member of an unfinished round makes have no cells in it ("Missing tokens" in step 2): not looked at |
-| 3 | Step 4, a cycle's proofs | Built: facts, the lent iteration, `Reach`, `Placed`, `Start` and `Last`, and (A) a driver as a position. **Held by an invariant and not by a type:** the cell of the census (step 4, "B"). **Left, in order:** (a) the small sites: `active_query.rs` `debug_assert!` at the frame's begin and end, `specify.rs` `debug_assert_eq!`; (b) the `Option<&Round>` argument through `Ingredient` (about ten implementations ignore it), which goes when the standing is what a `Local` holds; (c) 4.5 `Provenance`, which the plan already says waits for the heads to leave `QueryRevisions` (six readers of `was_cycle_participant`), so it is decided after (a) and (b) |
-| 4 | Step 3, proofs are handed on | **Not started:** the engine keeps the case (a typed store for each variant of a supertype, measured in instructions and code size); the `bool` facts `ClaimGuard::holds` and `Claims::lost_above`; `assert_supertype_no_overlap`; the audit of the public surface |
-| 5 | After these | A memo owned and not a raw pointer (about eleven `unsafe` sites); `async` tracked functions; the migration notes for jung and Cordial (`jung-migration.md` does not have the list below); the book |
-| 6 | At the end of the whole plan, once | The full suite and `cargo test --all-features --doc`; shuttle (claim, sync and custody changed); Miri if the `unsafe` diff is not empty; `cargo clippy --features persistence --bench wide_queries`; `claim_path` in instructions, default and `persistence`, including the size of `Fetched` (`Reusable` and `Head` grew by a `Depth`), of `Reach`, and the duplication of the cold read per role |
+| # | Item | State | Where |
+|---|---|---|---|
+| 1 | Step 1, the session token | Done in code: the old doors are deleted (`with_query(`: 0 uses), every writer takes `&mut Outside`. **Left:** the book, and the uses of the public `salsa::attach` (11) | W8 |
+| 2 | Step 2, an unfinished value is its round's | Built. **Open, not researched:** the tracked structs, accumulated values and persistence layers of a round | W8 |
+| 3 | Step 4, a cycle's proofs | Built, with A (a driver is a position). **Held by an invariant, not a type:** the cell of the census (step 4, "B"). **Left:** the small sites, the frame as a type, provenance | W1, W2, W3, W4, W5 |
+| 4 | Step 3, proofs are handed on | `holds` and `lost_above` are done (they are `Unlost` and `Lost`). **Left:** the typed engine (`Many` searches and panics), typed edges, the audit of the public surface | W7, W2b |
+| 5 | After these | A memo owned and not a raw pointer (38 `unsafe` lines in 15 files; design blocked, W6); `async`; jung and Cordial notes; the book | W6, W8 |
+| 6 | At the end of the whole plan, once | The full suite and `cargo test --all-features --doc`; shuttle; Miri if the `unsafe` diff is not empty; `cargo clippy --features persistence --bench wide_queries`; `claim_path` in instructions, default and `persistence`, including the size of `Fetched`, `Reusable`, `Head`, `Reach` and the cold read per role | |
 
 What I will not do again: build above a floor that the plan says is missing, and call a guarantee closed when it is held by how the
 functions happen to be called. Where that is all that can be had, the item says so, once, with the invariant.
+
+## The work from here, researched against the code (2026-12-31, at `4cc19ef4`)
+
+How this section was made: each item was read in the tree, the code below is copied from it, and the one design that was not certain
+(W3) was compiled as a standalone file. Each item ends with **Known** (read, counted or compiled) and **Not known**, and a percent for
+how far the code is understood. The items are in the order they are to be done. The table above is the status; this is the work.
+
+### What the reading corrected in this plan
+
+| The plan said | The code says |
+|---|---|
+| Step 1: "The guarantee does not hold yet. The old doors are all still there", "428 calls in 108 files" | Not so since the list under it was done: `with_query(` has 0 occurrences in `src`, `tests`, `benches`, `examples`, `components`; `Storage::new`, `DatabaseImpl::new` and `::default()` have 0; 258 files name `Outside`. Left: the book, and `salsa::attach(db, op)` (`lib.rs:479`), which is public, sets the thread's database and gives no `Local`, so it gives no read (see W8) |
+| Step 3 inside: `ClaimGuard::holds` and `Claims::lost_above` drop a fact | Both are already the token: `Claim::unlost() -> Option<Unlost>` and `Claims::lost_above -> Option<Lost>` (below). Done |
+| Small sites: `active_query.rs` `assert!` in `seed_iteration` | There is none: the function has a comment that says the frame is fresh. The two `debug_assert!`s are in `reset_for` (W1) |
+| 4.5: "seven readers" of `was_cycle_participant` | Six call it, and two more read the same emptiness (`CertifyView::new`, `counts_as_current`): **eight readers of a settled memo**, and every one asks only whether the heads are empty (W4) |
+| "A memo owned and not a raw pointer (about eleven `unsafe` sites)" | 38 lines of `unsafe` in 15 files (W6) |
+
+Step 3's two rows, as they are in the tree:
+
+```rust
+// src/function/claim.rs:541
+impl<'s, 'db, C: Inputs> Claim<'s, 'db, C> {
+    /// Looks whether the claim is still held: see [`Unlost`].
+    pub(super) fn unlost(&self) -> Option<Unlost> {
+        self.guard.holds().then_some(Unlost(()))
+    }
+// src/function/custody.rs:269
+    pub(crate) fn lost_above(&mut self, depth: usize) -> Option<Lost> {
+        match self.lost_from {
+            Some(from) if from >= depth => { self.lost_from = None; Some(Lost(())) }
+            _ => None,
+        }
+    }
+```
+
+`Claims::holds(&Mark) -> bool` is called by `ClaimGuard::holds`, which only `Claim::unlost` calls: the `bool` is made into the token in
+the one place where the fact is found, which is where it belongs. Nothing to do; the two rows are marked done.
+
+### W1. What a frame is when it is started, and the pool of the flatten
+
+**Three answers.** (1) A frame that starts with what an earlier query left in it; the flatten's sets that start with edges in them.
+(2) A `Spare`, which only a completion makes, and a pair of sets that only the end of a flatten gives back. (3) `Spare(self)` is written
+in two places, both in `active_query.rs`, and the field is private; `FLATTEN_MAPS` is a thread-local that one function reads and writes.
+
+*Code now.* The two asserts are a second statement of what `Spare` says:
+
+```rust
+// src/active_query.rs:459 (in reset_for, which Spare::begin calls)
+        debug_assert!(input_outputs.is_empty(), "the completion of the query that ran in the frame should have left it empty");
+        debug_assert!(tracked_struct_ids.is_empty(), "the completion of the query that ran in the frame should have left it empty");
+// the only two makers of a Spare (src/active_query.rs:311, :327):
+        let completed = completion.finish_edges(self.query.input_outputs.drain(), dealing);   // Vec::drain empties the range when dropped
+        (completed, Spare(self))
+        ...
+        reusable_frame_input_outputs.clear();
+        self.query.input_outputs = reusable_frame_input_outputs;
+        (completion, Spare(self))
+// and both go through prepare_completion, whose `tracked_struct_ids.drain()` is `self.table.drain()` (tracked_struct.rs:455)
+```
+
+*What it becomes.* The two `debug_assert!`s are deleted, and `Spare`'s doc says which two functions make it and what each leaves. This
+is a deletion of a check that the type already makes; no code is added, so no cost.
+
+*The pool.* `complete_cycle_query` (`execute.rs:1855`) asserts that what the thread-local gave is empty:
+
+```rust
+    let (mut flattened, mut seen) = FLATTEN_MAPS.take().unwrap_or_default();
+    debug_assert!(flattened.is_empty());
+    debug_assert!(seen.is_empty());
+    ...
+    seen.clear();
+    let completed_query = detached_query.complete(iteration, true, &mut flattened, &zalsa.store.pools);  // finish() clears `flattened`
+    FLATTEN_MAPS.set(Some((flattened, seen)));
+```
+
+becomes a type that only the end of a walk can give back, so that what `take` gives is clean because nothing else is put:
+
+```rust
+/// The sets a flatten uses, clean: only `Walked::give_back` puts a pair in the pool.
+struct Sets { flattened: FxIndexSet<QueryEdge>, seen: FxHashSet<DatabaseKeyIndex> }
+thread_local! { static FLATTEN_MAPS: Cell<Option<Sets>> = const { Cell::new(None) }; }
+impl Sets {
+    fn take() -> Self { FLATTEN_MAPS.take().unwrap_or_default() }
+    fn give_back(mut self) { self.seen.clear(); self.flattened.clear(); FLATTEN_MAPS.set(Some(self)); }
+}
+```
+
+Two `clear()`s of sets that are already empty, on the completion of a head of a cycle: cold; counted in the end-of-plan `claim_path`
+only if `complete_cycle_query` is on it, which it is not. **Gate:** `--test 'cycle*'`, `--test dataflow`, `--lib`.
+**Known:** both makers, the drain, `finish` clears its set. **Not known:** whether `FxIndexSet::clear` on an empty set is free (it is not
+on the hit path, so it does not matter). **Code understood: 95%.**
+
+### W2. The flatten is a walk: it owns what it is given, and `memo_in` is not a method of every ingredient
+
+**Three answers.** (1) An ingredient that cannot be looked up in a round is given a round to look in, and ignores it. (2) The walk, which
+holds the round, the sets and the database. (3) `flatten_cycle_dependencies` (`execute.rs`) makes it, from the round the head runs
+under; nothing else can.
+
+*Code now.* One trait method carries four arguments that six of its seven overrides ignore (the default, for the accumulator and the input struct, ignores them too), and one more trait method exists for it:
+
+```rust
+// src/ingredient.rs:447 (the default says "no", and nine implementations say "yes" with the same body)
+    fn flatten_cycle_head_dependencies(&self, _zalsa: &Zalsa<Db>, _round: Option<&Round<'_, Db>>, _id: Id<Self::Key>,
+        _flattened_input_outputs: &mut FxIndexSet<QueryEdge>, _seen: &mut FxHashSet<DatabaseKeyIndex>) -> bool { false }
+// src/ingredient.rs:265, used by one function: src/function.rs:2060, inside the function ingredient's own walk
+    fn memo_in<'db>(&'db self, zalsa: &'db Zalsa<Db>, _round: Option<&'db Round<'db, Db>>, input: Id<Self::Key>)
+        -> Option<Found<'db, Db>> { self.memo(zalsa, input).map(Found::Settled) }
+// the six kinds that are not queries (input_field.rs:99, interned.rs:1507, keyed.rs:375, rows.rs:746, tracked_field.rs:104, tracked_struct.rs:1581) all do:
+        self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);   // which is: flattened.insert(QueryEdge::input(key))
+        true
+```
+
+*What it becomes.*
+
+```rust
+/// A walk over the dependencies of a head: where to look for what a round holds, and what is collected.
+pub(crate) struct Flatten<'w, 'r, Db: Database> {
+    zalsa: &'w Zalsa<Db>,
+    round: Option<&'r Round<'r, Db>>,
+    flattened: &'w mut FxIndexSet<QueryEdge>,
+    seen: &'w mut FxHashSet<DatabaseKeyIndex>,
+}
+impl<Db: Database> Flatten<'_, '_, Db> {
+    /// What every kind that is not a query does: it is a dependency of the head, and nothing is under it.
+    pub(crate) fn depends_on(&mut self, key: DatabaseKeyIndex) { self.flattened.insert(QueryEdge::input(key)); }
+}
+// trait (one method, two arguments):
+    fn flatten_cycle_head_dependencies(&self, walk: &mut Flatten<'_, '_, Db>, id: Id<Self::Key>) -> bool { false }
+// the six kinds that are not queries: { walk.depends_on(self.database_key_index(id)); true }
+// the function ingredient (the only one that reads the round): `memo_in` is an inherent method of IngredientImpl<C>, not of the trait
+```
+
+What goes: `memo_in` from the trait (one default body, one implementation, one caller), `round` and `seen` and `flattened` and `zalsa`
+from eight signatures (the trait's, six kinds', and `ingredient_at.rs:328` with its `Op` struct that carries five fields of them). What stays: the `-> bool`. The
+`debug_assert!(flattened, "an edge to {ingredient:?} that nothing can depend on")` at `execute.rs:1930` and `function.rs:2102` is a
+fact that is dropped: **the default `false` is the accumulator and the input struct, which no input edge names, and nothing says so in
+the type**. Closing it is typed edges (`QueryEdge::input` of a `DatabaseKeyIndex` of a class that can be depended on), which changes
+what every reader records (`add_read`, 4 call sites of kinds) and is in the persisted edge. It is its own item, **W2b, not researched
+beyond this**: size of `QueryEdge` and the persisted format are the two things to read first. **Gate:** `--lib`, `--test 'cycle*'`,
+`--test persistence`, `--test salsa_flatten`; clippy ×4. **Known:** every definition (10: the trait's default, six kinds, the function's, the dispatcher in `ingredient_at.rs`, and the free function in `function.rs:2051`) and every caller (3). **Not
+known:** nothing for W2 itself. **Code understood: 90% (W2), 15% (W2b).**
+
+### W3. A query has a frame: `Idle` and `Running`, not an `Option`
+
+**Three answers.** (1) `accumulate_by` and `running_context` called on a query with no frame; both have a `debug_assert!` for it, and
+`Session::accumulate` returns `Result<(), ()>` whose error is not an error. (2) A `Local` that is of a running query: `Local<.., Running>`.
+(3) `ActiveQueryGuard`, which owns the frame, makes it; `Outside::session` makes `Idle`; nothing else can, and a `&db` gives neither.
+
+*Code now.* A `Local` holds `top: Option<&mut Frame>`, and five functions test it:
+
+```rust
+// src/zalsa_local.rs:259
+pub struct Local<'s, 'r, Db: HasJars, S = Beneath<'r, Db>> {
+    local: &'s mut DbLocal<Db>,
+    top: Option<&'s mut Frame<Db>>,
+    below: Option<&'s Link<'s, Db>>,
+    round: S,
+    _round: PhantomData<&'r ()>,
+}
+// the five that test it (zalsa_local.rs:545, 701, 720, 731, 779), e.g.:
+        let Some(frame) = self.running_mut() else { return; };
+// and the two that assert that the test cannot fail:
+                debug_assert!(false, "the proof of a running query is held, but {running:?} is not running");   // :755
+        debug_assert!(accumulated, "{running:?} accumulated with no query on the stack");                        // :794
+```
+
+*The design, compiled* (`/tmp/claude-1000/s/815386682035/scratchpad/frames/proto.rs`, `rustc --edition 2024 --emit=metadata`: clean). The
+frame is a generic associated type of a trait, with three implementations, and the current behaviour is the default:
+
+```rust
+pub trait Frames: Sized {
+    type Top<'a>;
+    fn top_mut<'b, 'a>(top: &'b mut Self::Top<'a>) -> Option<&'b mut Frame>;
+    fn reborrow<'b, 'a>(top: &'b mut Self::Top<'a>) -> Self::Top<'b>;
+}
+pub struct Maybe;   type Top<'a> = Option<&'a mut Frame>;   // today's behaviour: the default, so the 234 mentions of `Local<` compile
+pub struct Idle;    type Top<'a> = ();                        // top_mut is `None`: the test is removed by the compiler
+pub struct Running; type Top<'a> = &'a mut Frame;             // top_mut is `Some`: the test is removed by the compiler
+pub struct Local<'s, F: Frames = Maybe> { local: &'s mut DbLocal, top: F::Top<'s> }
+impl<'s> Local<'s, Running> {
+    pub fn running_context(&mut self) -> u32 { self.top.reads }   // no option, no assert
+    pub fn accumulate(&mut self) { self.top.reads += 1 }          // cannot fail: no Result
+}
+```
+
+**The obstacle, found by reading and not compiled:** `Local` is held by the public `Session<'s,'b,'q,Db,P>`, and `Query` derefs to it
+(`session.rs:597`). For `Query` to hold `Running`, `Session` takes the parameter too, with `Query: Deref<Target = Session<.., Running>>`
+and `Outside::session` giving `Session<.., Idle>`. Then a helper that a user wrote as `fn f(s: &mut Session<'_,'_,'_,Db>)` and calls
+with a `&mut Query` (it coerces by deref today) must be written generic (`impl Frames`), **52 mentions of `Session<` in `tests`,
+`benches` and `examples` and 31 in `src` and `components`.** The gain on the way is that the five `let Some(frame) = .. else return`
+tests are not compiled in a query's reads (`report_unsettled_read`, `report_head_read`, `report_known` are on the read path). That is a
+break of the public types, of the kind the plan already accepts (K4 changed `&Query` to `&mut Query`), so it is to be heard, and it is
+not to be done before the counts are taken by trying: **the first step is `cargo check` with the parameter added to `Local` only, with
+the default, to count what breaks inside `src`** (as K4's 32 errors were counted), and revert. **Gate:** `--lib`, `--test parallel`,
+`--test accumulator*`, compile-fail with `--all-features`. **Known:** the shape compiles, the five sites, the public path that
+decides the cost. **Not known:** the error count of the first wave, whether `Frames` can stay `pub(crate)`. **Code understood: 70%.**
+
+### W4. 4.5 `Provenance`: what it is, found by reading who reads a settled memo's heads
+
+**Three answers.** (1) A settled memo that names heads it no longer depends on, read as if they meant something. (2) `Provenance::Plain |
+Cycle`, chosen where the memo settles. (3) `settle` (`at_slot.rs:68` → `IngredientImpl::settle`, `maybe_changed_after.rs:698`
+`settle_members`), which inserts the memo as it is: today nothing is chosen, the heads that the last lap gave it stay.
+
+*Code now.* Every read of `cycle_heads` in the tree, by what kind of memo it reads:
+
+```
+settled memo, asks only "are there heads?" (eight):
+  memo.rs:645  was_cycle_participant  -> !self.revisions.cycle_heads(reading).is_empty()
+      called by accumulator_graph.rs:143, :238, :397   maybe_changed_after.rs:517   contribution_snapshot.rs:253   keep.rs:120
+  function.rs:329   CertifyView::new:   let settled = header.revisions.cycle_heads(zalsa.reading()).is_empty();
+  memo.rs:1939      counts_as_current:  .cycle_heads(zalsa.reading()).is_empty() && ...
+a completion being built (two): backdate.rs:59 `revisions.cycle_heads().is_empty()`; zalsa_local.rs:1805 `!self.cycle_heads().is_empty()`
+an unsettled memo (the machine, four): zalsa_local.rs:698 report_unsettled_read; fetched.rs:288 report_known (guarded by is_unsettled());
+      execute.rs:1571 `.cycle_heads(reading).contains(&database_key_index)` (reuse_as_provisional); memo.rs:890 `.head_of(me)` (verified_head)
+```
+
+So a settled memo's heads are used as a flag and nothing else, in eight places, and the heads are stored as a `ThinVec<CycleHead<Db>>`
+on every memo that took part in a cycle (`QueryRevisionsExtraInner.cycle_heads`, `zalsa_local.rs:1371`, which is serialized, and written
+empty for what is saved because `can_save_producer` refuses a participant).
+
+*What it becomes.* `Provenance` is read from the memo (`header.provenance(reading) -> Provenance`), the eight readers `match` it, and
+a settled memo holds one of two values and not a list of heads: the heads of a memo are the machine's (the four), and the machine reads
+only an unsettled memo, whose type (`Unsettled`) is already not a settled one. Memory: a settled participant memo drops its heads.
+**Not known, and the reason this is last of W1 to W4: where the bit lives.** `QueryRevisions` has an optional `extra`
+(`OriginAndExtra::extra(reading)`), and a memo with no extra cannot hold a value there without making one, which is an allocation per
+memo; `flags: AtomicU8` exists under `persistence` only. The layout of `OriginAndExtra` and the size assertions (`SIZE_IS_FIXED`) are
+what to read next. **Gate:** `--test 'cycle*'`, `--test persistence`, accumulator tests; the saved format is unchanged (the field is
+written as it is). **Code understood: 55%.**
+
+### W5. The small sites that are left on the cycle path
+
+Each read, each with its answer; none stands on anything open.
+
+| Site | The code | The answer |
+|---|---|---|
+| `specify.rs:138` `debug_assert_eq!(owner, active_query_key)` | `let QueryOriginRef::Assigned(owner) = old_header.origin(..) else { return; }; debug_assert_eq!(owner, active_query_key);` A memo that is assigned, and verified this revision, was assigned by the query that made the struct | "A struct specified by two different functions" is the open case the plan names: two functions' queries of one struct have two memos (one each), so `owner` here is this function's own query's. It needs no second right; the assert is the claim that a struct's memo for this function is assigned only by the running query, which **is what `specify_made` takes from `Made`**. Needs a test that specifies one struct by two functions (none exists: `grep tests/ specify` to confirm) before the assert goes. **80%** |
+| `zalsa_local.rs:755`, `:794` | `debug_assert!` that a query has a frame | W3 |
+| `execute.rs:1832` `debug_assert!(completed_query.revisions.cycle_heads().is_empty())` | in the iterate-again branch, before `set_cycle_heads(cycle_heads, iteration)` | `completed_query` comes from `active_query.pop(..)` of a frame whose `reach` was taken by `take_reach()` at `:1126`; the heads are put only here. It asserts that completion puts none. The completion is `prepare_completion`, which takes `reach.into_heads()`: **it does put them** if `reach` was not taken. The assert is the proof that `take_reach` ran. A token: `take_reach` returns `Reach` and the completion of a head takes a `Reaching` that only `take_reach` makes. **60%: read `:1100-1130` and `:1810-1840` again before designing** |
+| `fetched.rs` size locks | compile-time | stay |
+| `ClaimGuard::drop` `thread::panicking()` | the user's panic passing | stays |
+
+### W6. A memo owned and not a raw pointer: the census, and the design that is blocked
+
+`unsafe` in `src`, counted at `4cc19ef4` (lines, without comments, tests apart): `column.rs` 9 (`AtomicPtr<M>` slots: `get`, `publish`, `replace`,
+`take`, `map`, drop), `delete.rs` 9 (the queue of displaced memos, `Box::from_raw` of an erased allocation), `interned.rs` 7
+(`UnsafeCell` fields), `protected.rs` 5 (`UnsafeCell` of a tracked struct's contents), `frozen.rs` 1 (`transmute` of a lifetime),
+`scratch.rs` 1 (pointer cast), `execute.rs` 1 (`libc::clock_gettime`), four `unsafe impl Send/Sync`.
+
+```rust
+// src/table/column.rs:403 — the memo is a leaked Box, read by the guard's borrow of the storage
+    pub(crate) fn get(&self) -> Option<&'db M> {
+        let memo = self.page.entry(self.slot).load(Ordering::Acquire);
+        // SAFETY: A non-null entry is a `Box<M>` leaked by `publish`. A memo is freed only under exclusive access ...
+        unsafe { memo.as_ref() }
+    }
+// :548 — ownership goes out of the slot by value (persistence layers swap memos in and out):
+        let old = page.entry(guard.pos.slot).swap(std::ptr::null_mut(), Ordering::AcqRel);
+        (!old.is_null()).then(|| Slotted::taken(unsafe { Box::from_raw(old) }, pools))
+```
+
+**What was found.** The safe lists in this crate (`Unfinished<T>`, `wishing_tree`) are append-only: they lend `&T` while more is pushed
+and give ownership back only under `&mut`. A memo slot is not append-only: it is *swapped* (`publish` returns the displaced memo) and
+*taken* (`take`, `replace` hand the memo out **owned**, to a layer). An arena that never shrinks (`boxcar::Vec<M>`, already a
+dependency, used by `ErasedQueue`) with the slot as an index gives `&M` safely but cannot give a memo out by value. So the design that
+is not blocked is the one that changes what is handed out: a layer takes an `Arc<M>` (clone) and not the memo. **Not researched: the
+cost (an `Arc` count on publish; an index and a bucket lookup on a hit), and what `Slotted::taken`'s callers do with ownership.** **Code
+understood: 35%.** This item is after the cycle work and before the book; it is not started until W1 to W5 are done and the
+measurement of `claim_path` says what a hit costs.
+
+### W7. Step 3's typed engine: what is built, what is not
+
+`Shape` is already the typed directory for a query of one struct kind (`One<T>`: no search, `typed_dir` returns the one `Dir`) and the
+search for a supertype (`Many`), which has the last panic of the family:
+
+```rust
+// src/table/column.rs:177
+impl Shape for Many {
+    type Dirs<M> = Box<[(IngredientIndex, Dir<M>)]>;
+    fn dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> Option<&Dir<M>> {
+        dirs.iter().find(|(s, _)| s.as_u32() == pos.ingredient_number()).map(|(_, dir)| dir)
+    }
+    fn typed_dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> &Dir<M> {
+        match Self::dir(dirs, pos) { Some(dir) => dir, None => not_of_a_struct(pos) }   // panic!("a query has no memos in the struct ..")
+    }
+}
+// src/table/column.rs:156, the other panic: `One::dirs` says `panic!("a query of the slots of one type is of one struct ingredient, not {structs:?}")`
+```
+
+21 places name `.many()`, `tag_if_a`, `tag_of_the_rest` or `not_of_a_struct`. The design in "Next: the engine keeps the case" (a tuple of
+directories in the order of the variants, selected by `Is<V>`) is sound in outline, and the **measured constraint stands: the engine
+must not be generic over the case** (19 KB a query). What is not known is the form of the tuple and its selection: a per-variant `impl
+Select<Is<A>> for (DirA, DirB)` that the supertype macro writes (concrete types, so no overlap) is the likely form. **Not started. Code
+understood: 40%.** Its first step is a standalone compile of that selection, as W3's, before anything in `src` is touched.
+
+### W8. The rest, and what is not researched
+
+- **The book** (Step 1's last item): `book/src/` names the old API in 11 files found by grep; not read. **Not researched: 5%.**
+- **`salsa::attach(db, op)`** (`lib.rs:479`, `attach.rs:126`): public, sets the thread's database, takes no token. It gives no `Local`, so
+  no read; what it allows is a second database attached under the first (`attach_allow_change`). Uses of `salsa::attach(` and `attach_allow_change(` in `src`, `tests`, `benches`, `examples` and `components`: 11 (the 398 hits of `.attach(` are `Detached::attach`, another function). Whether they are needed is to be read. **10%.**
+- **`async` tracked functions**, **the jung/Cordial notes**, **step 2's missing tokens** (tracked structs, accumulated values and layers
+  of a round): **not researched.** Each needs a reading of its own before it has an order.
+
+### The order, and the three places where this plan can be wrong
+
+1. W1, W2 (no design left open); 2. W5's `specify` and `:1832` after the reading they say; 3. W3's first wave counted by `cargo check`
+and reverted, and heard; 4. W4 after its layout is read; 5. W7's selection compiled, then W6.
+
+Where it can still fall apart, said before it does: **W3** if the first wave is in the hundreds (the parameter on `Session` is then a
+step of its own, like K4), **W4** if the bit has no place without an allocation, **W6** if a layer needs the memo by value and an `Arc`
+costs a hit. For W1 and W2 nothing in the reading points at a surprise.
+
 
 ## Step 1: a session cannot be opened inside a query
 
@@ -72,6 +384,8 @@ functions happen to be called. Where that is all that can be had, the item says 
 | Token | `salsa::Outside<Db>`, zero-sized. `outside.session(&db, ..)` takes it `&mut` and the database shared, so a `Detached` key stands for the database it names |
 | Mint | `Storage::open` (and `open_with`, `open_with_spill`, `DatabaseImpl::open`); more only by `outside.another()` |
 | The caller gets | The token itself, to keep in its own types and pass to what must run outside a query |
+
+**Note 2026-12-31: what follows in this step up to "Then, in order" is from 2026-12-30 and is out of date: the doors are deleted (see the list after it) and the counts below are from before. Read "The work from here" for what is true.**
 
 **The guarantee does not hold yet.** The old doors are all still there.
 
@@ -363,8 +677,8 @@ Inside (`fn .. -> bool` that establishes a fact):
 |---|---|
 | `verify_memo`, `memo::verified` | **Done:** `Settled::verified_by(check)` gives `Current`, which is what a read returns (`Fetched::Current`); what a claimed query had before it is `Old` (`Previous`), never a read's result. The header checks stay non-generic (one copy for all queries) and are given this memo's own header |
 | `validate_provisional`, `validate_same_iteration` | This value may be used here (both go with step 2) |
-| `ClaimGuard::holds`, `Claims::holds` | This claim is still held |
-| `Claims::lost_above` | Claims were lost, and none below this depth |
+| `ClaimGuard::holds`, `Claims::holds` | **Done (found 2026-12-31):** `Claim::unlost() -> Option<Unlost>` makes the token from the `bool`, in the one place that finds it |
+| `Claims::lost_above` | **Done (found 2026-12-31):** returns `Option<Lost>` |
 
 Order: verification first (a verified memo that only verification makes, which reads take), after step 2 has removed what step 2
 removes. Then an audit of the public surface. **From now, every step says what proof its caller ends up holding.**
@@ -636,7 +950,7 @@ range is not counted). Done: a thread's number is `NonZeroU32`; `specify` is giv
 right to specify is spent in specifying (`059d1920`, `e582df99`; a struct specified by two different functions needs a second right);
 the two `Defect`s are gone. Left:
 
-- `active_query.rs` `assert!(input_outputs.is_empty())` in `seed_iteration`: the frame is from `Spare`, so it is empty; it is a state of
+- (Note 2026-12-31: `seed_iteration` has no assert now; the two are in `reset_for`: see W1.) `active_query.rs` `assert!(input_outputs.is_empty())` in `seed_iteration`: the frame is from `Spare`, so it is empty; it is a state of
   the guard (`Fresh`), done in `125fb520` for the seeding and to be read again for this assert.
 - `fetched.rs` size locks are compile-time and stay.
 - `ClaimGuard::drop`'s `thread::panicking()` is the user's panic passing through, not the engine's, and stays.
