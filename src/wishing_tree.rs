@@ -407,6 +407,17 @@ mod core {
         /// Empties the slots of the dead and gives them to the stack to be dealt again, and says how many. The pool is borrowed
         /// exclusively: what a reader holds is borrowed from it, so no value that is dropped here is read.
         pub fn sweep(&mut self) -> usize {
+            self.sweep_each(|cells| {
+                for cell in cells {
+                    cell.clear();
+                }
+            })
+        }
+
+        /// The sweep of [`Self::sweep`], with the emptying of each dead slot left to `empty`, which is shown the cells of the slot and
+        /// is the only one that is: what a class does with what it held (drop it, or hand it to a function that gives back what it owns
+        /// in other pools) is its own. The slot is dealt again after `empty` has run on it, once.
+        pub fn sweep_each(&mut self, mut empty: impl FnMut(&mut [C; LEN])) -> usize {
             let mut swept = 0;
             loop {
                 let head = *self.dead.get_mut();
@@ -423,9 +434,7 @@ mod core {
                 };
                 *self.dead.get_mut() = (((head >> 32).wrapping_add(1)) << 32) | u64::from(below);
                 if let Some(chunk) = self.chunks.get_mut(index.get() / CH) {
-                    for cell in &mut chunk.cells[index.get() & (CH - 1)] {
-                        cell.clear();
-                    }
+                    empty(&mut chunk.cells[index.get() & (CH - 1)]);
                 }
                 self.push(Tag {
                     index,
@@ -932,6 +941,20 @@ impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Grant<'_, Once<T>, 
 }
 
 impl<T: Send + Sync, B, const SLOTS: usize, const CH: usize> Pool<Once<T>, B, SLOTS, 1, CH> {
+    /// Sweeps the dead as [`Pool::sweep`] does, and hands each value that was in a dead slot to `give_back` instead of dropping it, once:
+    /// the function of its class, which gives back what the value owns (a memo's edges are slots of other pools) and then drops it. The
+    /// pool is borrowed exclusively, as for any sweep, so nothing reads the value.
+    ///
+    /// Used only by tests until a class that owns slots of other pools (the memo) is kept in a pool: that is its caller.
+    #[cfg(test)]
+    pub fn sweep_with(&mut self, mut give_back: impl FnMut(T)) -> usize {
+        self.sweep_each(|[cell]| {
+            if let Some(value) = cell.0.take() {
+                give_back(value);
+            }
+        })
+    }
+
     /// The value of the slot that a word names, read where there is no tag.
     #[inline(always)]
     pub fn get_at(&self, word: Word<Once<T>, B, SLOTS, 1>) -> Option<&T> {
@@ -1104,6 +1127,51 @@ mod tests {
             dealt += 1;
         }
         assert_eq!(dealt, 8);
+    }
+
+    /// A dead value is handed to the function of its class when the pool is swept, and not dropped by the pool: what it holds in other
+    /// pools is given back by it. Each is handed over once, and its slot is dealt again once.
+    #[test]
+    fn a_swept_value_is_handed_to_its_class_once_and_its_slot_is_dealt_again_once() {
+        let mut pool = Pool::<Once<u32>, Brand, 4, 1>::new();
+        let mut lane = Lane::new();
+        let mut keepers: Vec<_> = [10, 20, 30]
+            .into_iter()
+            .map(|value| ValueKeeper32(Some(lane.grant(&pool).unwrap().place(value).into_word())))
+            .collect();
+        for keeper in &mut keepers {
+            pool.bury_from(keeper);
+        }
+
+        let mut handed = Vec::new();
+        assert_eq!(pool.sweep_with(|value| handed.push(value)), 3);
+        handed.sort_unstable();
+        assert_eq!(handed, [10, 20, 30]);
+        assert_eq!(pool.sweep_with(|value| handed.push(value)), 0);
+        assert_eq!(handed.len(), 3);
+
+        // The pool has four slots, and every one of them is dealt again, none twice.
+        lane.release(&pool);
+        let mut dealt = 0;
+        let mut kept = Vec::new();
+        while let Ok(grant) = lane.grant(&pool) {
+            kept.push(grant.place(0));
+            dealt += 1;
+        }
+        assert_eq!(dealt, 4);
+    }
+
+    /// A place that keeps the word of a number.
+    struct ValueKeeper32(Option<Word<Once<u32>, Brand, 4, 1>>);
+
+    impl Keeps<Once<u32>, Brand, 4, 1> for ValueKeeper32 {
+        fn kept(&self) -> Option<Word<Once<u32>, Brand, 4, 1>> {
+            self.0
+        }
+
+        fn forget(&mut self) {
+            self.0 = None;
+        }
     }
 
     /// Values buried by many threads at once are all swept, and each is dropped once.
