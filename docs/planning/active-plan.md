@@ -657,12 +657,65 @@ another's), `ReuseRight`, `Existence` and `Gone` (answers as data), `Reading<'z,
   panics). Interned's key map and LRU are rebuilt by inserting each value (`locked.insert`), so recency order is slot order, not saved
   order. Restore holds a third construction of the `UnsafeCell` (`:2431`) and a deref (`:2326`).
 
+#### Decisions taken and questions restated (user, 2027-01-01)
+
+**Breaking changes are on the table**, so nothing is kept because it is the current shape. Consequences already visible: `DatabaseKeyIndex`
+changes to name its owner (below), and `Id`'s doors from numbers (`from_bits`, `from_index`, `with_generation`, `next_generation`,
+`of_kind`, `of_guard`) are closed or become exchanges instead of being preserved for callers.
+
+**`DatabaseKeyIndex` (read: `key.rs:16`; 44 files, 434 mentions).** It is `{ key_index: Id, ingredient_index }`. For a struct's own key
+the pair names its owner. For a *function* key the ingredient is the function and the `Id` is the argument's, so the argument's owner is in
+neither: that is why 17 callers ask the table's header who owns an id. Three ways to name it, none chosen: (a) a third field, the owner's
+index (12 to 16 bytes a key, and a key is stored in every edge); (b) the owner inside the `Id`; (c) a key typed by its owner, where
+a function of one struct type knows its owner statically and pays nothing, and only an erased key (edges, the graph) and a function of a
+supertype carry it at run time. (c) is the monomorphized one and is the lead; the erased form is where the bytes are.
+
+**How a struct's fields are published when they change: what the reading shows.** A read of a tracked field reports `revisions[i]` (that
+field's stamp) as its dependency and hands back the whole tuple (`read_tracked_field`, `tracked_struct.rs:1230`); a read of an identity
+(untracked) field reports nothing at all, on the ground that a change to those is a new generation (`:1294`). So the invariant everything
+rests on is **I: a field's content changes only when its stamp changes** (and an identity field's, only when the generation does). Today
+I holds because `update_field` keeps the old value when `eq` says equal. Example: `label: Ident { text, span }` with `eq` on `text`
+only. Revision 2 recreates the struct with the same text and a new span, and another field changed. Today the label keeps the old span and
+its stamp, so a memo that read it and a query that reads it now agree. Under a whole-tuple publication the label takes the new span and
+keeps its stamp: the memo holds the old span, the fresh reader gets the new one, both valid. For an identity field it is worse: no stamp,
+no dependency, no generation change, and nothing can notice.
+- **(A) A cell per tracked field**, each named by a word beside its stamp, and the identity fields in one cell published once per
+  generation. Keeps I exactly. A struct of N tracked fields is N+1 cells; an update publishes only the fields that changed (cheaper than
+  a tuple on update, dearer on creation). The pools are per field type, a closed set the macro already knows (the `Fields` tuple).
+- **(B) One cell for the tuple.** Breaks I as above, and still needs the identity fields split out, so it is two cells and a weaker
+  guarantee, not one cell.
+- **(C) Keep the cell and guard it with a lock.** Not an option: it is the pattern being removed.
+**Recommendation: (A).** A field is a stamp and the content the stamp stands for, as one unit; that is what the code already has in
+`revisions: [AtomicRevision; N]`, with the content beside it and not in another structure. Cost is parked; what (A) changes in the
+macro is `update_fields` into a per-field `changed(&old, &new)`, and `Fields` from a tuple into a tuple of cells.
+
+#### Dropping the header (user, 2027-01-01: "a real win"), what it takes
+
+What the header holds, field by field (`table.rs:77`), and where each goes:
+
+| Header field | Why it is there | Where it goes |
+|---|---|---|
+| `allocated: AtomicU32` | readers count the initialized slots of a page | the pool's own written count (Publication: Release store after the cell is set) |
+| `meta` (`TypeId`, `type_name`, `id_struct_type_id`) | a page's slot type, found from a number: erasure as data | nothing: the owner's pool has the slot type as a type parameter; `owned_guard_if_of`, `OtherType`, `foreign_handle`'s type branch go |
+| `columns`, `local` | the memo columns mirror the table's pages (`StructColumns::next_local`): the wall | nothing: the memo word is in the slot (step 5) |
+| `ingredient` | who owns a bare `Id` | **the one thing left**: goes when a key names its owner (`DatabaseKeyIndex` above) |
+| `Table.non_full_pages: Mutex` | unfilled pages go back to a list | the pool's free segments, taken by dealers (no lock) |
+| `PageIndex::pushed`'s `assert!` | a full table is a crash | `Full`, a result |
+
+What goes with it: a `Mutex`, five panics (`table.rs:126, 175, 350, 460`, `owned.rs:47`), the `TypeId` comparison, the mirror, and the
+global page numbering. The last is the consequence to check: with the owner in the key, an `Id`'s index can be **dense within its
+ingredient** (its own pool's index, with geometric buckets), where today it is a table-wide page number, which is what lets the header
+answer "whose". That also makes restore's in-order re-deal the trivial case (`deal_at` of the next index).
+**What must be read before this is claimed:** whether any map is keyed by an `Id` alone across ingredients. By grep most are one
+ingredient's (`created`, `inputs`, `keyed.rs`'s maps, `kept`), but `ownership.rs:145` `roots: FxHashMap<Id, Root>`, `variants::said_id`,
+`dirty.mark(id.as_bits())` and the 64 other `as_bits()` uses are not read for this.
+
 #### What this leaves open
 
 Interned's key map with concurrent insert-if-absent and removal (the index pillar, now the only one); the tracked struct's and input's
 save and restore; the `Ingredient` impls of the three kinds (the rest of tracked 1419-1660, 1860+); the whole-tuple against per-field
-choice of the publication; what `Id`'s 32-bit generation does across restore (`in_generation_of`). **Not decided:** the header as the
-directory of owners, with its other fields going.
+choice of the publication (recommended (A), above); what `Id`'s 32-bit generation does across restore (`in_generation_of`). **Not
+decided:** the header as the directory of owners, with its other fields going, until `DatabaseKeyIndex` names its owner.
 
 ### The work done before the bottom was specified
 
