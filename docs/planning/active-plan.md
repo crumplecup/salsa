@@ -981,6 +981,67 @@ pools built with the storage and reached from an `Ingredient` without a lookup: 
 index machine, left to M3; (f) **the order of work**: inputs first (`Vacant -> Held -> Stamped`, `set` under `&mut`, no claim, no renew, no
 retire, generation 0), because they exercise the table, the record, the cell and `admit` with none of the reuse.
 
+#### Right of way: thread semantics as types (user, 2027-01-01: "foil, not epee or sabre"; the table above is amended by this)
+
+**The flaw, named.** The layout above kept three things that arbitrate by *who arrives first*, which is a lock with a different spelling:
+(1) the record's `Held` word state and `claim`'s CAS refusals (`Refused::Held`, `ReadThisRevision`): a try-lock that a writer holds
+for a duration and a reader bounces off; `Stamped(current)` is a read lock held to the end of the revision; (2) the shared free stack
+and the `fresh` counter, which every thread's lane CASes; (3) the other `Mutex`es of the struct layer (`deferred_deletions`, `restored`,
+`kept`, interned's shards, `staged_slots`), which are the same thing unclassified. In foil the right to attack is *decided by a rule* and
+the referee's rule is the same for both fencers; here the rule has to be a token that a thread holds, so that no thread ever competes for it.
+
+**Each conflict has a rule, and the rule is what the token is.** Read in this order; the first four need no arbitration at all.
+1. **Phase outranks everything.** The exclusive phase (`&mut Zalsa`: `tend`, restore, layer swap) has right of way over every lane, cell
+   and record, and the shared phase (`&Zalsa`) has none over another thread's custody. Both are types already. Growth, the sweep,
+   `deal_at`, redistribution of free slots and the giving back of `Dead` cells happen **only** in the exclusive phase.
+2. **Dealing is custody, not contention.** A lane owns its tags outright (a `Lane` is not `Sync`). In the shared phase a thread deals from
+   its own lane and **gives back into its own lane** (a retired record goes on the lane's return list, reusable by the thread that
+   retired it, with the generation it carries). Nothing is shared: there is no free stack, no `fresh` CAS, no batch steal. At `tend` the
+   owner collects every lane's returns and deals batches out again; a lane that runs dry is `Starved`, a value that travels as `Full`
+   does, and its provision is sized from a tally (the plan's open question on growth, now the only growth path). The shared pool has
+   no atomic the threads meet at.
+3. **A record is written by the right derived from the query's claim, not from the record.** `Rec<Held>` is exchanged for
+   `(Claim<Q>, Owned<Q, R>)`: the claim says no other thread runs `Q`, and the identity map says only `Q` writes records of `R` for that
+   key. Two writers cannot exist, so there is no writer-against-writer arbitration to do, and `claim` does not need a CAS for it. A
+   memo's publish already works this way (`Claim::publish` is the single writer of its key's entry; `Entry::name` is a swap with no contender).
+4. **Publication is one store by the one writer.** A fresh record is in a `Tag` holder's custody, invisible: it is not `Held` in shared
+   memory, it is not in shared memory at all until `publish` stores `Stamped(current)` with release. So `Held` is **not a word
+   state**: the word is `Vacant | Stamped(r) | Leaked`, and the writer's window is in the hand as a type, not in the record.
+5. **The one true race, and its rule.** A reader and the creator re-executing can meet at a record in one revision (the comment on
+   `update`: "validation of a later dependency may have caused the creator to execute again after another query borrowed those fields").
+   The code's rule is **the reader outranks the writer within a revision**: a struct that was read keeps its old fields for the
+   revision (`ReadLocked` returns the old tag). That is a priority rule and it is right; what is wrong is expressing it as a held lock.
+   As types: the writer does not take the record, it **offers** a prepared version: `offer(Prepared<R>) -> Result<Accepted, Declined<Prepared<R>>>`,
+   and the reader's freeze is the act that fixes the version for the revision (`Open(r < cur) -> Fixed(cur)`, one-way, no unlock). The
+   loser receives a typed verdict, not a refusal string: `Declined` hands back the prepared cells (they become `Dead`), and the creator
+   continues with the old `Id`. There is no duration for which anyone holds anything, so no reader ever meets a `Held` record and gets
+   `Gone::Deleted` for it (today's `lock_for` says exactly that). **Open, and the next thing to design:** the offer must install the
+   new fields and fix the version *atomically*; the record's fields are several words, so either the version is one cell that names
+   them all (a copy of the tuple per update, one CAS on one word) or there is a version word beside the field words that readers check
+   (a seqlock, which is the lock again). The first is the type-shaped answer and costs an allocation per changed update; that cost is
+   not counted and not claimed. The revision's width in the word (62 bits for the stamp if the version word is separate, fewer if not) is
+   the same question.
+6. **Interned has no creator, so its rule is an order.** Two threads that intern the same key each deal a record from their own lane
+   (rule 2), each publishes an entry in the bucket's chain by one CAS prepend (an exchange, not a lock), and each then scans behind its own
+   entry: **the earliest in chain order wins**. The scan gives a token, `Earliest<'chain>` (winner) or `Behind` (loser, which retires its
+   own record into its own lane). Priority is a rule of position that every thread computes the same, which is foil. Not researched:
+   the memory-ordering proof, and a renewal of a stale record racing an insert.
+7. **The remaining `Mutex`es are each assigned a custody or a phase, in the order they are touched:** `deferred_deletions` (a struct read
+   this revision is deleted at the next exclusive point: a list in the owner's hand at `tend`, not a shared vector); `restored` and
+   `kept` (restore and layers run in the exclusive phase: `&mut`); `staged_slots` (exclusive); the function ingredient's `variants` and
+   `kept_inbox` (the inbox is filled at a swap, exclusive). None is translated until read.
+
+**What the earlier table's rows become.** `claim` is gone as a record operation: its two halves are rule 3 (`Rec<Held>` from the claim) and
+rule 5 (`offer`). `Refused` becomes `Declined` (and is the writer's, not a lock's). `retain` keeps one CAS (the reader's one-way fix of
+the version) and no longer reports `Gone::Held`. `init` and `deal` touch no shared word. `free` goes onto the lane's return list, and
+`sweep` at `tend` redistributes. `Held` stays as a **handle** type (custody in the hand), and is not a word state.
+
+**What this may break, to read before building:** `update`'s `ReadLocked` path (above) and the `preverify`/`leaked-data` tests it cites;
+cycle iteration (`Round`, `Driven`: members re-run in one revision, and a struct made in iteration `k` is read by other members and
+updated in `k + 1`: is that writer's offer declined by right, or accepted because the reader is a member of the same round?);
+`specify`; `maybe_changed_after` on a field edge, which reads a struct's stamp without the creator having settled; the eager deletion
+at `tend`, which changes what a struct that its creator no longer makes does in a *later* revision (already noted).
+
 ### The work done before the bottom was specified
 
 The four sections that follow (the callers as evidence, the memo from the guarantees, the prototype, and its result) were done on
