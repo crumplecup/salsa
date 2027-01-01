@@ -545,9 +545,11 @@ this section first called unchecked was a lifetime I had no storage for; the ent
   was written (the list has an entry, or none), which is a valid state of the list and needs nothing in the frame to agree with. In
   neither does the frame's heads decide anything.
 
-What this does not do, so it is not claimed: it does not make a `hear` record of an *adopted* entry of a round above currency-safe by
-type (the record is in the head's own round, which is per run, so a record of another run is not in it; that is a fact of where it
-is written, and it is the one place to read again when `hear` is built).
+**The record of a `hear`, and why nothing is left over.** The record is a field of the head's own round, a write-once chain written
+through `&Round` like the entries, so it is of this run by ownership: another run has another round value, and a record cannot be in a
+round that is not its run's. It is of this lap by `next_lap(&mut self)`, which the owner alone calls between laps and which empties it
+(it already rewrites `lap`, `iteration` and `driving` there), so it carries no stamp and nothing compares laps. An adopted entry of a
+round above is never written to: the head's record says it was read, and the head holds the entry in its `Start`.
 
 **A. The entry says whose it is, by its type.** `Entry<C, Role>` with `Seat`, `Member<Own>` and `Member<Outer>` as above, each in its
 own list of the kind's cells, so `Entry.driver` (the `Driven` that a round makes a name of) is gone for `Own` and stays as data for
