@@ -413,6 +413,69 @@ is a `Stale` proof and the old key's cell turned in, for a `Tag` and a `Vacancy`
 with removal has the shape of the pool (I have not read one in the tree); what the cost is of the memo in a pool against a leaked
 `Box` (a measurement, one small bench, by the checkpoint method); whether `Once<M>` can give `take` at all.
 
+### The memo word as a slot of a pool, driven by its callers (2026-12-31, at `eefa823e`)
+
+Read this before `prototypes/memo/`. What each caller of the column needs is in the left column, copied from the code; the pool's answer is
+on the right. It corrects two things I said before: **`take` never needs the memo by value** (it reads `&M` and drops), and **the hard
+site is `map`** (an edit in place), not `take`.
+
+| Exchange | Callers (file:line) | What it needs today | In a pool of `Once<M>` |
+|---|---|---|---|
+| read (the hit) | everywhere through `SlotPage::get` | `Option<&'db M>` | `word = entry.load(Acquire)`, `pool.get_at(word)`: safe; **one more dependent load than a `Box` deref, to be measured** |
+| publish | `function/memo.rs:40`, `:344`, `table/memo.rs:192` | `(&'db M, Option<Displaced<M>>)`; then `SharedBox::displaced` → `RetireOnDrop` (queues on unwind too) → `ownership.supersede()`, which **reads the displaced memo's header** | `grant` → `place(memo)` → `into_word` → `entry.swap(word)` → the old word is `bury`ed; it stays readable until `sweep(&mut)`, so the read of its header works |
+| take (`SlotGuardMut`) | `function.rs:1170` `take_memo_outputs` (`memo.header.stale_outputs`), `:1181` `discard_memo` (`memo.header.remove_outputs`); guards from `exclusive_guard(&Stale/WriteSlot)` (`interned.rs:806`, `tracked_struct/slot.rs:272`) and from `ingredient_and_guard_mut(&mut table)` (`function.rs:1719`, `zalsa.rs:433`, `zalsa/exclusive.rs:1071`) | a `Slotted` (the memo, its edge slots given back on drop), **used through `&M` only** | `entry.swap(0)`, `bury(word)`: read `&M` through the dead word, and the drop is the sweep |
+| replace (restore) | `zalsa.rs:439`: `drop(column.replace(&mut guard, memo.into_box(), pools))` | displaced memo dropped at once | publish, then `bury` |
+| **map (evict)** | `function/memo.rs:150` `evict_value_from_memo_for`, called under `ingredient_and_guard_mut(&mut table)` at `function.rs:1719` | **`&mut Memo<C>`**: `can_evict_value`, `take_spilled`, `value.take()`, `detach_if_no_ram_payload`. Its doc says it replaces the memo "with an equivalent memo that has no value": the code edits in place | **`&mut` to a `OnceLock` is `&mut Pool`, and the ingredient is borrowed shared there: see E** |
+
+**States of a memo word (operational):** `Empty` → `Published(w)` → (`swap`) → `Published(w')` with `w` **Dead** → (`sweep(&mut pool)`) →
+`Free`. `take` is `Published(w)` → `Empty`, with `w` Dead. A slot's pool cell is `Vacant` → `Granted(tag)` → `Placed` (a `Held<Stored>`)
+→ `Shared` (its word is in a column) → `Dead` → `Vacant`. Those are the pool's own, already in `wishing_tree.rs`; **the word's states are
+the only new ones**, and they are an `AtomicU32` whose writes all go through these exchanges.
+
+**Five things the code says that the plan did not have:**
+
+A. **A memo gives its edge slots back explicitly** (`Memo::give_back(pools)`, run by `Slotted`'s `Drop`), not in its own `Drop`. A pool
+   whose `sweep` empties a `Once<M>` by `clear()` (`drop(self.0.take())`) drops `M` and **loses the slots its edges hold**. The sweep
+   needs a form that hands each dead value to a function: `sweep_with(&mut self, f: impl FnMut(&mut T))`, and the function calls `give_back`.
+   `Cell::clear(&mut self)` has no context to do it with (a second "halfway" item for the pool).
+
+B. **`Expired` has four proofs, not one** (`delete.rs:127-180`): `of(&mut queue)` (the end of readers is an exclusive borrow),
+   `of_own_log(OwnReclamation)` (the same, for what a layer logged), `by_revision(published, zalsa)` (a **compare**: `storage ==
+   zalsa.nonce() && revision < zalsa.current_revision()`), and `by_never_published`. A pool's `bury` and `sweep(&mut)` is the first two.
+   **The third is a check standing for a brand**: the pool's brand per storage makes the nonce compare unnecessary; *not read: what
+   `Published` is stored with, or who calls `by_revision`*. The fourth is a memo that never got a word: it never is in the pool.
+
+C. **`Full` is a `Result`**, as `Lane::grant` already has it, where `Lane::deal` aborts. A publication that cannot get a slot returns
+   `Full`, and the query returns an error. The branch is `fetch-returns-result`: *not read: the error type `fetch` returns, or whether a
+   memo's publication can propagate*. A `Word` names `2^28` slots (`LEN_SHIFT`, *layout not read*), which is the bound per query.
+
+D. **The entry shrinks** from a pointer (8 bytes) to a word (4), so a page's memo array halves. *Not measured.*
+
+E. **Eviction is the hard site, and it is a missing split.** A memo is a header (what the query verified, its edges, its revisions),
+   which is always there, and a value, which is evictable. Today they are one `Box`, so evicting is `&mut` into the box. In a pool it is
+   two cells: **the value is a slot of its own pool of `Once<V>` and the header names it by a word**; eviction is
+   `Present(w)` → `Evicted` (swap the header's word to 0, `bury(w)`), a shared-reference operation, and re-execution publishes a new
+   memo. Three ways, and none is free: (i) the split above (an extra load on the hit path, which reads the value); (ii) replace by
+   an equivalent memo without the value, as the doc says (a copy of the header, with new slots for the edges); (iii) eviction under
+   `&mut` to the ingredient (the policy is then run at a quiescent point, if it is not already: *not read*). **The hit path decides:
+   measure (i) against a `Box` deref before choosing, with the callgrind toggle, in a bench of its own.**
+
+### The prototype (`prototypes/memo/`, untracked, a copy of `wishing_tree.rs`: it holds no `crate::` path)
+
+Three answers. (1) **Never:** a reader holds `&M` of a cell that was swept or reused; two words name one cell; a dead memo's edge slots
+are lost. (2) **Entitled values:** `Tag` (from `Lane::grant`, to write), `Word` (from a `Stored`, to name), `&mut Pool` (to sweep and to
+give back), `Expired`. (3) **Who makes them:** the lane makes tags; only a `Stored` makes a word; a `&mut Pool` comes from the exclusive
+reclamation and not from `&db`.
+
+**Exit criteria, fixed before writing it:**
+1. `#![forbid(unsafe_code)]` over the whole prototype, the column page as an `AtomicU32` array.
+2. The reader is `fn get(&self, slot) -> Option<&M>`, the shape of `SlotPage::get`, so that no caller changes.
+3. publish, take, replace are exchanges with the **typed** proof at each end (`Tag` in, `Word` out; `Word` in, dead word out).
+4. `sweep_with` hands each dead memo to a function, and a test counts that the edge slots come back (A).
+5. Eviction, with (i) and (ii) both written against the same test (E), and the one line that says what each costs.
+6. Where it cannot be done without `unsafe`, a lock, a panic or erasure: **the finding, stated, not worked around.**
+If 5 has no answer that keeps the hit path at a `Box` deref, the work goes back to this plan, not forward.
+
 ## The work from here, researched against the code (2026-12-31, at `4cc19ef4`)
 
 How this section was made: each item was read in the tree, the code below is copied from it, and the one design that was not certain
