@@ -617,19 +617,52 @@ another's), `ReuseRight`, `Existence` and `Gone` (answers as data), `Reading<'z,
 
 #### Census of this layer, at this commit
 
-- `unsafe`: `protected.rs` 6 (26, 74, 131, 141, 164, 170); `interned.rs` 7 (161, 205, 398, 487, 1174, 1200, 1388). None in `owned.rs`, `table.rs`, `id.rs`,
-  `slot.rs`, `lru.rs`.
+- `unsafe`: `protected.rs` 6 (26, 74, 131, 141, 164, 170); `interned.rs` 8 (161, 205, 398, 487, 1174, 1200, 1388, and 2326 in its persistence
+  module, which the first count missed). 13 of the 14 are sites of the two `UnsafeCell`s; the fourteenth is `get_unchecked` (`:487`). None in
+  `owned.rs`, `table.rs`, `id.rs`, `slot.rs`, `lru.rs`, `tracked_struct.rs` or `input.rs`.
 - Locks: `table.rs:66` `non_full_pages`; `interned.rs:119` the shard, `:133` `restored_pins`, `:1840` the revision queue; `tracked_struct.rs:221`
   `deferred_deletions`, `:240` `restored`, `:255` `kept`. A `SegQueue` (`:217`, lock-free, with its own allocation inside crossbeam). Racing
   `OnceLock`s: `owned.rs` levels, leaves, pages.
 - Panics and asserts outside tests: `table.rs:126, 175, 350, 460`; `owned.rs:47`; `id.rs:97`; `protected.rs:178, 186`; `interned.rs:1329, 1371, 1400, 1829`;
   `tracked_struct.rs:931, 1060, 1312, 1381, 1893` (and `:514, :528, :531`, seen in a grep, the code around them not read).
 
+#### What the last reads settled (2027-01-01)
+
+- **`update_fields` (read, `setup_tracked_struct.rs:180`, `tracked_struct.rs:118`).** It is a compare and a replace, field by field:
+  `update_field(&mut old, new, eq)` keeps `old` if `eq(&old, &new)` and otherwise stores `new`, and stamps the field's revision. The
+  comparison needs only `&old` and `&new`, so **the publication of item 4 is possible**: compare by reference, and if nothing changed drop
+  `new`; if anything changed, publish `new` as the whole cell. One real difference, to decide and not to hide: a field that is `eq` but
+  not identical (a user `eq` weaker than the value, say case-insensitive) today keeps the *old* value; a whole-tuple publication takes the
+  *new*. Exactness needs a cell per field (N words in the slot, one atomic each, and the tuple becomes a tuple of cells), which is the
+  same machine N times. The macro's `update_fields` becomes a `changed(&old, &new) -> what changed` that does not store.
+- **The tracked struct's index is not shared (read, `tracked_struct.rs:336-533`).** `IdentityMap` is a plain `FxHashMap` owned by the running
+  query (`with_tracked_struct_ids`), seeded from the `(Identity, Id)` pairs of the query's previous memo and drained into active and stale at
+  the end of the run. No lock, no concurrency. So **the index pillar is interned's alone**, and a tracked struct's name is *held by its
+  creating query's memo*: the stale list of `drain` is the proof that authorizes `delete_entity` (`delete_stale_struct`), the retire right for
+  a shared name that the specification asked for. What is unrepresented: `reserve` and `insert` end in `expect(".. outside of a tracked
+  function")` (`:514, :531`), so `Local` without an active query is a representable state that `make_struct` cannot take; it wants the
+  `Query` session type that the rest of the crate already uses.
+- **Who has only an id (read, 17 callers by grep):** `zalsa.rs` 422, 801, 854, 984, 1035, 1442, 1688; `tracked_struct.rs` 302, 1527, 1816;
+  `function/accumulator_graph.rs` 170, `keep.rs` 252, `outputs.rs` 54, `execute.rs` 335; `zalsa/exclusive.rs` 563, 590, 1157, 1482. They are of two
+  kinds: *whose is this id* (`initialized_ingredient_index(id) != Some(self.ingredient_index)`, "is it mine"), and *find the owner's columns*
+  for a function keyed by a struct's id (`DatabaseKeyIndex` is the function's index and the struct's `Id`, and nothing in it names the
+  struct's ingredient). **So the table header is the directory of owners, and stays until the key names its owner**; it does not go
+  because the pool is typed. What can go is its other fields (`allocated` becomes the pool's hung count, `meta`'s `TypeId` comes out
+  when the owner's pool type carries the slot type).
+- **Restore (read for interned, `interned.rs:2191-2465`; tracked's and input's not read).** Slots come back **in order, at their saved
+  index, under `&mut Table`** (`allocate_restored_owned`), and a slot that lands elsewhere is `OutOfOrder`; a deleted tracked slot is
+  pushed on the free list with its saved generation. In the specification's terms that is a **deal of a named index under `&mut`**, which
+  the counter allows only for the next hung index: the pool needs `deal_at(&mut Pool, Index) -> Result<Grant, OutOfOrder>` beside
+  `deal`, and the error is the state-file's (it is a `Result` already: `restored_id` refuses a zero index where `Id`'s own `Deserialize`
+  panics). Interned's key map and LRU are rebuilt by inserting each value (`locked.insert`), so recency order is slot order, not saved
+  order. Restore holds a third construction of the `UnsafeCell` (`:2431`) and a deref (`:2326`).
+
 #### What this leaves open
 
-The tracked struct's index (the identity map) and the interned key map's concurrency (the index pillar); `update_fields`; the three kinds'
-persistence; which callers have only an id; what `Id`'s 32-bit generation does at restore (`in_generation_of`, `OutOfOrder`). **Not decided:**
-whether the header survives as the pool's directory.
+Interned's key map with concurrent insert-if-absent and removal (the index pillar, now the only one); the tracked struct's and input's
+save and restore; the `Ingredient` impls of the three kinds (the rest of tracked 1419-1660, 1860+); the whole-tuple against per-field
+choice of the publication; what `Id`'s 32-bit generation does across restore (`in_generation_of`). **Not decided:** the header as the
+directory of owners, with its other fields going.
 
 ### The work done before the bottom was specified
 
@@ -876,7 +909,9 @@ Cost is not a constraint on the shape at this stage (user, 2027-01-01): the shap
 
 1. **Read the struct slot's allocator. Done 2027-01-01** (section above): `OwnedPages`, `Table`, `Id`, the interned key map, LRU and
    retention, the tracked slot and its stamp. **Still to read before step 4 is designed:** `update_fields` (macro), the tracked
-   struct's identity map, the three kinds' save and restore, who has only an id, and the `Ingredient` impls.
+   struct's identity map, the three kinds' save and restore, who has only an id, and the `Ingredient` impls. **Done since, same day:**
+   `update_fields`, the identity map, who has only an id, interned's restore. **Left:** tracked's and input's save and restore, the
+   `Ingredient` impls, interned's key map concurrency.
 2. **Write the allocator as a trait whose associated types are the tokens** (class, `Tag`, `Grant`, `Held`, `Dead`, `Full`, the name
    kinds), so the implementations are a closed set and dispatch is monomorphized. This is the exchange semantics written once, which
    forces every user to take the same route. Two things the slot reading added to it: a `Quiet` proof with **two issuers** (`&mut Pool`
